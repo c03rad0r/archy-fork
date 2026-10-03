@@ -200,6 +200,7 @@ impl RpcHandler {
             "identity.publish-profile" => self.handle_identity_publish_profile(params).await,
             "identity.export-keys" => self.handle_identity_export_keys(params).await,
             "identity.create-nostr-key" => self.handle_identity_create_nostr_key(params).await,
+            "identity.link-nip46" => self.handle_identity_link_nip46(params).await,
             "identity.nostr-sign" => self.handle_identity_nostr_sign(params).await,
             "identity.nostr-encrypt-nip04" => {
                 self.handle_identity_nostr_encrypt_nip04(params).await

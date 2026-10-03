@@ -386,6 +386,18 @@ impl RpcHandler {
             ));
         }
 
+        // Linking a remote signer adds a key apps may then sign with, so only
+        // the dashboard (or an authenticated non-browser client) may do it.
+        if rpc_req.method == "identity.link-nip46"
+            && !nostr_signing_origin_allowed(&parts.headers, self.config.dev_mode)
+        {
+            return Ok(self.error_response(
+                403,
+                "Linking a remote signer is only allowed from the dashboard",
+                StatusCode::FORBIDDEN,
+            ));
+        }
+
         // Enforce authentication for non-allowlisted methods
         let is_unauthenticated = UNAUTHENTICATED_METHODS.contains(&rpc_req.method.as_str());
         if !is_unauthenticated || rpc_req.method.starts_with("auth.") {
@@ -903,6 +915,21 @@ mod nostr_signing_origin_tests {
         assert!(nostr_signing_origin_allowed(
             &headers(Some("http://localhost:5173")),
             true
+        ));
+    }
+
+    #[test]
+    fn link_nip46_is_gated_like_signing() {
+        // `handle` applies the signing origin rule to `identity.link-nip46`
+        // too: dashboard and Origin-less (CLI) clients only.
+        const HANDLER: &str = include_str!("mod.rs");
+        assert!(HANDLER.contains(
+            "if rpc_req.method == \"identity.link-nip46\"\n            && !nostr_signing_origin_allowed("
+        ));
+        assert!(nostr_signing_origin_allowed(&headers(None), false));
+        assert!(!nostr_signing_origin_allowed(
+            &headers(Some("https://node.local:8337")),
+            false
         ));
     }
 }

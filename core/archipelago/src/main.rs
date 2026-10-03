@@ -89,6 +89,7 @@ mod prepared_media;
 mod publishing;
 mod rate_limit;
 mod registered_media;
+mod remote_signer;
 mod rental_chunk_index;
 mod rental_readiness;
 pub mod seed;

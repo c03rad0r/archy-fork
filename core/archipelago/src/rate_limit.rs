@@ -93,6 +93,7 @@ impl EndpointRateLimiter {
         // Identity/credential operations
         limits.insert("identity.create".to_string(), (10, 300));
         limits.insert("identity.import-nostr".to_string(), (5, 300));
+        limits.insert("identity.link-nip46".to_string(), (10, 300));
         limits.insert("identity.issue-credential".to_string(), (20, 300));
         // Explicit publishing actions can allocate credentials or perform
         // bounded network I/O. Saving/previewing never invokes these actions.

@@ -11,10 +11,17 @@ use std::time::Duration;
 use tokio::fs;
 
 use crate::identity::did_key_from_pubkey_hex;
+use crate::remote_signer::{verify_remote_event, BunkerUri, RemoteSigner};
 use nostr_sdk::ToBech32;
 
 const IDENTITIES_DIR: &str = "identities";
 const DEFAULT_MARKER: &str = ".default";
+/// Held across the last duplicate check and the write of a linked identity,
+/// so two links of the same signer cannot both pass the check.
+static LINK_WRITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// Kind of the throwaway event a signer signs to prove it holds the key at
+/// link time (the NIP-98 HTTP-auth kind; it is never published).
+const LINK_CHALLENGE_KIND: u16 = 27235;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -31,6 +38,61 @@ impl std::fmt::Display for IdentityPurpose {
             IdentityPurpose::Business => write!(f, "business"),
             IdentityPurpose::Anonymous => write!(f, "anonymous"),
         }
+    }
+}
+
+/// Where an identity's Nostr key comes from.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum IdentityOrigin {
+    /// Derived from the node's BIP-39 seed.
+    Seed,
+    /// Generated at random on this node.
+    #[default]
+    Generated,
+    /// Held by a remote NIP-46 signer; the node has no Nostr secret.
+    Linked,
+}
+
+/// The public half of a linked signer, safe to show to clients.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LinkedSignerInfo {
+    pub remote_signer_pubkey: String,
+    pub relays: Vec<String>,
+}
+
+/// A remote NIP-46 signer that holds an identity's Nostr key. Stored in the
+/// identity file; `client_secret_hex` is the node's key for talking to the
+/// signer and never leaves the file.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct LinkedSigner {
+    /// The key requests are addressed to (from the bunker URI).
+    pub remote_signer_pubkey: String,
+    /// The identity's Nostr key, from `get_public_key`. NIP-46 lets it differ
+    /// from `remote_signer_pubkey`.
+    pub user_pubkey: String,
+    pub relays: Vec<String>,
+    pub client_secret_hex: String,
+    /// The bunker URI's connection secret, re-sent with `connect` when a new
+    /// session opens. `None` when the URI had none. Never leaves the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bunker_secret: Option<String>,
+    pub linked_at: String,
+}
+
+impl std::fmt::Debug for LinkedSigner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LinkedSigner")
+            .field("remote_signer_pubkey", &self.remote_signer_pubkey)
+            .field("user_pubkey", &self.user_pubkey)
+            .field("relays", &self.relays)
+            .field("client_secret_hex", &"<redacted>")
+            .field(
+                "bunker_secret",
+                &self.bunker_secret.as_ref().map(|_| "<redacted>"),
+            )
+            .field("linked_at", &self.linked_at)
+            .finish()
     }
 }
 
@@ -52,6 +114,11 @@ pub struct IdentityRecord {
     /// Nostr profile metadata (NIP-01 kind 0)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<IdentityProfile>,
+    #[serde(default)]
+    pub origin: IdentityOrigin,
+    /// Set only for linked identities.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signer: Option<LinkedSignerInfo>,
 }
 
 /// Nostr profile metadata fields (NIP-01 kind 0 + NIP-24 extra fields).
@@ -93,6 +160,9 @@ struct IdentityFile {
     /// BIP-39 seed derivation index (if created from seed).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     derivation_index: Option<u32>,
+    /// Remote signer holding the Nostr key (linked identities only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    linked_signer: Option<LinkedSigner>,
 }
 
 pub struct IdentityManager {
@@ -251,6 +321,7 @@ impl IdentityManager {
             nostr_secret_hex: Some(keys.secret_key().display_secret().to_string()),
             nostr_pubkey_hex: Some(nostr_pubkey),
             derivation_index: None,
+            linked_signer: None,
         };
         let encoded = serde_json::to_vec_pretty(&record)?;
         // Hidden staging file is never visible as an incomplete identity to readers.
@@ -303,6 +374,7 @@ impl IdentityManager {
             nostr_pubkey_hex: None,
             profile: Some(default_profile),
             derivation_index: None,
+            linked_signer: None,
         };
 
         let file_path = self.identities_dir.join(format!("{}.json", id));
@@ -381,6 +453,7 @@ impl IdentityManager {
             nostr_pubkey_hex: None,
             profile: Some(default_profile),
             derivation_index: Some(0),
+            linked_signer: None,
         };
 
         let json =
@@ -453,6 +526,7 @@ impl IdentityManager {
             nostr_pubkey_hex: Some(nostr_pubkey_hex),
             profile: Some(default_profile),
             derivation_index: Some(index),
+            linked_signer: None,
         };
 
         let file_path = self.identities_dir.join(format!("{}.json", id));
@@ -488,6 +562,146 @@ impl IdentityManager {
         );
 
         Ok(record)
+    }
+
+    /// Create an identity whose Nostr key lives in a remote NIP-46 signer.
+    ///
+    /// `signer` must already be connected as `client_keys` (see
+    /// `NostrConnectSigner::connect`); `uri` names the signer, its relays and
+    /// the connection secret to keep for later sessions (`None` if there was
+    /// none). The key is checked with [`Self::prove_link_candidate`]. The
+    /// identity gets its own fresh Ed25519 key, so its DID works as for any
+    /// other identity; only the Nostr key is remote.
+    pub async fn create_linked(
+        &self,
+        name: String,
+        purpose: IdentityPurpose,
+        uri: &BunkerUri,
+        client_keys: &nostr_sdk::Keys,
+        signer: &dyn RemoteSigner,
+        node_nostr_pubkey: Option<&str>,
+    ) -> Result<IdentityRecord> {
+        let user_pubkey = self.prove_link_candidate(signer, node_nostr_pubkey).await?;
+        // The proof can take a minute (a person approving on the device), so
+        // check again under the lock before writing.
+        let _link_write = LINK_WRITE.lock().await;
+        self.ensure_new_nostr_key(&user_pubkey.to_hex(), node_nostr_pubkey)
+            .await?;
+
+        let signing_key = SigningKey::generate(&mut OsRng);
+        let pubkey_hex = hex::encode(signing_key.verifying_key().as_bytes());
+        let did = did_key_from_pubkey_hex(&pubkey_hex)?;
+        let id = uuid::Uuid::new_v4().to_string();
+        let created_at = chrono::Utc::now().to_rfc3339();
+        let default_profile = IdentityProfile {
+            picture: Some(crate::avatar::identicon(&pubkey_hex)),
+            ..Default::default()
+        };
+
+        let identity_file = IdentityFile {
+            id: id.clone(),
+            name: name.clone(),
+            purpose: purpose.clone(),
+            secret_key: signing_key.to_bytes().to_vec(),
+            pubkey_hex,
+            did,
+            created_at: created_at.clone(),
+            nostr_secret_hex: None,
+            nostr_pubkey_hex: Some(user_pubkey.to_hex()),
+            profile: Some(default_profile),
+            derivation_index: None,
+            linked_signer: Some(LinkedSigner {
+                remote_signer_pubkey: uri.remote_signer_pubkey.to_hex(),
+                user_pubkey: user_pubkey.to_hex(),
+                relays: uri.relays.iter().map(|r| r.to_string()).collect(),
+                client_secret_hex: client_keys.secret_key().to_secret_hex(),
+                bunker_secret: uri.secret.clone(),
+                linked_at: created_at,
+            }),
+        };
+
+        let file_path = self.identities_dir.join(format!("{}.json", id));
+        let json =
+            serde_json::to_string_pretty(&identity_file).context("Failed to serialize identity")?;
+        fs::write(&file_path, json.as_bytes())
+            .await
+            .context("Failed to write identity file")?;
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&file_path, std::fs::Permissions::from_mode(0o600))
+                .await
+                .context("Failed to set identity file permissions")?;
+        }
+
+        // If this is the first identity, make it the default
+        let (existing, _) = self.list().await?;
+        if existing.len() <= 1 {
+            self.set_default(&id).await?;
+        }
+
+        tracing::info!(
+            "Linked identity '{}' ({}) to a remote signer",
+            name,
+            purpose
+        );
+
+        self.get(&id).await
+    }
+
+    /// Refuse `user_pubkey_hex` if the node already has it: the node discovery
+    /// key `node_nostr_pubkey` or any identity's Nostr key.
+    async fn ensure_new_nostr_key(
+        &self,
+        user_pubkey_hex: &str,
+        node_nostr_pubkey: Option<&str>,
+    ) -> Result<()> {
+        if node_nostr_pubkey.is_some_and(|pk| pk.eq_ignore_ascii_case(user_pubkey_hex)) {
+            anyhow::bail!("linked signer's key is this node's own Nostr key");
+        }
+        let (existing, _) = self.list().await?;
+        if let Some(other) = existing.iter().find(|r| {
+            r.nostr_pubkey
+                .as_deref()
+                .is_some_and(|pk| pk.eq_ignore_ascii_case(user_pubkey_hex))
+        }) {
+            anyhow::bail!(
+                "linked signer's key already belongs to identity '{}'",
+                other.name
+            );
+        }
+        Ok(())
+    }
+
+    /// Ask a connected remote signer for the user's key, refuse a key the
+    /// node already has (any identity's, or the node discovery key
+    /// `node_nostr_pubkey`), then have it sign a throwaway challenge to prove
+    /// it holds that key. Returns the proven key. Shared by every way of
+    /// linking a signer.
+    pub async fn prove_link_candidate(
+        &self,
+        signer: &dyn RemoteSigner,
+        node_nostr_pubkey: Option<&str>,
+    ) -> Result<nostr_sdk::PublicKey> {
+        let user_pubkey = signer.get_public_key().await?;
+        // Check before the challenge, so a refused link costs no prompt.
+        self.ensure_new_nostr_key(&user_pubkey.to_hex(), node_nostr_pubkey)
+            .await?;
+
+        let mut nonce = [0u8; 16];
+        rand::RngCore::fill_bytes(&mut OsRng, &mut nonce);
+        let nonce = hex::encode(nonce);
+        let challenge = nostr_sdk::UnsignedEvent::new(
+            user_pubkey,
+            nostr_sdk::Timestamp::now(),
+            nostr_sdk::Kind::from(LINK_CHALLENGE_KIND),
+            [nostr_sdk::Tag::parse(["challenge", nonce.as_str()])?],
+            format!("archipelago link {}", nonce),
+        );
+        let signed = signer.sign_event(challenge.clone()).await?;
+        verify_remote_event(&user_pubkey, &challenge, &signed)?;
+        Ok(user_pubkey)
     }
 
     /// Get a single identity by ID (without secret key).
@@ -942,6 +1156,18 @@ impl IdentityManager {
             })
         });
 
+        let origin = if file.linked_signer.is_some() {
+            IdentityOrigin::Linked
+        } else if file.derivation_index.is_some() {
+            IdentityOrigin::Seed
+        } else {
+            IdentityOrigin::Generated
+        };
+        let signer = file.linked_signer.map(|l| LinkedSignerInfo {
+            remote_signer_pubkey: l.remote_signer_pubkey,
+            relays: l.relays,
+        });
+
         Ok(IdentityRecord {
             id: file.id,
             name: file.name,
@@ -953,6 +1179,8 @@ impl IdentityManager {
             nostr_pubkey: file.nostr_pubkey_hex,
             nostr_npub,
             profile,
+            origin,
+            signer,
         })
     }
 
@@ -977,6 +1205,7 @@ impl IdentityManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::remote_signer::tests::{FakeMode, FakeSigner};
     use tempfile::tempdir;
 
     #[tokio::test]
@@ -1195,6 +1424,8 @@ mod tests {
             nostr_pubkey: None,
             nostr_npub: None,
             profile: None,
+            origin: IdentityOrigin::Generated,
+            signer: None,
         }
     }
 
@@ -1342,6 +1573,290 @@ mod tests {
                 .unwrap(),
             ""
         );
+    }
+
+    fn bunker_uri() -> BunkerUri {
+        crate::remote_signer::parse_bunker_uri(&format!(
+            "bunker://{}?relay=wss://relay.example.com&secret=one-time",
+            nostr_sdk::Keys::generate().public_key().to_hex()
+        ))
+        .unwrap()
+    }
+
+    async fn link(
+        mgr: &IdentityManager,
+        signer: &FakeSigner,
+        node_nostr_pubkey: Option<&str>,
+    ) -> Result<(IdentityRecord, nostr_sdk::Keys)> {
+        let client_keys = nostr_sdk::Keys::generate();
+        let record = mgr
+            .create_linked(
+                "Signer".to_string(),
+                IdentityPurpose::Personal,
+                &bunker_uri(),
+                &client_keys,
+                signer,
+                node_nostr_pubkey,
+            )
+            .await?;
+        Ok((record, client_keys))
+    }
+
+    #[tokio::test]
+    async fn linking_stores_both_signer_keys_and_no_nostr_secret() {
+        let dir = tempdir().unwrap();
+        let mgr = IdentityManager::new(dir.path()).await.unwrap();
+        let user_keys = nostr_sdk::Keys::generate();
+        let signer = FakeSigner::new(user_keys.clone(), FakeMode::Honest);
+        let uri = bunker_uri();
+        let client_keys = nostr_sdk::Keys::generate();
+        let record = mgr
+            .create_linked(
+                "Signer".to_string(),
+                IdentityPurpose::Business,
+                &uri,
+                &client_keys,
+                &signer,
+                None,
+            )
+            .await
+            .unwrap();
+
+        // The challenge was the only signature asked for.
+        assert_eq!(signer.calls(), 1);
+        assert_eq!(record.origin, IdentityOrigin::Linked);
+        assert_eq!(record.purpose, IdentityPurpose::Business);
+        assert_eq!(record.nostr_pubkey, Some(user_keys.public_key().to_hex()));
+        assert!(record.nostr_npub.as_deref().unwrap().starts_with("npub1"));
+        assert!(record.did.starts_with("did:key:z6Mk"));
+        let info = record.signer.clone().unwrap();
+        assert_eq!(info.remote_signer_pubkey, uri.remote_signer_pubkey.to_hex());
+        assert_eq!(info.relays, vec!["wss://relay.example.com".to_string()]);
+
+        let file: IdentityFile = serde_json::from_slice(
+            &std::fs::read(
+                dir.path()
+                    .join(IDENTITIES_DIR)
+                    .join(format!("{}.json", record.id)),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let linked = file.linked_signer.unwrap();
+        assert_eq!(linked.user_pubkey, user_keys.public_key().to_hex());
+        assert_eq!(
+            linked.remote_signer_pubkey,
+            uri.remote_signer_pubkey.to_hex()
+        );
+        assert_ne!(linked.user_pubkey, linked.remote_signer_pubkey);
+        assert_eq!(
+            linked.client_secret_hex,
+            client_keys.secret_key().to_secret_hex()
+        );
+        assert_eq!(linked.bunker_secret.as_deref(), Some("one-time"));
+        assert!(file.nostr_secret_hex.is_none());
+        // The Ed25519 key is node-local and usable as for any identity.
+        let sig = mgr.sign(&record.id, b"did works").await.unwrap();
+        assert!(mgr.verify(&record.did, b"did works", &sig).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn linking_without_a_secret_stores_none() {
+        let dir = tempdir().unwrap();
+        let mgr = IdentityManager::new(dir.path()).await.unwrap();
+        let signer = FakeSigner::new(nostr_sdk::Keys::generate(), FakeMode::Honest);
+        let uri = crate::remote_signer::parse_bunker_uri(&format!(
+            "bunker://{}?relay=wss://relay.example.com",
+            nostr_sdk::Keys::generate().public_key().to_hex()
+        ))
+        .unwrap();
+        let record = mgr
+            .create_linked(
+                "No secret".to_string(),
+                IdentityPurpose::Personal,
+                &uri,
+                &nostr_sdk::Keys::generate(),
+                &signer,
+                None,
+            )
+            .await
+            .unwrap();
+        let raw = std::fs::read_to_string(
+            dir.path()
+                .join(IDENTITIES_DIR)
+                .join(format!("{}.json", record.id)),
+        )
+        .unwrap();
+        let file: IdentityFile = serde_json::from_str(&raw).unwrap();
+        assert!(file.linked_signer.unwrap().bunker_secret.is_none());
+        assert!(!raw.contains("bunker_secret"));
+    }
+
+    #[tokio::test]
+    async fn linking_fails_when_the_challenge_is_signed_by_another_key() {
+        let dir = tempdir().unwrap();
+        let mgr = IdentityManager::new(dir.path()).await.unwrap();
+        let signer = FakeSigner::new(nostr_sdk::Keys::generate(), FakeMode::WrongKey);
+        let err = link(&mgr, &signer, None).await.unwrap_err();
+        assert!(
+            err.to_string()
+                .starts_with("linked signer sent a bad response"),
+            "{err}"
+        );
+        assert!(mgr.list().await.unwrap().0.is_empty());
+
+        let signer = FakeSigner::new(nostr_sdk::Keys::generate(), FakeMode::Tamper);
+        assert!(link(&mgr, &signer, None).await.is_err());
+        assert!(mgr.list().await.unwrap().0.is_empty());
+    }
+
+    #[tokio::test]
+    async fn linking_rejects_a_key_the_node_already_has() {
+        let dir = tempdir().unwrap();
+        let mgr = IdentityManager::new(dir.path()).await.unwrap();
+        let local = mgr
+            .create("Local".to_string(), IdentityPurpose::Personal)
+            .await
+            .unwrap();
+        let local_keys = mgr.load_nostr_keys(&local.id).await.unwrap();
+
+        // Another identity's key: refused before any prompt.
+        let signer = FakeSigner::new(local_keys, FakeMode::Honest);
+        let err = link(&mgr, &signer, None).await.unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("already belongs to identity 'Local'"),
+            "{err}"
+        );
+        assert_eq!(signer.calls(), 0);
+
+        // The node discovery key, compared case-insensitively.
+        let node_keys = nostr_sdk::Keys::generate();
+        let node_hex = node_keys.public_key().to_hex().to_ascii_uppercase();
+        let signer = FakeSigner::new(node_keys, FakeMode::Honest);
+        let err = link(&mgr, &signer, Some(&node_hex)).await.unwrap_err();
+        assert!(
+            err.to_string().contains("this node's own Nostr key"),
+            "{err}"
+        );
+        assert_eq!(signer.calls(), 0);
+
+        // The same signer twice.
+        let signer = FakeSigner::new(nostr_sdk::Keys::generate(), FakeMode::Honest);
+        link(&mgr, &signer, None).await.unwrap();
+        assert!(link(&mgr, &signer, None).await.is_err());
+        assert_eq!(mgr.list().await.unwrap().0.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn concurrent_links_of_one_signer_create_one_identity() {
+        let dir = tempdir().unwrap();
+        let mgr = std::sync::Arc::new(IdentityManager::new(dir.path()).await.unwrap());
+        let signer = std::sync::Arc::new(FakeSigner::gated(
+            nostr_sdk::Keys::generate(),
+            FakeMode::Honest,
+        ));
+        let attempt = || {
+            let (mgr, signer) = (mgr.clone(), signer.clone());
+            tokio::spawn(async move { link(&mgr, &signer, None).await.map(|_| ()) })
+        };
+        let (first, second) = (attempt(), attempt());
+        // Both have passed the first duplicate check and wait on the device.
+        while signer.calls() < 2 {
+            tokio::task::yield_now().await;
+        }
+        signer.release();
+        signer.release();
+        let results = [first.await.unwrap(), second.await.unwrap()];
+        assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+        let err = results.iter().find_map(|r| r.as_ref().err()).unwrap();
+        assert!(
+            err.to_string().contains("already belongs to identity"),
+            "{err}"
+        );
+        assert_eq!(mgr.list().await.unwrap().0.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn identity_files_without_the_new_fields_still_parse() {
+        let dir = tempdir().unwrap();
+        let mgr = IdentityManager::new(dir.path()).await.unwrap();
+        let ids = dir.path().join(IDENTITIES_DIR);
+        let old = |id: &str, extra: &str| {
+            format!(
+                r#"{{"id":"{id}","name":"Old","purpose":"personal","secret_key":[{key}],
+                "pubkey_hex":"{pk}","did":"did:key:z6Mkold","created_at":"2025-01-01T00:00:00Z",
+                "nostr_secret_hex":null,"nostr_pubkey_hex":null{extra}}}"#,
+                key = ["1"; 32].join(","),
+                pk = "ab".repeat(32),
+            )
+        };
+        std::fs::write(ids.join("generated.json"), old("generated", "")).unwrap();
+        std::fs::write(
+            ids.join("seeded.json"),
+            old("seeded", r#","derivation_index":3"#),
+        )
+        .unwrap();
+
+        let generated = mgr.get("generated").await.unwrap();
+        assert_eq!(generated.origin, IdentityOrigin::Generated);
+        assert!(generated.signer.is_none());
+        assert_eq!(
+            mgr.get("seeded").await.unwrap().origin,
+            IdentityOrigin::Seed
+        );
+        let json = serde_json::to_value(&generated).unwrap();
+        assert_eq!(json["origin"], "generated");
+        assert!(json.get("signer").is_none());
+    }
+
+    #[tokio::test]
+    async fn app_signable_nostr_pubkeys_include_linked_identities() {
+        let dir = tempdir().unwrap();
+        let mgr = IdentityManager::new(dir.path()).await.unwrap();
+        let user_keys = nostr_sdk::Keys::generate();
+        let signer = FakeSigner::new(user_keys.clone(), FakeMode::Honest);
+        let (linked, _) = link(&mgr, &signer, None).await.unwrap();
+        assert_eq!(
+            mgr.app_signable_nostr_pubkeys("").await.unwrap(),
+            user_keys.public_key().to_hex()
+        );
+        assert_eq!(linked.nostr_pubkey, Some(user_keys.public_key().to_hex()));
+    }
+
+    #[tokio::test]
+    async fn linked_records_never_serialise_the_client_secret() {
+        let dir = tempdir().unwrap();
+        let mgr = IdentityManager::new(dir.path()).await.unwrap();
+        let signer = FakeSigner::new(nostr_sdk::Keys::generate(), FakeMode::Honest);
+        let (record, client_keys) = link(&mgr, &signer, None).await.unwrap();
+        let secret = client_keys.secret_key().to_secret_hex();
+
+        let (listed, _) = mgr.list().await.unwrap();
+        for json in [
+            serde_json::to_string(&record).unwrap(),
+            serde_json::to_string(&listed).unwrap(),
+            format!("{:?}", record),
+        ] {
+            assert!(!json.contains(&secret));
+            assert!(!json.contains("client_secret_hex"));
+            // Nor the bunker URI's connection secret.
+            assert!(!json.contains("one-time"));
+            assert!(!json.contains("bunker_secret"));
+        }
+        assert_eq!(serde_json::to_value(&record).unwrap()["origin"], "linked");
+        let file: IdentityFile = serde_json::from_slice(
+            &std::fs::read(
+                dir.path()
+                    .join(IDENTITIES_DIR)
+                    .join(format!("{}.json", record.id)),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let debug = format!("{:?}", file.linked_signer.unwrap());
+        assert!(!debug.contains(&secret));
+        assert!(!debug.contains("one-time"));
     }
 
     #[tokio::test]
