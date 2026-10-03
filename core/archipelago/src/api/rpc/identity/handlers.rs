@@ -2,11 +2,15 @@ use super::*;
 use crate::api::rpc::RpcHandler;
 use crate::identity_manager::{
     is_node_identity, IdentityManager, IdentityOrigin, IdentityProfile, IdentityPurpose,
+    IdentityRecord,
 };
 use crate::network::did_dht;
-use crate::remote_signer::{parse_bunker_uri, NostrConnectSigner};
+use crate::remote_signer::{
+    parse_bunker_uri, NostrConnectPairing, NostrConnectSigner, Pairings, MAX_RELAYS,
+};
 use anyhow::{Context, Result};
 use nostr_sdk::ToBech32;
+use std::sync::Arc;
 
 impl RpcHandler {
     /// List all identities with their default status.
@@ -197,21 +201,7 @@ impl RpcHandler {
             .get("bunker_uri")
             .and_then(|v| v.as_str())
             .ok_or_else(|| anyhow::anyhow!("Missing required parameter: bunker_uri"))?;
-        let name = params
-            .get("name")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|n| !n.is_empty())
-            .ok_or_else(|| anyhow::anyhow!("Missing required parameter: name"))?;
-        if name.len() > 100 {
-            anyhow::bail!("Identity name must be 100 characters or fewer");
-        }
-        let name = name.to_string();
-        let purpose = match params.get("purpose").and_then(|v| v.as_str()) {
-            Some("business") => IdentityPurpose::Business,
-            Some("anonymous") => IdentityPurpose::Anonymous,
-            _ => IdentityPurpose::Personal,
-        };
+        let (name, purpose) = link_name_and_purpose(&params)?;
         let uri = parse_bunker_uri(bunker_uri)?;
 
         let data_dir = self.config.data_dir.clone();
@@ -239,19 +229,56 @@ impl RpcHandler {
         .await
         .context("Link task failed")??;
 
-        Ok(serde_json::json!({
-            "id": record.id,
-            "name": record.name,
-            "purpose": record.purpose,
-            "pubkey": record.pubkey_hex,
-            "did": record.did,
-            "created_at": record.created_at,
-            "nostr_pubkey": record.nostr_pubkey,
-            "nostr_npub": record.nostr_npub,
-            "profile": record.profile,
-            "origin": record.origin,
-            "signer": record.signer,
-        }))
+        Ok(linked_identity_json(&record))
+    }
+
+    /// Start linking an identity from a `nostrconnect://` link that the
+    /// signer scans: `{ name, purpose?, relays }` gives `{ pairing_id, uri }`.
+    /// The relays must be reachable from the signer's device. Dashboard only,
+    /// like `identity.link-nip46`.
+    pub(in crate::api::rpc) async fn handle_identity_link_nostrconnect_start(
+        &self,
+        params: Option<serde_json::Value>,
+    ) -> Result<serde_json::Value> {
+        let params = params.unwrap_or_default();
+        let (name, purpose) = link_name_and_purpose(&params)?;
+        let relays = pairing_relays(&params)?;
+
+        let identity_dir = self.config.data_dir.join("identity");
+        let node_nostr_pubkey =
+            crate::nostr_discovery::existing_nostr_pubkey(&identity_dir).await?;
+        let manager = Arc::new(IdentityManager::new(&self.config.data_dir).await?);
+        let (pairing_id, uri) = manager.start_nostrconnect_pairing(
+            &Pairings::global(),
+            Arc::new(NostrConnectPairing),
+            name,
+            purpose,
+            relays,
+            node_nostr_pubkey,
+        )?;
+        Ok(serde_json::json!({ "pairing_id": pairing_id, "uri": uri }))
+    }
+
+    /// Poll a `nostrconnect://` pairing: `{ pairing_id }` gives
+    /// `{ status: "pending" }` (within 10 s) or
+    /// `{ status: "linked", identity }`; a failed, expired or unknown pairing
+    /// is an error.
+    pub(in crate::api::rpc) async fn handle_identity_link_nostrconnect_finish(
+        &self,
+        params: Option<serde_json::Value>,
+    ) -> Result<serde_json::Value> {
+        let params = params.unwrap_or_default();
+        let pairing_id = params
+            .get("pairing_id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| anyhow::anyhow!("Missing required parameter: pairing_id"))?;
+        Ok(match Pairings::global().finish(pairing_id).await? {
+            Some(record) => serde_json::json!({
+                "status": "linked",
+                "identity": linked_identity_json(&record),
+            }),
+            None => serde_json::json!({ "status": "pending" }),
+        })
     }
 
     /// Delete an identity.
@@ -1043,5 +1070,101 @@ impl RpcHandler {
             "published": published,
             "resolvable": resolvable,
         }))
+    }
+}
+
+/// `name` (required, at most 100 characters) and `purpose` (default
+/// personal) for the link methods.
+fn link_name_and_purpose(params: &serde_json::Value) -> Result<(String, IdentityPurpose)> {
+    let name = params
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("Missing required parameter: name"))?;
+    if name.len() > 100 {
+        anyhow::bail!("Identity name must be 100 characters or fewer");
+    }
+    let purpose = match params.get("purpose").and_then(|v| v.as_str()) {
+        Some("business") => IdentityPurpose::Business,
+        Some("anonymous") => IdentityPurpose::Anonymous,
+        _ => IdentityPurpose::Personal,
+    };
+    Ok((name.to_string(), purpose))
+}
+
+/// A newly linked identity, in the shape `identity.get` uses.
+fn linked_identity_json(record: &IdentityRecord) -> serde_json::Value {
+    serde_json::json!({
+        "id": record.id,
+        "name": record.name,
+        "purpose": record.purpose,
+        "pubkey": record.pubkey_hex,
+        "did": record.did,
+        "created_at": record.created_at,
+        "nostr_pubkey": record.nostr_pubkey,
+        "nostr_npub": record.nostr_npub,
+        "profile": record.profile,
+        "origin": record.origin,
+        "signer": record.signer,
+    })
+}
+
+/// The `relays` for a `nostrconnect://` pairing: one to [`MAX_RELAYS`]
+/// `ws(s)://` URLs.
+fn pairing_relays(params: &serde_json::Value) -> Result<Vec<nostr_sdk::RelayUrl>> {
+    let relays = params
+        .get("relays")
+        .and_then(|v| v.as_array())
+        .filter(|r| !r.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("Missing required parameter: relays"))?;
+    if relays.len() > MAX_RELAYS {
+        anyhow::bail!("Invalid relays: at most {MAX_RELAYS}");
+    }
+    relays
+        .iter()
+        .map(|r| {
+            r.as_str()
+                .and_then(|r| nostr_sdk::RelayUrl::parse(r).ok())
+                .ok_or_else(|| {
+                    anyhow::anyhow!("Invalid relay {}: expected a ws:// or wss:// URL", r)
+                })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pairing_relays_are_one_to_eight_websocket_urls() {
+        let relays = |n: usize| {
+            let list: Vec<String> = (0..n)
+                .map(|i| format!("wss://relay{i}.example.com"))
+                .collect();
+            serde_json::json!({ "relays": list })
+        };
+        assert_eq!(pairing_relays(&relays(1)).unwrap().len(), 1);
+        assert_eq!(
+            pairing_relays(&relays(MAX_RELAYS)).unwrap().len(),
+            MAX_RELAYS
+        );
+        assert_eq!(
+            pairing_relays(&relays(MAX_RELAYS + 1))
+                .unwrap_err()
+                .to_string(),
+            "Invalid relays: at most 8"
+        );
+        assert_eq!(
+            pairing_relays(&relays(0)).unwrap_err().to_string(),
+            "Missing required parameter: relays"
+        );
+        assert!(
+            pairing_relays(&serde_json::json!({ "relays": ["https://relay.example.com"] }))
+                .unwrap_err()
+                .to_string()
+                .starts_with("Invalid relay")
+        );
     }
 }

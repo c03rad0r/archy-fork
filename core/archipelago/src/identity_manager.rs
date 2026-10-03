@@ -12,8 +12,9 @@ use tokio::fs;
 
 use crate::identity::did_key_from_pubkey_hex;
 use crate::remote_signer::{
-    verify_remote_event, BunkerUri, CipherOp, RemoteReply, RemoteRequests, RemoteSessions,
-    RemoteSigner, RemoteSignerSource, RequestKey,
+    nostrconnect_uri, random_token, verify_remote_event, BunkerUri, CipherOp, PairingState,
+    PairingTransport, Pairings, RemoteReply, RemoteRequests, RemoteSessions, RemoteSigner,
+    RemoteSignerSource, RequestKey,
 };
 use nostr_sdk::ToBech32;
 use std::sync::Arc;
@@ -676,6 +677,70 @@ impl IdentityManager {
         );
 
         self.get(&id).await
+    }
+
+    /// Start pairing a new linked identity from a `nostrconnect://` link.
+    ///
+    /// Generates a client key and secret, and spawns a listener on `relays`
+    /// for the signer's `connect` response. When it arrives, the signer's key
+    /// goes through the same proof and duplicate checks as a `bunker://`
+    /// link ([`Self::create_linked`]), with no secret to keep. Returns the
+    /// pairing id and the link to show the signer; poll
+    /// [`Pairings::finish`] for the outcome.
+    pub fn start_nostrconnect_pairing(
+        self: &Arc<Self>,
+        pairings: &Arc<Pairings>,
+        transport: Arc<dyn PairingTransport>,
+        name: String,
+        purpose: IdentityPurpose,
+        relays: Vec<nostr_sdk::RelayUrl>,
+        node_nostr_pubkey: Option<String>,
+    ) -> Result<(String, String)> {
+        let client_keys = nostr_sdk::Keys::generate();
+        let secret = random_token()?;
+        let uri = nostrconnect_uri(&client_keys.public_key(), &relays, &secret);
+
+        let manager = Arc::clone(self);
+        let pairing_id = pairings.start(move |state, listen_until| async move {
+            let outcome = async {
+                let remote_signer_pubkey = tokio::time::timeout_at(
+                    listen_until,
+                    transport.wait_for_signer(&client_keys, &relays, &secret),
+                )
+                .await
+                .map_err(|_| {
+                    anyhow::anyhow!(
+                        "linked signer pairing expired: no signer answered within 5 minutes"
+                    )
+                })??;
+                // From here the proof runs to completion, past the deadline
+                // if need be: its own requests are bounded.
+                state.send_replace(PairingState::Proving);
+                let signer =
+                    transport.signer(client_keys.clone(), remote_signer_pubkey, relays.clone());
+                let target = BunkerUri {
+                    remote_signer_pubkey,
+                    relays,
+                    secret: None,
+                };
+                manager
+                    .create_linked(
+                        name,
+                        purpose,
+                        &target,
+                        &client_keys,
+                        signer.as_ref(),
+                        node_nostr_pubkey.as_deref(),
+                    )
+                    .await
+            }
+            .await;
+            state.send_replace(match outcome {
+                Ok(record) => PairingState::Linked(Box::new(record)),
+                Err(e) => PairingState::Failed(e.to_string()),
+            });
+        })?;
+        Ok((pairing_id, uri))
     }
 
     /// Refuse `user_pubkey_hex` if the node already has it: the node discovery
@@ -1469,7 +1534,9 @@ impl IdentityManager {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::remote_signer::tests::{fake_sessions, FakeMode, FakeSigner, FakeSource};
+    use crate::remote_signer::tests::{
+        fake_sessions, FakeMode, FakePairing, FakeSigner, FakeSource,
+    };
     use tempfile::tempdir;
 
     #[tokio::test]
@@ -2530,6 +2597,98 @@ mod tests {
 
         mgr.delete(&record.id).await.unwrap();
         assert_eq!(sessions.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn nostrconnect_pairing_links_after_the_signer_answers() {
+        let dir = tempdir().unwrap();
+        let mgr = Arc::new(IdentityManager::new(dir.path()).await.unwrap());
+        let pairings = Arc::new(Pairings::default());
+        let user_keys = nostr_sdk::Keys::generate();
+        let remote = nostr_sdk::Keys::generate().public_key();
+        let transport = Arc::new(FakePairing {
+            remote,
+            answer: tokio::sync::Notify::new(),
+            signer: Arc::new(FakeSigner::new(user_keys.clone(), FakeMode::Honest)),
+        });
+        let relays = vec![nostr_sdk::RelayUrl::parse("wss://relay.example.com").unwrap()];
+        let pair = |name: &str| {
+            mgr.start_nostrconnect_pairing(
+                &pairings,
+                transport.clone(),
+                name.to_string(),
+                IdentityPurpose::Personal,
+                relays.clone(),
+                None,
+            )
+            .unwrap()
+        };
+
+        let (id, uri) = pair("Phone");
+        assert!(uri.starts_with("nostrconnect://"));
+        // Nothing yet: still waiting (`finish` answers pending after 10 s;
+        // `remote_signer::tests` pins that under a paused clock).
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), pairings.finish(&id))
+                .await
+                .is_err()
+        );
+
+        transport.answer.notify_one();
+        let record = pairings.finish(&id).await.unwrap().expect("linked");
+        assert_eq!(record.origin, IdentityOrigin::Linked);
+        assert_eq!(record.nostr_pubkey, Some(user_keys.public_key().to_hex()));
+        assert_eq!(
+            record.signer.as_ref().unwrap().remote_signer_pubkey,
+            remote.to_hex()
+        );
+        let linked = mgr.linked_signer(&record.id).await.unwrap().unwrap();
+        assert!(linked.bunker_secret.is_none());
+        // A repeated poll gets the same answer.
+        let again = pairings.finish(&id).await.unwrap().expect("still linked");
+        assert_eq!(again.id, record.id);
+
+        // The same signer again fails the shared duplicate check.
+        let (again, _) = pair("Phone again");
+        transport.answer.notify_one();
+        let err = pairings.finish(&again).await.unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("already belongs to identity 'Phone'"),
+            "{err}"
+        );
+        assert_eq!(mgr.list().await.unwrap().0.len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn nostrconnect_pairing_reports_a_signer_that_never_answers() {
+        let dir = tempdir().unwrap();
+        let mgr = Arc::new(IdentityManager::new(dir.path()).await.unwrap());
+        let pairings = Arc::new(Pairings::default());
+        let transport = Arc::new(FakePairing {
+            remote: nostr_sdk::Keys::generate().public_key(),
+            answer: tokio::sync::Notify::new(),
+            signer: Arc::new(FakeSigner::new(
+                nostr_sdk::Keys::generate(),
+                FakeMode::Honest,
+            )),
+        });
+        let (id, _) = mgr
+            .start_nostrconnect_pairing(
+                &pairings,
+                transport,
+                "Phone".to_string(),
+                IdentityPurpose::Personal,
+                vec![nostr_sdk::RelayUrl::parse("wss://relay.example.com").unwrap()],
+                None,
+            )
+            .unwrap();
+        tokio::time::sleep(crate::remote_signer::PAIRING_TTL).await;
+        let err = pairings.finish(&id).await.unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "linked signer pairing expired: no signer answered within 5 minutes"
+        );
     }
 
     #[tokio::test]

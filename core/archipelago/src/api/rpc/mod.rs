@@ -136,6 +136,17 @@ fn native_consent_origin_allowed(method: &str, headers: &hyper::HeaderMap, dev_m
     ) || nostr_signing_origin_allowed(headers, dev_mode)
 }
 
+/// Methods that link an identity to a remote signer. They follow the signing
+/// origin rule too.
+fn signer_link_method(method: &str) -> bool {
+    matches!(
+        method,
+        "identity.link-nip46"
+            | "identity.link-nostrconnect-start"
+            | "identity.link-nostrconnect-finish"
+    )
+}
+
 /// Read-only authenticated methods may skip CSRF, but they must still exist in
 /// the dispatcher. The tab signer uses `system.get-hostname` as its lightweight
 /// session probe, so keeping the policy in one testable function protects that
@@ -388,7 +399,7 @@ impl RpcHandler {
 
         // Linking a remote signer adds a key apps may then sign with, so only
         // the dashboard (or an authenticated non-browser client) may do it.
-        if rpc_req.method == "identity.link-nip46"
+        if signer_link_method(&rpc_req.method)
             && !nostr_signing_origin_allowed(&parts.headers, self.config.dev_mode)
         {
             return Ok(self.error_response(
@@ -920,12 +931,20 @@ mod nostr_signing_origin_tests {
 
     #[test]
     fn link_nip46_is_gated_like_signing() {
-        // `handle` applies the signing origin rule to `identity.link-nip46`
-        // too: dashboard and Origin-less (CLI) clients only.
+        // `handle` applies the signing origin rule to the link methods too:
+        // dashboard and Origin-less (CLI) clients only.
         const HANDLER: &str = include_str!("mod.rs");
         assert!(HANDLER.contains(
-            "if rpc_req.method == \"identity.link-nip46\"\n            && !nostr_signing_origin_allowed("
+            "if signer_link_method(&rpc_req.method)\n            && !nostr_signing_origin_allowed("
         ));
+        for method in [
+            "identity.link-nip46",
+            "identity.link-nostrconnect-start",
+            "identity.link-nostrconnect-finish",
+        ] {
+            assert!(signer_link_method(method), "{method}");
+        }
+        assert!(!signer_link_method("identity.list"));
         assert!(nostr_signing_origin_allowed(&headers(None), false));
         assert!(!nostr_signing_origin_allowed(
             &headers(Some("https://node.local:8337")),

@@ -201,6 +201,12 @@ impl RpcHandler {
             "identity.export-keys" => self.handle_identity_export_keys(params).await,
             "identity.create-nostr-key" => self.handle_identity_create_nostr_key(params).await,
             "identity.link-nip46" => self.handle_identity_link_nip46(params).await,
+            "identity.link-nostrconnect-start" => {
+                self.handle_identity_link_nostrconnect_start(params).await
+            }
+            "identity.link-nostrconnect-finish" => {
+                self.handle_identity_link_nostrconnect_finish(params).await
+            }
             "identity.nostr-sign" => self.handle_identity_nostr_sign(params).await,
             "identity.nostr-encrypt-nip04" => {
                 self.handle_identity_nostr_encrypt_nip04(params).await

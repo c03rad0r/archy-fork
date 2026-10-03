@@ -94,6 +94,10 @@ impl EndpointRateLimiter {
         limits.insert("identity.create".to_string(), (10, 300));
         limits.insert("identity.import-nostr".to_string(), (5, 300));
         limits.insert("identity.link-nip46".to_string(), (10, 300));
+        limits.insert("identity.link-nostrconnect-start".to_string(), (10, 300));
+        // Polled: each call waits up to 10 s, so a 5-minute pairing makes
+        // about 30, and up to four pairings can run at once.
+        limits.insert("identity.link-nostrconnect-finish".to_string(), (150, 300));
         limits.insert("identity.issue-credential".to_string(), (20, 300));
         // Explicit publishing actions can allocate credentials or perform
         // bounded network I/O. Saving/previewing never invokes these actions.
