@@ -1,7 +1,7 @@
 use super::*;
 use crate::api::rpc::RpcHandler;
 use crate::identity_manager::{
-    is_node_identity, IdentityManager, IdentityProfile, IdentityPurpose,
+    is_node_identity, IdentityManager, IdentityOrigin, IdentityProfile, IdentityPurpose,
 };
 use crate::network::did_dht;
 use crate::remote_signer::{parse_bunker_uri, NostrConnectSigner};
@@ -483,7 +483,8 @@ impl RpcHandler {
     /// Accepts either:
     ///   - `event_hash` (hex) + `id` — sign a pre-computed hash
     ///   - `event` (full event object) — compute NIP-01 hash, fill pubkey, sign
-    /// If `id` is omitted, uses the default identity.
+    /// If `id` is omitted, uses the default identity. Linked identities take
+    /// only `event`: their remote signer signs it and the result is verified.
     pub(in crate::api::rpc) async fn handle_identity_nostr_sign(
         &self,
         params: Option<serde_json::Value>,
@@ -513,6 +514,11 @@ impl RpcHandler {
             .clone()
             .ok_or_else(|| anyhow::anyhow!("Identity has no Nostr key"))?;
 
+        let linked = identity.origin == IdentityOrigin::Linked;
+        if linked && params.get("event_hash").is_some() {
+            anyhow::bail!("linked identities sign full events only");
+        }
+
         if let Some(event_hash) = params.get("event_hash").and_then(|v| v.as_str()) {
             // Direct hash signing
             let signature = manager.nostr_sign(&id, event_hash).await?;
@@ -526,19 +532,63 @@ impl RpcHandler {
 
         let kind = event.get("kind").and_then(|v| v.as_u64()).unwrap_or(1);
         let content = event.get("content").and_then(|v| v.as_str()).unwrap_or("");
-        let created_at = event
-            .get("created_at")
-            .and_then(|v| v.as_u64())
-            .unwrap_or_else(|| {
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs()
-            });
+        let given_created_at = event.get("created_at").and_then(|v| v.as_u64());
+        let created_at = given_created_at.unwrap_or_else(|| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs()
+        });
         let tags = event
             .get("tags")
             .cloned()
             .unwrap_or_else(|| serde_json::json!([]));
+
+        if linked {
+            let pubkey = nostr_sdk::PublicKey::from_hex(&pubkey_hex)
+                .context("Invalid Nostr key on identity")?;
+            let kind = u16::try_from(kind).map_err(|_| anyhow::anyhow!("Invalid event kind"))?;
+            let tag_list: Vec<Vec<String>> = serde_json::from_value(tags.clone())
+                .map_err(|_| anyhow::anyhow!("Invalid event tags: expected arrays of strings"))?;
+            let tag_list = tag_list
+                .into_iter()
+                .map(nostr_sdk::Tag::parse)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| anyhow::anyhow!("Invalid event tags: a tag is empty"))?;
+            // Without a created_at, the timestamp is fixed by the first
+            // attempt, so the dashboard's retries share one signer prompt.
+            let signed = match given_created_at {
+                Some(created_at) => {
+                    let unsigned = nostr_sdk::UnsignedEvent::new(
+                        pubkey,
+                        nostr_sdk::Timestamp::from(created_at),
+                        nostr_sdk::Kind::from(kind),
+                        tag_list,
+                        content,
+                    );
+                    manager.sign_linked_event(&id, unsigned).await?
+                }
+                None => {
+                    manager
+                        .sign_linked_event_now(
+                            &id,
+                            nostr_sdk::Kind::from(kind),
+                            tag_list,
+                            content.to_string(),
+                        )
+                        .await?
+                }
+            };
+            return Ok(serde_json::json!({
+                "id": signed.id.to_hex(),
+                "pubkey": pubkey_hex,
+                "created_at": signed.created_at.as_secs(),
+                "kind": kind,
+                "tags": tags,
+                "content": content,
+                "sig": signed.sig.to_string(),
+            }));
+        }
 
         // NIP-01 serialization: [0, pubkey, created_at, kind, tags, content]
         let serialized = serde_json::json!([0, pubkey_hex, created_at, kind, tags, content]);

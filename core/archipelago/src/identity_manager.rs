@@ -11,14 +11,20 @@ use std::time::Duration;
 use tokio::fs;
 
 use crate::identity::did_key_from_pubkey_hex;
-use crate::remote_signer::{verify_remote_event, BunkerUri, RemoteSigner};
+use crate::remote_signer::{
+    verify_remote_event, BunkerUri, CipherOp, RemoteReply, RemoteRequests, RemoteSessions,
+    RemoteSigner, RemoteSignerSource, RequestKey,
+};
 use nostr_sdk::ToBech32;
+use std::sync::Arc;
 
 const IDENTITIES_DIR: &str = "identities";
 const DEFAULT_MARKER: &str = ".default";
 /// Held across the last duplicate check and the write of a linked identity,
 /// so two links of the same signer cannot both pass the check.
 static LINK_WRITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// Refusal for anything that needs the Nostr secret of a linked identity.
+const KEY_IS_REMOTE: &str = "this identity's key lives in a linked signer";
 /// Kind of the throwaway event a signer signs to prove it holds the key at
 /// link time (the NIP-98 HTTP-auth kind; it is never published).
 const LINK_CHALLENGE_KIND: u16 = 27235;
@@ -167,6 +173,10 @@ struct IdentityFile {
 
 pub struct IdentityManager {
     identities_dir: PathBuf,
+    /// Opens the remote signer of a linked identity.
+    remote_signers: Arc<dyn RemoteSignerSource>,
+    /// In-flight and recent remote requests, shared process-wide.
+    remote_requests: Arc<RemoteRequests>,
 }
 
 /// Result of a multi-relay profile broadcast.
@@ -215,7 +225,25 @@ impl IdentityManager {
         fs::create_dir_all(&identities_dir)
             .await
             .context("Failed to create identities directory")?;
-        Ok(Self { identities_dir })
+        Ok(Self {
+            identities_dir,
+            remote_signers: RemoteSessions::global(),
+            remote_requests: RemoteRequests::global(),
+        })
+    }
+
+    /// A manager whose linked identities talk to `remote_signers`.
+    #[cfg(test)]
+    pub(crate) async fn with_remote_signers(
+        data_dir: &Path,
+        remote_signers: Arc<dyn RemoteSignerSource>,
+        remote_requests: Arc<RemoteRequests>,
+    ) -> Result<Self> {
+        Ok(Self {
+            remote_signers,
+            remote_requests,
+            ..Self::new(data_dir).await?
+        })
     }
 
     /// List all identities (without secret keys).
@@ -723,6 +751,8 @@ impl IdentityManager {
         fs::remove_file(&file_path)
             .await
             .context("Failed to delete identity file")?;
+        // Close a linked identity's signer session along with its client key.
+        self.remote_signers.forget(id);
 
         // If this was the default, clear the marker
         if let Some(default_id) = self.get_default_id().await {
@@ -801,6 +831,9 @@ impl IdentityManager {
         let mut file: IdentityFile =
             serde_json::from_slice(&data).context("Failed to parse identity file")?;
 
+        if file.linked_signer.is_some() {
+            anyhow::bail!(KEY_IS_REMOTE);
+        }
         if file.nostr_secret_hex.is_some() {
             return Err(anyhow::anyhow!(
                 "Nostr key already exists for this identity"
@@ -841,6 +874,10 @@ impl IdentityManager {
         let file: IdentityFile =
             serde_json::from_slice(&data).context("Failed to parse identity file")?;
 
+        // A bunker signs events, never bare hashes: it must see what it signs.
+        if file.linked_signer.is_some() {
+            anyhow::bail!("linked identities sign full events only");
+        }
         let secret_hex = file
             .nostr_secret_hex
             .ok_or_else(|| anyhow::anyhow!("No Nostr key for this identity"))?;
@@ -871,19 +908,178 @@ impl IdentityManager {
             .context("Failed to read identity file")?;
         let file: IdentityFile =
             serde_json::from_slice(&data).context("Failed to parse identity file")?;
+        if file.linked_signer.is_some() {
+            anyhow::bail!(KEY_IS_REMOTE);
+        }
         let secret_hex = file
             .nostr_secret_hex
             .ok_or_else(|| anyhow::anyhow!("No Nostr key for this identity"))?;
         nostr_sdk::Keys::parse(&secret_hex).context("Invalid Nostr secret key")
     }
 
-    /// NIP-04 encrypt plaintext for a peer pubkey.
+    /// The remote signer holding this identity's Nostr key, if it is linked.
+    pub async fn linked_signer(&self, id: &str) -> Result<Option<LinkedSigner>> {
+        let file_path = self.identities_dir.join(format!("{}.json", id));
+        if !file_path.exists() {
+            return Err(anyhow::anyhow!("Identity not found: {}", id));
+        }
+        let data = fs::read(&file_path)
+            .await
+            .context("Failed to read identity file")?;
+        let file: IdentityFile =
+            serde_json::from_slice(&data).context("Failed to parse identity file")?;
+        Ok(file.linked_signer)
+    }
+
+    /// Have a linked identity's remote signer sign `unsigned`, whose pubkey
+    /// must be the identity's. The result has been checked against the
+    /// request with `verify_remote_event`. Retries of the same event (same
+    /// id) join the pending request rather than prompting again.
+    pub async fn sign_linked_event(
+        &self,
+        id: &str,
+        mut unsigned: nostr_sdk::UnsignedEvent,
+    ) -> Result<nostr_sdk::Event> {
+        let digest = unsigned.id().to_hex();
+        let pubkey = unsigned.pubkey;
+        self.remote_sign(id, digest, Some(pubkey), move |_| unsigned)
+            .await
+    }
+
+    /// Like [`Self::sign_linked_event`] for an event that arrived without
+    /// `created_at`. The timestamp is filled in once, when the request first
+    /// goes to the signer, and the request is keyed on the pubkey, kind, tags
+    /// and content, so a retry joins it (or gets its result) instead of
+    /// prompting again. The signed event carries the timestamp used.
+    pub async fn sign_linked_event_now(
+        &self,
+        id: &str,
+        kind: nostr_sdk::Kind,
+        tags: Vec<nostr_sdk::Tag>,
+        content: String,
+    ) -> Result<nostr_sdk::Event> {
+        let linked = self
+            .linked_signer(id)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("Identity is not linked to a remote signer"))?;
+        let digest = {
+            use sha2::{Digest, Sha256};
+            let tag_values: Vec<&[String]> = tags.iter().map(|t| t.as_slice()).collect();
+            let fields =
+                serde_json::json!([linked.user_pubkey, kind.as_u16(), tag_values, content]);
+            format!(
+                "undated:{}",
+                hex::encode(Sha256::digest(fields.to_string()))
+            )
+        };
+        self.remote_sign(id, digest, None, move |pubkey| {
+            nostr_sdk::UnsignedEvent::new(pubkey, nostr_sdk::Timestamp::now(), kind, tags, content)
+        })
+        .await
+    }
+
+    /// Sign through the remote signer, de-duplicated on `digest`. `make`
+    /// builds the event from the identity's key when the request first runs;
+    /// `expected_pubkey`, if given, must be that key.
+    async fn remote_sign<F>(
+        &self,
+        id: &str,
+        digest: String,
+        expected_pubkey: Option<nostr_sdk::PublicKey>,
+        make: F,
+    ) -> Result<nostr_sdk::Event>
+    where
+        F: FnOnce(nostr_sdk::PublicKey) -> nostr_sdk::UnsignedEvent + Send + 'static,
+    {
+        let linked = self
+            .linked_signer(id)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("Identity is not linked to a remote signer"))?;
+        let user_pubkey = nostr_sdk::PublicKey::from_hex(&linked.user_pubkey)
+            .context("Invalid linked signer user key")?;
+        if expected_pubkey.is_some_and(|pk| pk != user_pubkey) {
+            anyhow::bail!("Invalid event: its pubkey is not this identity's Nostr key");
+        }
+        let signer = self.remote_signers.open(id, &linked)?;
+        let key = RequestKey {
+            identity_id: id.to_string(),
+            method: "sign_event",
+            digest,
+        };
+        let reply = self
+            .remote_requests
+            .run(key, async move {
+                let unsigned = make(user_pubkey);
+                let signed = signer.sign_event(unsigned.clone()).await?;
+                verify_remote_event(&user_pubkey, &unsigned, &signed)?;
+                Ok(RemoteReply::Event(Box::new(signed)))
+            })
+            .await?;
+        match reply {
+            RemoteReply::Event(event) => Ok(*event),
+            RemoteReply::Text(_) => anyhow::bail!("linked signer sent a bad response"),
+        }
+    }
+
+    /// Run a NIP-04/NIP-44 operation on a linked identity's remote signer,
+    /// de-duplicated on the peer and text.
+    async fn remote_cipher(
+        &self,
+        id: &str,
+        linked: LinkedSigner,
+        op: CipherOp,
+        peer_pubkey_hex: &str,
+        text: &str,
+    ) -> Result<String> {
+        let peer_pk =
+            nostr_sdk::PublicKey::from_hex(peer_pubkey_hex).context("Invalid peer pubkey hex")?;
+        let digest = {
+            use sha2::{Digest, Sha256};
+            let mut hasher = Sha256::new();
+            hasher.update(peer_pk.to_hex().as_bytes());
+            hasher.update(b"\n");
+            hasher.update(text.as_bytes());
+            hex::encode(hasher.finalize())
+        };
+        let signer = self.remote_signers.open(id, &linked)?;
+        let key = RequestKey {
+            identity_id: id.to_string(),
+            method: op.method(),
+            digest,
+        };
+        let text = text.to_string();
+        let reply = self
+            .remote_requests
+            .run(key, async move {
+                let out = op.apply(signer.as_ref(), &peer_pk, &text).await?;
+                Ok(RemoteReply::Text(out))
+            })
+            .await?;
+        match reply {
+            RemoteReply::Text(out) => Ok(out),
+            RemoteReply::Event(_) => anyhow::bail!("linked signer sent a bad response"),
+        }
+    }
+
+    /// NIP-04 encrypt plaintext for a peer pubkey. Linked identities ask
+    /// their remote signer (as do the three methods below).
     pub async fn nostr_encrypt_nip04(
         &self,
         id: &str,
         peer_pubkey_hex: &str,
         plaintext: &str,
     ) -> Result<String> {
+        if let Some(linked) = self.linked_signer(id).await? {
+            return self
+                .remote_cipher(
+                    id,
+                    linked,
+                    CipherOp::Nip04Encrypt,
+                    peer_pubkey_hex,
+                    plaintext,
+                )
+                .await;
+        }
         let keys = self.load_nostr_keys(id).await?;
         let peer_pk =
             nostr_sdk::PublicKey::from_hex(peer_pubkey_hex).context("Invalid peer pubkey hex")?;
@@ -898,6 +1094,17 @@ impl IdentityManager {
         peer_pubkey_hex: &str,
         ciphertext: &str,
     ) -> Result<String> {
+        if let Some(linked) = self.linked_signer(id).await? {
+            return self
+                .remote_cipher(
+                    id,
+                    linked,
+                    CipherOp::Nip04Decrypt,
+                    peer_pubkey_hex,
+                    ciphertext,
+                )
+                .await;
+        }
         let keys = self.load_nostr_keys(id).await?;
         let peer_pk =
             nostr_sdk::PublicKey::from_hex(peer_pubkey_hex).context("Invalid peer pubkey hex")?;
@@ -912,6 +1119,17 @@ impl IdentityManager {
         peer_pubkey_hex: &str,
         plaintext: &str,
     ) -> Result<String> {
+        if let Some(linked) = self.linked_signer(id).await? {
+            return self
+                .remote_cipher(
+                    id,
+                    linked,
+                    CipherOp::Nip44Encrypt,
+                    peer_pubkey_hex,
+                    plaintext,
+                )
+                .await;
+        }
         let keys = self.load_nostr_keys(id).await?;
         let peer_pk =
             nostr_sdk::PublicKey::from_hex(peer_pubkey_hex).context("Invalid peer pubkey hex")?;
@@ -931,6 +1149,17 @@ impl IdentityManager {
         peer_pubkey_hex: &str,
         ciphertext: &str,
     ) -> Result<String> {
+        if let Some(linked) = self.linked_signer(id).await? {
+            return self
+                .remote_cipher(
+                    id,
+                    linked,
+                    CipherOp::Nip44Decrypt,
+                    peer_pubkey_hex,
+                    ciphertext,
+                )
+                .await;
+        }
         let keys = self.load_nostr_keys(id).await?;
         let peer_pk =
             nostr_sdk::PublicKey::from_hex(peer_pubkey_hex).context("Invalid peer pubkey hex")?;
@@ -970,7 +1199,11 @@ impl IdentityManager {
         relay_urls: &[String],
     ) -> Result<ProfilePublishOutcome> {
         let record = self.get(id).await?;
-        let keys = self.load_nostr_keys(id).await?;
+        let linked = self.linked_signer(id).await?;
+        let local_keys = match linked {
+            Some(_) => None,
+            None => Some(self.load_nostr_keys(id).await?),
+        };
         let profile = record.profile.unwrap_or_default();
 
         if relay_urls.is_empty() {
@@ -1005,7 +1238,34 @@ impl IdentityManager {
         let content_str =
             serde_json::to_string(&content).context("Failed to serialize profile content")?;
 
-        let client = nostr_sdk::Client::new(keys);
+        // Sign before connecting. A linked identity's signer is asked to sign
+        // kind 0, timestamped when that request first runs and keyed on the
+        // content, so a retry while the prompt is open joins it instead of
+        // prompting again.
+        let event = match &local_keys {
+            Some(keys) => nostr_sdk::prelude::EventBuilder::new(
+                nostr_sdk::prelude::Kind::Metadata,
+                &content_str,
+            )
+            .sign_with_keys(keys)
+            .context("Failed to sign profile event")?,
+            None => {
+                self.sign_linked_event_now(
+                    id,
+                    nostr_sdk::Kind::Metadata,
+                    Vec::new(),
+                    content_str.clone(),
+                )
+                .await?
+            }
+        };
+
+        // With a local key the client can still answer NIP-42 AUTH; a linked
+        // identity has no local key to answer with.
+        let client = match local_keys {
+            Some(keys) => nostr_sdk::Client::new(keys),
+            None => nostr_sdk::Client::default(),
+        };
         for url in relay_urls {
             if let Err(e) = client.add_relay(url).await {
                 tracing::warn!(relay = %url, error = %e, "Failed to add relay; continuing");
@@ -1023,9 +1283,7 @@ impl IdentityManager {
             tracing::warn!("Nostr relay connection timed out after 15s, continuing anyway");
         }
 
-        let builder =
-            nostr_sdk::prelude::EventBuilder::new(nostr_sdk::prelude::Kind::Metadata, &content_str);
-        let output = match client.send_event_builder(builder).await {
+        let output = match client.send_event(&event).await {
             Ok(o) => o,
             Err(e) => {
                 client.disconnect().await;
@@ -1088,7 +1346,13 @@ impl IdentityManager {
 
         let ed25519_secret_hex = hex::encode(&file.secret_key);
 
-        let nostr_nsec = file.nostr_secret_hex.as_ref().and_then(|h| {
+        // A linked identity's Nostr key is on its signer: export only the
+        // node-local Ed25519 key, never the signer client key.
+        let nostr_secret_hex = match file.linked_signer {
+            Some(_) => None,
+            None => file.nostr_secret_hex,
+        };
+        let nostr_nsec = nostr_secret_hex.as_ref().and_then(|h| {
             nostr_sdk::SecretKey::from_hex(h)
                 .ok()
                 .and_then(|sk| sk.to_bech32().ok())
@@ -1096,7 +1360,7 @@ impl IdentityManager {
 
         Ok(serde_json::json!({
             "ed25519_secret_hex": ed25519_secret_hex,
-            "nostr_secret_hex": file.nostr_secret_hex,
+            "nostr_secret_hex": nostr_secret_hex,
             "nostr_nsec": nostr_nsec,
         }))
     }
@@ -1205,7 +1469,7 @@ impl IdentityManager {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::remote_signer::tests::{FakeMode, FakeSigner};
+    use crate::remote_signer::tests::{fake_sessions, FakeMode, FakeSigner, FakeSource};
     use tempfile::tempdir;
 
     #[tokio::test]
@@ -1687,9 +1951,14 @@ mod tests {
                 .join(format!("{}.json", record.id)),
         )
         .unwrap();
-        let file: IdentityFile = serde_json::from_str(&raw).unwrap();
-        assert!(file.linked_signer.unwrap().bunker_secret.is_none());
         assert!(!raw.contains("bunker_secret"));
+        assert!(mgr
+            .linked_signer(&record.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .bunker_secret
+            .is_none());
     }
 
     #[tokio::test]
@@ -1857,6 +2126,410 @@ mod tests {
         let debug = format!("{:?}", file.linked_signer.unwrap());
         assert!(!debug.contains(&secret));
         assert!(!debug.contains("one-time"));
+    }
+
+    /// A manager with one linked identity whose signer is `signer`, and its
+    /// own de-duplication state.
+    async fn linked_manager(
+        dir: &Path,
+        signer: Arc<FakeSigner>,
+    ) -> (IdentityManager, IdentityRecord) {
+        let mgr = IdentityManager::with_remote_signers(
+            dir,
+            Arc::new(FakeSource(signer.clone())),
+            Arc::new(RemoteRequests::default()),
+        )
+        .await
+        .unwrap();
+        // The challenge goes through ungated.
+        signer.release();
+        let (record, _) = link(&mgr, &signer, None).await.unwrap();
+        signer.calls.store(0, std::sync::atomic::Ordering::SeqCst);
+        (mgr, record)
+    }
+
+    fn note(record: &IdentityRecord, content: &str) -> nostr_sdk::UnsignedEvent {
+        nostr_sdk::UnsignedEvent::new(
+            nostr_sdk::PublicKey::from_hex(record.nostr_pubkey.as_deref().unwrap()).unwrap(),
+            nostr_sdk::Timestamp::from(1_700_000_000),
+            nostr_sdk::Kind::TextNote,
+            [nostr_sdk::Tag::parse(["t", "archipelago"]).unwrap()],
+            content,
+        )
+    }
+
+    #[tokio::test]
+    async fn linked_identities_refuse_hash_signing() {
+        let dir = tempdir().unwrap();
+        let signer = Arc::new(FakeSigner::new(
+            nostr_sdk::Keys::generate(),
+            FakeMode::Honest,
+        ));
+        let (mgr, record) = linked_manager(dir.path(), signer.clone()).await;
+        let err = mgr
+            .nostr_sign(&record.id, &"00".repeat(32))
+            .await
+            .unwrap_err();
+        assert_eq!(err.to_string(), "linked identities sign full events only");
+        assert_eq!(signer.calls(), 0);
+    }
+
+    #[tokio::test]
+    async fn linked_full_events_come_back_verified() {
+        let dir = tempdir().unwrap();
+        let signer = Arc::new(FakeSigner::new(
+            nostr_sdk::Keys::generate(),
+            FakeMode::Honest,
+        ));
+        let (mgr, record) = linked_manager(dir.path(), signer.clone()).await;
+
+        let mut request = note(&record, "hello");
+        let signed = mgr
+            .sign_linked_event(&record.id, request.clone())
+            .await
+            .unwrap();
+        assert_eq!(signed.id, request.id());
+        assert!(signed.verify().is_ok());
+        assert_eq!(signed.pubkey.to_hex(), record.nostr_pubkey.clone().unwrap());
+
+        signer.set_mode(FakeMode::Tamper);
+        let err = mgr
+            .sign_linked_event(&record.id, note(&record, "tampered"))
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .starts_with("linked signer sent a bad response"),
+            "{err}"
+        );
+
+        // An event for another key is refused before the signer sees it.
+        let calls = signer.calls();
+        let mut foreign = note(&record, "hello");
+        foreign.pubkey = nostr_sdk::Keys::generate().public_key();
+        assert!(mgr.sign_linked_event(&record.id, foreign).await.is_err());
+        assert_eq!(signer.calls(), calls);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn linked_signing_is_de_duplicated() {
+        let dir = tempdir().unwrap();
+        let signer = Arc::new(FakeSigner::gated(
+            nostr_sdk::Keys::generate(),
+            FakeMode::Honest,
+        ));
+        let (mgr, record) = linked_manager(dir.path(), signer.clone()).await;
+        let mgr = Arc::new(mgr);
+
+        // Two identical requests in flight at once: one prompt.
+        let sign = |content: &'static str| {
+            let (mgr, record) = (mgr.clone(), record.clone());
+            tokio::spawn(async move {
+                mgr.sign_linked_event(&record.id, note(&record, content))
+                    .await
+            })
+        };
+        let (first, second) = (sign("hello"), sign("hello"));
+        while signer.calls() == 0 {
+            tokio::task::yield_now().await;
+        }
+        signer.release();
+        let first = first.await.unwrap().unwrap();
+        let second = second.await.unwrap().unwrap();
+        assert_eq!(first.sig, second.sig);
+        assert_eq!(signer.calls(), 1);
+
+        // A retry just after completion gets the same answer, no prompt.
+        tokio::time::advance(std::time::Duration::from_secs(59)).await;
+        let retry = sign("hello").await.unwrap().unwrap();
+        assert_eq!(retry.sig, first.sig);
+        assert_eq!(signer.calls(), 1);
+
+        // A failure is not cached: the next attempt reaches the signer.
+        signer.set_mode(FakeMode::Deny);
+        signer.release();
+        let err = sign("other").await.unwrap().unwrap_err();
+        assert_eq!(err.to_string(), "linked signer denied the request");
+        signer.set_mode(FakeMode::Honest);
+        signer.release();
+        sign("other").await.unwrap().unwrap();
+        assert_eq!(signer.calls(), 3);
+    }
+
+    #[tokio::test]
+    async fn linked_events_without_created_at_share_one_prompt() {
+        let dir = tempdir().unwrap();
+        let signer = Arc::new(FakeSigner::gated(
+            nostr_sdk::Keys::generate(),
+            FakeMode::Honest,
+        ));
+        let (mgr, record) = linked_manager(dir.path(), signer.clone()).await;
+        let mgr = Arc::new(mgr);
+        let sign = || {
+            let (mgr, record) = (mgr.clone(), record.clone());
+            tokio::spawn(async move {
+                let tags = vec![nostr_sdk::Tag::parse(["t", "archipelago"]).unwrap()];
+                mgr.sign_linked_event_now(
+                    &record.id,
+                    nostr_sdk::Kind::TextNote,
+                    tags,
+                    "undated".to_string(),
+                )
+                .await
+            })
+        };
+
+        // Two attempts without a created_at, as the dashboard's retry makes.
+        let (first, second) = (sign(), sign());
+        while signer.calls() == 0 {
+            tokio::task::yield_now().await;
+        }
+        signer.release();
+        let first = first.await.unwrap().unwrap();
+        let second = second.await.unwrap().unwrap();
+        assert_eq!(signer.calls(), 1);
+        assert_eq!(first, second);
+        assert!(first.verify().is_ok());
+
+        // A retry after it completed gets the same event, with no prompt.
+        let third = sign().await.unwrap().unwrap();
+        assert_eq!(third, first);
+        assert_eq!(signer.calls(), 1);
+    }
+
+    #[tokio::test]
+    async fn linked_events_without_created_at_differ_by_content() {
+        let dir = tempdir().unwrap();
+        let signer = Arc::new(FakeSigner::gated(
+            nostr_sdk::Keys::generate(),
+            FakeMode::Honest,
+        ));
+        let (mgr, record) = linked_manager(dir.path(), signer.clone()).await;
+        let mgr = Arc::new(mgr);
+        let sign = |content: &'static str| {
+            let (mgr, record) = (mgr.clone(), record.clone());
+            tokio::spawn(async move {
+                mgr.sign_linked_event_now(
+                    &record.id,
+                    nostr_sdk::Kind::TextNote,
+                    Vec::new(),
+                    content.to_string(),
+                )
+                .await
+            })
+        };
+
+        // Two different undated events in flight at once: two requests.
+        let (first, second) = (sign("first"), sign("second"));
+        while signer.calls() < 2 {
+            tokio::task::yield_now().await;
+        }
+        signer.release();
+        signer.release();
+        let first = first.await.unwrap().unwrap();
+        let second = second.await.unwrap().unwrap();
+        assert_eq!(signer.calls(), 2);
+        assert_ne!(first.id, second.id);
+        assert_eq!(first.content, "first");
+        assert_eq!(second.content, "second");
+    }
+
+    #[tokio::test]
+    async fn linked_signing_survives_a_dropped_caller() {
+        let dir = tempdir().unwrap();
+        let signer = Arc::new(FakeSigner::gated(
+            nostr_sdk::Keys::generate(),
+            FakeMode::Honest,
+        ));
+        let (mgr, record) = linked_manager(dir.path(), signer.clone()).await;
+        let mgr = Arc::new(mgr);
+        let sign = || {
+            let (mgr, record) = (mgr.clone(), record.clone());
+            tokio::spawn(
+                async move { mgr.sign_linked_event(&record.id, note(&record, "hi")).await },
+            )
+        };
+
+        let caller = sign();
+        while signer.calls() == 0 {
+            tokio::task::yield_now().await;
+        }
+        caller.abort();
+        assert!(caller.await.unwrap_err().is_cancelled());
+
+        let joiner = sign();
+        signer.release();
+        let signed = joiner.await.unwrap().unwrap();
+        assert!(signed.verify().is_ok());
+        assert_eq!(signer.calls(), 1);
+    }
+
+    #[tokio::test]
+    async fn linked_encryption_routes_to_the_signer() {
+        let dir = tempdir().unwrap();
+        let user_keys = nostr_sdk::Keys::generate();
+        let signer = Arc::new(FakeSigner::new(user_keys.clone(), FakeMode::Honest));
+        let (mgr, record) = linked_manager(dir.path(), signer.clone()).await;
+        let peer = nostr_sdk::Keys::generate();
+        let peer_hex = peer.public_key().to_hex();
+
+        let c44 = mgr
+            .nostr_encrypt_nip44(&record.id, &peer_hex, "hello 44")
+            .await
+            .unwrap();
+        // Really encrypted with the user's key, so the peer can read it.
+        assert_eq!(
+            nostr_sdk::nips::nip44::decrypt(peer.secret_key(), &user_keys.public_key(), &c44)
+                .unwrap(),
+            "hello 44"
+        );
+        assert_eq!(
+            mgr.nostr_decrypt_nip44(&record.id, &peer_hex, &c44)
+                .await
+                .unwrap(),
+            "hello 44"
+        );
+        let c04 = mgr
+            .nostr_encrypt_nip04(&record.id, &peer_hex, "hello 04")
+            .await
+            .unwrap();
+        assert_eq!(
+            mgr.nostr_decrypt_nip04(&record.id, &peer_hex, &c04)
+                .await
+                .unwrap(),
+            "hello 04"
+        );
+        assert_eq!(signer.calls(), 4);
+
+        signer.set_mode(FakeMode::Deny);
+        let err = mgr
+            .nostr_encrypt_nip44(&record.id, &peer_hex, "again")
+            .await
+            .unwrap_err();
+        assert_eq!(err.to_string(), "linked signer denied the request");
+        signer.set_mode(FakeMode::Unsupported);
+        let err = mgr
+            .nostr_encrypt_nip44(&record.id, &peer_hex, "again")
+            .await
+            .unwrap_err();
+        assert_eq!(err.to_string(), "the linked signer refused nip44_encrypt");
+    }
+
+    #[tokio::test]
+    async fn linked_identities_refuse_local_key_operations() {
+        let dir = tempdir().unwrap();
+        let signer = Arc::new(FakeSigner::new(
+            nostr_sdk::Keys::generate(),
+            FakeMode::Honest,
+        ));
+        let (mgr, record) = linked_manager(dir.path(), signer.clone()).await;
+
+        let err = mgr.create_nostr_key(&record.id).await.unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "this identity's key lives in a linked signer"
+        );
+        let err = mgr.load_nostr_keys(&record.id).await.unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "this identity's key lives in a linked signer"
+        );
+
+        // Export keeps the node-local Ed25519 key and omits the Nostr part,
+        // even if a file somehow carried a Nostr secret too.
+        let path = dir
+            .path()
+            .join(IDENTITIES_DIR)
+            .join(format!("{}.json", record.id));
+        let mut file: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let client_secret = file["linked_signer"]["client_secret_hex"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        file["nostr_secret_hex"] = serde_json::json!("11".repeat(32));
+        std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+        let exported = mgr.export_keys(&record.id).await.unwrap();
+        assert!(exported["ed25519_secret_hex"].is_string());
+        assert!(exported["nostr_secret_hex"].is_null());
+        assert!(exported["nostr_nsec"].is_null());
+        assert!(!exported.to_string().contains(&client_secret));
+        assert!(!exported.to_string().contains("one-time"));
+        assert_eq!(signer.calls(), 0);
+
+        // Deleting it removes the file, client key and all.
+        mgr.delete(&record.id).await.unwrap();
+        assert!(!path.exists());
+    }
+
+    #[tokio::test]
+    async fn concurrent_duplicates_send_one_ping_and_one_request() {
+        let dir = tempdir().unwrap();
+        let fake = Arc::new(FakeSigner::gated(
+            nostr_sdk::Keys::generate(),
+            FakeMode::Honest,
+        ));
+        let (sessions, _) = fake_sessions(fake.clone());
+        let mgr = IdentityManager::with_remote_signers(
+            dir.path(),
+            sessions,
+            Arc::new(RemoteRequests::default()),
+        )
+        .await
+        .unwrap();
+        // The link's challenge goes through the fake directly, ungated.
+        fake.release();
+        let (record, _) = link(&mgr, &fake, None).await.unwrap();
+        fake.calls.store(0, std::sync::atomic::Ordering::SeqCst);
+        let mgr = Arc::new(mgr);
+
+        let sign = || {
+            let (mgr, record) = (mgr.clone(), record.clone());
+            tokio::spawn(async move {
+                mgr.sign_linked_event(&record.id, note(&record, "twice"))
+                    .await
+            })
+        };
+        let (first, second) = (sign(), sign());
+        while fake.calls() == 0 {
+            tokio::task::yield_now().await;
+        }
+        fake.release();
+        assert_eq!(
+            first.await.unwrap().unwrap(),
+            second.await.unwrap().unwrap()
+        );
+        assert_eq!(fake.pings.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(fake.calls(), 1);
+    }
+
+    #[tokio::test]
+    async fn deleting_a_linked_identity_closes_its_session() {
+        let dir = tempdir().unwrap();
+        let fake = Arc::new(FakeSigner::new(
+            nostr_sdk::Keys::generate(),
+            FakeMode::Honest,
+        ));
+        let (sessions, opened) = fake_sessions(fake.clone());
+        let mgr = IdentityManager::with_remote_signers(
+            dir.path(),
+            sessions.clone(),
+            Arc::new(RemoteRequests::default()),
+        )
+        .await
+        .unwrap();
+        let (record, _) = link(&mgr, &fake, None).await.unwrap();
+        mgr.sign_linked_event(&record.id, note(&record, "one"))
+            .await
+            .unwrap();
+        mgr.sign_linked_event(&record.id, note(&record, "two"))
+            .await
+            .unwrap();
+        assert_eq!(opened.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(sessions.len(), 1);
+
+        mgr.delete(&record.id).await.unwrap();
+        assert_eq!(sessions.len(), 0);
     }
 
     #[tokio::test]
