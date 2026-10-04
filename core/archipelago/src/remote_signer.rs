@@ -1927,6 +1927,8 @@ pub(crate) mod tests {
         Panic,
         /// Fails as if the relays were unreachable.
         Offline,
+        /// Fails as if the signer never answered.
+        Timeout,
     }
 
     /// How a [`FakeSigner`] answers `ping`.
@@ -2002,6 +2004,7 @@ pub(crate) mod tests {
                 FakeMode::Unsupported => Err(RemoteSignerError::Unsupported(method.to_string())),
                 FakeMode::Panic => panic!("fake signer panicked"),
                 FakeMode::Offline => Err(RemoteSignerError::Offline("wss://fake".to_string())),
+                FakeMode::Timeout => Err(RemoteSignerError::Timeout),
                 mode => Ok(mode),
             }
         }

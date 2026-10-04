@@ -1,11 +1,23 @@
 //! Logging in to the dashboard with a linked signer.
 //!
-//! A linked identity can be enrolled for login (`auth.signer.enrol.start`
-//! and `.finish`). A login then sends its signer a kind 22242 event carrying
-//! a random challenge, the node origin the browser used and a 4-digit code
-//! the page shows, so the owner can tell their own request from someone
-//! else's before pressing. The password always works as well; enrolment
-//! never replaces it.
+//! Linked identities can be enrolled for login (`auth.signer.enrol.start`
+//! and `.finish`), up to [`MAX_LOGIN_SIGNERS`] of them, say a signer at home
+//! and one on a phone. There is still one owner: any enrolled signer logs
+//! them in. A login sends every enrolled signer whose identity is still
+//! linked the same kind 22242 event to sign, carrying a random challenge, the
+//! node origin the browser used and a 4-digit code the page shows, so the
+//! owner can tell their own request from someone else's before pressing. The
+//! password always works as well; enrolment never replaces it.
+//!
+//! The first valid approval logs in, if its signer is still enrolled and
+//! linked to the same key when it arrives (a signer removed during the press
+//! counts as refused), and the requests still out are dropped:
+//! a later approval is ignored and makes no second session. A denial,
+//! timeout or offline signer does not fail the login while another is still
+//! being asked. When all have failed, the login reports the most informative
+//! failure: denied, then refused (a reply that did not check out), then
+//! timed out, then offline, then failed ([`most_informative`]). Nothing
+//! before login says how many signers there are or which answered.
 //!
 //! Without 2FA the signer's approval alone logs in. With 2FA it stands in
 //! for the TOTP code: the owner gives the password first (`auth.login`
@@ -18,14 +30,20 @@
 //! bounds the attempt as a whole, including the wait for `finish`. While an
 //! attempt (login or enrolment) waits on a signer, a second start for that
 //! signer is refused rather than replacing it, so nobody can keep cancelling
-//! the owner's request, and the device never shows both kinds at once.
-//! Logins also have a node-wide budget with backoff after failures. On a
+//! the owner's request, and the device never shows both kinds at once. A
+//! login holds the slots of every signer it asked until it fails, is
+//! finished or expires, even after one of them has said no, and a new login
+//! is refused if any of its signers is busy. An enrolment needs only its own
+//! signer's slot.
+//! Logins also have a node-wide budget with backoff after failures; one
+//! start counts once however many signers it asks. On a
 //! node without 2FA anyone who can reach the login page can trip it, and by
 //! retrying keep signer login paused; the password always works, a password
 //! login clears the pause, and the owner can see who tripped it
 //! ([`LoginAttempts::status`]).
 
 use anyhow::{Context, Result};
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use nostr_sdk::{Event, Kind, PublicKey, Tag, Timestamp, UnsignedEvent};
 use rand::rngs::OsRng;
 use rand::Rng;
@@ -37,7 +55,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::time::Instant;
 
-use crate::auth::{AuthManager, LoginSigner};
+use crate::auth::{AuthManager, LoginSigner, LOGIN_SIGNERS_FULL, MAX_LOGIN_SIGNERS};
 use crate::identity_manager::IdentityManager;
 use crate::remote_signer::{RemoteSignerError, FINISH_WAIT};
 
@@ -234,7 +252,8 @@ fn settled(state: &AttemptState) -> bool {
 
 struct Attempt {
     purpose: Purpose,
-    signer: String,
+    /// The keys (hex) of the signers asked, whose slots it holds.
+    signers: Vec<String>,
     bound: Bound,
     binding: [u8; 32],
     expires: Instant,
@@ -338,6 +357,8 @@ pub struct RecentStart {
     /// `pending`, `approved`, `denied`, `expired`, `offline`, `refused`,
     /// `failed`, `refused-busy` or `refused-budget`.
     pub outcome: &'static str,
+    /// The identity whose signer approved, once `approved`.
+    pub identity_id: Option<String>,
     #[serde(skip)]
     attempt_id: Option<String>,
 }
@@ -359,6 +380,21 @@ fn failure_outcome(message: &str) -> &'static str {
         PUBLIC_REFUSED => "refused",
         _ => "failed",
     }
+}
+
+/// The failure a login reports when every signer it asked has failed: a
+/// denial (the owner's own answer), then a reply that did not check out,
+/// then a timeout, then an offline signer, then anything else.
+fn most_informative(failures: &[&'static str]) -> &'static str {
+    [
+        PUBLIC_DENIED,
+        PUBLIC_REFUSED,
+        PUBLIC_TIMEOUT,
+        PUBLIC_OFFLINE,
+    ]
+    .into_iter()
+    .find(|text| failures.contains(text))
+    .unwrap_or(PUBLIC_FAILED)
 }
 
 /// Login and enrolment attempts waiting on a signer or on `finish`.
@@ -399,17 +435,19 @@ impl LoginAttempts {
             at: chrono::Utc::now().timestamp(),
             ip,
             outcome,
+            identity_id: None,
             attempt_id,
         });
     }
 
-    fn settle_record(&self, attempt_id: &str, outcome: &'static str) {
+    fn settle_record(&self, attempt_id: &str, outcome: &'static str, identity_id: Option<String>) {
         let mut recent = lock(&self.recent);
         if let Some(entry) = recent
             .iter_mut()
             .find(|r| r.attempt_id.as_deref() == Some(attempt_id))
         {
             entry.outcome = outcome;
+            entry.identity_id = identity_id;
         }
     }
 
@@ -443,19 +481,20 @@ impl LoginAttempts {
     where
         F: Future<Output = Result<Approval>> + Send + 'static,
     {
-        self.start_from(purpose, signer, session, None, work)
+        self.start_from(purpose, &[signer], session, None, work)
     }
 
-    /// Start an attempt for `signer` (its key, hex) that runs `work`, the
-    /// signing and verification, for at most [`ATTEMPT_TTL`]. `session` is
-    /// the token to bind to; with none, a cookie token is minted. Refused
-    /// while another attempt for the signer is unexpired and has not failed,
-    /// and, for a login, when the node-wide budget is spent. A login start
-    /// from `ip` is recorded for [`Self::status`], refused or not.
+    /// Start an attempt asking `signers` (their keys, hex) that runs `work`,
+    /// the signing and verification, for at most [`ATTEMPT_TTL`]. `session`
+    /// is the token to bind to; with none, a cookie token is minted. Refused
+    /// while another attempt holding any of the signers is unexpired and has
+    /// not failed, and, for a login, when the node-wide budget is spent. A
+    /// login start from `ip` is recorded for [`Self::status`], refused or
+    /// not.
     pub fn start_from<F>(
         self: &Arc<Self>,
         purpose: Purpose,
-        signer: &str,
+        signers: &[&str],
         session: Option<&str>,
         ip: Option<IpAddr>,
         work: F,
@@ -468,7 +507,10 @@ impl LoginAttempts {
         pending.retain(|_, a| a.expires > now);
         let busy = pending
             .values()
-            .find(|a| a.signer == signer && !matches!(*a.state.borrow(), AttemptState::Failed(_)))
+            .find(|a| {
+                a.signers.iter().any(|s| signers.contains(&s.as_str()))
+                    && !matches!(*a.state.borrow(), AttemptState::Failed(_))
+            })
             .map(|a| a.purpose);
         match (purpose, busy) {
             (_, None) => {}
@@ -517,10 +559,14 @@ impl LoginAttempts {
             };
             if purpose == Purpose::Login {
                 match &state {
-                    AttemptState::Approved(_) => attempts.settle_record(&task_id, "approved"),
+                    AttemptState::Approved(approval) => attempts.settle_record(
+                        &task_id,
+                        "approved",
+                        Some(approval.signer.identity_id.clone()),
+                    ),
                     AttemptState::Failed(message) => {
                         lock(&attempts.budget).failed(Instant::now());
-                        attempts.settle_record(&task_id, failure_outcome(message));
+                        attempts.settle_record(&task_id, failure_outcome(message), None);
                     }
                     AttemptState::Waiting => {}
                 }
@@ -533,7 +579,7 @@ impl LoginAttempts {
             attempt_id.clone(),
             Attempt {
                 purpose,
-                signer: signer.to_string(),
+                signers: signers.iter().map(|s| s.to_string()).collect(),
                 bound,
                 binding,
                 expires,
@@ -633,12 +679,74 @@ pub async fn available(auth: &AuthManager) -> Result<bool> {
     Ok(!auth.login_signers().await?.is_empty() && !auth.is_totp_enabled().await?)
 }
 
-/// Start a login through the enrolled signer (the first enrolled; there is
-/// one for now). On a 2FA node `pending_session` must be the caller's valid
-/// pending 2FA session, which the login is bound to; otherwise it is
-/// ignored and the login is bound to a fresh cookie. Returns the attempt and
-/// the code for the page. The caller may be unauthenticated, so every
-/// refusal is a fixed text that names nothing.
+/// Whether `signer` is still enrolled for login and its identity still
+/// linked to the enrolled key.
+async fn still_enrolled(
+    auth: &AuthManager,
+    manager: &IdentityManager,
+    signer: &LoginSigner,
+) -> bool {
+    let enrolled = auth
+        .login_signers()
+        .await
+        .is_ok_and(|all| all.contains(signer));
+    enrolled
+        && manager
+            .linked_signer(&signer.identity_id)
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|linked| linked.user_pubkey == signer.pubkey)
+}
+
+/// Ask one enrolled signer to sign a login. Fails with the fixed public
+/// text; the detail is logged for the owner.
+async fn ask_signer(
+    auth: AuthManager,
+    manager: Arc<IdentityManager>,
+    enrolled: LoginSigner,
+    pubkey: PublicKey,
+    challenge: Arc<LoginChallenge>,
+) -> Result<Approval, &'static str> {
+    let asked = Instant::now();
+    let event = match manager
+        .sign_linked_event(&enrolled.identity_id, challenge.unsigned(pubkey))
+        .await
+    {
+        Ok(event) => event,
+        Err(e) => {
+            tracing::warn!(identity = %enrolled.identity_id, "[login] signer login failed: {e:#}");
+            return Err(public_login_error(&e));
+        }
+    };
+    let approval = asked.elapsed();
+    // Checked when the reply arrives, not when the browser next polls.
+    if let Err(e) = verify_login_event(&event, &pubkey, &challenge, Timestamp::now()) {
+        tracing::warn!(identity = %enrolled.identity_id, "[login] signer login reply refused: {e:#}");
+        return Err(PUBLIC_REFUSED);
+    }
+    // The signer may have been removed, or its identity re-linked or
+    // deleted, during the press: then its approval does not count.
+    if !still_enrolled(&auth, &manager, &enrolled).await {
+        tracing::warn!(
+            identity = %enrolled.identity_id,
+            "[login] signer login reply refused: the signer is no longer enrolled or linked"
+        );
+        return Err(PUBLIC_REFUSED);
+    }
+    Ok(Approval {
+        signer: enrolled,
+        approval,
+    })
+}
+
+/// Start a login through every enrolled signer whose identity is still
+/// linked to the enrolled key; the first to approve logs in. On a 2FA node
+/// `pending_session` must be the caller's valid pending 2FA session, which
+/// the login is bound to; otherwise it is ignored and the login is bound to
+/// a fresh cookie. Returns the attempt and the code for the page. The caller
+/// may be unauthenticated, so every refusal is a fixed text that names
+/// nothing, not even how many signers there are.
 pub async fn start(
     attempts: &Arc<LoginAttempts>,
     auth: &AuthManager,
@@ -648,9 +756,10 @@ pub async fn start(
     pending_session: Option<&str>,
     ip: Option<IpAddr>,
 ) -> Result<(Started, String)> {
-    let Some(enrolled) = auth.login_signers().await?.into_iter().next() else {
+    let enrolled = auth.login_signers().await?;
+    if enrolled.is_empty() {
         anyhow::bail!(NOT_ENABLED);
-    };
+    }
     let session = if auth.is_totp_enabled().await? {
         // The same answer as no enrolment: before the password, nobody
         // learns whether 2FA is on.
@@ -658,46 +767,57 @@ pub async fn start(
     } else {
         None
     };
-    // The identity must still be linked to the enrolled key.
-    let still_linked = manager
-        .linked_signer(&enrolled.identity_id)
-        .await
-        .ok()
-        .flatten()
-        .is_some_and(|linked| linked.user_pubkey == enrolled.pubkey);
-    if !still_linked {
-        tracing::warn!(
-            identity = %enrolled.identity_id,
-            "[login] signer login refused: the enrolled identity is no longer linked"
-        );
+    // Each identity must still be linked to its enrolled key.
+    let mut asked = Vec::new();
+    for signer in enrolled {
+        let still_linked = manager
+            .linked_signer(&signer.identity_id)
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|linked| linked.user_pubkey == signer.pubkey);
+        let pubkey = PublicKey::from_hex(&signer.pubkey).ok();
+        match pubkey {
+            Some(pubkey) if still_linked => asked.push((signer, pubkey)),
+            _ => tracing::warn!(
+                identity = %signer.identity_id,
+                "[login] not asking a login signer: the enrolled identity is no longer linked"
+            ),
+        }
+    }
+    if asked.is_empty() {
+        tracing::warn!("[login] signer login refused: no enrolled identity is still linked");
         anyhow::bail!(NOT_ENABLED);
     }
-    let pubkey = PublicKey::from_hex(&enrolled.pubkey).context("Invalid enrolled signer key")?;
-    let challenge = LoginChallenge::new(relay, node_name)?;
+    let challenge = Arc::new(LoginChallenge::new(relay, node_name)?);
     let code = challenge.code.clone();
-    let signer_key = enrolled.pubkey.clone();
-    let started = attempts.start_from(Purpose::Login, &signer_key, session, ip, async move {
-        let asked = Instant::now();
-        let event = match manager
-            .sign_linked_event(&enrolled.identity_id, challenge.unsigned(pubkey))
-            .await
-        {
-            Ok(event) => event,
-            Err(e) => {
-                tracing::warn!("[login] signer login failed: {e:#}");
-                anyhow::bail!(public_login_error(&e));
-            }
-        };
-        let approval = asked.elapsed();
-        // Checked when the reply arrives, not when the browser next polls.
-        if let Err(e) = verify_login_event(&event, &pubkey, &challenge, Timestamp::now()) {
-            tracing::warn!("[login] signer login reply refused: {e:#}");
-            anyhow::bail!(PUBLIC_REFUSED);
-        }
-        Ok(Approval {
-            signer: enrolled,
-            approval,
+    let keys: Vec<String> = asked
+        .iter()
+        .map(|(signer, _)| signer.pubkey.clone())
+        .collect();
+    let slots: Vec<&str> = keys.iter().map(String::as_str).collect();
+    let mut asks: FuturesUnordered<_> = asked
+        .into_iter()
+        .map(|(signer, pubkey)| {
+            ask_signer(
+                auth.clone(),
+                Arc::clone(&manager),
+                signer,
+                pubkey,
+                Arc::clone(&challenge),
+            )
         })
+        .collect();
+    let started = attempts.start_from(Purpose::Login, &slots, session, ip, async move {
+        let mut failures = Vec::new();
+        while let Some(answer) = asks.next().await {
+            match answer {
+                // Returning drops the requests still out.
+                Ok(approval) => return Ok(approval),
+                Err(text) => failures.push(text),
+            }
+        }
+        anyhow::bail!(most_informative(&failures))
     })?;
     Ok((started, code))
 }
@@ -737,8 +857,9 @@ pub async fn enrol_start(
     if enrolled.iter().any(|s| s.identity_id == identity_id) {
         anyhow::bail!("Already exists: this identity is already enrolled for login");
     }
-    if !enrolled.is_empty() {
-        anyhow::bail!("Already exists: a signer is already enrolled for login; remove it first");
+    // Checked again when saving; refused here before the signer is asked.
+    if enrolled.len() >= MAX_LOGIN_SIGNERS {
+        anyhow::bail!(LOGIN_SIGNERS_FULL);
     }
     let linked = manager.linked_signer(identity_id).await?.ok_or_else(|| {
         anyhow::anyhow!("Invalid identity: only an identity linked to a signer can log in")
@@ -809,9 +930,9 @@ pub async fn remove(auth: &AuthManager, identity_id: &str, password: &str) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::identity_manager::{IdentityPurpose, IdentityRecord};
+    use crate::identity_manager::{IdentityPurpose, IdentityRecord, LinkedSigner};
     use crate::remote_signer::tests::{FakeMode, FakeSigner, FakeSource};
-    use crate::remote_signer::RemoteRequests;
+    use crate::remote_signer::{RemoteRequests, RemoteSigner, RemoteSignerSource};
     use nostr_sdk::Keys;
 
     const RELAY: &str = "https://node.local";
@@ -1109,6 +1230,89 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_login_holds_the_slot_of_every_signer_it_asked() {
+        let attempts = attempts();
+        let first = attempts
+            .start_from(Purpose::Login, &["a", "b"], None, None, never())
+            .unwrap();
+        // Any overlap makes a new login busy.
+        for signers in [&["a"][..], &["b"], &["b", "c"]] {
+            let refused = attempts
+                .start_from(Purpose::Login, signers, None, None, approve())
+                .unwrap_err();
+            assert_eq!(refused.to_string(), ALREADY_WAITING, "{signers:?}");
+        }
+        // Enrolling another signer is not blocked; enrolling one it asked is.
+        let refused = attempts
+            .start(Purpose::Enrol, "b", Some("session"), approve())
+            .unwrap_err();
+        assert_eq!(refused.to_string(), ENROL_BUSY_LOGIN);
+        attempts
+            .start(Purpose::Enrol, "c", Some("session"), never())
+            .unwrap();
+        // ...and that enrolment, in turn, makes only its own signer busy.
+        assert_eq!(
+            attempts
+                .start_from(Purpose::Login, &["c", "d"], None, None, approve())
+                .unwrap_err()
+                .to_string(),
+            ALREADY_WAITING
+        );
+        attempts
+            .start_from(Purpose::Login, &["d", "e"], None, None, never())
+            .unwrap();
+        assert!(finish_cookie(&attempts, &first).await.unwrap().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_login_to_several_signers_spends_one_start() {
+        let attempts = Arc::new(LoginAttempts::default());
+        attempts
+            .start_from(Purpose::Login, &["a", "b", "c"], None, None, never())
+            .unwrap();
+        assert_eq!(lock(&attempts.budget).starts.len(), 1);
+        for i in 1..START_BUDGET {
+            attempts
+                .start(Purpose::Login, &format!("other {i}"), None, never())
+                .unwrap();
+        }
+        assert_eq!(
+            attempts
+                .start(Purpose::Login, "one more", None, never())
+                .unwrap_err()
+                .to_string(),
+            PAUSED
+        );
+    }
+
+    #[test]
+    fn when_every_signer_fails_the_most_informative_failure_is_reported() {
+        let cases: [(&[&str], &str); 7] = [
+            (
+                &[
+                    PUBLIC_OFFLINE,
+                    PUBLIC_TIMEOUT,
+                    PUBLIC_REFUSED,
+                    PUBLIC_DENIED,
+                ],
+                PUBLIC_DENIED,
+            ),
+            (
+                &[PUBLIC_FAILED, PUBLIC_OFFLINE, PUBLIC_REFUSED],
+                PUBLIC_REFUSED,
+            ),
+            (&[PUBLIC_OFFLINE, PUBLIC_TIMEOUT], PUBLIC_TIMEOUT),
+            (&[PUBLIC_FAILED, PUBLIC_OFFLINE], PUBLIC_OFFLINE),
+            (&[PUBLIC_FAILED], PUBLIC_FAILED),
+            (&[PUBLIC_OFFLINE], PUBLIC_OFFLINE),
+            (&[], PUBLIC_FAILED),
+        ];
+        for (failures, expected) in cases {
+            assert_eq!(most_informative(failures), expected, "{failures:?}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_login_finish_cannot_take_an_enrolment() {
         let attempts = attempts();
         let started = attempts
@@ -1288,21 +1492,21 @@ mod tests {
         let attempts = Arc::new(LoginAttempts::default());
         let lan: IpAddr = "192.0.2.7".parse().unwrap();
         let approved = attempts
-            .start_from(Purpose::Login, "a", None, Some(lan), approve())
+            .start_from(Purpose::Login, &["a"], None, Some(lan), approve())
             .unwrap();
         attempts
-            .start_from(Purpose::Login, "b", None, Some(lan), deny())
+            .start_from(Purpose::Login, &["b"], None, Some(lan), deny())
             .unwrap();
         attempts
-            .start_from(Purpose::Login, "c", None, Some(lan), never())
+            .start_from(Purpose::Login, &["c"], None, Some(lan), never())
             .unwrap();
         tokio::time::sleep(Duration::from_millis(1)).await;
         // Busy, then out of budget (and backing off after the denial).
         assert!(attempts
-            .start_from(Purpose::Login, "c", None, Some(lan), never())
+            .start_from(Purpose::Login, &["c"], None, Some(lan), never())
             .is_err());
         assert!(attempts
-            .start_from(Purpose::Login, "d", None, Some(lan), never())
+            .start_from(Purpose::Login, &["d"], None, Some(lan), never())
             .is_err());
         // Enrolments are not login starts.
         attempts
@@ -1335,6 +1539,11 @@ mod tests {
         let json = serde_json::to_value(attempts.status()).unwrap();
         assert_eq!(json["recent"][0]["ip"], "192.0.2.7");
         assert!(json["recent"][0].get("attempt_id").is_none());
+        // Only an approval says which signer it was.
+        assert_eq!(json["recent"][0]["identity_id"], "id");
+        for i in 1..5 {
+            assert!(json["recent"][i]["identity_id"].is_null(), "{i}");
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -1576,13 +1785,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_second_enrolment_is_refused() {
+    async fn the_same_identity_cannot_be_enrolled_twice() {
         let node = enrolled().await;
         let error = enrol_through(&node, &attempts(), PASSWORD)
             .await
             .unwrap_err();
-        assert!(error.to_string().starts_with("Already exists"), "{error}");
+        assert_eq!(
+            error.to_string(),
+            "Already exists: this identity is already enrolled for login"
+        );
         assert_eq!(node.signer.calls(), 0);
+        assert_eq!(node.auth.login_signers().await.unwrap().len(), 1);
     }
 
     #[tokio::test]
@@ -1735,5 +1948,500 @@ mod tests {
             assert!(!message.contains(&node.record.name));
             assert!(!message.contains("wss://"));
         }
+    }
+
+    // ── Several signers ─────────────────────────────────────────────────
+
+    /// Hands each linked identity the fake holding its key.
+    #[derive(Default)]
+    struct ByKey(Mutex<Vec<Arc<FakeSigner>>>);
+
+    impl RemoteSignerSource for ByKey {
+        fn open(&self, _identity_id: &str, linked: &LinkedSigner) -> Result<Arc<dyn RemoteSigner>> {
+            let fake = lock(&self.0)
+                .iter()
+                .find(|f| f.keys.public_key().to_hex() == linked.user_pubkey)
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("no fake signer for this key"))?;
+            Ok(fake)
+        }
+    }
+
+    struct Linked {
+        signer: Arc<FakeSigner>,
+        record: IdentityRecord,
+    }
+
+    struct Several {
+        _dir: tempfile::TempDir,
+        auth: AuthManager,
+        manager: Arc<IdentityManager>,
+        linked: Vec<Linked>,
+    }
+
+    /// A node with a password and one linked identity per fake, none of
+    /// them enrolled yet.
+    async fn node_with_several(fakes: Vec<FakeSigner>) -> Several {
+        let dir = tempfile::tempdir().unwrap();
+        let auth = AuthManager::new(dir.path().to_path_buf());
+        auth.setup_user(PASSWORD).await.unwrap();
+        let source = Arc::new(ByKey::default());
+        let manager = IdentityManager::with_remote_signers(
+            dir.path(),
+            source.clone(),
+            Arc::new(RemoteRequests::default()),
+        )
+        .await
+        .unwrap();
+        let mut linked = Vec::new();
+        for (i, fake) in fakes.into_iter().enumerate() {
+            let signer = Arc::new(fake);
+            lock(&source.0).push(signer.clone());
+            let uri = crate::remote_signer::parse_bunker_uri(&format!(
+                "bunker://{}?relay=wss://relay.example.com",
+                Keys::generate().public_key().to_hex()
+            ))
+            .unwrap();
+            signer.release();
+            let record = manager
+                .create_linked(
+                    format!("Signer {i}"),
+                    IdentityPurpose::Personal,
+                    &uri,
+                    &Keys::generate(),
+                    signer.as_ref(),
+                    None,
+                )
+                .await
+                .unwrap();
+            signer.calls.store(0, std::sync::atomic::Ordering::SeqCst);
+            linked.push(Linked { signer, record });
+        }
+        Several {
+            _dir: dir,
+            auth,
+            manager: Arc::new(manager),
+            linked,
+        }
+    }
+
+    fn honest() -> FakeSigner {
+        FakeSigner::new(Keys::generate(), FakeMode::Honest)
+    }
+
+    fn gated() -> FakeSigner {
+        FakeSigner::gated(Keys::generate(), FakeMode::Honest)
+    }
+
+    impl Several {
+        /// Enrol the `i`th identity the way the owner does.
+        async fn enrol(&self, i: usize) -> Result<Approval> {
+            let attempts = attempts();
+            let (attempt_id, _) = enrol_start(
+                &attempts,
+                &self.auth,
+                self.manager.clone(),
+                &self.linked[i].record.id,
+                PASSWORD,
+                "owner-session",
+                RELAY,
+                "my node",
+            )
+            .await?;
+            loop {
+                if let Some(approval) =
+                    enrol_finish(&attempts, &attempt_id, "owner-session").await?
+                {
+                    return Ok(approval);
+                }
+            }
+        }
+
+        /// Enrol every identity without asking its signer.
+        async fn enrol_all(&self) {
+            for l in &self.linked {
+                self.auth
+                    .add_login_signer(LoginSigner {
+                        identity_id: l.record.id.clone(),
+                        pubkey: l.signer.keys.public_key().to_hex(),
+                        added_at: "now".to_string(),
+                    })
+                    .await
+                    .unwrap();
+            }
+        }
+
+        async fn start(&self, attempts: &Arc<LoginAttempts>) -> Result<Started> {
+            let (started, _) = start(
+                attempts,
+                &self.auth,
+                self.manager.clone(),
+                RELAY,
+                "my node",
+                None,
+                None,
+            )
+            .await?;
+            Ok(started)
+        }
+
+        /// Set each signer's answer, after the linking proof.
+        fn set_modes(&self, modes: &[FakeMode]) {
+            for (l, mode) in self.linked.iter().zip(modes) {
+                l.signer.set_mode(*mode);
+            }
+        }
+
+        fn calls(&self) -> Vec<usize> {
+            self.linked.iter().map(|l| l.signer.calls()).collect()
+        }
+    }
+
+    async fn finish_now(attempts: &LoginAttempts, started: &Started) -> Result<Finished> {
+        loop {
+            if let Some(finished) = finish_cookie(attempts, started).await? {
+                return Ok(finished);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn up_to_five_signers_can_be_enrolled() {
+        let node = node_with_several((0..6).map(|_| honest()).collect()).await;
+        for i in 0..MAX_LOGIN_SIGNERS {
+            let approval = node.enrol(i).await.unwrap();
+            assert_eq!(approval.signer.identity_id, node.linked[i].record.id);
+        }
+        assert_eq!(node.calls(), [1, 1, 1, 1, 1, 0]);
+        let enrolled: Vec<String> = node
+            .auth
+            .login_signers()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|s| s.identity_id)
+            .collect();
+        let expected: Vec<String> = node.linked[..5]
+            .iter()
+            .map(|l| l.record.id.clone())
+            .collect();
+        assert_eq!(enrolled, expected);
+        // A sixth is refused before its signer is asked.
+        let error = node.enrol(5).await.unwrap_err();
+        assert_eq!(error.to_string(), LOGIN_SIGNERS_FULL);
+        assert!(LOGIN_SIGNERS_FULL.contains(&MAX_LOGIN_SIGNERS.to_string()));
+        // So is one already enrolled.
+        let error = node.enrol(1).await.unwrap_err();
+        assert!(error.to_string().contains("this identity"), "{error}");
+        assert_eq!(node.calls(), [1, 1, 1, 1, 1, 0]);
+        // Removing one makes room.
+        assert!(remove(&node.auth, &node.linked[2].record.id, PASSWORD)
+            .await
+            .unwrap());
+        node.enrol(5).await.unwrap();
+        assert_eq!(node.auth.login_signers().await.unwrap().len(), 5);
+    }
+
+    #[tokio::test]
+    async fn a_second_signer_enrols_and_either_logs_in() {
+        let node = node_with_several(vec![honest(), honest()]).await;
+        node.enrol(0).await.unwrap();
+        node.enrol(1).await.unwrap();
+        assert!(available(&node.auth).await.unwrap());
+        // Each alone is enough.
+        for (denies, approves) in [(0, 1), (1, 0)] {
+            node.linked[denies].signer.set_mode(FakeMode::Deny);
+            node.linked[approves].signer.set_mode(FakeMode::Honest);
+            let attempts = attempts();
+            let started = node.start(&attempts).await.unwrap();
+            let finished = finish_now(&attempts, &started).await.unwrap();
+            assert_eq!(
+                finished.approval.signer.identity_id,
+                node.linked[approves].record.id
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_login_asks_every_signer_and_the_first_approval_wins() {
+        let node = node_with_several(vec![gated(), gated(), gated()]).await;
+        node.enrol_all().await;
+        let attempts = Arc::new(LoginAttempts::default());
+        let started = node.start(&attempts).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        // Every signer is asked at once, with the same challenge and code.
+        assert_eq!(node.calls(), [1, 1, 1]);
+        assert_eq!(attempts.status().recent[0].outcome, "pending");
+        node.linked[1].signer.release();
+        let finished = finish_now(&attempts, &started).await.unwrap();
+        assert_eq!(
+            finished.approval.signer.identity_id,
+            node.linked[1].record.id
+        );
+        let status = attempts.status();
+        assert_eq!(status.recent.len(), 1);
+        assert_eq!(status.recent[0].outcome, "approved");
+        assert_eq!(
+            status.recent[0].identity_id.as_deref(),
+            Some(node.linked[1].record.id.as_str())
+        );
+        // The others approve late: their answers arrive, and nothing comes
+        // of them.
+        node.linked[0].signer.release();
+        node.linked[2].signer.release();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        for late in [0, 2] {
+            let gate = node.linked[late].signer.gate.as_ref().unwrap();
+            assert_eq!(gate.available_permits(), 0, "signer {late} answered");
+        }
+        assert_eq!(attempts.len(), 0);
+        let again = finish_cookie(&attempts, &started).await.unwrap_err();
+        assert_eq!(again.to_string(), GONE);
+        let status = attempts.status();
+        assert_eq!(status.recent.len(), 1);
+        assert_eq!(
+            status.recent[0].identity_id.as_deref(),
+            Some(node.linked[1].record.id.as_str())
+        );
+        assert_eq!(node.auth.login_signers().await.unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_denial_does_not_fail_the_login_while_another_signer_is_asked() {
+        let node = node_with_several(vec![honest(), gated()]).await;
+        node.set_modes(&[FakeMode::Deny]);
+        node.enrol_all().await;
+        let attempts = Arc::new(LoginAttempts::default());
+        let started = node.start(&attempts).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        // The first has said no; the attempt still waits on the second.
+        assert_eq!(node.calls(), [1, 1]);
+        assert_eq!(attempts.status().recent[0].outcome, "pending");
+        assert!(attempts.status().paused_until.is_none());
+        node.linked[1].signer.release();
+        let finished = finish_now(&attempts, &started).await.unwrap();
+        assert_eq!(
+            finished.approval.signer.identity_id,
+            node.linked[1].record.id
+        );
+        assert_eq!(attempts.status().recent[0].outcome, "approved");
+    }
+
+    #[tokio::test]
+    async fn when_every_signer_fails_the_login_fails_with_the_most_informative_text() {
+        for (modes, expected, outcome) in [
+            (
+                vec![FakeMode::Offline, FakeMode::Deny, FakeMode::WrongKey],
+                PUBLIC_DENIED,
+                "denied",
+            ),
+            (
+                vec![FakeMode::Unsupported, FakeMode::WrongKey, FakeMode::Offline],
+                PUBLIC_REFUSED,
+                "refused",
+            ),
+            (
+                vec![FakeMode::Unsupported, FakeMode::Offline],
+                PUBLIC_OFFLINE,
+                "offline",
+            ),
+            (
+                vec![FakeMode::Offline, FakeMode::Timeout, FakeMode::Unsupported],
+                PUBLIC_TIMEOUT,
+                "expired",
+            ),
+            (vec![FakeMode::Unsupported], PUBLIC_FAILED, "failed"),
+        ] {
+            let node = node_with_several(modes.iter().map(|_| honest()).collect()).await;
+            node.set_modes(&modes);
+            node.enrol_all().await;
+            let attempts = Arc::new(LoginAttempts::default());
+            let started = node.start(&attempts).await.unwrap();
+            let error = finish_now(&attempts, &started).await.unwrap_err();
+            assert_eq!(error.to_string(), expected, "{modes:?}");
+            assert!(node.calls().iter().all(|c| *c == 1), "{modes:?}");
+            let status = attempts.status();
+            assert_eq!(status.recent[0].outcome, outcome, "{modes:?}");
+            assert!(status.recent[0].identity_id.is_none());
+            // One failed login, one step of backoff.
+            assert_eq!(lock(&attempts.budget).failures, 1, "{modes:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_signer_whose_identity_is_gone_is_skipped() {
+        let node = node_with_several(vec![honest(), honest()]).await;
+        node.enrol_all().await;
+        node.manager
+            .delete(&node.linked[0].record.id)
+            .await
+            .unwrap();
+        let attempts = attempts();
+        let started = node.start(&attempts).await.unwrap();
+        let finished = finish_now(&attempts, &started).await.unwrap();
+        assert_eq!(
+            finished.approval.signer.identity_id,
+            node.linked[1].record.id
+        );
+        assert_eq!(node.calls(), [0, 1]);
+        // With none left, the same answer as no enrolment.
+        node.manager
+            .delete(&node.linked[1].record.id)
+            .await
+            .unwrap();
+        let error = node.start(&attempts).await.unwrap_err();
+        assert_eq!(error.to_string(), NOT_ENABLED);
+        assert_eq!(node.calls(), [0, 1]);
+        assert!(attempts.status().recent.len() == 1);
+    }
+
+    #[tokio::test]
+    async fn a_signer_whose_identity_is_linked_to_another_key_is_skipped() {
+        let node = node_with_several(vec![honest(), honest()]).await;
+        // The first identity's enrolment names a key it is not (or no
+        // longer) linked to, as after a re-link to a different signer.
+        node.auth
+            .add_login_signer(LoginSigner {
+                identity_id: node.linked[0].record.id.clone(),
+                pubkey: Keys::generate().public_key().to_hex(),
+                added_at: "now".to_string(),
+            })
+            .await
+            .unwrap();
+        let attempts = attempts();
+        let error = node.start(&attempts).await.unwrap_err();
+        assert_eq!(error.to_string(), NOT_ENABLED);
+        node.auth
+            .add_login_signer(LoginSigner {
+                identity_id: node.linked[1].record.id.clone(),
+                pubkey: node.linked[1].signer.keys.public_key().to_hex(),
+                added_at: "now".to_string(),
+            })
+            .await
+            .unwrap();
+        let started = node.start(&attempts).await.unwrap();
+        let finished = finish_now(&attempts, &started).await.unwrap();
+        assert_eq!(
+            finished.approval.signer.identity_id,
+            node.linked[1].record.id
+        );
+        assert_eq!(node.calls(), [0, 1]);
+    }
+
+    /// Wait, in real time, until every fake has been asked once.
+    async fn until_asked(node: &Several) {
+        while node.calls().contains(&0) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_signer_removed_while_the_login_waits_cannot_approve_it() {
+        // Alone: its approval logs nobody in.
+        let node = node_with_several(vec![gated()]).await;
+        node.enrol_all().await;
+        let attempts = Arc::new(LoginAttempts::default());
+        let started = node.start(&attempts).await.unwrap();
+        until_asked(&node).await;
+        assert!(remove(&node.auth, &node.linked[0].record.id, PASSWORD)
+            .await
+            .unwrap());
+        node.linked[0].signer.release();
+        let error = finish_now(&attempts, &started).await.unwrap_err();
+        assert_eq!(error.to_string(), PUBLIC_REFUSED);
+        assert_eq!(attempts.status().recent[0].outcome, "refused");
+
+        // Beside another: the login waits for the one still enrolled.
+        let node = node_with_several(vec![gated(), gated()]).await;
+        node.enrol_all().await;
+        let attempts = Arc::new(LoginAttempts::default());
+        let started = node.start(&attempts).await.unwrap();
+        until_asked(&node).await;
+        assert!(remove(&node.auth, &node.linked[0].record.id, PASSWORD)
+            .await
+            .unwrap());
+        node.linked[0].signer.release();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(attempts.status().recent[0].outcome, "pending");
+        node.linked[1].signer.release();
+        let finished = finish_now(&attempts, &started).await.unwrap();
+        assert_eq!(
+            finished.approval.signer.identity_id,
+            node.linked[1].record.id
+        );
+    }
+
+    #[tokio::test]
+    async fn a_login_still_waiting_on_a_signer_at_its_deadline_expires() {
+        let node = node_with_several(vec![honest(), gated()]).await;
+        node.set_modes(&[FakeMode::Deny]);
+        node.enrol_all().await;
+        let attempts = Arc::new(LoginAttempts::default());
+        let started = node.start(&attempts).await.unwrap();
+        until_asked(&node).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        // The denial is in; the second signer never answers.
+        assert_eq!(attempts.status().recent[0].outcome, "pending");
+        tokio::time::pause();
+        let error = loop {
+            match finish_cookie(&attempts, &started).await {
+                Ok(None) => {}
+                Ok(Some(_)) => panic!("approved without a signer"),
+                Err(e) => break e,
+            }
+        };
+        // As for one signer: the expiry, or that the attempt is gone if the
+        // poll's own timer fires first.
+        assert!(
+            [EXPIRED, GONE].contains(&error.to_string().as_str()),
+            "{error}"
+        );
+        // Let the attempt's own task, due at the same instant, settle.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(attempts.status().recent[0].outcome, "expired");
+        assert_eq!(lock(&attempts.budget).failures, 1);
+    }
+
+    #[tokio::test]
+    async fn a_login_waiting_on_several_signers_blocks_them_all_and_nothing_else() {
+        let node = node_with_several(vec![gated(), gated(), honest()]).await;
+        // The third is linked but not enrolled.
+        node.enrol_all().await;
+        node.auth
+            .remove_login_signer(&node.linked[2].record.id)
+            .await
+            .unwrap();
+        let attempts = Arc::new(LoginAttempts::default());
+        node.start(&attempts).await.unwrap();
+        let refused = node.start(&attempts).await.unwrap_err();
+        assert_eq!(refused.to_string(), ALREADY_WAITING);
+        // A refused start asked nobody and spent no budget.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(node.calls(), [1, 1, 0]);
+        assert_eq!(lock(&attempts.budget).starts.len(), 1);
+        let outcomes: Vec<&str> = attempts.status().recent.iter().map(|r| r.outcome).collect();
+        assert_eq!(outcomes, ["pending", "refused-busy"]);
+        // Enrolling the third signer is not held up by the login.
+        let (attempt_id, _) = enrol_start(
+            &attempts,
+            &node.auth,
+            node.manager.clone(),
+            &node.linked[2].record.id,
+            PASSWORD,
+            "owner-session",
+            RELAY,
+            "my node",
+        )
+        .await
+        .unwrap();
+        let approval = loop {
+            if let Some(a) = enrol_finish(&attempts, &attempt_id, "owner-session")
+                .await
+                .unwrap()
+            {
+                break a;
+            }
+        };
+        assert_eq!(approval.signer.identity_id, node.linked[2].record.id);
     }
 }

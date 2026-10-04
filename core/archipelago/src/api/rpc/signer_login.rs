@@ -247,8 +247,9 @@ impl RpcHandler {
     }
 
     /// `auth.signer.status`: when signer login is paused until (Unix
-    /// seconds, or null) and the recent login starts, `{ at, ip, outcome }`,
-    /// so the dashboard can say who tripped a pause.
+    /// seconds, or null) and the recent login starts, `{ at, ip, outcome,
+    /// identity_id }`, so the dashboard can say who tripped a pause and which
+    /// signer approved a login.
     pub(super) async fn handle_signer_status(&self) -> Result<serde_json::Value> {
         Ok(serde_json::to_value(self.signer_logins.status())?)
     }

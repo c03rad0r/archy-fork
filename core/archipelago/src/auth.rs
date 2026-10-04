@@ -86,6 +86,13 @@ pub struct User {
     pub login_signers: Vec<LoginSigner>,
 }
 
+/// The most login signers a node takes.
+pub const MAX_LOGIN_SIGNERS: usize = 5;
+/// The refusal for one more. Starts with "Already exists" so it reaches the
+/// dashboard.
+pub(crate) const LOGIN_SIGNERS_FULL: &str =
+    "Already exists: 5 signers are enrolled for login, the most a node takes; remove one first";
+
 /// A linked identity enrolled to log in to the dashboard through its signer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LoginSigner {
@@ -94,6 +101,13 @@ pub struct LoginSigner {
     pub pubkey: String,
     pub added_at: String,
 }
+
+/// Held across every read-modify-write of user.json, so two writers (say
+/// two enrolments finishing together, or an enrolment and a removal) cannot
+/// interleave and lose or resurrect a change. Process-wide rather than per
+/// [`AuthManager`], because handles are cloned and some are made afresh for
+/// the same data dir. Never held while calling another method that takes it.
+static USER_WRITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Cloneable: it holds only the data dir, and the app gate needs its own
 /// handle to verify passwords on a different port from the JSON-RPC path.
@@ -147,6 +161,7 @@ impl AuthManager {
 
     pub async fn setup_user(&self, password: &str) -> Result<()> {
         let password_hash = argon2id_hash(password)?;
+        let _write = USER_WRITE.lock().await;
 
         // If onboarding was already completed (before setup), preserve that
         let onboarding_complete = self.is_onboarding_complete().await?;
@@ -173,6 +188,7 @@ impl AuthManager {
         let state = OnboardingState { complete: true };
         fs::write(&onboarding_file, serde_json::to_string_pretty(&state)?).await?;
         // Also update user.json if it exists (keeps them in sync)
+        let _write = USER_WRITE.lock().await;
         if let Some(mut user) = self.get_user().await? {
             user.onboarding_complete = true;
             let user_file = self.data_dir.join("user.json");
@@ -187,6 +203,7 @@ impl AuthManager {
         let onboarding_file = self.data_dir.join("onboarding.json");
         let state = OnboardingState { complete: false };
         fs::write(&onboarding_file, serde_json::to_string_pretty(&state)?).await?;
+        let _write = USER_WRITE.lock().await;
         if let Some(mut user) = self.get_user().await? {
             user.onboarding_complete = false;
             let user_file = self.data_dir.join("user.json");
@@ -251,6 +268,7 @@ impl AuthManager {
 
     /// Save TOTP data to user.json (enable 2FA).
     pub async fn save_totp(&self, totp_data: TotpData) -> Result<()> {
+        let _write = USER_WRITE.lock().await;
         let mut user = self
             .get_user()
             .await?
@@ -263,6 +281,7 @@ impl AuthManager {
 
     /// Remove TOTP data from user.json (disable 2FA).
     pub async fn remove_totp(&self) -> Result<()> {
+        let _write = USER_WRITE.lock().await;
         let mut user = self
             .get_user()
             .await?
@@ -287,9 +306,10 @@ impl AuthManager {
             .unwrap_or_default())
     }
 
-    /// Enrol a login signer. One for now: a second is refused until the
-    /// first is removed, so no enrolment sits unused.
+    /// Enrol a login signer, at most [`MAX_LOGIN_SIGNERS`] of them, each
+    /// identity once. Any one of them logs the owner in.
     pub async fn add_login_signer(&self, signer: LoginSigner) -> Result<()> {
+        let _write = USER_WRITE.lock().await;
         let mut user = self
             .get_user()
             .await?
@@ -301,10 +321,8 @@ impl AuthManager {
         {
             anyhow::bail!("Already exists: this identity is already enrolled for login");
         }
-        if !user.login_signers.is_empty() {
-            anyhow::bail!(
-                "Already exists: a signer is already enrolled for login; remove it first"
-            );
+        if user.login_signers.len() >= MAX_LOGIN_SIGNERS {
+            anyhow::bail!(LOGIN_SIGNERS_FULL);
         }
         user.login_signers.push(signer);
         self.write_user_atomically(&user).await
@@ -313,6 +331,7 @@ impl AuthManager {
     /// Remove an identity's login enrolment, if it has one. Password login
     /// is untouched. Returns whether there was one.
     pub async fn remove_login_signer(&self, identity_id: &str) -> Result<bool> {
+        let _write = USER_WRITE.lock().await;
         let Some(mut user) = self.get_user().await? else {
             return Ok(false);
         };
@@ -362,11 +381,17 @@ impl AuthManager {
                 if valid {
                     // Transparent upgrade: re-hash with Argon2id on successful login
                     let new_hash = argon2id_hash(password)?;
-                    let mut upgraded = user.clone();
-                    upgraded.password_hash = new_hash;
-                    let user_file = self.data_dir.join("user.json");
-                    fs::write(&user_file, serde_json::to_string_pretty(&upgraded)?).await?;
-                    tracing::info!("Upgraded password hash from bcrypt to Argon2id");
+                    let _write = USER_WRITE.lock().await;
+                    // Re-read under the lock, keeping any change made since,
+                    // and only upgrade the hash that was checked.
+                    if let Some(mut upgraded) = self.get_user().await? {
+                        if upgraded.password_hash == user.password_hash {
+                            upgraded.password_hash = new_hash;
+                            let user_file = self.data_dir.join("user.json");
+                            fs::write(&user_file, serde_json::to_string_pretty(&upgraded)?).await?;
+                            tracing::info!("Upgraded password hash from bcrypt to Argon2id");
+                        }
+                    }
                 }
                 Ok(valid)
             } else {
@@ -394,6 +419,7 @@ impl AuthManager {
 
         let password_hash = argon2id_hash(new_password)?;
 
+        let write = USER_WRITE.lock().await;
         let mut user = self
             .get_user()
             .await?
@@ -410,6 +436,8 @@ impl AuthManager {
         let user_file = self.data_dir.join("user.json");
         let content = serde_json::to_string_pretty(&user)?;
         fs::write(&user_file, content).await?;
+        // Not held across the SSH password change.
+        drop(write);
 
         let mut outcome = ChangePasswordOutcome {
             ssh_updated: false,
@@ -568,11 +596,10 @@ mod tests {
 
         auth.add_login_signer(login_signer("a")).await.unwrap();
         assert_eq!(auth.login_signers().await.unwrap(), vec![login_signer("a")]);
-        // One login signer for now, and no duplicates.
+        // No duplicates.
         let again = auth.add_login_signer(login_signer("a")).await.unwrap_err();
         assert!(again.to_string().starts_with("Already exists"), "{again}");
-        let second = auth.add_login_signer(login_signer("b")).await.unwrap_err();
-        assert!(second.to_string().contains("remove it first"), "{second}");
+        assert!(again.to_string().contains("this identity"), "{again}");
 
         // Written in full, with no temporary file left behind, and with the
         // file's permissions kept.
@@ -585,7 +612,7 @@ mod tests {
             let user_file = dir.path().join("user.json");
             std::fs::set_permissions(&user_file, std::fs::Permissions::from_mode(0o640)).unwrap();
             auth.remove_login_signer("nobody").await.unwrap();
-            auth.add_login_signer(login_signer("b")).await.unwrap_err();
+            auth.add_login_signer(login_signer("a")).await.unwrap_err();
             auth.remove_login_signer("a").await.unwrap();
             assert_eq!(mode(&user_file), 0o640);
             auth.add_login_signer(login_signer("a")).await.unwrap();
@@ -596,6 +623,94 @@ mod tests {
         assert!(!auth.remove_login_signer("b").await.unwrap());
         assert!(auth.remove_login_signer("a").await.unwrap());
         assert!(auth.login_signers().await.unwrap().is_empty());
+        assert!(auth.verify_password("password123").await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn up_to_five_login_signers_are_kept_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth = AuthManager::new(dir.path().to_path_buf());
+        auth.setup_user("password123").await.unwrap();
+        let ids = ["a", "b", "c", "d", "e"];
+        for id in ids {
+            auth.add_login_signer(login_signer(id)).await.unwrap();
+        }
+        let kept: Vec<LoginSigner> = ids.iter().map(|id| login_signer(id)).collect();
+        assert_eq!(auth.login_signers().await.unwrap(), kept);
+        let sixth = auth.add_login_signer(login_signer("f")).await.unwrap_err();
+        assert_eq!(sixth.to_string(), LOGIN_SIGNERS_FULL);
+        assert_eq!(auth.login_signers().await.unwrap(), kept);
+        // Removing one makes room again; the others stay.
+        assert!(auth.remove_login_signer("c").await.unwrap());
+        auth.add_login_signer(login_signer("f")).await.unwrap();
+        let ids: Vec<String> = auth
+            .login_signers()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|s| s.identity_id)
+            .collect();
+        assert_eq!(ids, ["a", "b", "d", "e", "f"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_login_signer_changes_are_not_lost() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth = AuthManager::new(dir.path().to_path_buf());
+        auth.setup_user("password123").await.unwrap();
+        for round in 0..20 {
+            // Different handles for the same data dir, as the node has.
+            let other = AuthManager::new(dir.path().to_path_buf());
+            let (a, b) = (format!("a{round}"), format!("b{round}"));
+            let add_a = tokio::spawn({
+                let auth = auth.clone();
+                let a = a.clone();
+                async move { auth.add_login_signer(login_signer(&a)).await }
+            });
+            let add_b = tokio::spawn({
+                let b = b.clone();
+                async move { other.add_login_signer(login_signer(&b)).await }
+            });
+            add_a.await.unwrap().unwrap();
+            add_b.await.unwrap().unwrap();
+            let ids: Vec<String> = auth
+                .login_signers()
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|s| s.identity_id)
+                .collect();
+            assert!(
+                ids.contains(&a) && ids.contains(&b),
+                "round {round}: {ids:?}"
+            );
+
+            // A removal racing an add: the removed one stays gone.
+            let remove_a = tokio::spawn({
+                let auth = auth.clone();
+                async move { auth.remove_login_signer(&a).await }
+            });
+            let add_c = tokio::spawn({
+                let auth = auth.clone();
+                let c = format!("c{round}");
+                async move { auth.add_login_signer(login_signer(&c)).await }
+            });
+            assert!(remove_a.await.unwrap().unwrap());
+            add_c.await.unwrap().unwrap();
+            let ids: Vec<String> = auth
+                .login_signers()
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|s| s.identity_id)
+                .collect();
+            assert_eq!(ids, [b.clone(), format!("c{round}")], "round {round}");
+            assert!(auth.remove_login_signer(&b).await.unwrap());
+            assert!(auth
+                .remove_login_signer(&format!("c{round}"))
+                .await
+                .unwrap());
+        }
         assert!(auth.verify_password("password123").await.unwrap());
     }
 
