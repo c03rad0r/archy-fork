@@ -234,10 +234,12 @@
 
   <!-- Link a signer Modal -->
   <Teleport to="body">
-  <div v-if="showLinkSignerModal" class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-md" @click.self="showLinkSignerModal = false" @keydown.escape="showLinkSignerModal = false">
+  <div v-if="showLinkSignerModal" class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-md" @click.self="linkedOffer || closeLinkSigner()" @keydown.escape="linkedOffer || closeLinkSigner()">
     <div class="glass-card p-6 w-full max-w-md mx-4 max-h-[90vh] overflow-y-auto" role="dialog" aria-modal="true" aria-labelledby="link-signer-title">
-      <h2 id="link-signer-title" class="text-lg font-bold text-white mb-4">{{ t('signer.link.button') }}</h2>
-      <LinkSignerForm :cancel-label="t('common.cancel')" @linked="onSignerLinked" @cancel="showLinkSignerModal = false" />
+      <h2 id="link-signer-title" class="text-lg font-bold text-white mb-4">{{ linkedOffer ? t('signer.link.linkedTitle') : t('signer.link.button') }}</h2>
+      <LinkedSignerLoginOffer v-if="linkedOffer" :identity="linkedOffer" @close="closeLinkSigner" />
+      <p v-else-if="linkDeciding" class="text-sm text-white/70" role="status" data-testid="link-signer-deciding">{{ t('signer.link.linking') }}</p>
+      <LinkSignerForm v-else :cancel-label="t('common.cancel')" @linked="onSignerLinked" @cancel="closeLinkSigner" />
     </div>
   </div>
   </Teleport>
@@ -501,6 +503,8 @@ import { safeClipboardWrite } from './utils'
 import type { ManagedIdentity, IdentityProfile } from './types'
 import IdentitySuccessPane from '@/components/IdentitySuccessPane.vue'
 import LinkSignerForm from '@/components/signer/LinkSignerForm.vue'
+import LinkedSignerLoginOffer from '@/components/signer/LinkedSignerLoginOffer.vue'
+import { MAX_LOGIN_SIGNERS, signerApi, signerLoginAllowedHere, type LinkedIdentity } from '@/api/signer-login'
 
 const { t } = useI18n()
 
@@ -539,6 +543,10 @@ const managedIdentities = ref<ManagedIdentity[]>(readIdentitiesCache())
 const identitiesLoading = ref(false)
 const showCreateIdentityModal = ref(false)
 const showLinkSignerModal = ref(false)
+/** Set once a signer is linked and login enrolment can be offered for it. */
+const linkedOffer = ref<LinkedIdentity | null>(null)
+/** True while the offer is being decided, so a second pairing can't be started. */
+const linkDeciding = ref(false)
 const newIdentityName = ref('Personal')
 const newIdentityPurpose = ref('personal')
 const creatingIdentity = ref(false)
@@ -693,8 +701,29 @@ async function createIdentity() {
   }
 }
 
-async function onSignerLinked() {
+function closeLinkSigner() {
   showLinkSignerModal.value = false
+  linkedOffer.value = null
+  linkDeciding.value = false
+}
+
+/** Login signers need the dashboard on port 80/443 and a free slot out of five. */
+async function canOfferLogin(): Promise<boolean> {
+  if (!signerLoginAllowedHere()) return false
+  try {
+    const enrolled = await signerApi.list()
+    return Array.isArray(enrolled) && enrolled.length < MAX_LOGIN_SIGNERS
+  } catch {
+    return false
+  }
+}
+
+async function onSignerLinked(identity: LinkedIdentity) {
+  linkDeciding.value = true
+  const offer = await canOfferLogin()
+  if (offer) linkedOffer.value = identity
+  else showLinkSignerModal.value = false
+  linkDeciding.value = false
   await loadIdentities()
   emit('toast', t('signer.link.linked'))
 }

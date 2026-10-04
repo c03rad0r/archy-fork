@@ -1,19 +1,29 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@/api/signer-login', () => ({
+  PAIRING_LIFETIME_MS: 5 * 60 * 1000,
+  NoPairingRelayError: class NoPairingRelayError extends Error {},
   signerApi: {
     linkBunker: vi.fn(),
+    linkNostrconnectStart: vi.fn(),
+    linkNostrconnectFinish: vi.fn(),
     enrolStart: vi.fn(),
     enrolFinish: vi.fn(),
   },
 }))
 
+vi.mock('qrcode', () => ({ default: { toDataURL: vi.fn().mockResolvedValue('data:image/png;base64,QR') } }))
+vi.mock('@/views/web5/utils', () => ({ safeClipboardWrite: vi.fn().mockResolvedValue(undefined) }))
+
 import i18n from '@/i18n'
-import { signerApi } from '@/api/signer-login'
+import QRCode from 'qrcode'
+import { safeClipboardWrite } from '@/views/web5/utils'
+import { NoPairingRelayError, signerApi } from '@/api/signer-login'
 import SignerCodePrompt from '../SignerCodePrompt.vue'
 import LinkSignerForm from '../LinkSignerForm.vue'
 import ConnectSignerStep from '../ConnectSignerStep.vue'
+import LinkedSignerLoginOffer from '../LinkedSignerLoginOffer.vue'
 
 const api = vi.mocked(signerApi)
 const global = { plugins: [i18n] }
@@ -25,7 +35,12 @@ function mountStep(password = 'hunter2hunter2') {
   return mount(ConnectSignerStep, { props: { password }, global })
 }
 
+async function toPaste(w: { find: ReturnType<typeof mountStep>['find'] }) {
+  await w.find('[data-testid="link-signer-mode-paste"]').trigger('click')
+}
+
 async function link(w: ReturnType<typeof mountStep>) {
+  await toPaste(w)
   await w.find('#link-signer-uri').setValue('bunker://abc')
   await w.find('form').trigger('submit')
   await flushPromises()
@@ -45,14 +60,16 @@ describe('SignerCodePrompt', () => {
 describe('LinkSignerForm', () => {
   beforeEach(() => vi.clearAllMocks())
 
-  it('explains the two approvals and defaults the name to "My signer"', () => {
+  it('explains the two approvals and defaults the name to "My signer"', async () => {
     const w = mount(LinkSignerForm, { global })
+    await toPaste(w)
     expect(w.text()).toContain('approve twice')
     expect((w.find('#link-signer-name').element as HTMLInputElement).value).toBe('My signer')
   })
 
-  it('masks the signer link by default and keeps password managers away', () => {
+  it('masks the signer link by default and keeps password managers away', async () => {
     const w = mount(LinkSignerForm, { global })
+    await toPaste(w)
     const input = w.find('#link-signer-uri')
     expect(input.attributes('type')).toBe('password')
     expect(input.attributes('autocomplete')).toBe('off')
@@ -63,6 +80,7 @@ describe('LinkSignerForm', () => {
 
   it('shows and hides the link with the toggle', async () => {
     const w = mount(LinkSignerForm, { global })
+    await toPaste(w)
     await w.find('#link-signer-uri').setValue('bunker://abc')
     await w.find('[data-testid="link-signer-reveal"]').trigger('click')
     expect(w.find('#link-signer-uri').attributes('type')).toBe('text')
@@ -75,6 +93,7 @@ describe('LinkSignerForm', () => {
   it('still links a pasted link while it is masked, then clears and re-masks the field', async () => {
     api.linkBunker.mockResolvedValue({ id: 'linked-1', name: 'My signer' })
     const w = mount(LinkSignerForm, { global })
+    await toPaste(w)
     const input = w.find('#link-signer-uri')
     await input.setValue('bunker://secret?relay=wss://r&secret=abc')
     await w.find('[data-testid="link-signer-reveal"]').trigger('click')
@@ -87,6 +106,7 @@ describe('LinkSignerForm', () => {
 
   it('only submits a bunker:// link', async () => {
     const w = mount(LinkSignerForm, { global })
+    await toPaste(w)
     await w.find('#link-signer-uri').setValue('https://example.com')
     expect(w.find('button[type="submit"]').attributes('disabled')).toBeDefined()
     await w.find('#link-signer-uri').setValue('bunker://abc?relay=wss://r')
@@ -97,6 +117,7 @@ describe('LinkSignerForm', () => {
     let finish!: (v: { id: string; name: string }) => void
     api.linkBunker.mockReturnValue(new Promise(r => { finish = r }))
     const w = mount(LinkSignerForm, { global })
+    await toPaste(w)
     await w.find('#link-signer-uri').setValue('bunker://abc')
     await w.find('form').trigger('submit')
     expect(api.linkBunker).toHaveBeenCalledWith('bunker://abc', 'My signer')
@@ -110,11 +131,253 @@ describe('LinkSignerForm', () => {
   it('shows a clear message when the signer does not answer', async () => {
     api.linkBunker.mockRejectedValue(new Error('Request timeout'))
     const w = mount(LinkSignerForm, { global })
+    await toPaste(w)
     await w.find('#link-signer-uri').setValue('bunker://abc')
     await w.find('form').trigger('submit')
     await flushPromises()
     expect(w.text()).toContain('did not answer in time')
     expect(w.emitted('linked')).toBeUndefined()
+  })
+})
+
+describe('LinkSignerForm, scanning a code', () => {
+  const identity = { id: 'linked-1', name: 'My signer' }
+  const pairing = { pairing_id: 'p1', uri: 'nostrconnect://abcd?relay=wss%3A%2F%2Fr&secret=s3cret' }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.useFakeTimers()
+  })
+  afterEach(() => vi.useRealTimers())
+
+  async function show(w: ReturnType<typeof mount>) {
+    await w.find('[data-testid="link-signer-scan-form"]').trigger('submit')
+    await flushPromises()
+  }
+
+  it('opens on the scan way, with the name defaulted and nothing started', () => {
+    const w = mount(LinkSignerForm, { global })
+    expect(w.find('[data-testid="link-signer-mode-scan"]').attributes('aria-selected')).toBe('true')
+    expect(w.find('[data-testid="link-signer-scan-form"]').exists()).toBe(true)
+    expect(w.find('#link-signer-uri').exists()).toBe(false)
+    expect((w.find('#link-signer-name').element as HTMLInputElement).value).toBe('My signer')
+    expect(api.linkNostrconnectStart).not.toHaveBeenCalled()
+  })
+
+  it('starts with the name, then shows the QR code, a Copy button and the masked link', async () => {
+    api.linkNostrconnectStart.mockResolvedValue(pairing)
+    api.linkNostrconnectFinish.mockReturnValue(new Promise(() => {}))
+    const w = mount(LinkSignerForm, { global })
+    await w.find('#link-signer-name').setValue('  Phone ')
+    await show(w)
+
+    expect(api.linkNostrconnectStart).toHaveBeenCalledWith('Phone')
+    expect(QRCode.toDataURL).toHaveBeenCalledWith(pairing.uri, expect.objectContaining({ width: 240 }))
+    expect(w.find('[data-testid="link-signer-qr"]').attributes('src')).toBe('data:image/png;base64,QR')
+    expect(w.text()).toContain('choose to connect an app and scan this code')
+    expect(w.text()).toContain('Waiting for your signer to connect')
+    const input = w.find('#link-signer-pair-uri')
+    expect(input.attributes('type')).toBe('password')
+    expect((input.element as HTMLInputElement).value).toBe(pairing.uri)
+    await w.find('[data-testid="link-signer-pair-reveal"]').trigger('click')
+    expect(w.find('#link-signer-pair-uri').attributes('type')).toBe('text')
+
+    await w.find('[data-testid="link-signer-copy"]').trigger('click')
+    expect(safeClipboardWrite).toHaveBeenCalledWith(pairing.uri)
+    expect(w.find('[data-testid="link-signer-copy"]').text()).toBe('Copied')
+  })
+
+  it('polls every 1.5 s until the signer connects, then emits the identity', async () => {
+    api.linkNostrconnectStart.mockResolvedValue(pairing)
+    api.linkNostrconnectFinish
+      .mockResolvedValueOnce({ status: 'pending' })
+      .mockResolvedValueOnce({ status: 'pending' })
+      .mockResolvedValueOnce({ status: 'linked', identity })
+    const w = mount(LinkSignerForm, { global })
+    await show(w)
+    expect(api.linkNostrconnectFinish).toHaveBeenCalledTimes(1)
+    expect(api.linkNostrconnectFinish).toHaveBeenCalledWith('p1', expect.any(AbortSignal))
+
+    await vi.advanceTimersByTimeAsync(1499)
+    expect(api.linkNostrconnectFinish).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(api.linkNostrconnectFinish).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(1500)
+
+    expect(w.emitted('linked')?.[0]).toEqual([identity])
+    expect(w.find('[data-testid="link-signer-pairing"]').exists()).toBe(false)
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(api.linkNostrconnectFinish).toHaveBeenCalledTimes(3)
+  })
+
+  it('stops polling when the form is closed', async () => {
+    api.linkNostrconnectStart.mockResolvedValue(pairing)
+    api.linkNostrconnectFinish.mockResolvedValue({ status: 'pending' })
+    const w = mount(LinkSignerForm, { global })
+    await show(w)
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(api.linkNostrconnectFinish).toHaveBeenCalledTimes(2)
+    w.unmount()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(api.linkNostrconnectFinish).toHaveBeenCalledTimes(2)
+  })
+
+  it('stops polling when the owner cancels or switches to pasting', async () => {
+    api.linkNostrconnectStart.mockResolvedValue(pairing)
+    api.linkNostrconnectFinish.mockResolvedValue({ status: 'pending' })
+    const w = mount(LinkSignerForm, { global })
+    await show(w)
+    await w.find('[data-testid="link-signer-pair-cancel"]').trigger('click')
+    expect(w.find('[data-testid="link-signer-scan-form"]').exists()).toBe(true)
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(api.linkNostrconnectFinish).toHaveBeenCalledTimes(1)
+
+    await show(w)
+    await toPaste(w)
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(api.linkNostrconnectFinish).toHaveBeenCalledTimes(2)
+    expect(w.find('#link-signer-uri').exists()).toBe(true)
+  })
+
+  it('says the code has expired after five minutes, and offers a new one', async () => {
+    api.linkNostrconnectStart.mockResolvedValue(pairing)
+    api.linkNostrconnectFinish.mockResolvedValue({ status: 'pending' })
+    const w = mount(LinkSignerForm, { global })
+    await show(w)
+    await vi.advanceTimersByTimeAsync(5 * 60 * 1000)
+    expect(w.find('[data-testid="link-signer-pair-error"]').text()).toContain('expired')
+    expect(w.find('[data-testid="link-signer-qr"]').exists()).toBe(false)
+    const polls = api.linkNostrconnectFinish.mock.calls.length
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(api.linkNostrconnectFinish).toHaveBeenCalledTimes(polls)
+
+    await w.find('[data-testid="link-signer-new-code"]').trigger('click')
+    await flushPromises()
+    expect(api.linkNostrconnectStart).toHaveBeenCalledTimes(2)
+    expect(w.find('[data-testid="link-signer-qr"]').exists()).toBe(true)
+  })
+
+  it('shows the node\'s reason when the signer is refused, and stops', async () => {
+    api.linkNostrconnectStart.mockResolvedValue(pairing)
+    api.linkNostrconnectFinish.mockRejectedValue(new Error('linked signer denied the request'))
+    const w = mount(LinkSignerForm, { global })
+    await show(w)
+    await vi.advanceTimersByTimeAsync(1500 * 2)
+    expect(w.find('[data-testid="link-signer-pair-error"]').text()).toBe('linked signer denied the request')
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(api.linkNostrconnectFinish).toHaveBeenCalledTimes(3)
+  })
+
+  it('keeps waiting through a slow poll', async () => {
+    api.linkNostrconnectStart.mockResolvedValue(pairing)
+    api.linkNostrconnectFinish
+      .mockRejectedValueOnce(new Error('Request timeout'))
+      .mockResolvedValueOnce({ status: 'linked', identity })
+    const w = mount(LinkSignerForm, { global })
+    await show(w)
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(w.emitted('linked')?.[0]).toEqual([identity])
+  })
+
+  it('explains when no public relay is configured', async () => {
+    api.linkNostrconnectStart.mockRejectedValue(new NoPairingRelayError())
+    const w = mount(LinkSignerForm, { global })
+    await show(w)
+    expect(w.find('[data-testid="link-signer-mode-paste"]').attributes('aria-selected')).toBe('true')
+    expect(w.find('#link-signer-uri').exists()).toBe(true)
+    expect(w.text()).toContain('no public relay')
+  })
+
+  it('stays on the scan way after other start failures', async () => {
+    api.linkNostrconnectStart.mockRejectedValue(new Error('boom'))
+    const w = mount(LinkSignerForm, { global })
+    await show(w)
+    expect(w.find('[data-testid="link-signer-scan-form"]').exists()).toBe(true)
+    expect(w.find('[data-testid="link-signer-pair-error"]').text()).toBe('boom')
+  })
+
+  it('tolerates two failed polls in a row, but not three', async () => {
+    api.linkNostrconnectStart.mockResolvedValue(pairing)
+    api.linkNostrconnectFinish
+      .mockRejectedValueOnce(new Error('network'))
+      .mockRejectedValueOnce(new Error('network'))
+      .mockResolvedValueOnce({ status: 'pending' })
+      .mockRejectedValue(new Error('network'))
+    const w = mount(LinkSignerForm, { global })
+    await show(w)
+    await vi.advanceTimersByTimeAsync(1500 * 2)
+    expect(api.linkNostrconnectFinish).toHaveBeenCalledTimes(3)
+    expect(w.find('[data-testid="link-signer-qr"]').exists()).toBe(true)
+    await vi.advanceTimersByTimeAsync(1500 * 3)
+    expect(api.linkNostrconnectFinish).toHaveBeenCalledTimes(6)
+    expect(w.find('[data-testid="link-signer-pair-error"]').text()).toBe('network')
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(api.linkNostrconnectFinish).toHaveBeenCalledTimes(6)
+  })
+
+  it('asks once more when the time is up, and links if the signer got in at the last moment', async () => {
+    api.linkNostrconnectStart.mockResolvedValue(pairing)
+    api.linkNostrconnectFinish.mockResolvedValue({ status: 'pending' })
+    const w = mount(LinkSignerForm, { global })
+    await show(w)
+    await vi.advanceTimersByTimeAsync(5 * 60 * 1000 - 1)
+    api.linkNostrconnectFinish.mockResolvedValue({ status: 'linked', identity })
+    const before = api.linkNostrconnectFinish.mock.calls.length
+    await vi.advanceTimersByTimeAsync(1)
+    expect(api.linkNostrconnectFinish.mock.calls.length).toBe(before + 1)
+    expect(w.emitted('linked')?.[0]).toEqual([identity])
+    expect(w.find('[data-testid="link-signer-pair-error"]').exists()).toBe(false)
+  })
+
+  it('does not start a second pairing while one is being set up', async () => {
+    let resolve!: (v: typeof pairing) => void
+    api.linkNostrconnectStart.mockReturnValue(new Promise(r => { resolve = r }))
+    api.linkNostrconnectFinish.mockReturnValue(new Promise(() => {}))
+    const w = mount(LinkSignerForm, { global })
+    await w.find('[data-testid="link-signer-scan-form"]').trigger('submit')
+    await w.find('[data-testid="link-signer-scan-form"]').trigger('submit')
+    expect(api.linkNostrconnectStart).toHaveBeenCalledTimes(1)
+    resolve(pairing)
+    await flushPromises()
+    expect(w.find('[data-testid="link-signer-qr"]').exists()).toBe(true)
+  })
+})
+
+describe('LinkedSignerLoginOffer', () => {
+  beforeEach(() => vi.clearAllMocks())
+  const identity = { id: 'linked-9', name: 'Phone' }
+
+  it('offers login, and "Not now" closes', async () => {
+    const w = mount(LinkedSignerLoginOffer, { props: { identity }, global })
+    expect(w.text()).toContain('Phone is linked')
+    await w.find('[data-testid="linked-signer-not-now"]').trigger('click')
+    expect(w.emitted('close')).toHaveLength(1)
+    expect(api.enrolStart).not.toHaveBeenCalled()
+  })
+
+  it('enrols the new identity with the password', async () => {
+    api.enrolStart.mockResolvedValue({ attempt_id: 'e1', code: '0042' })
+    api.enrolFinish.mockResolvedValue(enrolled(false))
+    const w = mount(LinkedSignerLoginOffer, { props: { identity }, global })
+    await w.find('[data-testid="use-signer-to-log-in"]').trigger('click')
+    await w.find('#offer-signer-password').setValue('hunter2hunter2')
+    await w.find('form').trigger('submit')
+    await flushPromises()
+    expect(api.enrolStart).toHaveBeenCalledWith('linked-9', 'hunter2hunter2')
+    expect(w.find('[data-testid="signer-enrolled"]').exists()).toBe(true)
+    await w.find('[data-testid="linked-signer-offer-close"]').trigger('click')
+    expect(w.emitted('close')).toHaveLength(1)
+  })
+
+  it('goes back to the password form when the node refuses before asking the signer', async () => {
+    api.enrolStart.mockRejectedValue(new Error('Password Incorrect'))
+    const w = mount(LinkedSignerLoginOffer, { props: { identity }, global })
+    await w.find('[data-testid="use-signer-to-log-in"]').trigger('click')
+    await w.find('#offer-signer-password').setValue('wrong')
+    await w.find('form').trigger('submit')
+    await flushPromises()
+    expect(w.find('#offer-signer-password').exists()).toBe(true)
+    expect(w.text()).toContain('Password Incorrect')
   })
 })
 

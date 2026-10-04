@@ -59,6 +59,28 @@ export interface SignerStatus {
   recent: SignerAttemptRecord[]
 }
 
+/** A `nostrconnect://` pairing: the signer scans `uri`, the node polls `pairing_id`. */
+export interface NostrconnectPairing {
+  pairing_id: string
+  uri: string
+}
+
+export type NostrconnectFinish = { status: 'pending' } | { status: 'linked'; identity: LinkedIdentity }
+
+/** The node gives up on a pairing after five minutes (`PAIRING_TTL`). */
+export const PAIRING_LIFETIME_MS = 5 * 60 * 1000
+/** The node takes up to eight, but each one lengthens the link and so the QR
+ *  code; three keeps it easy to scan. */
+const MAX_PAIRING_RELAYS = 3
+
+/** Thrown when the node has no relay a signer's device could reach. */
+export class NoPairingRelayError extends Error {
+  constructor() {
+    super('No public relay configured')
+    this.name = 'NoPairingRelayError'
+  }
+}
+
 /** Signer prompts are only accepted from the dashboard on port 80 or 443 (and,
  *  in development, a loopback host), so on any other port the signer options
  *  are hidden. */
@@ -161,6 +183,27 @@ export const signerApi = {
   },
   status(): Promise<SignerStatus> {
     return rpcClient.call<SignerStatus>({ method: 'auth.signer.status', params: {}, maxRetries: 1 })
+  },
+  /** Relays go in the link, so they must be ones the signer's device can reach:
+   *  the node's enabled `wss://` relays, connected ones first. */
+  async linkNostrconnectStart(name: string): Promise<NostrconnectPairing> {
+    const { relays } = await rpcClient.call<{ relays: Array<{ url: string; connected: boolean; enabled: boolean }> }>({
+      method: 'nostr.list-relays', params: {}, maxRetries: 1,
+    })
+    const urls = (relays ?? [])
+      .filter(r => r.enabled && r.url.startsWith('wss://'))
+      .sort((a, b) => Number(b.connected) - Number(a.connected))
+      .map(r => r.url)
+      .slice(0, MAX_PAIRING_RELAYS)
+    if (!urls.length) throw new NoPairingRelayError()
+    return rpcClient.call<NostrconnectPairing>({
+      method: 'identity.link-nostrconnect-start', params: { name, relays: urls }, maxRetries: 1,
+    })
+  },
+  linkNostrconnectFinish(pairingId: string, signal?: AbortSignal): Promise<NostrconnectFinish> {
+    return rpcClient.call<NostrconnectFinish>({
+      method: 'identity.link-nostrconnect-finish', params: { pairing_id: pairingId }, timeout: POLL_TIMEOUT_MS, maxRetries: 1, signal,
+    })
   },
   linkBunker(bunkerUri: string, name: string): Promise<LinkedIdentity> {
     return rpcClient.call<LinkedIdentity>({
