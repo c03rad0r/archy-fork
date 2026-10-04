@@ -221,13 +221,22 @@ const CATALOG_APP_ID_ALIASES: Record<string, string> = {
  *  TLS on it; `none`/`local` = container-published plain HTTP; null = app
  *  unknown to the signed catalog (legacy curated installs).
  *
+ *  `reportedAuth` is the auth the daemon reports from the app's installed
+ *  manifest (`lan-port-auth`). It only fills the gap for an app the catalog
+ *  does not answer for, such as a sideloaded one; the catalog stays
+ *  authoritative wherever it has an answer.
+ *
  *  Resolution order: the app's own manifest, then its alias (the manifest
  *  that actually owns the UI port), then — only for ports no known id
  *  declares — a port-wide scan of the catalog. The scan must be UNANIMOUS:
  *  a host port that any app publishes as plain HTTP (`none`) must never be
  *  answered `gated`, or an https frame URL would point at a port that never
  *  serves TLS. */
-export function portAuth(appId: string, hostPort: number | string): string | null {
+export function portAuth(appId: string, hostPort: number | string, reportedAuth?: string | null): string | null {
+  return catalogPortAuth(appId, hostPort) ?? reportedAuth ?? null
+}
+
+function catalogPortAuth(appId: string, hostPort: number | string): string | null {
   const apps = { ...signedCatalogCache?.apps, ...nodeCatalogCache?.apps }
   if (!apps) return null
   const alias: string | undefined = CATALOG_APP_ID_ALIASES[appId]
@@ -253,9 +262,24 @@ export function portAuth(appId: string, hostPort: number | string): string | nul
 /** Whether an app's host port is fronted by the node's app gate (and so
  *  serves TLS alongside HTTP on the same port). Unknown apps are NOT —
  *  assuming TLS for a container-published port breaks it outright. */
-export function portIsGateFronted(appId: string, hostPort: number | string): boolean {
-  const auth = portAuth(appId, hostPort)
+export function portIsGateFronted(appId: string, hostPort: number | string, reportedAuth?: string | null): boolean {
+  const auth = portAuth(appId, hostPort, reportedAuth)
   return auth === 'gated' || auth === 'open'
+}
+
+/** The auth the daemon reports for an installed app's launch port, when
+ *  `port` is that port. */
+export function reportedPortAuth(
+  address: { 'lan-address': string | null, 'lan-port-auth'?: string | null } | undefined,
+  port: number | string,
+): string | null {
+  const auth = address?.['lan-port-auth']
+  if (!auth || !address['lan-address']) return null
+  try {
+    return new URL(address['lan-address']).port === String(port) ? auth : null
+  } catch {
+    return null
+  }
 }
 
 export function __setSignedCatalogForTests(catalog: SignedAppCatalog | null) {

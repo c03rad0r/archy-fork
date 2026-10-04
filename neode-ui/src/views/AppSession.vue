@@ -277,9 +277,10 @@ const screensaverSuppressedApps = new Set([
 ])
 
 const appUrl = computed(() => {
-  const runtimeUrl = store.data?.['package-data']?.[appId.value]?.installed?.['interface-addresses']?.main?.['lan-address'] || undefined
+  const main = store.data?.['package-data']?.[appId.value]?.installed?.['interface-addresses']?.main
+  const runtimeUrl = main?.['lan-address'] || undefined
   const deepPath = props.pathProp ?? (route.query.path as string | undefined)
-  return canonicalAppUrl(resolveAppUrl(appId.value, deepPath, runtimeUrl))
+  return canonicalAppUrl(resolveAppUrl(appId.value, deepPath, runtimeUrl, main?.['lan-port-auth']))
 })
 
 // Readiness protects a first load. A transient background probe must not tear
