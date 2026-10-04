@@ -294,6 +294,11 @@ impl RpcHandler {
         validate_identity_id(id)?;
 
         let manager = IdentityManager::new(&self.config.data_dir).await?;
+        // Its login enrolment goes first, so a delete that fails part-way
+        // never leaves an enrolment behind. Password login is unaffected.
+        if self.auth_manager.remove_login_signer(id).await? {
+            tracing::info!(identity = %id, "Removed the login enrolment of a deleted identity");
+        }
         manager.delete(id).await?;
 
         Ok(serde_json::json!({ "ok": true }))
@@ -1136,6 +1141,34 @@ fn pairing_relays(params: &serde_json::Value) -> Result<Vec<nostr_sdk::RelayUrl>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn deleting_an_identity_drops_its_login_enrolment() {
+        let handler = crate::api::rpc::tests_support::test_rpc_handler().await;
+        let (handler, dir) = (handler.0, handler.1);
+        let auth = crate::auth::AuthManager::new(dir.path().to_path_buf());
+        auth.setup_user("password123").await.unwrap();
+        let manager = IdentityManager::new(dir.path()).await.unwrap();
+        let record = manager
+            .create("Signer".to_string(), IdentityPurpose::Personal)
+            .await
+            .unwrap();
+        auth.add_login_signer(crate::auth::LoginSigner {
+            identity_id: record.id.clone(),
+            pubkey: "ab".repeat(32),
+            added_at: "2026-10-03T00:00:00Z".to_string(),
+        })
+        .await
+        .unwrap();
+
+        handler
+            .handle_identity_delete(Some(serde_json::json!({ "id": record.id })))
+            .await
+            .unwrap();
+        assert!(auth.login_signers().await.unwrap().is_empty());
+        assert!(manager.get(&record.id).await.is_err());
+        assert!(auth.verify_password("password123").await.unwrap());
+    }
 
     #[test]
     fn pairing_relays_are_one_to_eight_websocket_urls() {

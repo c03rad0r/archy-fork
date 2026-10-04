@@ -248,6 +248,29 @@ pub fn verify_remote_event(
     Ok(())
 }
 
+/// The name a signer shows for this node as the requester.
+pub const CLIENT_NAME: &str = "Archipelago";
+
+/// A request's NIP-46 params. `connect` also carries the client metadata,
+/// `[remote_signer_pubkey, secret, permissions, metadata]`, with empty
+/// strings for an absent secret and for no requested permissions (as
+/// nostr-tools sends them), so the signer can name the node on its prompts
+/// instead of showing a bare client key.
+fn request_params(request: &NostrConnectRequest) -> Vec<String> {
+    match request {
+        NostrConnectRequest::Connect {
+            remote_signer_public_key,
+            secret,
+        } => vec![
+            remote_signer_public_key.to_hex(),
+            secret.clone().unwrap_or_default(),
+            String::new(),
+            serde_json::json!({ "name": CLIENT_NAME }).to_string(),
+        ],
+        other => other.params(),
+    }
+}
+
 /// Map a NIP-46 error string to a typed error. Signers word these freely, so
 /// match on the usual phrases and keep anything else as a bad response.
 fn classify_signer_error(method: &NostrConnectMethod, error: &str) -> RemoteSignerError {
@@ -464,7 +487,7 @@ impl NostrConnectSigner {
         let message = NostrConnectMessage::Request {
             id: request_id.clone(),
             method,
-            params: request.params(),
+            params: request_params(&request),
         };
         let event =
             EventBuilder::nostr_connect(&self.client_keys, self.remote_signer_pubkey, message)
@@ -1388,7 +1411,7 @@ pub fn nostrconnect_uri(client_pubkey: &PublicKey, relays: &[RelayUrl], secret: 
         }
         query
             .append_pair("secret", secret)
-            .append_pair("name", "Archipelago")
+            .append_pair("name", CLIENT_NAME)
             .append_pair("perms", PAIRING_PERMS);
     }
     url.to_string()
@@ -2764,6 +2787,31 @@ pub(crate) mod tests {
                 .unwrap(),
             nostr_sdk::filter::MatchEventOptions::default()
         ));
+    }
+
+    #[test]
+    fn connect_names_the_node_to_the_signer() {
+        let remote = Keys::generate().public_key();
+        let params = request_params(&NostrConnectRequest::Connect {
+            remote_signer_public_key: remote,
+            secret: Some("one-time".to_string()),
+        });
+        assert_eq!(params[0], remote.to_hex());
+        assert_eq!(params[1], "one-time");
+        assert_eq!(params[2], "");
+        let metadata: serde_json::Value = serde_json::from_str(&params[3]).unwrap();
+        assert_eq!(metadata["name"], "Archipelago");
+
+        let params = request_params(&NostrConnectRequest::Connect {
+            remote_signer_public_key: remote,
+            secret: None,
+        });
+        assert_eq!(params.len(), 4);
+        assert_eq!(params[1], "");
+
+        // Other requests keep the library's params.
+        let ping = NostrConnectRequest::Ping;
+        assert_eq!(request_params(&ping), ping.params());
     }
 
     #[test]

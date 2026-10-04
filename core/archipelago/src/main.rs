@@ -96,6 +96,7 @@ pub mod seed;
 mod server;
 mod session;
 mod settings;
+mod signer_login;
 mod snapshot_budget;
 mod state;
 mod storage_crypto;

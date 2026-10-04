@@ -12,6 +12,11 @@ pub(crate) const UNAUTHENTICATED_METHODS: &[&str] = &[
     "auth.login",
     "auth.login.totp",
     "auth.login.backup",
+    // Signer login: the public "is a signer enrolled" flag, and the login
+    // itself (rate-limited with auth.login, see api/rpc/mod.rs).
+    "auth.login.signer.available",
+    "auth.login.signer.start",
+    "auth.login.signer.finish",
     "auth.isOnboardingComplete",
     "auth.isSetup",
     "auth.setup",
@@ -286,6 +291,35 @@ mod sanitize_tests {
             "linked identities sign full events only",
             "this identity's key lives in a linked signer",
             "Invalid bunker URI: it names no relay",
+        ] {
+            assert_eq!(sanitize_error_message(msg), msg);
+        }
+    }
+
+    #[test]
+    fn signer_login_errors_reach_the_login_page() {
+        use crate::signer_login::*;
+        for msg in [
+            NOT_ENABLED,
+            ALREADY_WAITING,
+            PAUSED,
+            EXPIRED,
+            GONE,
+            OTHER_BROWSER,
+            PUBLIC_OFFLINE,
+            PUBLIC_DENIED,
+            PUBLIC_TIMEOUT,
+            PUBLIC_REFUSED,
+            PUBLIC_FAILED,
+            ENROL_BUSY_LOGIN,
+            ENROL_BUSY,
+            ENROL_EXPIRED,
+            "Invalid signer login: the code does not match",
+            "Already exists: a signer is already enrolled for login; remove it first",
+            "Invalid identity: only an identity linked to a signer can log in",
+            "Invalid identity: it is no longer linked to this signer",
+            "Session expired. Please log in with your password again.",
+            "Missing Host header",
         ] {
             assert_eq!(sanitize_error_message(msg), msg);
         }

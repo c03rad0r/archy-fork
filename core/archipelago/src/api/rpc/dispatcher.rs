@@ -49,6 +49,10 @@ impl RpcHandler {
             "auth.createDeviceToken" => self.handle_auth_create_device_token(params).await,
             "auth.listDeviceTokens" => self.handle_auth_list_device_tokens().await,
             "auth.revokeDeviceToken" => self.handle_auth_revoke_device_token(params).await,
+            "auth.signer.list" => self.handle_signer_list().await,
+            "auth.signer.remove" => self.handle_signer_remove(params).await,
+            "auth.signer.status" => self.handle_signer_status().await,
+            "auth.login.signer.available" => self.handle_signer_login_available().await,
 
             // Seed management (BIP-39 mnemonic)
             "seed.generate" => self.handle_seed_generate().await,

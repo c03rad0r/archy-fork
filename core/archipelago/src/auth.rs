@@ -80,6 +80,19 @@ pub struct User {
     /// User role for RBAC (defaults to Admin for backward compatibility)
     #[serde(default)]
     pub role: UserRole,
+    /// Linked signers that may log in to the dashboard. The password always
+    /// works as well; these never replace it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub login_signers: Vec<LoginSigner>,
+}
+
+/// A linked identity enrolled to log in to the dashboard through its signer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoginSigner {
+    pub identity_id: String,
+    /// The identity's Nostr key (hex), which signs the login challenge.
+    pub pubkey: String,
+    pub added_at: String,
 }
 
 /// Cloneable: it holds only the data dir, and the app gate needs its own
@@ -144,6 +157,7 @@ impl AuthManager {
             onboarding_complete,
             totp: None,
             role: UserRole::default(),
+            login_signers: Vec::new(),
         };
 
         let user_file = self.data_dir.join("user.json");
@@ -262,6 +276,81 @@ impl AuthManager {
     /// Update TOTP data in place (e.g. after consuming a backup code or recording a used step).
     pub async fn update_totp(&self, totp_data: TotpData) -> Result<()> {
         self.save_totp(totp_data).await
+    }
+
+    /// Linked signers enrolled for login, first enrolled first.
+    pub async fn login_signers(&self) -> Result<Vec<LoginSigner>> {
+        Ok(self
+            .get_user()
+            .await?
+            .map(|u| u.login_signers)
+            .unwrap_or_default())
+    }
+
+    /// Enrol a login signer. One for now: a second is refused until the
+    /// first is removed, so no enrolment sits unused.
+    pub async fn add_login_signer(&self, signer: LoginSigner) -> Result<()> {
+        let mut user = self
+            .get_user()
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("User not set up"))?;
+        if user
+            .login_signers
+            .iter()
+            .any(|s| s.identity_id == signer.identity_id)
+        {
+            anyhow::bail!("Already exists: this identity is already enrolled for login");
+        }
+        if !user.login_signers.is_empty() {
+            anyhow::bail!(
+                "Already exists: a signer is already enrolled for login; remove it first"
+            );
+        }
+        user.login_signers.push(signer);
+        self.write_user_atomically(&user).await
+    }
+
+    /// Remove an identity's login enrolment, if it has one. Password login
+    /// is untouched. Returns whether there was one.
+    pub async fn remove_login_signer(&self, identity_id: &str) -> Result<bool> {
+        let Some(mut user) = self.get_user().await? else {
+            return Ok(false);
+        };
+        let before = user.login_signers.len();
+        user.login_signers.retain(|s| s.identity_id != identity_id);
+        if user.login_signers.len() == before {
+            return Ok(false);
+        }
+        self.write_user_atomically(&user).await?;
+        Ok(true)
+    }
+
+    /// Replace user.json through a synced temporary file, so a crash
+    /// mid-write cannot leave it truncated and lock the owner out. The new
+    /// file keeps the old one's permissions (it holds the password hash),
+    /// and is created owner-only when there was none.
+    async fn write_user_atomically(&self, user: &User) -> Result<()> {
+        let path = self.data_dir.join("user.json");
+        let tmp = path.with_extension("json.tmp");
+        let _ = fs::remove_file(&tmp).await;
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let mut file = options.open(&tmp).await?;
+        tokio::io::AsyncWriteExt::write_all(
+            &mut file,
+            serde_json::to_string_pretty(user)?.as_bytes(),
+        )
+        .await?;
+        if let Ok(existing) = fs::metadata(&path).await {
+            fs::set_permissions(&tmp, existing.permissions()).await?;
+        }
+        file.sync_all().await?;
+        drop(file);
+        fs::rename(&tmp, &path).await?;
+        fs::File::open(&self.data_dir).await?.sync_all().await?;
+        Ok(())
     }
 
     pub async fn verify_password(&self, password: &str) -> Result<bool> {
@@ -460,6 +549,77 @@ mod tests {
         assert!(auth.is_setup().await.unwrap());
         assert!(auth.verify_password("password123").await.unwrap());
         assert!(!auth.verify_password("wrong").await.unwrap());
+    }
+
+    fn login_signer(identity_id: &str) -> LoginSigner {
+        LoginSigner {
+            identity_id: identity_id.to_string(),
+            pubkey: "ab".repeat(32),
+            added_at: "2026-10-03T00:00:00Z".to_string(),
+        }
+    }
+
+    #[tokio::test]
+    async fn login_signers_are_kept_beside_the_password() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth = AuthManager::new(dir.path().to_path_buf());
+        auth.setup_user("password123").await.unwrap();
+        assert!(auth.login_signers().await.unwrap().is_empty());
+
+        auth.add_login_signer(login_signer("a")).await.unwrap();
+        assert_eq!(auth.login_signers().await.unwrap(), vec![login_signer("a")]);
+        // One login signer for now, and no duplicates.
+        let again = auth.add_login_signer(login_signer("a")).await.unwrap_err();
+        assert!(again.to_string().starts_with("Already exists"), "{again}");
+        let second = auth.add_login_signer(login_signer("b")).await.unwrap_err();
+        assert!(second.to_string().contains("remove it first"), "{second}");
+
+        // Written in full, with no temporary file left behind, and with the
+        // file's permissions kept.
+        assert!(!dir.path().join("user.json.tmp").exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode =
+                |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            let user_file = dir.path().join("user.json");
+            std::fs::set_permissions(&user_file, std::fs::Permissions::from_mode(0o640)).unwrap();
+            auth.remove_login_signer("nobody").await.unwrap();
+            auth.add_login_signer(login_signer("b")).await.unwrap_err();
+            auth.remove_login_signer("a").await.unwrap();
+            assert_eq!(mode(&user_file), 0o640);
+            auth.add_login_signer(login_signer("a")).await.unwrap();
+            assert_eq!(mode(&user_file), 0o640);
+        }
+        assert!(auth.verify_password("password123").await.unwrap());
+
+        assert!(!auth.remove_login_signer("b").await.unwrap());
+        assert!(auth.remove_login_signer("a").await.unwrap());
+        assert!(auth.login_signers().await.unwrap().is_empty());
+        assert!(auth.verify_password("password123").await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn user_files_without_login_signers_still_parse() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth = AuthManager::new(dir.path().to_path_buf());
+        auth.setup_user("password123").await.unwrap();
+        let written = std::fs::read_to_string(dir.path().join("user.json")).unwrap();
+        assert!(!written.contains("login_signers"));
+        assert!(auth.login_signers().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn other_user_writes_keep_the_login_signers() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth = AuthManager::new(dir.path().to_path_buf());
+        auth.setup_user("password123").await.unwrap();
+        auth.add_login_signer(login_signer("a")).await.unwrap();
+        auth.complete_onboarding().await.unwrap();
+        auth.change_password("password123", "N3w-Password!x", false)
+            .await
+            .unwrap();
+        assert_eq!(auth.login_signers().await.unwrap(), vec![login_signer("a")]);
     }
 
     #[tokio::test]

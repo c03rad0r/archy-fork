@@ -48,6 +48,7 @@ mod response;
 mod router;
 mod security;
 mod seed_rpc;
+mod signer_login;
 mod streaming;
 mod system;
 pub(crate) mod tor;
@@ -197,6 +198,8 @@ pub struct RpcHandler {
     /// by moving from the dashboard to an app port.
     pub(crate) app_gate: Arc<crate::appgate::AppGate>,
     endpoint_rate_limiter: EndpointRateLimiter,
+    /// Signer login and enrolment attempts, with the node-wide login budget.
+    signer_logins: Arc<crate::signer_login::LoginAttempts>,
     response_cache: ResponseCache,
     playback_handles: crate::playback_handles::PlaybackHandles,
     mesh_service: Arc<tokio::sync::RwLock<Option<crate::mesh::MeshService>>>,
@@ -285,6 +288,7 @@ impl RpcHandler {
             login_rate_limiter,
             app_gate,
             endpoint_rate_limiter,
+            signer_logins: Arc::new(crate::signer_login::LoginAttempts::default()),
             response_cache: ResponseCache::new(5),
             playback_handles: Default::default(),
             mesh_service: Arc::new(tokio::sync::RwLock::new(None)),
@@ -409,6 +413,32 @@ impl RpcHandler {
             ));
         }
 
+        // Login signers decide who can log in, so they are managed from the
+        // dashboard (or an authenticated non-browser client) only.
+        if signer_login::login_signer_method(&rpc_req.method)
+            && !nostr_signing_origin_allowed(&parts.headers, self.config.dev_mode)
+        {
+            return Ok(self.error_response(
+                403,
+                "Managing login signers is only allowed from the dashboard",
+                StatusCode::FORBIDDEN,
+            ));
+        }
+
+        // Requests that put a prompt on the owner's signer, or collect its
+        // answer, come from the dashboard on this host or from a non-browser
+        // client only: never from an app port, which could show the owner
+        // the matching code, nor from another site.
+        if signer_login::signer_prompt_method(&rpc_req.method)
+            && !signer_login::signer_prompt_origin_allowed(&parts.headers, self.config.dev_mode)
+        {
+            return Ok(self.error_response(
+                403,
+                "Signer login is only allowed from the dashboard",
+                StatusCode::FORBIDDEN,
+            ));
+        }
+
         // Enforce authentication for non-allowlisted methods
         let is_unauthenticated = UNAUTHENTICATED_METHODS.contains(&rpc_req.method.as_str());
         if !is_unauthenticated || rpc_req.method.starts_with("auth.") {
@@ -523,8 +553,12 @@ impl RpcHandler {
             }
         }
 
-        // Rate limit login attempts
-        if rpc_req.method == "auth.login" {
+        // Rate limit login attempts. A signer login start shares the budget:
+        // each one puts a prompt on the owner's signer.
+        if matches!(
+            rpc_req.method.as_str(),
+            "auth.login" | "auth.login.signer.start"
+        ) {
             let client_ip = extract_client_ip(&parts);
             if !self.login_rate_limiter.check(client_ip).await {
                 return Ok(self.rate_limit_response());
@@ -548,7 +582,10 @@ impl RpcHandler {
 
         // Extract params; clone for post-routing use (login 2FA check needs password)
         let params = rpc_req.params;
-        let login_params: Option<serde_json::Value> = if rpc_req.method == "auth.login" {
+        let login_params: Option<serde_json::Value> = if matches!(
+            rpc_req.method.as_str(),
+            "auth.login" | "auth.login.signer.finish"
+        ) {
             params.clone()
         } else {
             None
@@ -569,7 +606,18 @@ impl RpcHandler {
 
         // Route to handler (track latency for metrics)
         let rpc_start = std::time::Instant::now();
-        let result = Self::dispatch(&self, &rpc_req.method, params, &session_token).await;
+        let result = if signer_login::signer_prompt_method(&rpc_req.method) {
+            // The session as it stands after any remember-me restore.
+            let session = new_session_cookies
+                .as_ref()
+                .map(|(token, _)| token.as_str())
+                .or(session_token.as_deref());
+            let client_ip = extract_client_ip(&parts);
+            self.dispatch_signer_login(&rpc_req.method, params, &parts.headers, session, client_ip)
+                .await
+        } else {
+            Self::dispatch(&self, &rpc_req.method, params, &session_token).await
+        };
 
         // Record RPC latency for monitoring
         let elapsed_ms = rpc_start.elapsed().as_secs_f64() * 1000.0;
@@ -687,6 +735,8 @@ impl RpcHandler {
         // the token was minted from an already-authenticated session, and there
         // is no password with which to decrypt the TOTP secret anyway.
         if method == "auth.login" && rpc_resp.error.is_none() {
+            // The owner is here: clear a signer login pause others tripped.
+            self.signer_logins.password_login();
             let password = login_params
                 .as_ref()
                 .and_then(|p| p.get("password"))
@@ -719,8 +769,16 @@ impl RpcHandler {
                         let csrf_token = derive_csrf_token(&token).await?;
                         self.set_session_cookie(response, &token, secure_suffix);
                         self.set_csrf_cookie(response, &csrf_token, secure_suffix);
+                        // The password is right, so the page may now learn
+                        // that a signer can stand in for the TOTP code.
+                        let signer = !self
+                            .auth_manager
+                            .login_signers()
+                            .await
+                            .unwrap_or_default()
+                            .is_empty();
                         let totp_body = serde_json::json!({
-                            "result": { "requires_totp": true },
+                            "result": { "requires_totp": true, "signer": signer },
                             "error": null
                         });
                         *response.body_mut() =
@@ -734,6 +792,73 @@ impl RpcHandler {
                 self.set_session_cookie(response, &token, secure_suffix);
                 self.set_csrf_cookie(response, &csrf_token, secure_suffix);
                 self.set_remember_cookie(response, &remember_token, secure_suffix);
+            }
+        }
+
+        // Signer login. Every start counts against the login rate limit, as
+        // does a finish that fails. A binding token goes into a cookie named
+        // for its attempt rather than the response body.
+        if method == "auth.login.signer.start" {
+            self.login_rate_limiter.record_failure(client_ip).await;
+            let result = rpc_resp.result.as_mut().and_then(|r| r.as_object_mut());
+            if let Some(obj) = result {
+                let binding = obj.remove("binding");
+                let cookie = obj
+                    .get("attempt_id")
+                    .and_then(|v| v.as_str())
+                    .and_then(crate::signer_login::binding_cookie_name);
+                if let (Some(binding), Some(cookie)) =
+                    (binding.as_ref().and_then(|v| v.as_str()), cookie)
+                {
+                    self.set_signer_binding_cookie(response, &cookie, binding, secure_suffix);
+                }
+                let body_bytes = serde_json::to_vec(&rpc_resp).unwrap_or_default();
+                *response.body_mut() = hyper::Body::from(body_bytes);
+            }
+        }
+        if method == "auth.login.signer.finish" {
+            let approved = rpc_resp
+                .result
+                .as_ref()
+                .and_then(|r| r.get("status"))
+                .and_then(|v| v.as_str())
+                == Some("approved");
+            let pending = rpc_resp.error.is_none() && !approved;
+            if rpc_resp.error.is_some() {
+                self.login_rate_limiter.record_failure(client_ip).await;
+            }
+            let cookie = login_params
+                .as_ref()
+                .and_then(|p| p.get("attempt_id"))
+                .and_then(|v| v.as_str())
+                .and_then(crate::signer_login::binding_cookie_name);
+            if let (false, Some(cookie)) = (pending, cookie) {
+                // This attempt is used up or gone either way. Other
+                // attempts' cookies have other names and are left alone.
+                self.set_signer_binding_cookie(response, &cookie, "", secure_suffix);
+            }
+            if approved {
+                let upgraded = rpc_resp
+                    .result
+                    .as_mut()
+                    .and_then(|r| r.as_object_mut())
+                    .and_then(|obj| obj.remove("new_session_token"))
+                    .and_then(|v| v.as_str().map(str::to_string));
+                // A 2FA login: the pending session was upgraded in place of
+                // the TOTP code, and its new token is set here as
+                // `auth.login.totp` sets it. Otherwise a session is minted
+                // as `auth.login` mints one.
+                let token = match upgraded {
+                    Some(token) => token,
+                    None => self.session_store.create().await,
+                };
+                let csrf_token = derive_csrf_token(&token).await?;
+                let remember_token = self.session_store.create_remember_token().await?;
+                self.set_session_cookie(response, &token, secure_suffix);
+                self.set_csrf_cookie(response, &csrf_token, secure_suffix);
+                self.set_remember_cookie(response, &remember_token, secure_suffix);
+                let body_bytes = serde_json::to_vec(&rpc_resp).unwrap_or_default();
+                *response.body_mut() = hyper::Body::from(body_bytes);
             }
         }
 
@@ -830,6 +955,30 @@ impl RpcHandler {
             cookie_header(&format!(
                 "csrf_token={}; SameSite=Lax; Path=/{}",
                 csrf_token, secure_suffix
+            )),
+        );
+    }
+
+    /// The cookie `name` binding a signer login attempt to this browser; an
+    /// empty `binding` clears it. Scoped to the RPC path and never sent
+    /// cross-site.
+    fn set_signer_binding_cookie(
+        &self,
+        response: &mut Response<hyper::Body>,
+        name: &str,
+        binding: &str,
+        secure_suffix: &str,
+    ) {
+        let max_age = if binding.is_empty() {
+            0
+        } else {
+            crate::signer_login::ATTEMPT_TTL.as_secs()
+        };
+        response.headers_mut().append(
+            "Set-Cookie",
+            cookie_header(&format!(
+                "{}={}; HttpOnly; SameSite=Strict; Path=/rpc/; Max-Age={}{}",
+                name, binding, max_age, secure_suffix
             )),
         );
     }
@@ -1055,5 +1204,617 @@ mod csrf_recovery_tests {
             "valid retry must reach the handler"
         );
         assert!(settings.exists());
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests_support {
+    use super::RpcHandler;
+    use std::sync::Arc;
+
+    /// A handler over a fresh temporary data dir, with no orchestrator.
+    pub(crate) async fn test_rpc_handler() -> (Arc<RpcHandler>, tempfile::TempDir) {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let config = crate::config::Config {
+            data_dir: tmp.path().to_path_buf(),
+            ..Default::default()
+        };
+        let session_store =
+            crate::session::SessionStore::new_for_tests(tmp.path().join("sessions.json"));
+        let handler = RpcHandler::new(
+            config,
+            Arc::new(crate::state::StateManager::new()),
+            Arc::new(crate::monitoring::MetricsStore::new()),
+            session_store,
+            None,
+            None,
+        )
+        .await
+        .expect("RpcHandler::new");
+        (Arc::new(handler), tmp)
+    }
+}
+
+#[cfg(test)]
+mod signer_login_tests {
+    use super::tests_support::test_rpc_handler;
+    use super::*;
+
+    const LOOPBACK: std::net::IpAddr = std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+
+    fn rpc(handler_result: serde_json::Value) -> RpcResponse {
+        RpcResponse {
+            result: Some(handler_result),
+            error: None,
+        }
+    }
+
+    fn failed(message: &str) -> RpcResponse {
+        RpcResponse {
+            result: None,
+            error: Some(RpcError {
+                code: -1,
+                message: message.to_string(),
+                data: None,
+            }),
+        }
+    }
+
+    async fn apply(
+        handler: &RpcHandler,
+        method: &str,
+        rpc_resp: &mut RpcResponse,
+        login_params: Option<serde_json::Value>,
+    ) -> Response<hyper::Body> {
+        let mut response = json_response(StatusCode::OK, &serde_json::to_vec(&rpc_resp).unwrap());
+        handler
+            .apply_auth_cookies(
+                method,
+                rpc_resp,
+                &mut response,
+                &None,
+                &login_params,
+                &None,
+                LOOPBACK,
+                "",
+            )
+            .await;
+        response
+    }
+
+    fn cookies(response: &Response<hyper::Body>) -> Vec<String> {
+        response
+            .headers()
+            .get_all("set-cookie")
+            .iter()
+            .map(|v| v.to_str().unwrap().to_string())
+            .collect()
+    }
+
+    fn cookie_value(cookies: &[String], name: &str) -> Option<String> {
+        cookies.iter().find_map(|c| {
+            c.strip_prefix(&format!("{name}="))
+                .map(|rest| rest.split(';').next().unwrap_or("").to_string())
+        })
+    }
+
+    async fn body(response: Response<hyper::Body>) -> serde_json::Value {
+        let bytes = hyper::body::to_bytes(response.into_body()).await.unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    async fn call_with(
+        handler: &Arc<RpcHandler>,
+        method: &str,
+        params: serde_json::Value,
+        headers: &[(&str, &str)],
+    ) -> Response<hyper::Body> {
+        let mut request = Request::builder().method("POST").uri("/rpc/v1");
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let request = request
+            .body(hyper::Body::from(
+                serde_json::json!({ "method": method, "params": params }).to_string(),
+            ))
+            .unwrap();
+        Arc::clone(handler).handle(request).await.unwrap()
+    }
+
+    async fn call(
+        handler: &Arc<RpcHandler>,
+        method: &str,
+        headers: &[(&str, &str)],
+    ) -> Response<hyper::Body> {
+        call_with(handler, method, serde_json::json!({}), headers).await
+    }
+
+    const ATTEMPT: &str = "0123456789abcdef0123456789abcdef";
+    const ATTEMPT_COOKIE: &str = "signer_login_01234567";
+
+    #[tokio::test]
+    async fn start_moves_the_binding_into_a_strict_http_only_cookie() {
+        let (handler, _dir) = test_rpc_handler().await;
+        let mut resp = rpc(serde_json::json!({
+            "attempt_id": ATTEMPT,
+            "code": "0421",
+            "binding": "secret-binding",
+        }));
+        let response = apply(&handler, "auth.login.signer.start", &mut resp, None).await;
+        let set = cookies(&response);
+        let binding = set
+            .iter()
+            .find(|c| c.starts_with(&format!("{ATTEMPT_COOKIE}=")))
+            .expect("binding cookie");
+        assert!(binding.starts_with(&format!("{ATTEMPT_COOKIE}=secret-binding;")));
+        for attribute in ["HttpOnly", "SameSite=Strict", "Path=/rpc/", "Max-Age=120"] {
+            assert!(binding.contains(attribute), "{binding}");
+        }
+        // No session yet, and the token is not in the body.
+        assert!(cookie_value(&set, "session").is_none());
+        let body = body(response).await;
+        assert_eq!(body["result"]["code"], "0421");
+        assert_eq!(body["result"]["attempt_id"], ATTEMPT);
+        assert!(body["result"].get("binding").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_2fa_start_sets_no_binding_cookie() {
+        let (handler, _dir) = test_rpc_handler().await;
+        let mut resp = rpc(serde_json::json!({
+            "attempt_id": ATTEMPT,
+            "code": "0421",
+            "binding": null,
+        }));
+        let response = apply(&handler, "auth.login.signer.start", &mut resp, None).await;
+        assert!(cookies(&response).is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_approved_login_without_2fa_mints_a_session_and_clears_its_binding() {
+        let (handler, _dir) = test_rpc_handler().await;
+        let mut resp = rpc(serde_json::json!({ "status": "approved" }));
+        let response = apply(
+            &handler,
+            "auth.login.signer.finish",
+            &mut resp,
+            Some(serde_json::json!({ "attempt_id": ATTEMPT })),
+        )
+        .await;
+        let set = cookies(&response);
+        let session = cookie_value(&set, "session").expect("session cookie");
+        assert!(handler.session_store.validate(&session).await);
+        assert!(cookie_value(&set, "csrf_token").is_some());
+        assert!(cookie_value(&set, "remember").is_some());
+        let cleared = set
+            .iter()
+            .find(|c| c.starts_with(&format!("{ATTEMPT_COOKIE}=")))
+            .expect("binding cleared");
+        assert!(cleared.starts_with(&format!("{ATTEMPT_COOKIE}=;")));
+        assert!(cleared.contains("Max-Age=0") && cleared.contains("Path=/rpc/"));
+    }
+
+    #[tokio::test]
+    async fn an_approved_2fa_login_sets_the_upgraded_session() {
+        let (handler, _dir) = test_rpc_handler().await;
+        let pending = handler.session_store.create_pending(vec![1, 2, 3]).await;
+        let upgraded = handler
+            .session_store
+            .upgrade_to_full(&pending)
+            .await
+            .unwrap();
+        let mut resp = rpc(serde_json::json!({
+            "status": "approved",
+            "new_session_token": upgraded,
+        }));
+        let response = apply(
+            &handler,
+            "auth.login.signer.finish",
+            &mut resp,
+            Some(serde_json::json!({ "attempt_id": ATTEMPT })),
+        )
+        .await;
+        let set = cookies(&response);
+        assert_eq!(
+            cookie_value(&set, "session").as_deref(),
+            Some(upgraded.as_str())
+        );
+        assert!(cookie_value(&set, "remember").is_some());
+        // The token is not left in the body.
+        let body = body(response).await;
+        assert_eq!(body["result"]["status"], "approved");
+        assert!(body["result"].get("new_session_token").is_none());
+    }
+
+    #[tokio::test]
+    async fn password_login_on_a_2fa_node_offers_the_signer_at_the_totp_step() {
+        let (handler, dir) = test_rpc_handler().await;
+        let auth = crate::auth::AuthManager::new(dir.path().to_path_buf());
+        auth.setup_user("password123").await.unwrap();
+        let setup = crate::totp::setup("password123").unwrap();
+        auth.save_totp(setup.totp_data).await.unwrap();
+        let login = Some(serde_json::json!({ "password": "password123" }));
+
+        let mut resp = rpc(serde_json::Value::Null);
+        let response = apply(&handler, "auth.login", &mut resp, login.clone()).await;
+        let first = body(response).await;
+        assert_eq!(first["result"]["requires_totp"], true);
+        assert_eq!(first["result"]["signer"], false);
+
+        auth.add_login_signer(crate::auth::LoginSigner {
+            identity_id: "signer-identity".to_string(),
+            pubkey: "ab".repeat(32),
+            added_at: "2026-10-03T00:00:00Z".to_string(),
+        })
+        .await
+        .unwrap();
+        let mut resp = rpc(serde_json::Value::Null);
+        let response = apply(&handler, "auth.login", &mut resp, login).await;
+        let set = cookies(&response);
+        let pending = cookie_value(&set, "session").expect("pending session");
+        // Still a pending session: the TOTP code or the signer must follow.
+        assert!(!handler.session_store.validate(&pending).await);
+        assert!(handler.session_store.is_pending(&pending).await);
+        let body = body(response).await;
+        assert_eq!(body["result"]["requires_totp"], true);
+        assert_eq!(body["result"]["signer"], true);
+    }
+
+    #[tokio::test]
+    async fn a_2fa_login_whose_pending_session_was_used_meanwhile_mints_nothing() {
+        use crate::signer_login::{Approval, Purpose};
+        let (handler, _dir) = test_rpc_handler().await;
+        let pending = handler.session_store.create_pending(vec![1, 2, 3]).await;
+        let started = handler
+            .signer_logins
+            .start(Purpose::Login, "pending-used-test", Some(&pending), async {
+                Ok(Approval {
+                    signer: crate::auth::LoginSigner {
+                        identity_id: "id".to_string(),
+                        pubkey: "ab".repeat(32),
+                        added_at: "now".to_string(),
+                    },
+                    approval: std::time::Duration::ZERO,
+                })
+            })
+            .unwrap();
+        // The TOTP code was entered in another tab while the signer asked.
+        handler
+            .session_store
+            .upgrade_to_full(&pending)
+            .await
+            .unwrap();
+        let session_cookie = format!("session={pending}");
+        let response = call_with(
+            &handler,
+            "auth.login.signer.finish",
+            serde_json::json!({ "attempt_id": started.attempt_id }),
+            &[("cookie", session_cookie.as_str())],
+        )
+        .await;
+        let set = cookies(&response);
+        assert!(cookie_value(&set, "session").is_none(), "{set:?}");
+        assert!(cookie_value(&set, "remember").is_none(), "{set:?}");
+        assert_eq!(
+            body(response).await["error"]["message"],
+            "Session expired. Please log in with your password again."
+        );
+    }
+
+    #[tokio::test]
+    async fn a_pending_finish_sets_no_cookies() {
+        let (handler, _dir) = test_rpc_handler().await;
+        let mut resp = rpc(serde_json::json!({ "status": "pending" }));
+        let response = apply(
+            &handler,
+            "auth.login.signer.finish",
+            &mut resp,
+            Some(serde_json::json!({ "attempt_id": ATTEMPT })),
+        )
+        .await;
+        assert!(cookies(&response).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_failed_finish_clears_only_its_own_binding_and_mints_nothing() {
+        let (handler, _dir) = test_rpc_handler().await;
+        let mut resp = failed(crate::signer_login::PUBLIC_DENIED);
+        let response = apply(
+            &handler,
+            "auth.login.signer.finish",
+            &mut resp,
+            Some(serde_json::json!({ "attempt_id": ATTEMPT })),
+        )
+        .await;
+        let set = cookies(&response);
+        assert_eq!(set.len(), 1, "{set:?}");
+        assert!(set[0].starts_with(&format!("{ATTEMPT_COOKIE}=;")));
+
+        // A malformed attempt id names no cookie, so nothing is set.
+        let mut resp = failed(crate::signer_login::GONE);
+        let response = apply(
+            &handler,
+            "auth.login.signer.finish",
+            &mut resp,
+            Some(serde_json::json!({ "attempt_id": "x; Path=/" })),
+        )
+        .await;
+        assert!(cookies(&response).is_empty());
+    }
+
+    #[tokio::test]
+    async fn signer_login_shares_the_password_login_rate_limit() {
+        let (handler, _dir) = test_rpc_handler().await;
+        // No signer is enrolled, so each start fails, and each counts.
+        for _ in 0..5 {
+            let response = call(
+                &handler,
+                "auth.login.signer.start",
+                &[("host", "node.local")],
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = body(response).await;
+            assert_eq!(body["error"]["message"], crate::signer_login::NOT_ENABLED);
+        }
+        let response = call(
+            &handler,
+            "auth.login.signer.start",
+            &[("host", "node.local")],
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        // Password guesses get no fresh budget either.
+        let response = call(&handler, "auth.login", &[("host", "node.local")]).await;
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    }
+
+    #[tokio::test]
+    async fn available_is_public_and_false_on_a_2fa_node() {
+        let (handler, dir) = test_rpc_handler().await;
+        let response = call(&handler, "auth.login.signer.available", &[]).await;
+        assert_eq!(body(response).await["result"], false);
+
+        let auth = crate::auth::AuthManager::new(dir.path().to_path_buf());
+        auth.setup_user("password123").await.unwrap();
+        auth.add_login_signer(crate::auth::LoginSigner {
+            identity_id: "signer-identity".to_string(),
+            pubkey: "ab".repeat(32),
+            added_at: "2026-10-03T00:00:00Z".to_string(),
+        })
+        .await
+        .unwrap();
+        let response = call(&handler, "auth.login.signer.available", &[]).await;
+        assert_eq!(body(response).await["result"], true);
+
+        let setup = crate::totp::setup("password123").unwrap();
+        auth.save_totp(setup.totp_data).await.unwrap();
+        let response = call(&handler, "auth.login.signer.available", &[]).await;
+        assert_eq!(body(response).await["result"], false);
+        // And start, without the password's pending session, gives the same
+        // answer as a node with no signer.
+        let response = call(
+            &handler,
+            "auth.login.signer.start",
+            &[("host", "node.local")],
+        )
+        .await;
+        assert_eq!(
+            body(response).await["error"]["message"],
+            crate::signer_login::NOT_ENABLED
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unknown_attempt_is_refused_with_a_fixed_text() {
+        let (handler, _dir) = test_rpc_handler().await;
+        let response = call_with(
+            &handler,
+            "auth.login.signer.finish",
+            serde_json::json!({ "attempt_id": ATTEMPT }),
+            &[],
+        )
+        .await;
+        assert!(cookies(&response)[0].starts_with(&format!("{ATTEMPT_COOKIE}=;")));
+        assert_eq!(
+            body(response).await["error"]["message"],
+            crate::signer_login::GONE
+        );
+    }
+
+    #[tokio::test]
+    async fn signer_prompts_are_refused_from_app_ports_and_other_sites() {
+        let (handler, _dir) = test_rpc_handler().await;
+        for method in [
+            "auth.login.signer.start",
+            "auth.login.signer.finish",
+            "auth.signer.enrol.start",
+            "auth.signer.enrol.finish",
+        ] {
+            for origin in ["https://node.local:8337", "https://evil.example"] {
+                let response = call(
+                    &handler,
+                    method,
+                    &[("origin", origin), ("host", "node.local")],
+                )
+                .await;
+                assert_eq!(
+                    response.status(),
+                    StatusCode::FORBIDDEN,
+                    "{method} {origin}"
+                );
+            }
+        }
+        // The dashboard reaches the method itself.
+        let response = call(
+            &handler,
+            "auth.login.signer.start",
+            &[("origin", "https://node.local"), ("host", "node.local")],
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        const HANDLER: &str = include_str!("mod.rs");
+        assert!(HANDLER.contains(
+            "if signer_login::signer_prompt_method(&rpc_req.method)\n            && !signer_login::signer_prompt_origin_allowed("
+        ));
+    }
+
+    fn approved_login() -> crate::signer_login::Approval {
+        crate::signer_login::Approval {
+            signer: crate::auth::LoginSigner {
+                identity_id: "id".to_string(),
+                pubkey: "ab".repeat(32),
+                added_at: "now".to_string(),
+            },
+            approval: std::time::Duration::ZERO,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_password_less_login_mints_nothing_if_2fa_was_switched_on_meanwhile() {
+        use crate::signer_login::Purpose;
+        let (handler, dir) = test_rpc_handler().await;
+        let started = handler
+            .signer_logins
+            .start(Purpose::Login, "totp-switch-test", None, async {
+                Ok(approved_login())
+            })
+            .unwrap();
+        // The owner turns 2FA on while the signer is asking.
+        let auth = crate::auth::AuthManager::new(dir.path().to_path_buf());
+        auth.setup_user("password123").await.unwrap();
+        let setup = crate::totp::setup("password123").unwrap();
+        auth.save_totp(setup.totp_data).await.unwrap();
+
+        let name = crate::signer_login::binding_cookie_name(&started.attempt_id).unwrap();
+        let cookie = format!("{name}={}", started.binding.unwrap());
+        let response = call_with(
+            &handler,
+            "auth.login.signer.finish",
+            serde_json::json!({ "attempt_id": started.attempt_id }),
+            &[("cookie", cookie.as_str())],
+        )
+        .await;
+        let set = cookies(&response);
+        assert!(cookie_value(&set, "session").is_none(), "{set:?}");
+        assert!(cookie_value(&set, "remember").is_none(), "{set:?}");
+        assert_eq!(
+            body(response).await["error"]["message"],
+            "Session expired. Please log in with your password again."
+        );
+    }
+
+    #[tokio::test]
+    async fn a_password_less_login_still_works_without_2fa() {
+        use crate::signer_login::Purpose;
+        let (handler, _dir) = test_rpc_handler().await;
+        let started = handler
+            .signer_logins
+            .start(Purpose::Login, "no-totp-test", None, async {
+                Ok(approved_login())
+            })
+            .unwrap();
+        let name = crate::signer_login::binding_cookie_name(&started.attempt_id).unwrap();
+        let cookie = format!("{name}={}", started.binding.unwrap());
+        let response = call_with(
+            &handler,
+            "auth.login.signer.finish",
+            serde_json::json!({ "attempt_id": started.attempt_id }),
+            &[("cookie", cookie.as_str())],
+        )
+        .await;
+        let set = cookies(&response);
+        let session = cookie_value(&set, "session").expect("session cookie");
+        assert!(handler.session_store.validate(&session).await);
+    }
+
+    #[tokio::test]
+    async fn a_password_login_clears_a_signer_login_pause() {
+        use crate::signer_login::Purpose;
+        let (handler, dir) = test_rpc_handler().await;
+        handler
+            .signer_logins
+            .start(Purpose::Login, "pause-test", None, async {
+                Err(anyhow::anyhow!(crate::signer_login::PUBLIC_DENIED))
+            })
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(handler.signer_logins.status().paused_until.is_some());
+
+        // A wrong password clears nothing.
+        let mut resp = failed("Password Incorrect");
+        apply(&handler, "auth.login", &mut resp, None).await;
+        assert!(handler.signer_logins.status().paused_until.is_some());
+
+        let auth = crate::auth::AuthManager::new(dir.path().to_path_buf());
+        auth.setup_user("password123").await.unwrap();
+        let mut resp = rpc(serde_json::Value::Null);
+        apply(
+            &handler,
+            "auth.login",
+            &mut resp,
+            Some(serde_json::json!({ "password": "password123" })),
+        )
+        .await;
+        assert!(handler.signer_logins.status().paused_until.is_none());
+    }
+
+    #[tokio::test]
+    async fn signer_status_is_for_the_owner_on_the_dashboard() {
+        use crate::signer_login::Purpose;
+        let (handler, _dir) = test_rpc_handler().await;
+        let response = call(
+            &handler,
+            "auth.signer.status",
+            &[("origin", "https://node.local:8337")],
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let response = call(
+            &handler,
+            "auth.signer.status",
+            &[("origin", "https://node.local"), ("host", "node.local")],
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert!(!UNAUTHENTICATED_METHODS.contains(&"auth.signer.status"));
+
+        handler
+            .signer_logins
+            .start(Purpose::Login, "status-test", None, async {
+                Err(anyhow::anyhow!(crate::signer_login::PUBLIC_OFFLINE))
+            })
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let status = handler.handle_signer_status().await.unwrap();
+        assert!(status["paused_until"].as_i64().is_some());
+        assert_eq!(status["recent"][0]["outcome"], "offline");
+    }
+
+    #[tokio::test]
+    async fn managing_login_signers_needs_a_session_and_the_dashboard() {
+        let (handler, _dir) = test_rpc_handler().await;
+        for method in [
+            "auth.signer.enrol.start",
+            "auth.signer.enrol.finish",
+            "auth.signer.list",
+            "auth.signer.remove",
+            "auth.signer.status",
+        ] {
+            let response = call(&handler, method, &[("origin", "https://node.local:8337")]).await;
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{method}");
+            let response = call(
+                &handler,
+                method,
+                &[("origin", "https://node.local"), ("host", "node.local")],
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{method}");
+            assert!(!UNAUTHENTICATED_METHODS.contains(&method));
+        }
+        const HANDLER: &str = include_str!("mod.rs");
+        assert!(HANDLER.contains(
+            "if signer_login::login_signer_method(&rpc_req.method)\n            && !nostr_signing_origin_allowed("
+        ));
     }
 }

@@ -124,6 +124,15 @@ impl EndpointRateLimiter {
         limits.insert("update.apply".to_string(), (10, 60));
         limits.insert("system.reboot".to_string(), (2, 300));
         limits.insert("system.shutdown".to_string(), (2, 300));
+        // Login signers. A login start also counts against the login limiter
+        // and a node-wide budget (signer_login.rs); a finish is polled (each
+        // waits up to 10 s, over a 2-minute attempt).
+        limits.insert("auth.login.signer.start".to_string(), (10, 300));
+        limits.insert("auth.login.signer.finish".to_string(), (60, 300));
+        limits.insert("auth.login.signer.available".to_string(), (60, 60));
+        limits.insert("auth.signer.enrol.start".to_string(), (5, 300));
+        limits.insert("auth.signer.enrol.finish".to_string(), (60, 300));
+        limits.insert("auth.signer.remove".to_string(), (5, 300));
         // Password and TOTP changes
         limits.insert("auth.changePassword".to_string(), (3, 300));
         limits.insert("auth.totp.setup".to_string(), (3, 300));
@@ -385,6 +394,33 @@ mod tests {
                 "{method} has no rate limit entry"
             );
         }
+    }
+
+    /// Every signer login and login-signer method has a limit, and a start
+    /// is capped tighter than the finish polls it leads to.
+    #[tokio::test]
+    async fn signer_login_methods_are_registered() {
+        let limiter = EndpointRateLimiter::new();
+        for method in [
+            "auth.login.signer.available",
+            "auth.login.signer.start",
+            "auth.login.signer.finish",
+            "auth.signer.enrol.start",
+            "auth.signer.enrol.finish",
+            "auth.signer.remove",
+        ] {
+            assert!(
+                limiter.limits.contains_key(method),
+                "{method} has no rate limit entry"
+            );
+        }
+        let ip = test_ip();
+        for _ in 0..10 {
+            assert!(limiter.check("auth.login.signer.start", ip).await);
+            limiter.record("auth.login.signer.start", ip).await;
+        }
+        assert!(!limiter.check("auth.login.signer.start", ip).await);
+        assert!(limiter.check("auth.login.signer.finish", ip).await);
     }
 
     /// G-B3: `assistant.chat` is rate-limited per authenticated session —
