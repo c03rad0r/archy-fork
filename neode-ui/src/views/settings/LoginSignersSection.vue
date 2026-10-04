@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { signerApi, signerLoginAllowedHere, type EnrolFinish, type LoginSigner, type SignerStatus } from '@/api/signer-login'
+import { MAX_LOGIN_SIGNERS, signerApi, signerLoginAllowedHere, type EnrolFinish, type LoginSigner, type SignerAttemptRecord, type SignerStatus } from '@/api/signer-login'
 import { rpcClient } from '@/api/rpc-client'
 import { useSignerApproval } from '@/composables/useSignerApproval'
 import SignerEnrolProgress from '@/components/signer/SignerEnrolProgress.vue'
@@ -35,8 +35,10 @@ const approval = useSignerApproval<EnrolFinish>(
   { enrol: true },
 )
 
-// The node takes one login signer; adding another means removing this one first.
-const canAdd = computed(() => signers.value.length === 0)
+// The node takes up to MAX_LOGIN_SIGNERS; any one of them logs in.
+const canAdd = computed(() => signers.value.length < MAX_LOGIN_SIGNERS)
+/** Linked identities not yet enrolled, which are the ones that can be added. */
+const addable = computed(() => linkedIdentities.value.filter(i => !signers.value.some(s => s.identity_id === i.id)))
 const recentNewestFirst = computed(() => [...(status.value?.recent ?? [])].reverse())
 const pausedUntil = computed(() => status.value?.paused_until != null
   ? new Date(status.value.paused_until * 1000).toLocaleTimeString()
@@ -46,6 +48,13 @@ function outcomeLabel(outcome: string): string {
   const key = `signer.outcome.${outcome}`
   const label = t(key)
   return label === key ? outcome : label
+}
+
+/** Which signer approved a login, by its name in the list. */
+function approvedBy(a: SignerAttemptRecord): string {
+  if (a.outcome !== 'approved' || !a.identity_id) return ''
+  const name = signers.value.find(s => s.identity_id === a.identity_id)?.name
+  return name || t('signer.settings.removedSigner')
 }
 
 function formatAt(at: number): string {
@@ -68,7 +77,7 @@ async function loadLinked() {
   try {
     const res = await rpcClient.call<{ identities: ManagedIdentity[] }>({ method: 'identity.list' })
     linkedIdentities.value = (res.identities || []).filter(i => i.origin === 'linked')
-    if (!addIdentityId.value) addIdentityId.value = linkedIdentities.value[0]?.id ?? ''
+    if (!addIdentityId.value) addIdentityId.value = addable.value[0]?.id ?? ''
   } catch {
     linkedIdentities.value = []
   }
@@ -196,7 +205,7 @@ load()
       <p class="text-xs font-medium text-white/60 mb-1">{{ t('signer.settings.recent') }}</p>
       <ul class="space-y-1">
         <li v-for="(a, i) in recentNewestFirst" :key="i" class="flex justify-between gap-3 text-xs text-white/70" data-testid="signer-attempt-row">
-          <span>{{ outcomeLabel(a.outcome) }}</span>
+          <span>{{ outcomeLabel(a.outcome) }}<template v-if="approvedBy(a)"> · <span data-testid="signer-attempt-by">{{ approvedBy(a) }}</span></template></span>
           <span class="font-mono text-white/45 truncate">{{ a.ip ?? t('signer.outcome.unknownIp') }} · {{ formatAt(a.at) }}</span>
         </li>
       </ul>
@@ -209,8 +218,9 @@ load()
         class="w-full flex items-center justify-center gap-2 px-4 py-2 rounded-lg glass-button glass-button-warning font-medium"
         data-testid="add-login-signer"
         @click="openAdd"
-      >{{ t('signer.settings.add') }}</button>
+      >{{ signers.length ? t('signer.settings.addAnother') : t('signer.settings.add') }}</button>
     </template>
+    <p v-else class="text-sm text-white/60" data-testid="signer-limit">{{ t('signer.settings.limit', { max: MAX_LOGIN_SIGNERS }) }}</p>
   </div>
 
   <Teleport to="body">
@@ -228,6 +238,9 @@ load()
           <p v-if="!linkedIdentities.length" class="text-sm text-white/60 mb-4" data-testid="no-linked-identities">
             {{ t('signer.settings.noLinked') }}
           </p>
+          <p v-else-if="!addable.length" class="text-sm text-white/60 mb-4" data-testid="all-linked-enrolled">
+            {{ t('signer.settings.allEnrolled') }}
+          </p>
           <form v-else class="space-y-4" @submit.prevent="startAdd">
             <div>
               <label for="add-signer-identity" class="block text-sm font-medium text-white/80 mb-2">{{ t('signer.settings.pick') }}</label>
@@ -236,7 +249,7 @@ load()
                 v-model="addIdentityId"
                 class="w-full px-3 py-2 rounded-lg bg-white/10 text-white border border-white/20 focus:border-orange-500 focus:ring-1 focus:ring-orange-500"
               >
-                <option v-for="i in linkedIdentities" :key="i.id" :value="i.id" class="text-black">{{ i.name }}</option>
+                <option v-for="i in addable" :key="i.id" :value="i.id" class="text-black">{{ i.name }}</option>
               </select>
             </div>
             <div>
@@ -260,7 +273,7 @@ load()
               <button type="button" class="px-4 py-2 rounded-lg bg-white/10 text-white font-medium hover:bg-white/20 transition-colors" @click="closeAdd">{{ t('common.cancel') }}</button>
             </div>
           </form>
-          <button v-if="!linkedIdentities.length" class="w-full px-4 py-2 rounded-lg bg-white/10 text-white font-medium hover:bg-white/20 transition-colors" @click="closeAdd">{{ t('signer.settings.close') }}</button>
+          <button v-if="!addable.length" class="w-full px-4 py-2 rounded-lg bg-white/10 text-white font-medium hover:bg-white/20 transition-colors" @click="closeAdd">{{ t('signer.settings.close') }}</button>
         </template>
 
         <template v-else>

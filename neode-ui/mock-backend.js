@@ -1998,7 +1998,7 @@ app.post('/rpc/v1', async (req, res) => {
 
         if (process.env.MOCK_SIGNER_2FA === '1') {
           res.cookie('pending', `pending-${Date.now()}`, { httpOnly: true, maxAge: 5 * 60 * 1000 })
-          return res.json({ result: { requires_totp: true, signer: mockSigner.enrolled !== null } })
+          return res.json({ result: { requires_totp: true, signer: mockSigner.enrolled.length > 0 } })
         }
 
         const sessionId = `session-${Date.now()}`
@@ -2234,7 +2234,7 @@ app.post('/rpc/v1', async (req, res) => {
       }
 
       // Linked-signer login (dev stand-in). Approval takes ~4 s. Toggles:
-      //   MOCK_SIGNER_ENROLLED=1   a signer is already enrolled at boot
+      //   MOCK_SIGNER_ENROLLED=N   N signers (1 to 5) are already enrolled at boot
       //   MOCK_SIGNER_2FA=1        the account has TOTP (code 123456); the signer
       //                            is offered at the code step instead
       //   MOCK_SIGNER_OUTCOME=     denied | offline | expired | refused | failed
@@ -2244,12 +2244,12 @@ app.post('/rpc/v1', async (req, res) => {
       //   MOCK_SIGNER_STATUS=      paused | foreign | pending | denied
       // Texts are the node's own fixed constants.
       case 'auth.login.signer.available': {
-        return res.json({ result: mockSigner.enrolled !== null && process.env.MOCK_SIGNER_2FA !== '1' })
+        return res.json({ result: mockSigner.enrolled.length > 0 && process.env.MOCK_SIGNER_2FA !== '1' })
       }
 
       case 'auth.login.signer.start': {
         const refuse = (message) => res.json({ error: { code: -32603, message } })
-        if (!mockSigner.enrolled || (process.env.MOCK_SIGNER_2FA === '1' && !req.cookies?.pending)) {
+        if (!mockSigner.enrolled.length || (process.env.MOCK_SIGNER_2FA === '1' && !req.cookies?.pending)) {
           return refuse(MOCK_SIGNER_TEXT.notEnabled)
         }
         if (process.env.MOCK_SIGNER_OUTCOME === 'busy') return refuse(MOCK_SIGNER_TEXT.busy)
@@ -2278,8 +2278,11 @@ app.post('/rpc/v1', async (req, res) => {
         if (!mockSigner.linked.some(i => i.id === identity_id)) {
           return res.json({ error: { code: -32603, message: 'Invalid identity: only an identity linked to a signer can log in' } })
         }
-        if (mockSigner.enrolled) {
-          return res.json({ error: { code: -32603, message: 'Already exists: a login signer is enrolled; remove it first' } })
+        if (mockSigner.enrolled.some(e => e.identity_id === identity_id)) {
+          return res.json({ error: { code: -32603, message: 'Already exists: this identity is already enrolled for login' } })
+        }
+        if (mockSigner.enrolled.length >= MOCK_MAX_LOGIN_SIGNERS) {
+          return res.json({ error: { code: -32603, message: MOCK_SIGNER_TEXT.full } })
         }
         if (process.env.MOCK_SIGNER_OUTCOME === 'busy') {
           return res.json({ error: { code: -32603, message: MOCK_SIGNER_TEXT.enrolBusy } })
@@ -2291,34 +2294,36 @@ app.post('/rpc/v1', async (req, res) => {
         const out = await mockSigner.poll(params?.attempt_id, 'enrol')
         if (out.error) return res.json({ error: { code: -32603, message: out.error } })
         if (out.status === 'approved') {
-          const id = mockSigner.linked.find(i => i.id === out.identityId)
-          mockSigner.enrolled = { identity_id: id.id, pubkey: id.nostr_pubkey, added_at: new Date().toISOString() }
+          const signer = mockSigner.enrol(out.identityId)
           const quick = process.env.MOCK_SIGNER_QUICK === '1'
-          return res.json({ result: { status: 'enrolled', ...mockSigner.enrolled, approval_ms: quick ? 300 : 4000, quick_approval: quick } })
+          return res.json({ result: { status: 'enrolled', ...signer, approval_ms: quick ? 300 : 4000, quick_approval: quick } })
         }
         return res.json({ result: { status: 'pending' } })
       }
 
       case 'auth.signer.list': {
-        const e = mockSigner.enrolled
-        const name = e ? mockSigner.linked.find(i => i.id === e.identity_id)?.name : ''
-        return res.json({ result: e ? [{ ...e, name }] : [] })
+        return res.json({
+          result: mockSigner.enrolled.map(e => ({ ...e, name: mockSigner.linked.find(i => i.id === e.identity_id)?.name ?? null })),
+        })
       }
 
       case 'auth.signer.status': {
         const now = Math.floor(Date.now() / 1000)
         const mode = process.env.MOCK_SIGNER_STATUS
-        const approved = { at: now - 3600, ip: '192.168.1.10', outcome: 'approved' }
+        // Oldest first, each naming the signer that approved it.
+        const approved = mockSigner.enrolled.slice(0, 2)
+          .map((e, i) => ({ at: now - 3600 * (i + 1), ip: `192.168.1.${10 + i}`, outcome: 'approved', identity_id: e.identity_id }))
+          .reverse()
         const recent = {
           paused: [
             { at: now - 400, ip: '192.168.1.40', outcome: 'expired' },
             { at: now - 300, ip: '192.168.1.40', outcome: 'expired' },
             { at: now - 100, ip: null, outcome: 'refused-budget' },
           ],
-          foreign: [{ at: now - 90, ip: '203.0.113.9', outcome: 'approved' }, { at: now - 200, ip: '203.0.113.9', outcome: 'denied' }],
+          foreign: [{ at: now - 90, ip: '203.0.113.9', outcome: 'approved', identity_id: mockSigner.enrolled[0]?.identity_id ?? null }, { at: now - 200, ip: '203.0.113.9', outcome: 'denied' }],
           pending: [{ at: now - 20, ip: '192.168.1.77', outcome: 'pending' }],
           denied: [{ at: now - 500, ip: '192.168.1.40', outcome: 'denied' }, { at: now - 450, ip: '192.168.1.40', outcome: 'offline' }],
-        }[mode] ?? (mockSigner.enrolled ? [approved] : [])
+        }[mode] ?? approved
         return res.json({ result: { paused_until: mode === 'paused' ? now + 600 : null, recent } })
       }
 
@@ -2326,8 +2331,8 @@ app.post('/rpc/v1', async (req, res) => {
         if (params?.password !== userState.passwordHash && params?.password !== MOCK_PASSWORD) {
           return res.json({ error: { code: -32603, message: 'Password Incorrect' } })
         }
-        const had = mockSigner.enrolled?.identity_id === params?.identity_id
-        if (had) mockSigner.enrolled = null
+        const had = mockSigner.enrolled.some(e => e.identity_id === params?.identity_id)
+        if (had) mockSigner.enrolled = mockSigner.enrolled.filter(e => e.identity_id !== params?.identity_id)
         return res.json({ result: { removed: had } })
       }
 
@@ -6316,10 +6321,13 @@ const MOCK_SIGNER_TEXT = {
   refused: 'linked signer login was refused: the signed reply did not check out',
   failed: 'linked signer login failed',
   enrolBusy: 'linked signer is already waiting to approve an enrolment; approve or deny it on the signer first',
+  full: 'Already exists: 5 signers are enrolled for login, the most a node takes; remove one first',
 }
+const MOCK_MAX_LOGIN_SIGNERS = 5
 const mockSigner = {
   linked: [],
-  enrolled: null,
+  /** Login signers, first enrolled first; any one of them logs in. */
+  enrolled: [],
   attempts: new Map(),
   linkedIdentities() {
     return this.linked.map(i => ({
@@ -6338,6 +6346,12 @@ const mockSigner = {
     this.linked.push(rec)
     return { ...rec, origin: 'linked' }
   },
+  enrol(identityId) {
+    const id = this.linked.find(i => i.id === identityId)
+    const signer = { identity_id: id.id, pubkey: id.nostr_pubkey, added_at: new Date().toISOString() }
+    this.enrolled.push(signer)
+    return signer
+  },
   begin(purpose, identityId) {
     const attempt_id = Math.random().toString(16).slice(2).padEnd(32, '0').slice(0, 32)
     const code = String(Math.floor(Math.random() * 10000)).padStart(4, '0')
@@ -6355,9 +6369,10 @@ const mockSigner = {
     return { status: 'approved', identityId: a.identityId }
   },
 }
-if (process.env.MOCK_SIGNER_ENROLLED === '1') {
-  const r = mockSigner.link('Hardware key')
-  mockSigner.enrolled = { identity_id: r.id, pubkey: r.nostr_pubkey, added_at: new Date().toISOString() }
+{
+  const names = ['Hardware key', 'Phone', 'Laptop', 'Spare', 'Office']
+  const count = Math.min(Number(process.env.MOCK_SIGNER_ENROLLED) || 0, MOCK_MAX_LOGIN_SIGNERS)
+  for (const name of names.slice(0, count)) mockSigner.enrol(mockSigner.link(name).id)
 }
 
 const mockState = sessionBucketProxy('mockState')

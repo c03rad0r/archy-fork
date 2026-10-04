@@ -31,13 +31,106 @@ describe('LoginSignersSection', () => {
     rpc.call.mockResolvedValue({ identities: [local, linked] })
   })
 
-  it('lists the enrolled signer with a remove button and no add button', async () => {
+  it('lists the enrolled signer with a remove button and offers to add another', async () => {
     api.list.mockResolvedValue([enrolled])
     const w = mountSection()
     await flushPromises()
     expect(w.findAll('[data-testid="login-signer-row"]')).toHaveLength(1)
     expect(w.text()).toContain('Hardware key')
-    expect(w.find('[data-testid="add-login-signer"]').exists()).toBe(false)
+    expect(w.find('[data-testid="add-login-signer"]').text()).toBe('Add another login signer')
+    expect(w.find('[data-testid="signer-limit"]').exists()).toBe(false)
+  })
+
+  describe('several signers', () => {
+    const phone = { identity_id: 'linked-2', pubkey: 'cd'.repeat(32), added_at: '2026-10-04T01:00:00Z', name: 'Phone' }
+    const five = [enrolled, phone, ...[3, 4, 5].map(n => ({ ...phone, identity_id: `linked-${n}`, name: `Signer ${n}` }))]
+
+    it('lists every enrolled signer, each with its own remove', async () => {
+      api.list.mockResolvedValue([enrolled, phone])
+      api.remove.mockResolvedValue({ removed: true })
+      const w = mountSection()
+      await flushPromises()
+      const rows = w.findAll('[data-testid="login-signer-row"]')
+      expect(rows.map(r => r.text())).toEqual([expect.stringContaining('Hardware key'), expect.stringContaining('Phone')])
+      expect(rows.every(r => r.find('button').text() === 'Remove')).toBe(true)
+
+      await rows[1]!.find('button').trigger('click')
+      expect(w.text()).toContain('Phone will no longer log in to this node')
+      api.list.mockResolvedValue([enrolled])
+      await w.find('input[aria-label="Password"]').setValue('my password')
+      await w.findAll('form')[w.findAll('form').length - 1]!.trigger('submit')
+      await flushPromises()
+      expect(api.remove).toHaveBeenCalledWith('linked-2', 'my password')
+      expect(w.findAll('[data-testid="login-signer-row"]').map(r => r.text())).toEqual([expect.stringContaining('Hardware key')])
+    })
+
+    it('keeps the add button until five are enrolled, then says why it is gone', async () => {
+      api.list.mockResolvedValue(five.slice(0, 4))
+      let w = mountSection()
+      await flushPromises()
+      expect(w.find('[data-testid="add-login-signer"]').exists()).toBe(true)
+      expect(w.find('[data-testid="signer-limit"]').exists()).toBe(false)
+
+      api.list.mockResolvedValue(five)
+      w = mountSection()
+      await flushPromises()
+      expect(w.findAll('[data-testid="login-signer-row"]')).toHaveLength(5)
+      expect(w.find('[data-testid="add-login-signer"]').exists()).toBe(false)
+      expect(w.find('[data-testid="signer-limit"]').text()).toBe('A node takes at most 5 login signers. Remove one to add another.')
+    })
+
+    it('offers only linked signers that are not enrolled yet', async () => {
+      api.list.mockResolvedValue([enrolled])
+      rpc.call.mockResolvedValue({ identities: [local, linked, { id: 'linked-2', name: 'Phone', origin: 'linked' }] })
+      api.enrolStart.mockResolvedValue({ attempt_id: 'e1', code: '0042' })
+      api.enrolFinish.mockReturnValue(new Promise(() => {}) as never)
+      const w = mountSection()
+      await flushPromises()
+      await w.find('[data-testid="add-login-signer"]').trigger('click')
+      await flushPromises()
+      expect(w.findAll('#add-signer-identity option').map(o => o.text())).toEqual(['Phone'])
+      await w.find('#add-signer-password').setValue('my password')
+      await w.find('form').trigger('submit')
+      await flushPromises()
+      expect(api.enrolStart).toHaveBeenCalledWith('linked-2', 'my password')
+    })
+
+    it('says so when every linked signer already logs in', async () => {
+      api.list.mockResolvedValue([enrolled])
+      const w = mountSection()
+      await flushPromises()
+      await w.find('[data-testid="add-login-signer"]').trigger('click')
+      await flushPromises()
+      expect(w.find('#add-signer-identity').exists()).toBe(false)
+      expect(w.find('[data-testid="all-linked-enrolled"]').text()).toContain('Every linked signer already logs in')
+    })
+
+    it('shows which signer approved each recent login', async () => {
+      api.list.mockResolvedValue([enrolled, phone])
+      api.status.mockResolvedValue({
+        paused_until: null,
+        recent: [
+          { at: 1789999000, ip: '192.168.1.40', outcome: 'approved', identity_id: 'linked-1' },
+          { at: 1789999100, ip: '192.168.1.41', outcome: 'denied', identity_id: null },
+          { at: 1789999200, ip: '192.168.1.42', outcome: 'approved', identity_id: 'linked-2' },
+          { at: 1789999300, ip: '192.168.1.43', outcome: 'approved', identity_id: 'linked-gone' },
+          { at: 1789999400, ip: '192.168.1.44', outcome: 'approved' },
+        ],
+      })
+      const w = mountSection()
+      await flushPromises()
+      const rows = w.findAll('[data-testid="signer-attempt-row"]')
+      const by = rows.map(r => r.find('[data-testid="signer-attempt-by"]'))
+      // Newest first.
+      expect(by[0]!.exists()).toBe(false)
+      expect(rows[0]!.text()).toContain('Approved')
+      expect(by[1]!.text()).toBe('a signer since removed')
+      expect(by[2]!.text()).toBe('Phone')
+      expect(by[3]!.exists()).toBe(false)
+      expect(rows[3]!.text()).toContain('Denied on the signer')
+      expect(by[4]!.text()).toBe('Hardware key')
+      expect(rows[4]!.text()).toContain('Approved · Hardware key')
+    })
   })
 
   it('offers only linked identities when adding', async () => {

@@ -881,6 +881,7 @@
       "desc": "Log in by approving on a hardware signer. Your password still works.",
       "none": "None",
       "add": "Add a login signer",
+      "addAnother": "Add another login signer",
       "addTitle": "Add a login signer",
       "addDesc": "Pick a linked signer and enter your password. Your signer will ask you to approve once.",
       "pick": "Signer",
@@ -896,7 +897,10 @@
       "loadFailed": "Could not load login signers.",
       "wrongPort": "Open the dashboard on its usual address, without a port number, to use a signer.",
       "recent": "Recent attempts",
-      "pausedUntil": "Signer login is paused until {time}. Logging in with your password clears it."
+      "pausedUntil": "Signer login is paused until {time}. Logging in with your password clears it.",
+      "limit": "A node takes at most {max} login signers. Remove one to add another.",
+      "allEnrolled": "Every linked signer already logs in. Link another from the Identities page first.",
+      "removedSigner": "a signer since removed"
     },
     "outcome": {
       "pending": "Waiting for approval",

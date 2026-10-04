@@ -45,7 +45,12 @@ export interface SignerAttemptRecord {
   /** Address the attempt came from; null when the node could not tell. */
   ip: string | null
   outcome: AttemptOutcome
+  /** The identity whose signer approved, on an approved attempt. */
+  identity_id?: string | null
 }
+
+/** The most login signers a node takes. */
+export const MAX_LOGIN_SIGNERS = 5
 
 export interface SignerStatus {
   /** Unix seconds (UTC) until which signer login is paused, or null. */

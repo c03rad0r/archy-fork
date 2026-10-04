@@ -862,6 +862,7 @@
       "desc": "Inicia sesión aprobando en un firmante de hardware. Tu contraseña sigue funcionando.",
       "none": "Ninguno",
       "add": "Añadir un firmante de acceso",
+      "addAnother": "Añadir otro firmante de acceso",
       "addTitle": "Añadir un firmante de acceso",
       "addDesc": "Elige un firmante vinculado e introduce tu contraseña. Tu firmante te pedirá aprobar una vez.",
       "pick": "Firmante",
@@ -877,7 +878,10 @@
       "loadFailed": "No se pudieron cargar los firmantes de acceso.",
       "wrongPort": "Abre el panel en su dirección habitual, sin número de puerto, para usar un firmante.",
       "recent": "Intentos recientes",
-      "pausedUntil": "El acceso con firmante está en pausa hasta las {time}. Iniciar sesión con tu contraseña levanta la pausa."
+      "pausedUntil": "El acceso con firmante está en pausa hasta las {time}. Iniciar sesión con tu contraseña levanta la pausa.",
+      "limit": "Un nodo admite como máximo {max} firmantes de acceso. Quita uno para añadir otro.",
+      "allEnrolled": "Todos los firmantes vinculados ya inician sesión. Vincula otro primero desde la página de Identidades.",
+      "removedSigner": "un firmante ya quitado"
     },
     "outcome": {
       "pending": "Esperando aprobación",
