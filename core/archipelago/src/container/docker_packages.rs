@@ -286,6 +286,7 @@ impl DockerPackageScanner {
                             InterfaceAddress {
                                 tor_address: tor,
                                 lan_address,
+                                lan_port_auth: None,
                             },
                         );
                         addresses
@@ -351,6 +352,23 @@ impl DockerPackageScanner {
         }
         // HTTP on loopback can precede the LAN/Tor listener after install.
         let port_map = crate::appgate::identity::build_port_map();
+        // Report each launch port's declared auth, so the dashboard can choose
+        // https for a gate-fronted app the signed catalogue does not list.
+        for (id, pkg) in packages.iter_mut() {
+            let Some(main) = pkg
+                .installed
+                .as_mut()
+                .and_then(|i| i.interface_addresses.get_mut("main"))
+            else {
+                continue;
+            };
+            main.lan_port_auth = main
+                .lan_address
+                .as_deref()
+                .and_then(launch_url_port)
+                .and_then(|port| port_map.declared_auth(id, port))
+                .map(str::to_string);
+        }
         let gated: Vec<_> = packages
             .iter()
             .filter_map(|(id, pkg)| {
@@ -584,6 +602,7 @@ mod lifecycle_regression_tests {
                 InterfaceAddress {
                     lan_address: Some("https://localhost:7443/old?gate=retained#position".into()),
                     tor_address: "existing.onion".into(),
+                    lan_port_auth: None,
                 },
             )]),
             status: ServiceStatus::Stopped,
