@@ -7,7 +7,7 @@ vi.mock('vue-i18n', () => ({
   useI18n: () => ({
     t: (key: string, params?: Record<string, string>) => {
       const [group, name] = key.split('.')
-      const messages = en as Record<string, Record<string, string>>
+      const messages = en as unknown as Record<string, Record<string, string>>
       const text = messages[group!]?.[name!] ?? key
       return params?.name ? text.replace('{name}', params.name) : text
     },

@@ -125,6 +125,7 @@
                 'bg-orange-500/20 text-orange-300': identity.purpose === 'business',
                 'bg-purple-500/20 text-purple-300': identity.purpose === 'anonymous',
               }">{{ identity.purpose }}</span>
+              <span v-if="identity.origin === 'linked'" class="text-xs px-2 py-0.5 rounded-full bg-green-500/20 text-green-300" :title="t('signer.link.badgeTitle')" data-testid="linked-badge">{{ t('signer.link.badge') }}</span>
             </div>
             <p v-if="identity.profile?.about" class="text-white/60 text-xs mt-1 leading-relaxed">{{ identity.profile.about }}</p>
             <div class="mt-2 space-y-0.5">
@@ -182,6 +183,7 @@
               'bg-orange-500/20 text-orange-300': identity.purpose === 'business',
               'bg-purple-500/20 text-purple-300': identity.purpose === 'anonymous',
             }">{{ identity.purpose }}</span>
+            <span v-if="identity.origin === 'linked'" class="text-xs px-2 py-0.5 rounded-full bg-green-500/20 text-green-300" :title="t('signer.link.badgeTitle')" data-testid="linked-badge">{{ t('signer.link.badge') }}</span>
           </div>
           <div class="flex items-center gap-1 mt-0.5">
             <p class="text-white/50 text-xs font-mono truncate" :title="identity.did">{{ identity.did }}</p>
@@ -220,12 +222,25 @@
       </div>
     </div>
 
-    <div class="mt-auto pt-4">
-      <button @click="showCreateIdentityModal = true" class="web5-card-actions-bottom mobile-card-action glass-button rounded-lg text-sm font-medium">
+    <div class="web5-card-actions-bottom-grid mt-auto pt-4 grid-cols-2 gap-3">
+      <button @click="showCreateIdentityModal = true" class="mobile-card-action glass-button rounded-lg text-sm font-medium">
         Create
+      </button>
+      <button @click="showLinkSignerModal = true" class="mobile-card-action glass-button rounded-lg text-sm font-medium" data-testid="link-signer-button">
+        {{ t('signer.link.button') }}
       </button>
     </div>
   </div>
+
+  <!-- Link a signer Modal -->
+  <Teleport to="body">
+  <div v-if="showLinkSignerModal" class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-md" @click.self="showLinkSignerModal = false" @keydown.escape="showLinkSignerModal = false">
+    <div class="glass-card p-6 w-full max-w-md mx-4 max-h-[90vh] overflow-y-auto" role="dialog" aria-modal="true" aria-labelledby="link-signer-title">
+      <h2 id="link-signer-title" class="text-lg font-bold text-white mb-4">{{ t('signer.link.button') }}</h2>
+      <LinkSignerForm :cancel-label="t('common.cancel')" @linked="onSignerLinked" @cancel="showLinkSignerModal = false" />
+    </div>
+  </div>
+  </Teleport>
 
   <!-- Create Identity Modal -->
   <Teleport to="body">
@@ -485,6 +500,7 @@ import { rpcClient } from '@/api/rpc-client'
 import { safeClipboardWrite } from './utils'
 import type { ManagedIdentity, IdentityProfile } from './types'
 import IdentitySuccessPane from '@/components/IdentitySuccessPane.vue'
+import LinkSignerForm from '@/components/signer/LinkSignerForm.vue'
 
 const { t } = useI18n()
 
@@ -522,6 +538,7 @@ const emit = defineEmits<{
 const managedIdentities = ref<ManagedIdentity[]>(readIdentitiesCache())
 const identitiesLoading = ref(false)
 const showCreateIdentityModal = ref(false)
+const showLinkSignerModal = ref(false)
 const newIdentityName = ref('Personal')
 const newIdentityPurpose = ref('personal')
 const creatingIdentity = ref(false)
@@ -674,6 +691,12 @@ async function createIdentity() {
   } finally {
     creatingIdentity.value = false
   }
+}
+
+async function onSignerLinked() {
+  showLinkSignerModal.value = false
+  await loadIdentities()
+  emit('toast', t('signer.link.linked'))
 }
 
 function copyIdentityDid(did: string) {

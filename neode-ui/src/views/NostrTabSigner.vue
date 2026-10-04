@@ -15,6 +15,8 @@
       :app-name="bridge.consentRequest.value?.appName ?? appName"
       :method="bridge.consentRequest.value?.method ?? ''"
       :identity-label="bridge.consentRequest.value?.identityLabel"
+      :origin="bridge.consentRequest.value?.origin"
+      :signer-label="bridge.consentRequest.value?.signerLabel"
       :event-kind="bridge.consentRequest.value?.eventKind"
       :content="bridge.consentRequest.value?.content"
       :phase="bridge.consentPhase.value"

@@ -78,6 +78,14 @@ describe('useAppStore', () => {
     expect(store.isAuthenticated).toBe(false)
   })
 
+  it('login passes on that a signer can stand in for the TOTP code', async () => {
+    mockedRpc.login.mockResolvedValue({ requires_totp: true, signer: true })
+    const store = useAppStore()
+
+    expect(await store.login('password123')).toEqual({ requires_totp: true, signer: true })
+    expect(store.isAuthenticated).toBe(false)
+  })
+
   it('login sets error on failure', async () => {
     mockedRpc.login.mockRejectedValue(new Error('Invalid password'))
     const store = useAppStore()

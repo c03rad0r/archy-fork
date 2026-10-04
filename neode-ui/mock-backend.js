@@ -1822,7 +1822,7 @@ app.post(['/app/bitcoin-ui/rpc/v1', '/app/bitcoin-core/rpc/v1', '/app/bitcoin-kn
 })
 
 // RPC endpoint
-app.post('/rpc/v1', (req, res) => {
+app.post('/rpc/v1', async (req, res) => {
   const { method, params } = req.body
   console.log(`[RPC] ${method}`)
 
@@ -1994,6 +1994,11 @@ app.post('/rpc/v1', (req, res) => {
               message: 'Password Incorrect',
             },
           })
+        }
+
+        if (process.env.MOCK_SIGNER_2FA === '1') {
+          res.cookie('pending', `pending-${Date.now()}`, { httpOnly: true, maxAge: 5 * 60 * 1000 })
+          return res.json({ result: { requires_totp: true, signer: mockSigner.enrolled !== null } })
         }
 
         const sessionId = `session-${Date.now()}`
@@ -2228,6 +2233,113 @@ app.post('/rpc/v1', (req, res) => {
         return res.json({ result: 'ok' })
       }
 
+      // Linked-signer login (dev stand-in). Approval takes ~4 s. Toggles:
+      //   MOCK_SIGNER_ENROLLED=1   a signer is already enrolled at boot
+      //   MOCK_SIGNER_2FA=1        the account has TOTP (code 123456); the signer
+      //                            is offered at the code step instead
+      //   MOCK_SIGNER_OUTCOME=     denied | offline | expired | refused | failed
+      //                            (login fails that way), busy (start and enrol
+      //                            are refused as busy), paused (start refused)
+      //   MOCK_SIGNER_QUICK=1      "approved too fast" enrolment warning
+      //   MOCK_SIGNER_STATUS=      paused | foreign | pending | denied
+      // Texts are the node's own fixed constants.
+      case 'auth.login.signer.available': {
+        return res.json({ result: mockSigner.enrolled !== null && process.env.MOCK_SIGNER_2FA !== '1' })
+      }
+
+      case 'auth.login.signer.start': {
+        const refuse = (message) => res.json({ error: { code: -32603, message } })
+        if (!mockSigner.enrolled || (process.env.MOCK_SIGNER_2FA === '1' && !req.cookies?.pending)) {
+          return refuse(MOCK_SIGNER_TEXT.notEnabled)
+        }
+        if (process.env.MOCK_SIGNER_OUTCOME === 'busy') return refuse(MOCK_SIGNER_TEXT.busy)
+        if (process.env.MOCK_SIGNER_OUTCOME === 'paused') return refuse(MOCK_SIGNER_TEXT.paused)
+        return res.json({ result: mockSigner.begin('login') })
+      }
+
+      case 'auth.login.signer.finish': {
+        const out = await mockSigner.poll(params?.attempt_id, 'login')
+        if (out.error) return res.json({ error: { code: -32603, message: out.error } })
+        if (out.status === 'approved') {
+          const sessionId = `session-${Date.now()}`
+          sessions.set(sessionId, { createdAt: new Date() })
+          res.cookie('session', sessionId, { httpOnly: true, maxAge: 24 * 60 * 60 * 1000 })
+          res.clearCookie('pending')
+          return res.json({ result: { status: 'approved' } })
+        }
+        return res.json({ result: { status: 'pending' } })
+      }
+
+      case 'auth.signer.enrol.start': {
+        const { identity_id, password } = params || {}
+        if (password !== userState.passwordHash && password !== MOCK_PASSWORD) {
+          return res.json({ error: { code: -32603, message: 'Password Incorrect' } })
+        }
+        if (!mockSigner.linked.some(i => i.id === identity_id)) {
+          return res.json({ error: { code: -32603, message: 'Invalid identity: only an identity linked to a signer can log in' } })
+        }
+        if (mockSigner.enrolled) {
+          return res.json({ error: { code: -32603, message: 'Already exists: a login signer is enrolled; remove it first' } })
+        }
+        if (process.env.MOCK_SIGNER_OUTCOME === 'busy') {
+          return res.json({ error: { code: -32603, message: MOCK_SIGNER_TEXT.enrolBusy } })
+        }
+        return res.json({ result: mockSigner.begin('enrol', identity_id) })
+      }
+
+      case 'auth.signer.enrol.finish': {
+        const out = await mockSigner.poll(params?.attempt_id, 'enrol')
+        if (out.error) return res.json({ error: { code: -32603, message: out.error } })
+        if (out.status === 'approved') {
+          const id = mockSigner.linked.find(i => i.id === out.identityId)
+          mockSigner.enrolled = { identity_id: id.id, pubkey: id.nostr_pubkey, added_at: new Date().toISOString() }
+          const quick = process.env.MOCK_SIGNER_QUICK === '1'
+          return res.json({ result: { status: 'enrolled', ...mockSigner.enrolled, approval_ms: quick ? 300 : 4000, quick_approval: quick } })
+        }
+        return res.json({ result: { status: 'pending' } })
+      }
+
+      case 'auth.signer.list': {
+        const e = mockSigner.enrolled
+        const name = e ? mockSigner.linked.find(i => i.id === e.identity_id)?.name : ''
+        return res.json({ result: e ? [{ ...e, name }] : [] })
+      }
+
+      case 'auth.signer.status': {
+        const now = Math.floor(Date.now() / 1000)
+        const mode = process.env.MOCK_SIGNER_STATUS
+        const approved = { at: now - 3600, ip: '192.168.1.10', outcome: 'approved' }
+        const recent = {
+          paused: [
+            { at: now - 400, ip: '192.168.1.40', outcome: 'expired' },
+            { at: now - 300, ip: '192.168.1.40', outcome: 'expired' },
+            { at: now - 100, ip: null, outcome: 'refused-budget' },
+          ],
+          foreign: [{ at: now - 90, ip: '203.0.113.9', outcome: 'approved' }, { at: now - 200, ip: '203.0.113.9', outcome: 'denied' }],
+          pending: [{ at: now - 20, ip: '192.168.1.77', outcome: 'pending' }],
+          denied: [{ at: now - 500, ip: '192.168.1.40', outcome: 'denied' }, { at: now - 450, ip: '192.168.1.40', outcome: 'offline' }],
+        }[mode] ?? (mockSigner.enrolled ? [approved] : [])
+        return res.json({ result: { paused_until: mode === 'paused' ? now + 600 : null, recent } })
+      }
+
+      case 'auth.signer.remove': {
+        if (params?.password !== userState.passwordHash && params?.password !== MOCK_PASSWORD) {
+          return res.json({ error: { code: -32603, message: 'Password Incorrect' } })
+        }
+        const had = mockSigner.enrolled?.identity_id === params?.identity_id
+        if (had) mockSigner.enrolled = null
+        return res.json({ result: { removed: had } })
+      }
+
+      case 'identity.link-nip46': {
+        const { bunker_uri, name } = params || {}
+        if (typeof bunker_uri !== 'string' || !bunker_uri.startsWith('bunker://')) {
+          return res.json({ error: { code: -32603, message: 'Invalid bunker link: it must start with bunker://' } })
+        }
+        await new Promise(r => setTimeout(r, 2000))
+        return res.json({ result: mockSigner.link(String(name || 'My signer')) })
+      }
+
       case 'auth.totp.status': {
         return res.json({ result: { enabled: false } })
       }
@@ -2257,6 +2369,13 @@ app.post('/rpc/v1', (req, res) => {
 
       case 'auth.login.totp':
       case 'auth.login.backup': {
+        if (process.env.MOCK_SIGNER_2FA === '1') {
+          if (params?.code !== '123456') return res.json({ error: { code: -32603, message: 'Invalid code' } })
+          const sessionId = `session-${Date.now()}`
+          sessions.set(sessionId, { createdAt: new Date() })
+          res.cookie('session', sessionId, { httpOnly: true, maxAge: 24 * 60 * 60 * 1000 })
+          res.clearCookie('pending')
+        }
         return res.json({ result: { success: true } })
       }
 
@@ -2341,6 +2460,7 @@ app.post('/rpc/v1', (req, res) => {
                 nostr_npub: 'npub1mockmerchantidentitypubkeyvalue000000000000000000000000def',
                 profile: { display_name: 'My Shop', website: 'https://myshop.onion', picture: '/demo-avatars/business.svg' },
               },
+            ...mockSigner.linkedIdentities(),
             ],
           },
         })
@@ -6183,6 +6303,63 @@ function sessionBucketProxy(bucket) {
 const mockData = sessionBucketProxy('mockData')
 const walletState = sessionBucketProxy('walletState')
 const userState = sessionBucketProxy('userState')
+
+// ── Linked-signer dev stand-in (see the auth.login.signer.* cases) ──────────
+const MOCK_SIGNER_TEXT = {
+  notEnabled: 'linked signer login is not enabled on this node',
+  busy: 'linked signer login is busy: another login is waiting for approval. If your signer is asking right now, that request did not come from this page: deny it',
+  paused: 'linked signer login is paused after recent attempts; log in with the password or try again in a few minutes',
+  expired: 'linked signer did not approve the login in time',
+  gone: 'Invalid signer login attempt: it is unknown, used or expired',
+  offline: 'linked signer is offline',
+  denied: 'linked signer denied the login',
+  refused: 'linked signer login was refused: the signed reply did not check out',
+  failed: 'linked signer login failed',
+  enrolBusy: 'linked signer is already waiting to approve an enrolment; approve or deny it on the signer first',
+}
+const mockSigner = {
+  linked: [],
+  enrolled: null,
+  attempts: new Map(),
+  linkedIdentities() {
+    return this.linked.map(i => ({
+      ...i, origin: 'linked',
+      signer: { remote_signer_pubkey: i.nostr_pubkey, relays: ['wss://relay.example'] },
+    }))
+  },
+  link(name) {
+    const n = this.linked.length + 1
+    const hex = (n.toString(16).padStart(2, '0')).repeat(32)
+    const rec = {
+      id: `linked-${n}`, name, purpose: 'personal', pubkey: hex,
+      did: `did:key:z6MkLinked${n}`, created_at: new Date().toISOString(), is_default: false,
+      nostr_pubkey: hex, nostr_npub: `npub1linked${n}`, profile: {},
+    }
+    this.linked.push(rec)
+    return { ...rec, origin: 'linked' }
+  },
+  begin(purpose, identityId) {
+    const attempt_id = Math.random().toString(16).slice(2).padEnd(32, '0').slice(0, 32)
+    const code = String(Math.floor(Math.random() * 10000)).padStart(4, '0')
+    this.attempts.set(attempt_id, { purpose, identityId, code, startedAt: Date.now() })
+    return { attempt_id, code }
+  },
+  async poll(attemptId, purpose) {
+    const a = this.attempts.get(attemptId)
+    if (!a || a.purpose !== purpose) return { error: MOCK_SIGNER_TEXT.gone }
+    const outcome = process.env.MOCK_SIGNER_OUTCOME
+    await new Promise(r => setTimeout(r, 1500))
+    if (Date.now() - a.startedAt < 4000) return { status: 'pending' }
+    this.attempts.delete(attemptId)
+    if (['denied', 'offline', 'expired', 'refused', 'failed'].includes(outcome)) return { error: MOCK_SIGNER_TEXT[outcome] }
+    return { status: 'approved', identityId: a.identityId }
+  },
+}
+if (process.env.MOCK_SIGNER_ENROLLED === '1') {
+  const r = mockSigner.link('Hardware key')
+  mockSigner.enrolled = { identity_id: r.id, pubkey: r.nostr_pubkey, added_at: new Date().toISOString() }
+}
+
 const mockState = sessionBucketProxy('mockState')
 
 // ── Lightning macaroon rotation (mock) ──────────────────────────────────────

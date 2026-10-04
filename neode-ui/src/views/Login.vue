@@ -47,6 +47,9 @@
           </svg>
         </div>
 
+        <!-- After setup: optional signer step (password is held in memory for it only) -->
+        <ConnectSignerStep v-else-if="connectingSigner" :password="password.trim()" @done="finishConnectSigner" />
+
         <!-- Setup Mode: Password Setup -->
         <template v-else-if="isSetupMode && !isSetup">
           <div class="mb-4 p-4 bg-white/5 border border-white/10 rounded-lg text-white/80 text-sm">
@@ -159,6 +162,20 @@
           >
             {{ useBackupCode ? t('login.useAuthCode') : t('login.useBackupCode') }}
           </button>
+
+          <!-- On a 2FA node the signer stands in for the code, after the password -->
+          <div v-if="totpSigner" class="mt-3 pt-4 border-t border-white/10" data-testid="totp-signer">
+            <SignerLoginPanel
+              :approval="signerApproval"
+              :label="t('signer.login.approveInstead')"
+              :disabled="loading"
+              :late-approved="lateSignerApproved"
+              @start="handleSignerLogin"
+              @cancel="cancelSignerLogin"
+              @continue="enterDashboardAfterSigner()"
+              @signout="signOutBrowser"
+            />
+          </div>
         </template>
 
         <!-- Normal Login Mode -->
@@ -174,6 +191,22 @@
                focusable" is Replay Intro — the companion's auto-login injects
                Enter before Vue re-enables the button, which replayed the intro
                in a loop on every app connect. -->
+          <!-- Log in by approving on a linked signer (only offered when one is enrolled and there is no 2FA) -->
+          <div v-if="signerAvailable" class="mb-6" data-testid="signer-login">
+            <SignerLoginPanel
+              :approval="signerApproval"
+              :label="t('signer.login.button')"
+              :disabled="loading || formDisabled"
+              :late-approved="lateSignerApproved"
+              warning
+              show-or
+              @start="handleSignerLogin"
+              @cancel="cancelSignerLogin"
+              @continue="enterDashboardAfterSigner()"
+              @signout="signOutBrowser"
+            />
+          </div>
+
           <div class="mb-6">
             <label for="login-password" class="block text-sm font-medium text-white/80 mb-2">
               {{ t('login.password') }}
@@ -245,6 +278,11 @@ import { isLocalRedirect } from '../router'
 import { useI18n } from 'vue-i18n'
 import AnimatedLogo from '@/components/AnimatedLogo.vue'
 import { useAppStore } from '../stores/app'
+import ConnectSignerStep from '@/components/signer/ConnectSignerStep.vue'
+import SignerLoginPanel from '@/components/signer/SignerLoginPanel.vue'
+import { signerApi, signerLoginAllowedHere, type LoginFinish } from '@/api/signer-login'
+import { useSignerApproval } from '@/composables/useSignerApproval'
+import { recordLogin } from '@/composables/loginRecord'
 
 const { t } = useI18n()
 import { useLoginTransitionStore } from '../stores/loginTransition'
@@ -276,6 +314,29 @@ const totpCode = ref('')
 const useBackupCode = ref(false)
 const totpInputRef = ref<HTMLInputElement | null>(null)
 const confirmPasswordInputRef = ref<HTMLInputElement | null>(null)
+
+// Signer login. `signerAvailable` is the public "a signer is enrolled and there
+// is no 2FA" answer; `totpSigner` is set by the password step on a 2FA node.
+const signerAvailable = ref(false)
+const totpSigner = ref(false)
+// The node only accepts signer prompts from the dashboard on port 80 or 443.
+const signerPortOk = signerLoginAllowedHere()
+const connectingSigner = ref(false)
+let signerStartedAt: number | undefined
+const signerApproval = useSignerApproval<LoginFinish>(
+  () => signerApi.loginStart(),
+  (attemptId, signal) => signerApi.loginFinish(attemptId, signal),
+  'approved',
+  {
+    totp: () => requiresTotp.value,
+    // The node stamps the attempt when it starts: remember when that was, to
+    // recognise our own approval later in the notice.
+    onStarted: () => { signerStartedAt = Math.floor(Date.now() / 1000) },
+  },
+)
+// An approval that arrived after the owner cancelled. The node has already set
+// the session cookies, so the page offers to continue instead of navigating.
+const lateSignerApproved = computed(() => signerApproval.late.value?.ok === true)
 
 // Server startup state
 const serverReady = ref(false)
@@ -402,7 +463,18 @@ onMounted(async () => {
   } finally {
     isCheckingSetup.value = false
   }
+  if (isSetup.value) void probeSignerLogin()
 })
+
+/** Never blocks the password form: any failure just means no signer button. */
+async function probeSignerLogin() {
+  if (!signerPortOk) return
+  try {
+    signerAvailable.value = (await signerApi.loginAvailable()) === true
+  } catch {
+    signerAvailable.value = false
+  }
+}
 
 /** Re-probe auth.isSetup until it answers, then honour the real state. */
 async function retrySetupProbe() {
@@ -412,6 +484,7 @@ async function retrySetupProbe() {
       const result = await rpcClient.call<boolean>({ method: 'auth.isSetup', params: {}, timeout: 8000 })
       isSetup.value = Boolean(result)
       isSetupMode.value = !isSetup.value
+      if (isSetup.value) void probeSignerLogin()
       return
     } catch {
       // still unreachable — keep the login form up and try again
@@ -456,17 +529,10 @@ async function handleSetup() {
       store.logout()
       return
     }
-    stopSynthwave()
-    whooshAway.value = true
-    playLoginSuccessWhoosh()
-    loginTransition.setJustCompletedOnboarding(true)
-    loginTransition.setJustLoggedIn(true)
-    // First password setup counts as the first login (video → static rotation).
-    try { localStorage.setItem('neode_first_login_done', '1') } catch { /* ignore */ }
-    await new Promise(r => setTimeout(r, 520))
-    await router.replace(loginRedirectTo.value).catch(() => {
-      window.location.href = loginRedirectTo.value
-    })
+    // Optional next step: connect a signer. The password stays in memory only
+    // until that step ends.
+    if (signerPortOk) connectingSigner.value = true
+    else await finishConnectSigner()
   } catch (err) {
     whooshAway.value = false
     const msg = err instanceof Error ? err.message : ''
@@ -479,6 +545,25 @@ async function handleSetup() {
   } finally {
     loading.value = false
   }
+}
+
+/** The signer step is over (connected or skipped): forget the password, then
+ *  enter the dashboard as the setup always did. */
+async function finishConnectSigner() {
+  password.value = ''
+  confirmPassword.value = ''
+  connectingSigner.value = false
+  stopSynthwave()
+  whooshAway.value = true
+  playLoginSuccessWhoosh()
+  loginTransition.setJustCompletedOnboarding(true)
+  loginTransition.setJustLoggedIn(true)
+  // First password setup counts as the first login (video → static rotation).
+  try { localStorage.setItem('neode_first_login_done', '1') } catch { /* ignore */ }
+  await new Promise(r => setTimeout(r, 520))
+  await router.replace(loginRedirectTo.value).catch(() => {
+    window.location.href = loginRedirectTo.value
+  })
 }
 
 function handleLoginWithSound() {
@@ -498,6 +583,7 @@ async function handleLogin() {
     const result = await store.login(password.value.trim())
     if (result?.requires_totp) {
       requiresTotp.value = true
+      totpSigner.value = result.signer === true && signerPortOk
       loading.value = false
       // Focus the TOTP input after DOM update
       setTimeout(() => totpInputRef.value?.focus(), 100)
@@ -514,6 +600,7 @@ async function handleLogin() {
     stopSynthwave()
     whooshAway.value = true
     playLoginSuccessWhoosh()
+    recordLogin(false)
     consumeOnboardingFinale()
     loginTransition.setJustLoggedIn(true)
     await new Promise(r => setTimeout(r, 520))
@@ -534,7 +621,66 @@ async function handleLogin() {
   }
 }
 
+async function handleSignerLogin() {
+  if (loading.value || signerApproval.phase.value === 'starting' || signerApproval.phase.value === 'waiting') return
+  if (signerApproval.waitingInBackground.value) return
+  error.value = null
+  const res = await signerApproval.run()
+  if (!res) {
+    if (signerApproval.phase.value === 'failed') {
+      error.value = signerApproval.error.value
+      // The password step's pending session lapsed during the press: start over.
+      if (requiresTotp.value && /^session expired/i.test(signerApproval.rawError.value)) {
+        requiresTotp.value = false
+        totpSigner.value = false
+        totpCode.value = ''
+        signerApproval.reset()
+      }
+    }
+    return
+  }
+  await enterDashboardAfterSigner()
+}
+
+/** The server has set the session cookies, exactly as for a password login. */
+async function enterDashboardAfterSigner(viaSigner = true) {
+  loading.value = true
+  try {
+    await store.completeLoginAfterTotp()
+    stopSynthwave()
+    whooshAway.value = true
+    playLoginSuccessWhoosh()
+    recordLogin(viaSigner, undefined, viaSigner ? signerStartedAt : undefined)
+    consumeOnboardingFinale()
+    loginTransition.setJustLoggedIn(true)
+    await new Promise(r => setTimeout(r, 520))
+    await router.replace(loginRedirectTo.value).catch(() => {
+      window.location.href = loginRedirectTo.value
+    })
+  } catch (err) {
+    whooshAway.value = false
+    error.value = err instanceof Error && err.message ? err.message : t('login.errorLoginFailed')
+    signerApproval.reset()
+  } finally {
+    loading.value = false
+  }
+}
+
+/** A late approval signed this browser in; the owner may not want that. */
+async function signOutBrowser() {
+  signerApproval.reset()
+  try { await store.logout() } catch { /* the cookies are cleared on the node's side or expire */ }
+}
+
+/** Cancelling hides the prompt, but the signer may still be asking: the panel
+ *  says so and keeps watching until the node gives up on the attempt. */
+function cancelSignerLogin() {
+  signerApproval.cancel()
+  error.value = null
+}
+
 async function handleTotpVerify() {
+  const viaSigner = false
   if (!totpCode.value) return
 
   loading.value = true
@@ -550,6 +696,7 @@ async function handleTotpVerify() {
     stopSynthwave()
     whooshAway.value = true
     playLoginSuccessWhoosh()
+    recordLogin(viaSigner)
     consumeOnboardingFinale()
     loginTransition.setJustLoggedIn(true)
     await new Promise(r => setTimeout(r, 520))
@@ -561,6 +708,8 @@ async function handleTotpVerify() {
     if (/expired|too many/i.test(msg)) {
       // Session expired, go back to password step
       requiresTotp.value = false
+      totpSigner.value = false
+      signerApproval.reset()
       totpCode.value = ''
       error.value = msg
     } else {

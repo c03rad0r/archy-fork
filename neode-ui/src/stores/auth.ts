@@ -16,14 +16,14 @@ export const useAuthStore = defineStore('auth', () => {
   let sessionValidated = false
 
   // Actions
-  async function login(password: string): Promise<{ requires_totp?: boolean }> {
+  async function login(password: string): Promise<{ requires_totp?: boolean; signer?: boolean }> {
     isLoading.value = true
     error.value = null
 
     try {
       const result = await rpcClient.login(password)
       if (result && result.requires_totp) {
-        return { requires_totp: true }
+        return result.signer ? { requires_totp: true, signer: true } : { requires_totp: true }
       }
 
       isAuthenticated.value = true

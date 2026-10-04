@@ -105,4 +105,50 @@ describe('Web5Identities', () => {
     expect(wrapper.text()).toContain('wss://two rejected the event: write denied')
     expect(wrapper.text()).toContain('event-123')
   })
+
+  it('badges linked identities and offers to link a signer', async () => {
+    const linked = { ...makeIdentity('Hardware key'), origin: 'linked' as const }
+    const local = { ...makeIdentity('Personal'), is_default: false }
+    vi.mocked(rpcClient.call).mockResolvedValue({ identities: [linked, local] })
+    const wrapper = mount(Web5Identities, {
+      props: { showStagger: false },
+      global: { stubs: { Teleport: true } },
+    })
+    await (wrapper.vm as unknown as { loadIdentities: () => Promise<void> }).loadIdentities()
+    await flushPromises()
+
+    // One badge per layout (phone card + wide row) for the linked identity only.
+    expect(wrapper.findAll('[data-testid="linked-badge"]')).toHaveLength(2)
+    // useI18n is mocked to echo keys in this file.
+    expect(wrapper.find('[data-testid="link-signer-button"]').text()).toBe('signer.link.button')
+    expect(wrapper.find('[data-testid="linked-badge"]').text()).toBe('signer.link.badge')
+    expect(wrapper.find('[data-testid="link-signer-form"]').exists()).toBe(false)
+
+    await wrapper.find('[data-testid="link-signer-button"]').trigger('click')
+    expect(wrapper.find('[data-testid="link-signer-form"]').exists()).toBe(true)
+  })
+
+  it('refreshes the list after a signer is linked', async () => {
+    vi.mocked(rpcClient.call).mockImplementation((request: { method: string }) => {
+      if (request.method === 'identity.link-nip46') return Promise.resolve({ id: 'linked-1', name: 'My signer' })
+      return Promise.resolve({ identities: [] })
+    })
+    const wrapper = mount(Web5Identities, {
+      props: { showStagger: false },
+      global: { stubs: { Teleport: true } },
+    })
+    await wrapper.find('[data-testid="link-signer-button"]').trigger('click')
+    await wrapper.find('#link-signer-uri').setValue('bunker://abc')
+    await wrapper.find('#link-signer-name').setValue('My signer')
+    await wrapper.find('[data-testid="link-signer-form"]').trigger('submit')
+    await flushPromises()
+
+    expect(rpcClient.call).toHaveBeenCalledWith(expect.objectContaining({
+      method: 'identity.link-nip46', params: { bunker_uri: 'bunker://abc', name: 'My signer' },
+    }))
+    expect(rpcClient.call).toHaveBeenCalledWith(expect.objectContaining({ method: 'identity.list' }))
+    const toasts = wrapper.emitted('toast') ?? []
+    expect(toasts[toasts.length - 1]).toEqual(['signer.link.linked'])
+    expect(wrapper.find('[data-testid="link-signer-form"]').exists()).toBe(false)
+  })
 })

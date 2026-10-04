@@ -20,6 +20,10 @@ export interface BridgeConsentRequest {
   appName: string
   method: string
   identityLabel: string
+  /** Where the identity's key lives; 'linked' means a remote signer. */
+  origin?: 'local' | 'linked'
+  /** Name of the signer to approve on (a linked identity's name). */
+  signerLabel?: string
   eventKind?: number
   content?: string
   resolve: (remember: boolean) => void
@@ -66,11 +70,13 @@ export function useNostrBridge(
     identityLabel: string,
     eventKind?: number,
     content?: string,
+    linkedSignerName?: string,
   ): Promise<boolean> {
     return new Promise((resolve, reject) => {
       consentGeneration += 1
       consentRequest.value = {
         appName: options.appName(), method, identityLabel, eventKind, content,
+        ...(linkedSignerName !== undefined ? { origin: 'linked' as const, signerLabel: linkedSignerName } : {}),
         resolve, reject: () => reject(new Error('Signing request denied.')),
       }
       consentPhase.value = 'review'
@@ -160,6 +166,7 @@ export function useNostrBridge(
             identityLabel,
             method === 'signEvent' ? params?.event?.kind : undefined,
             method === 'signEvent' ? params?.event?.content : undefined,
+            storedIdentity?.origin === 'linked' ? storedIdentity.name : undefined,
           )
           promptGeneration = consentGeneration
           const remember = await consent

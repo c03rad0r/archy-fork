@@ -824,5 +824,121 @@
     "done": "Done",
     "inProgress": "In Progress",
     "start": "Start"
+  },
+  "signer": {
+    "login": {
+      "button": "Log in with your signer",
+      "asking": "Asking your signer…",
+      "orPassword": "or use your password",
+      "approveInstead": "Approve on your signer instead",
+      "cancelled": "Your signer may still be asking. Deny it there.",
+      "cancelledWatching": "This page will tell you if it was approved. You can try again once it clears.",
+      "lateApproved": "Your signer approved the login you cancelled, so this browser is now signed in. If that wasn't you, deny logins on your signer and change your password.",
+      "continueDashboard": "Continue to the dashboard",
+      "signOut": "Sign this browser out"
+    },
+    "code": {
+      "check": "Check your signer shows",
+      "then": "then approve.",
+      "minute": "Your signer has about a minute to approve.",
+      "deny": "If the code on your signer is different, or you did not start this, deny it.",
+      "aria": "Code {digits}"
+    },
+    "link": {
+      "intro": "On your signer, copy a bunker:// link and paste it here. Your signer will ask you to approve twice: once to connect, then once more to confirm the key. Your key stays on the signer.",
+      "show": "Show",
+    "hide": "Hide",
+    "uriLabel": "Signer link",
+      "nameLabel": "Name",
+      "defaultName": "My signer",
+      "waiting": "Waiting for your signer. Approve the connection on it, twice.",
+      "submit": "Link signer",
+      "linking": "Linking…",
+      "timeout": "Your signer did not answer in time. Check it is online, then try again.",
+      "failed": "Could not link the signer.",
+      "button": "Link a signer",
+      "linked": "Signer linked",
+      "badge": "Linked",
+      "badgeTitle": "The key for this identity lives on your signer"
+    },
+    "enrol": {
+      "asking": "Asking your signer…",
+      "done": "Done. You can now log in with this signer.",
+      "quick": "That came back faster than a person could press. This signer may approve logins automatically, which makes signer login only as strong as that signer.",
+      "tryAgain": "Try again",
+      "skip": "Skip for now",
+      "continue": "Continue",
+      "continueAnyway": "Continue to the dashboard",
+      "cancelled": "Your signer may still be asking. Deny it there.",
+      "cancelledWatching": "This page will show the result if you approve it."
+    },
+    "connect": {
+      "title": "Connect a signer",
+      "intro": "Optional. Log in by approving on a hardware signer instead of typing your password. Your password still works either way."
+    },
+    "settings": {
+      "title": "Login signers",
+      "desc": "Log in by approving on a hardware signer. Your password still works.",
+      "none": "None",
+      "add": "Add a login signer",
+      "addTitle": "Add a login signer",
+      "addDesc": "Pick a linked signer and enter your password. Your signer will ask you to approve once.",
+      "pick": "Signer",
+      "password": "Password",
+      "close": "Close",
+      "done": "Done",
+      "noLinked": "No signer is linked yet. Link one from the Identities page first.",
+      "remove": "Remove",
+      "removeTitle": "Remove login signer",
+      "removeDesc": "{name} will no longer log in to this node. The identity stays linked. Enter your password to confirm.",
+      "removing": "Removing…",
+      "removeFailed": "Could not remove the signer.",
+      "loadFailed": "Could not load login signers.",
+      "wrongPort": "Open the dashboard on its usual address, without a port number, to use a signer.",
+      "recent": "Recent attempts",
+      "pausedUntil": "Signer login is paused until {time}. Logging in with your password clears it."
+    },
+    "outcome": {
+      "pending": "Waiting for approval",
+      "approved": "Approved",
+      "denied": "Denied on the signer",
+      "expired": "Not answered",
+      "offline": "Signer offline",
+      "refused": "Reply refused",
+      "failed": "Failed",
+      "refused-busy": "Refused: another login was waiting",
+      "refused-budget": "Refused: too many attempts",
+      "unknownIp": "unknown address"
+    },
+    "notice": {
+      "approvedElsewhere": "Your signer approved a login from {ips}. If that was not you, someone else may have access: deny logins on your signer and change your password.",
+      "pending": "A login is waiting on your signer, started from {ip}. If your signer is asking, deny it.",
+      "notApproved": "One signer login attempt since your last login was not approved (from {ips}). | {count} signer login attempts since your last login were not approved (from {ips}).",
+      "paused": "Signer login is paused until {time}. Logging in with your password clears it.",
+      "dismiss": "Dismiss"
+    },
+    "errors": {
+      "busyLogin": "A login is already waiting on your signer, and it didn't come from this page. If your signer is asking right now, deny it.",
+      "enrolBusy": "Your signer is already handling a login or enrolment. Finish or deny that first.",
+      "enrolBusyLogin": "A login is waiting on your signer that you didn't start here. Deny it on the signer, then try again.",
+      "offline": "Your signer is offline. Check it's connected, or use your password.",
+      "denied": "Your signer denied the login.",
+      "timeout": "Your signer didn't approve in time.",
+      "enrolTimeout": "Your signer didn't approve the enrolment in time.",
+      "refused": "Your signer's reply didn't check out. Use your password, and check the signer.",
+      "failed": "Signer login failed. Use your password.",
+      "paused": "Signer login is paused after recent attempts. Use your password; logging in with it clears the pause.",
+      "pausedTotp": "Signer login is paused after recent attempts. Use your authenticator code instead.",
+      "notEnabled": "Signer login isn't available. Use your password.",
+      "gone": "That attempt is no longer valid. Try again.",
+      "otherBrowser": "That attempt was started in another browser. Try again here.",
+      "rateLimited": "Too many attempts. Wait a minute, or log in with your password.",
+      "network": "The node could not be reached. Try again in a moment.",
+      "fallback": "Your signer did not approve. Try again, or use your password.",
+      "unexpected": "The node sent an unexpected reply.",
+      "enrolOffline": "Your signer is offline. Check it's connected, then try again.",
+      "enrolDenied": "Your signer denied the enrolment.",
+      "enrolRefused": "Your signer's reply didn't check out. Check the signer, then try again."
+    }
   }
 }

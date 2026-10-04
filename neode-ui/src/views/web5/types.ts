@@ -120,6 +120,9 @@ export interface ManagedIdentity {
   nostr_pubkey?: string
   nostr_npub?: string
   profile?: IdentityProfile
+  /** 'linked' when the key lives on a remote signer rather than this node. */
+  origin?: 'local' | 'linked'
+  signer?: { remote_signer_pubkey: string; relays: string[] }
 }
 
 export interface DwnStatusData {
