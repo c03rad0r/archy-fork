@@ -87,6 +87,8 @@ impl EndpointRateLimiter {
         limits.insert("lnd.bump-quote".to_string(), (30, 60));
         limits.insert("lnd.payinvoice".to_string(), (10, 300));
         limits.insert("lnd.openchannel".to_string(), (3, 300));
+        // Peer preparation performs bounded network I/O, but never spends.
+        limits.insert("lnd.connectpeer".to_string(), (6, 60));
         limits.insert("lnd.closechannel".to_string(), (3, 300));
         limits.insert("lnd.create-psbt".to_string(), (5, 300));
         limits.insert("lnd.finalize-psbt".to_string(), (5, 300));

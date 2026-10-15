@@ -16,35 +16,42 @@
       </div>
     </div>
 
-    <!-- Zeus channel suggestion -->
-    <div class="glass-card p-4 mb-4 border border-orange-500/25">
+    <!-- Put receiving first: a new node usually needs inbound liquidity before
+         spending on a locally funded (outbound) channel. -->
+    <div class="glass-card p-4 mb-3 border border-orange-500/30">
       <div class="flex flex-col sm:flex-row sm:items-center gap-4">
-        <img
-          src="/assets/img/app-icons/zeus.webp"
-          alt="Zeus"
-          class="w-12 h-12 rounded-xl shrink-0 border border-white/10"
-        />
+        <img src="/assets/img/app-icons/zeus.webp" alt="Olympus by ZEUS" class="w-12 h-12 rounded-xl shrink-0 border border-white/10" />
         <div class="flex-1 min-w-0">
-          <p class="text-white/90 text-sm font-semibold mb-0.5">Open a channel with Zeus</p>
+          <div class="flex items-center gap-2 mb-0.5">
+            <p class="text-white/90 text-sm font-semibold">Buy inbound liquidity</p>
+            <span class="text-[10px] uppercase tracking-wide text-orange-200 bg-orange-500/15 border border-orange-400/20 rounded px-1.5 py-0.5">Receive first</span>
+          </div>
           <p class="text-white/55 text-xs leading-relaxed">
-            Open a channel with Zeus Olympus node and start sending and receiving Lightning
-            payments. Minimum 150,000 · maximum 1,500,000 on-chain sats required.
+            Have Olympus open a 100,000–10,000,000 sat channel to this node. You pay only the
+            quoted lease fee, payable from another Lightning wallet; the channel capacity is not bitcoin you are buying. You do not need to fund this node's on-chain wallet.
           </p>
         </div>
-        <div class="flex sm:flex-col items-center gap-2 shrink-0">
-          <button
-            @click="openZeusChannel"
-            class="glass-button glass-button-warning px-4 py-2 rounded-lg text-sm font-medium whitespace-nowrap"
-          >
-            Open Channel
-          </button>
-          <a
-            href="https://zeusln.com"
-            target="_blank"
-            rel="noopener noreferrer"
-            class="text-xs text-orange-400/80 hover:text-orange-300 whitespace-nowrap"
-          >Get Zeus →</a>
+        <button @click="startInboundPurchase" class="glass-button glass-button-warning px-4 py-2 rounded-lg text-sm font-medium whitespace-nowrap">
+          Buy inbound channel
+        </button>
+      </div>
+    </div>
+
+    <div class="glass-card p-4 mb-4 border border-white/10">
+      <div class="flex flex-col sm:flex-row sm:items-center gap-4">
+        <div class="w-12 h-12 rounded-xl shrink-0 bg-blue-500/10 border border-blue-400/15 flex items-center justify-center">
+          <svg class="w-6 h-6 text-blue-300" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M12 4v16m8-8H4" /></svg>
         </div>
+        <div class="flex-1 min-w-0">
+          <p class="text-white/90 text-sm font-semibold mb-0.5">Fund your own outbound channel</p>
+          <p class="text-white/55 text-xs leading-relaxed">
+            Spend sats from this node's on-chain wallet to gain outbound liquidity for sending.
+            Olympus accepts locally funded channels from 150,000 to 1,500,000 sats.
+          </p>
+        </div>
+        <button @click="openZeusChannel" class="glass-button px-4 py-2 rounded-lg text-sm font-medium whitespace-nowrap">
+          Fund a channel
+        </button>
       </div>
     </div>
 
@@ -80,7 +87,7 @@
         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z" />
       </svg>
       <p class="text-white/70 mb-2">No channels yet</p>
-      <p class="text-white/50 text-sm">Open a channel to start sending and receiving Lightning payments.</p>
+      <p class="text-white/50 text-sm">Buy inbound liquidity to receive, or fund an outbound channel to send.</p>
     </div>
 
     <!-- Channel List -->
@@ -242,6 +249,43 @@
       </div>
     </div>
     </Transition>
+
+    <!-- Inbound purchase hand-off. Connecting first lets Olympus open back to
+         nodes behind NAT without requiring a public Lightning port. -->
+    <BaseModal trap-focus :show="showInboundModal" title="Buy inbound channel from Olympus" max-width="max-w-lg" z-index="z-[3100]" @close="showInboundModal = false">
+        <p class="text-white/60 text-sm leading-relaxed mb-4">
+          Choose 100,000–10,000,000 sats and a 2-week to 12-month lease in the official ZEUS portal. Usable inbound is slightly less than capacity because of reserves and commitment overhead. Choose some headroom above the amount you need to receive.
+        </p>
+
+        <div class="p-3 rounded-lg bg-white/5 border border-white/10 mb-4">
+          <p class="text-white/45 text-xs mb-1">This node's public key</p>
+          <div class="flex items-center gap-2">
+            <code class="text-white/80 text-xs break-all flex-1">{{ nodePubkey || (preparingInbound ? 'Loading…' : 'Unavailable') }}</code>
+            <button v-if="nodePubkey" @click="copyNodePubkey" class="glass-button px-3 py-1.5 rounded text-xs">{{ pubkeyCopied ? 'Copied' : 'Copy' }}</button>
+          </div>
+        </div>
+
+        <div v-if="preparingInbound" class="p-3 rounded-lg bg-orange-500/10 border border-orange-400/20 text-orange-100/85 text-xs mb-4">
+          Connecting this node to Olympus…
+        </div>
+        <div v-else-if="inboundError" class="alert-error mb-4"><p class="text-xs">{{ inboundError }}</p></div>
+        <div v-else-if="inboundReady" class="p-3 rounded-lg bg-green-500/10 border border-green-400/20 text-green-100/80 text-xs mb-4">
+          Node ready. Keep Archipelago and LND online while Olympus opens the channel.
+        </div>
+
+        <div class="p-3 rounded-lg bg-white/5 border border-white/10 text-white/55 text-xs leading-relaxed mb-5">
+          Paste this node's public key into the portal, then review the live quote before paying. Your total Olympus capacity is limited to 10 million sats, including existing channels. Inbound is consumed as you receive payments; it is not a permanently available allowance.
+          If the channel later closes, only <strong class="text-white/80">your current local balance</strong> settles to this node's on-chain LND wallet (minus applicable fees). Olympus's remaining balance returns to Olympus; purchasing inbound capacity does not give you the channel's bitcoin. Force closes can require a timelock and sweep confirmations before your funds become spendable.
+        </div>
+
+        <template #footer><div class="flex gap-3">
+          <button @click="showInboundModal = false" class="flex-1 glass-button px-4 py-2 rounded-lg text-sm">Cancel</button>
+          <button v-if="inboundError" @click="prepareInbound" class="flex-1 glass-button px-4 py-2 rounded-lg text-sm">Retry</button>
+          <a v-else :href="inboundReady ? OLYMPUS_PORTAL_URL : undefined" target="_blank" rel="noopener noreferrer" class="flex-1 glass-button glass-button-warning px-4 py-2 rounded-lg text-sm font-medium text-center" :class="{ 'opacity-40 pointer-events-none': !inboundReady }">
+            Continue to ZEUS ↗
+          </a>
+        </div></template>
+    </BaseModal>
 
     <!-- Open Channel Modal -->
     <Teleport to="body">
@@ -419,7 +463,8 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, computed, onUnmounted } from 'vue'
+import BaseModal from '@/components/BaseModal.vue'
 import { rpcClient } from '@/api/rpc-client'
 import { useCachedResource } from '@/composables/useCachedResource'
 import { useTxExplorer } from '@/composables/useTxExplorer'
@@ -544,9 +589,61 @@ const summary = computed(() => ({
 }))
 
 // Olympus by ZEUS — the LSP node behind the Zeus mobile wallet.
-// Channel limits: min 150,000 / max 1,500,000 sats.
-const OLYMPUS_PEER_URI =
-  '031b301307574bbe9b9ac7b79cbe1700e31e544513eae0b5d7497483083f99e581@45.79.192.236:9735'
+const OLYMPUS_PUBKEY = '031b301307574bbe9b9ac7b79cbe1700e31e544513eae0b5d7497483083f99e581'
+const OLYMPUS_ADDRESS = '45.79.192.236:9735'
+const OLYMPUS_PEER_URI = `${OLYMPUS_PUBKEY}@${OLYMPUS_ADDRESS}`
+const OLYMPUS_PORTAL_URL = 'https://channels.zeuslsp.com/'
+
+const showInboundModal = ref(false)
+const preparingInbound = ref(false)
+const inboundReady = ref(false)
+const inboundError = ref<string | null>(null)
+const nodePubkey = ref('')
+const pubkeyCopied = ref(false)
+
+async function startInboundPurchase() {
+  showInboundModal.value = true
+  if (!preparingInbound.value) await prepareInbound()
+}
+
+async function prepareInbound() {
+  if (preparingInbound.value) return
+  preparingInbound.value = true
+  inboundError.value = null
+  inboundReady.value = false
+  try {
+    const info = await rpcClient.call<{ identity_pubkey?: string; synced_to_chain?: boolean }>({ method: 'lnd.getinfo', timeout: 30000 })
+    nodePubkey.value = info.identity_pubkey || ''
+    if (!/^(02|03)[0-9a-f]{64}$/i.test(nodePubkey.value)) throw new Error('LND did not return this node’s public key. Make sure the wallet is unlocked and LND is ready.')
+    if (!info.synced_to_chain) throw new Error('Wait for LND to finish syncing before purchasing an inbound channel.')
+    const connection = await rpcClient.call<{ connected: boolean }>({
+      method: 'lnd.connectpeer',
+      params: { pubkey: OLYMPUS_PUBKEY, address: OLYMPUS_ADDRESS },
+      timeout: 90000,
+      maxRetries: 1,
+    })
+    if (!connection.connected) throw new Error('Olympus is not connected yet. Please retry before purchasing.')
+    inboundReady.value = true
+  } catch (err: unknown) {
+    inboundError.value = err instanceof Error ? err.message : 'Could not prepare the Olympus connection'
+  } finally {
+    preparingInbound.value = false
+  }
+}
+
+let copyTimer: ReturnType<typeof setTimeout> | undefined
+onUnmounted(() => { if (copyTimer) clearTimeout(copyTimer) })
+async function copyNodePubkey() {
+  if (!nodePubkey.value) return
+  try {
+    await navigator.clipboard.writeText(nodePubkey.value)
+    pubkeyCopied.value = true
+    if (copyTimer) clearTimeout(copyTimer)
+    copyTimer = setTimeout(() => { pubkeyCopied.value = false }, 2000)
+  } catch {
+    inboundError.value = 'Could not copy the node public key'
+  }
+}
 
 const showOpenModal = ref(false)
 const defaultOpenForm = () => ({

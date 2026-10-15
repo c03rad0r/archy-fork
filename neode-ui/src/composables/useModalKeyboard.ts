@@ -3,11 +3,12 @@
  * Restores focus to the previously active element when closing via Escape.
  */
 
-import { onMounted, onBeforeUnmount, watch, type Ref } from 'vue'
+import { onMounted, onBeforeUnmount, watch, nextTick, ref, type Ref } from 'vue'
 
 const FOCUSABLE = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
 
 export interface UseModalKeyboardOptions {
+  trapFocus?: boolean
   restoreFocusRef?: Ref<HTMLElement | null>
 }
 
@@ -17,13 +18,16 @@ export function useModalKeyboard(
   onClose: () => void,
   options?: UseModalKeyboardOptions
 ) {
-  const restoreFocusRef = options?.restoreFocusRef
+  const restoreFocusRef = options?.restoreFocusRef ?? (options?.trapFocus ? ref<HTMLElement | null>(null) : undefined)
 
-  // Save the element that had focus when modal opens (before focus moves to modal)
+  async function focusOnOpen() {
+    if (restoreFocusRef) restoreFocusRef.value = document.activeElement as HTMLElement | null
+    await nextTick()
+    if (isOpen.value && options?.trapFocus) getFocusables()[0]?.focus({ preventScroll: true })
+  }
   watch(isOpen, (open) => {
-    if (open && restoreFocusRef) {
-      restoreFocusRef.value = document.activeElement as HTMLElement | null
-    }
+    if (open) void focusOnOpen()
+    else if (options?.trapFocus) restoreFocusRef?.value?.focus?.({ preventScroll: true })
   })
   function getFocusables(): HTMLElement[] {
     const el = containerRef.value
@@ -42,6 +46,18 @@ export function useModalKeyboard(
       onClose()
       e.preventDefault()
       e.stopPropagation()
+      return
+    }
+
+    if (e.key === 'Tab' && options?.trapFocus) {
+      const focusables = getFocusables()
+      if (!focusables.length) { e.preventDefault(); return }
+      const index = focusables.indexOf(document.activeElement as HTMLElement)
+      if (index === -1 || (e.shiftKey ? index === 0 : index === focusables.length - 1)) {
+        focusables[e.shiftKey ? focusables.length - 1 : 0]?.focus()
+        e.preventDefault()
+        e.stopPropagation()
+      }
       return
     }
 
@@ -67,6 +83,7 @@ export function useModalKeyboard(
 
   onMounted(() => {
     window.addEventListener('keydown', handleKeydown, true)
+    if (isOpen.value) void focusOnOpen()
   })
 
   onBeforeUnmount(() => {

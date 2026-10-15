@@ -117,7 +117,7 @@ describe('useIbdFinishWatcher', () => {
     expect(state.toastAction).toHaveBeenCalledTimes(1)
     const [message, opts] = state.toastAction.mock.calls[0]!
     expect(message).toBe(
-      'Bitcoin is fully synced — you can now fund your wallet and open your Lightning channel.',
+      'Bitcoin is fully synced — choose inbound liquidity for receiving or fund an outbound Lightning channel for sending.',
     )
     expect(opts.label).toBe('Finish setup')
     opts.onClick()

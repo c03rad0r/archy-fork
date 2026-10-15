@@ -147,6 +147,7 @@ impl RpcHandler {
             "lnd.getinfo" => self.handle_lnd_getinfo().await,
             "lnd.listchannels" => self.handle_lnd_listchannels().await,
             "lnd.closedchannels" => self.handle_lnd_closedchannels().await,
+            "lnd.connectpeer" => self.handle_lnd_connectpeer(params).await,
             "lnd.openchannel" => self.handle_lnd_openchannel(params).await,
             "lnd.closechannel" => self.handle_lnd_closechannel(params).await,
             "lnd.newaddress" => self.handle_lnd_newaddress().await,

@@ -13,6 +13,7 @@ const STEP_ROUTE_OVERRIDES: Record<string, string> = {
   // carries the "open a channel with Zeus" suggestion).
   'open-channel': '/dashboard/apps/lnd/channels',
   'open-channels': '/dashboard/apps/lnd/channels',
+  'verify-routing': '/dashboard/apps/lnd/channels',
   'open-zeus-channel': '/dashboard/apps/lnd/channels',
 }
 

@@ -64,6 +64,8 @@ const props = withDefaults(defineProps<{
   contentClass?: string
   /** A parent flow may own one history entry across several modal panels. */
   manageHistory?: boolean
+  /** Opt-in while legacy nested-modal callers migrate their focus ownership. */
+  trapFocus?: boolean
 }>(), {
   maxWidth: 'max-w-md',
   zIndex: 'z-[3000]',
@@ -107,7 +109,7 @@ function close() {
   emit('close')
 }
 
-useModalKeyboard(modalRef, computed(() => props.show), close)
+useModalKeyboard(modalRef, computed(() => props.show), close, { trapFocus: props.trapFocus })
 useBodyScrollLock(computed(() => props.show))
 // Browser/mouse/gesture Back closes the modal instead of navigating the
 // router out from under it — the native-app behaviour kiosk and mobile
