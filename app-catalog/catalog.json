@@ -341,6 +341,17 @@
       "repoUrl": "https://github.com/indeedhub/indeedhub"
     },
     {
+      "id": "podsteadr",
+      "title": "podsteadr",
+      "version": "1.0.0",
+      "description": "Self-hosted, nostr-native podcast publishing and livestreaming. Log in with Nostr, upload episodes or go live via OBS/WebRTC, publish to RSS with Podcasting 2.0 lightning payments.",
+      "icon": "/assets/img/app-icons/podsteadr.svg",
+      "author": "podsteadr",
+      "category": "media",
+      "dockerImage": "localhost/podsteadr:1.0.0",
+      "repoUrl": "http://146.59.87.168:3000/ssmithx/podsteadr"
+    },
+    {
       "id": "jellyfin",
       "title": "Jellyfin",
       "version": "10.8.13",
