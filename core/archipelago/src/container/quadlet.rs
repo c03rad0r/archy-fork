@@ -703,10 +703,16 @@ fn health_timeout_seconds(raw: &str) -> u64 {
 }
 
 /// Parse the manifest's memory_limit string into MiB. Recognises the
-/// forms our manifests actually use: "<n>", "<n>m"/"<n>M", "<n>g"/"<n>G".
-/// Returns None for anything else; the caller treats None as unlimited.
+/// forms our manifests actually use: "<n>", "<n>m"/"<n>M", "<n>g"/"<n>G",
+/// and the IEC "<n>Mi"/"<n>Gi" most manifests are written in (the same
+/// forms podman_client's parser accepts). Returns None for anything else;
+/// the caller treats None as unlimited.
 fn parse_memory_mib(raw: &str) -> Option<u32> {
     let trimmed = raw.trim();
+    let trimmed = trimmed
+        .strip_suffix('i')
+        .filter(|s| s.ends_with(['g', 'G', 'm', 'M', 'k', 'K']))
+        .unwrap_or(trimmed);
     if trimmed.is_empty() {
         return None;
     }
@@ -1491,6 +1497,18 @@ app:
         assert_eq!(parse_memory_mib("garbage"), None);
         assert_eq!(parse_memory_mib(""), None);
         assert_eq!(parse_memory_mib(" 256m "), Some(256));
+    }
+
+    #[test]
+    fn parse_memory_mib_accepts_iec_suffixes() {
+        // Most manifests write limits as "4Gi" / "512Mi"; these used to be
+        // dropped, leaving the quadlet with no memory cap at all.
+        assert_eq!(parse_memory_mib("4Gi"), Some(4096));
+        assert_eq!(parse_memory_mib("512Mi"), Some(512));
+        assert_eq!(parse_memory_mib("2gi"), Some(2048));
+        assert_eq!(parse_memory_mib("512Ki"), None);
+        assert_eq!(parse_memory_mib("Gi"), None);
+        assert_eq!(parse_memory_mib("4i"), None);
     }
 
     #[test]
