@@ -132,6 +132,21 @@ app:
           "maxStorageCapacity": 21474836480
         }
 
+  # Shown on the app's dashboard page behind the node session (never by the
+  # app's own UI, which cannot verify that session). Hub needs the key to
+  # use this node; the app itself never asks for it, so no launch prompt.
+  credentials:
+    title: Connect Qortal Hub
+    description: >-
+      In Qortal Hub, add a custom node using this node's address on port
+      12391, then enter this API key when Hub asks for it. The key unlocks
+      node administration (stop, restart, minting keys); share it only with
+      Hub installs you control.
+    prompt_before_launch: false
+    items:
+      - label: API key
+        secret_file: qortal-api-key
+
   health_check:
     # qortal-health: API up, or bootstrap still in progress (see health.sh).
     type: cmd
