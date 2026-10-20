@@ -26,6 +26,7 @@ This document lists all port assignments for Archipelago apps.
 | router | 8084, 5353, 1900 | TCP/UDP | Web UI, mDNS, SSDP | 18084, 15353, 11900 |
 | meshtastic | 4403, 1883 | TCP | HTTP API, MQTT | 14403, 11883 |
 | archipelago-source | 8337 | TCP | Authenticated source UI | 18337 |
+| qortal | 12391, 12392, 12394, 12380 | TCP | API (Hub), P2P, QDN P2P, Gateway UI | 22391, 22392, 22394, 22380 |
 
 ## Development Ports (Offset: +10000)
 

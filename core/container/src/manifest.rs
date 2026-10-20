@@ -1799,6 +1799,7 @@ app:
         // disappeared; Cuprate restricted RPC moved from none to gate-open.
         // DATUM's Stratum port is a raw public mining protocol; its separate
         // administration interface remains gated and loopback-bound.
+        // Qortal 12392/12394 are its blockchain and QDN p2p wire protocols.
         // Compare exact endpoints, not just a count that can hide substitutions.
         let expected = [
             ("bitcoin-core", 8333),
@@ -1824,6 +1825,8 @@ app:
             ("pine-openwakeword", 10400),
             ("pine-piper", 10200),
             ("pine-whisper", 10300),
+            ("qortal", 12392),
+            ("qortal", 12394),
             ("router", 1900),
             ("router", 5353),
         ]
@@ -1875,6 +1878,9 @@ app:
         // Neither mounts credentials or the node's internal relay database.
         // Gashboard performs its own NIP-98/access-list authentication on
         // every data route before issuing or accepting a session.
+        // Qortal 12391 is Core's REST API for Qortal Hub, which sends an
+        // X-API-KEY header and cannot do a cookie login; Core requires that
+        // key on every admin/sensitive route (localAuthBypass refused).
         assert_eq!(
             open,
             vec![
@@ -1885,6 +1891,7 @@ app:
                 ("gashboard".to_string(), 1337u16),
                 ("gitea".to_string(), 3001u16),
                 ("nginx-proxy-manager".to_string(), 8081u16),
+                ("qortal".to_string(), 12391u16),
                 ("tailscale".to_string(), 8240u16),
             ],
             "gate-open port set changed — review login or intentional public protocol purpose"
