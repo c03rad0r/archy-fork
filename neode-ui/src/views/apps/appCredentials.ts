@@ -23,3 +23,10 @@ export function resolveAppCredentials(appId: string, response?: AppCredentialsRe
   if (response?.credentials?.length) return response
   return FALLBACK_CREDENTIALS[appId] ?? null
 }
+
+/** Whether these credentials belong in the pre-launch modal. Only an explicit
+ * `prompt_before_launch: false` opts out: an API key for an external client
+ * (Qortal Hub) is not something the app's own UI asks for. */
+export function shouldPromptBeforeLaunch(credentials: AppCredentialsResponse): boolean {
+  return credentials.prompt_before_launch !== false
+}

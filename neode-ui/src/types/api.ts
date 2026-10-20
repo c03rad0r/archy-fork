@@ -165,6 +165,10 @@ export interface AppCredential {
 export interface AppCredentialsResponse {
   title?: string
   description?: string
+  /** Manifest-declared credentials set this; false = show on the app page
+   * only, never as a pre-launch modal. Absent (per-app backend code and the
+   * static fallbacks) keeps the historical prompt. */
+  prompt_before_launch?: boolean
   credentials: AppCredential[]
 }
 

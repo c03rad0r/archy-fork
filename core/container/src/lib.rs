@@ -9,10 +9,10 @@ pub mod runtime;
 pub use bitcoin_simulator::{BitcoinSimulationMode, BitcoinSimulator};
 pub use health_monitor::HealthMonitor;
 pub use manifest::{
-    AppInterface, AppManifest, BuildConfig, ContainerConfig, Dependency, DerivedEnv, GeneratedCert,
-    GeneratedFile, GeneratedSecret, HealthCheck, HookStep, HostCopy, HostFacts, LifecycleHooks,
-    ManifestError, ResolvedSource, ResourceLimits, SecretEnv, SecretGenKind, SecretsProvider,
-    SecurityPolicy, Volume,
+    AppCredentials, AppInterface, AppManifest, BuildConfig, ContainerConfig, CredentialItem,
+    Dependency, DerivedEnv, GeneratedCert, GeneratedFile, GeneratedSecret, HealthCheck, HookStep,
+    HostCopy, HostFacts, LifecycleHooks, ManifestError, ResolvedSource, ResourceLimits, SecretEnv,
+    SecretGenKind, SecretsProvider, SecurityPolicy, Volume,
 };
 pub use podman_client::{
     image_uses_insecure_registry, ContainerState, ContainerStatus, PodmanClient,

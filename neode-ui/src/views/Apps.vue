@@ -374,7 +374,7 @@ import BaseModal from '@/components/BaseModal.vue'
 import AppCard from './apps/AppCard.vue'
 import AppIconGrid from './apps/AppIconGrid.vue'
 import AppsUninstallModal from './apps/AppsUninstallModal.vue'
-import { resolveAppCredentials } from './apps/appCredentials'
+import { resolveAppCredentials, shouldPromptBeforeLaunch } from './apps/appCredentials'
 import { useLastKnownPackages } from './apps/appPackageCache'
 import { useAppsActions } from './apps/useAppsActions'
 import { validateSideloadRequest } from './apps/sideloadValidation'
@@ -690,7 +690,7 @@ async function maybeShowCredentialsBeforeLaunch(id: string): Promise<boolean> {
         new Promise<null>((resolve) => setTimeout(() => resolve(null), LAUNCH_CRED_BUDGET_MS)),
       ])
   const credentials = resolveAppCredentials(id, result)
-  if (!credentials) return false
+  if (!credentials || !shouldPromptBeforeLaunch(credentials)) return false
   credentialModal.value = {
     show: true,
     appId: id,
