@@ -131,7 +131,7 @@ import { useAppLauncherStore } from '@/stores/appLauncher'
 import type { AppCredential, AppCredentialsResponse, PackageDataEntry } from '@/types/api'
 import { rpcClient } from '@/api/rpc-client'
 import { resolveAppUrl } from '@/views/appSession/appSessionConfig'
-import { resolveAppCredentials } from './appCredentials'
+import { resolveAppCredentials, shouldPromptBeforeLaunch } from './appCredentials'
 import { canLaunch, handleImageError, isWebsitePackage, opensInTab, resolveAppIcon, resolveAppTitle, resolveRuntimeLaunchUrl, WEB_ONLY_APP_URLS } from './appsConfig'
 import { getCuratedAppList } from '../discover/curatedApps'
 
@@ -275,7 +275,7 @@ async function maybeShowCredentialsBeforeLaunch(id: string, pkg: PackageDataEntr
   try {
     const result = await rpcClient.call<AppCredentialsResponse>({ method: 'package.credentials', params: { app_id: id }, timeout: 5000 })
     const credentials = resolveAppCredentials(id, result)
-    if (!credentials) return false
+    if (!credentials || !shouldPromptBeforeLaunch(credentials)) return false
     credentialModal.value = {
       show: true,
       appId: id,

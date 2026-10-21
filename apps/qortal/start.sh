@@ -10,21 +10,9 @@ if [ ! -w /qortal ]; then
     ls -ld /qortal >&2 || true
     exit 70
 fi
-[ -f settings.json ] || printf '{}\n' > settings.json
-
-# Behind the app gate every remote request reaches Core from loopback, so
-# localAuthBypassEnabled would hand admin API access to anyone who can reach
-# the port. Refuse to start rather than run that way.
-if grep -Eq '"localAuthBypassEnabled"[[:space:]]*:[[:space:]]*true' settings.json; then
-    echo "ERROR: localAuthBypassEnabled must stay false on Archipelago (the app gate proxies from loopback)" >&2
-    exit 78
-fi
-# The API is reachable through the gate with its IP whitelist off, so the
-# API key (apiRestricted) is the only guard on state-changing routes.
-if grep -Eq '"apiRestricted"[[:space:]]*:[[:space:]]*false' settings.json; then
-    echo "ERROR: apiRestricted must stay true on Archipelago (the API key guards admin routes)" >&2
-    exit 78
-fi
+# The manifest seeds settings.json. Missing, malformed or unsafe settings
+# must fail before either listener starts, not fall back to upstream defaults.
+/usr/local/bin/qortal-validate-settings /qortal/settings.json
 
 # API key from the orchestrator-generated secret. Core reads apikey.txt
 # verbatim, so it must be written without a trailing newline.

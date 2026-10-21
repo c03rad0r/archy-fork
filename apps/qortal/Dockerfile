@@ -17,7 +17,7 @@ ARG QORTAL_VERSION=6.1.9
 ARG QORTAL_SHA256=a5fbe763645a53995565c9cb93491e024384431ee29eee38a4146b6a13ed2e87
 RUN set -eux; \
     apt-get update; \
-    apt-get install -y --no-install-recommends curl ca-certificates nginx; \
+    apt-get install -y --no-install-recommends curl ca-certificates nginx jq; \
     rm -rf /var/lib/apt/lists/*; \
     mkdir -p /usr/local/qortal /qortal; \
     curl -fsSL -o /usr/local/qortal/qortal.jar \
@@ -30,7 +30,8 @@ COPY ui/nginx.conf /etc/qortal-ui/nginx.conf
 COPY ui/index.html ui/qortal.png /usr/share/qortal-ui/
 COPY start.sh /usr/local/bin/qortal-start
 COPY health.sh /usr/local/bin/qortal-health
-RUN chmod 0755 /usr/local/bin/qortal-start /usr/local/bin/qortal-health
+COPY validate-settings.sh /usr/local/bin/qortal-validate-settings
+RUN chmod 0755 /usr/local/bin/qortal-start /usr/local/bin/qortal-health /usr/local/bin/qortal-validate-settings
 # Same uid:gid as upstream's image. Rootless Podman maps container uid 1000
 # to host 100999, which is the manifest's data_uid.
 USER 1000:100
