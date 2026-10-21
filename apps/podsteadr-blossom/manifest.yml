@@ -23,11 +23,9 @@ app:
     pull_policy: if-not-present
     network: podsteadr-net
     network_aliases: [blossom]
-    # Image runs as container-root (no USER directive) writing to a
-    # bind-mounted /app/data — CHOWN/DAC_OVERRIDE cover the fresh-bind-dir
-    # ownership gap the same way apps/botfights and apps/immich document.
-    # Unverified against a real install; check first-boot logs.
-    data_uid: "0:0"
+    # Image runs as container-root (no USER directive). Leave data_uid unset:
+    # fresh bind directories inherit the rootless service user's ownership.
+    # Explicit "0:0" is host root in the ownership helper, not container root.
 
   dependencies:
     - storage: 20Gi

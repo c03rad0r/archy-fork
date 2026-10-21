@@ -4708,15 +4708,20 @@ impl ProdContainerOrchestrator {
                 continue;
             }
 
-            let mkdir_status = host_sudo(&["mkdir", "-p", &volume.source])
-                .await
-                .with_context(|| format!("mkdir {}", volume.source))?;
-            if !mkdir_status.success() {
-                return Err(anyhow::anyhow!(
-                    "mkdir -p {} failed with status {:?}",
-                    volume.source,
-                    mkdir_status.code()
-                ));
+            // Generated files have already been materialised by prepare_for_start.
+            // File bind sources need ownership repair too, but mkdir on an
+            // existing regular file fails (e.g. Blossom's config.yml).
+            if !Path::new(&volume.source).is_file() {
+                let mkdir_status = host_sudo(&["mkdir", "-p", &volume.source])
+                    .await
+                    .with_context(|| format!("mkdir {}", volume.source))?;
+                if !mkdir_status.success() {
+                    return Err(anyhow::anyhow!(
+                        "mkdir -p {} failed with status {:?}",
+                        volume.source,
+                        mkdir_status.code()
+                    ));
+                }
             }
 
             if let Err(err) = chown_for_rootless_container(uid_gid, &volume.source).await {
@@ -7901,6 +7906,31 @@ app:
         assert!(calls
             .iter()
             .any(|c| c == "create_container:electrumx:offset=0"));
+    }
+
+    #[tokio::test]
+    async fn data_uid_preserves_generated_and_existing_file_binds() {
+        let orch = orch_with(Arc::new(MockRuntime::default())).await;
+        let root = tempfile::tempdir_in("/var/lib/archipelago").unwrap();
+        let source = root.path().display();
+        let manifest = AppManifest::parse(&format!(
+            "app:\n  id: filebind\n  name: File bind\n  version: 1.0.0\n  container:\n    image: docker.io/library/alpine:3.20\n    data_uid: '0:0'\n  volumes:\n    - {{ type: bind, source: {source}/data, target: /data }}\n    - {{ type: bind, source: {source}/config.yml, target: /app/config.yml }}\n    - {{ type: bind, source: {source}/existing, target: /existing }}\n  files:\n    - {{ path: {source}/config.yml, content: 'generated config', overwrite: false }}\n"
+        ))
+        .unwrap();
+        std::fs::write(root.path().join("existing"), "operator config").unwrap();
+        orch.ensure_manifest_files(&manifest).await.unwrap();
+        for _ in 0..2 {
+            orch.apply_data_uid(&manifest).await.unwrap();
+            assert!(root.path().join("data").is_dir());
+            assert_eq!(
+                std::fs::read_to_string(root.path().join("config.yml")).unwrap(),
+                "generated config"
+            );
+            assert_eq!(
+                std::fs::read_to_string(root.path().join("existing")).unwrap(),
+                "operator config"
+            );
+        }
     }
 
     #[tokio::test]
