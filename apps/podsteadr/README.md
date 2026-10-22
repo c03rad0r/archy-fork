@@ -25,13 +25,18 @@ My Apps shows two cards: **podsteadr** (publishing) and **podsteadr player**
 
 ## Building the Images
 
-Both images are built from their own repos:
+Both images are built from their own repos, hosted on nostr git (ngit):
 
-- podsteadr: `https://source.archipelago-foundation.org/ssmithx/podsteadr`,
+- podsteadr: `nostr://npub1krldcq2laqxeslseue8uyk24vg6mhmv0ra6ldc52hyfwdx5azd8se5j65x/relay.ngit.dev/podsteadr`,
   built with the vendored `apps/podsteadr/Dockerfile`
-- podsteadr-player: `https://source.archipelago-foundation.org/ssmithx/podsteadr-player`,
+- podsteadr-player: `nostr://npub1krldcq2laqxeslseue8uyk24vg6mhmv0ra6ldc52hyfwdx5azd8se5j65x/relay.ngit.dev/podsteadr-player`,
   built with that repo's own `Dockerfile` (it carries the player's `nginx.conf`
   and FIPS gateway code)
+
+Clone them with `git clone nostr://...` (needs ngit's `git-remote-nostr`) or
+browse them on gitworkshop.dev. The podsteadr repo's
+`.claude/skills/archy-integration/SKILL.md` lists which files here follow
+which files there.
 
 ### Option 1: Use the build script
 

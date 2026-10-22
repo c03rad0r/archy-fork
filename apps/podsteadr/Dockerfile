@@ -1,5 +1,5 @@
 # Vendored copy of the podsteadr repo's own Dockerfile (source lives outside
-# this tree — https://source.archipelago-foundation.org/ssmithx/podsteadr). Re-sync by hand if
+# this tree — nostr://npub1krldcq2laqxeslseue8uyk24vg6mhmv0ra6ldc52hyfwdx5azd8se5j65x/relay.ngit.dev/podsteadr). Re-sync by hand if
 # the upstream Dockerfile changes; build with build-from-prototype.sh, which
 # passes the podsteadr repo root as build context (this Dockerfile expects
 # frontend/ and server/ subdirectories at the context root, not this apps/

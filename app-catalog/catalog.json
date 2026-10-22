@@ -349,7 +349,7 @@
       "author": "podsteadr",
       "category": "media",
       "dockerImage": "source.archipelago-foundation.org/lfg2025/podsteadr:1.0.0",
-      "repoUrl": "https://source.archipelago-foundation.org/ssmithx/podsteadr"
+      "repoUrl": "https://gitworkshop.dev/npub1krldcq2laqxeslseue8uyk24vg6mhmv0ra6ldc52hyfwdx5azd8se5j65x/relay.ngit.dev/podsteadr"
     },
     {
       "id": "jellyfin",

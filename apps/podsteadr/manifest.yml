@@ -133,7 +133,7 @@ app:
   metadata:
     author: podsteadr
     icon: /assets/img/app-icons/podsteadr.svg
-    repo: https://source.archipelago-foundation.org/ssmithx/podsteadr
+    repo: https://gitworkshop.dev/npub1krldcq2laqxeslseue8uyk24vg6mhmv0ra6ldc52hyfwdx5azd8se5j65x/relay.ngit.dev/podsteadr
     license: MIT
     tags:
       - nostr
