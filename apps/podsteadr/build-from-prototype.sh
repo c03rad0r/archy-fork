@@ -1,35 +1,65 @@
 #!/bin/bash
-# Build the podsteadr container image from the podsteadr repo.
-# Usage: ./build-from-prototype.sh [path-to-podsteadr-repo]
+# Build the podsteadr and podsteadr-player container images locally, under the
+# exact tags their manifests reference, so a node can install the stack
+# without pulling them (pull_policy: if-not-present).
+#
+# Usage: ./build-from-prototype.sh [path-to-podsteadr-repo] [path-to-podsteadr-player-repo]
 
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-DEFAULT_REPO="$HOME/podsteadr"
-REPO_DIR="${1:-$DEFAULT_REPO}"
-IMAGE_TAG="localhost/podsteadr:1.0.0"
-
-if [ ! -d "$REPO_DIR" ]; then
-    echo "podsteadr repo not found at: $REPO_DIR"
-    echo "   Set path: $0 /path/to/podsteadr"
-    exit 1
-fi
+REPO_DIR="${1:-$HOME/podsteadr}"
+PLAYER_DIR="${2:-$HOME/podsteadr-player}"
+REGISTRY_PATH="source.archipelago-foundation.org/lfg2025"
+VERSION="1.0.0"
 
 if [ ! -f "$REPO_DIR/server/package.json" ] || [ ! -f "$REPO_DIR/frontend/package.json" ]; then
-    echo "No server/package.json or frontend/package.json found in $REPO_DIR — is this the right directory?"
+    echo "podsteadr repo not found at: $REPO_DIR (expected server/ and frontend/)"
+    echo "   Usage: $0 /path/to/podsteadr /path/to/podsteadr-player"
+    exit 1
+fi
+if [ ! -f "$PLAYER_DIR/Dockerfile" ] || [ ! -f "$PLAYER_DIR/njs/fips.js" ]; then
+    echo "podsteadr-player repo not found at: $PLAYER_DIR (expected Dockerfile and njs/fips.js)"
+    echo "   Usage: $0 /path/to/podsteadr /path/to/podsteadr-player"
     exit 1
 fi
 
-# Determine container runtime
 RUNTIME="podman"
 if ! command -v podman >/dev/null 2>&1; then
     RUNTIME="docker"
 fi
 
-echo "Building podsteadr from $REPO_DIR using $SCRIPT_DIR/Dockerfile"
-$RUNTIME build -t "$IMAGE_TAG" -f "$SCRIPT_DIR/Dockerfile" "$REPO_DIR"
+# On Archipelago hosts rootless podman stages builds and pulls in /var/tmp,
+# which it sees read-only (its namespace comes from the sandboxed archipelago
+# service, so a writability test from this shell can't detect it). Stage in
+# the home directory instead unless TMPDIR is already set.
+if [ "$RUNTIME" = "podman" ] && [ -z "${TMPDIR:-}" ]; then
+    export TMPDIR="$HOME/.cache/podman-build-tmp"
+    mkdir -p "$TMPDIR"
+fi
 
-echo "Built $IMAGE_TAG"
+# Build, then tag by image id. `build -t` re-tags a fully cached image by
+# copying it through a temp dir that ignores TMPDIR (/var/tmp, read-only on
+# Archipelago hosts), so re-running a build fails; `tag` is metadata-only.
+build_and_tag() {
+    local tag="$1"; shift
+    local iidfile
+    iidfile="$(mktemp)"
+    $RUNTIME build --iidfile "$iidfile" "$@"
+    $RUNTIME tag "$(cat "$iidfile")" "$tag"
+    rm -f "$iidfile"
+}
+
+echo "Building podsteadr from $REPO_DIR using $SCRIPT_DIR/Dockerfile"
+build_and_tag "$REGISTRY_PATH/podsteadr:$VERSION" -f "$SCRIPT_DIR/Dockerfile" "$REPO_DIR"
+
+# The player's Dockerfile, nginx.conf and FIPS gateway (njs/) live in its own
+# repo and are used as-is.
+echo "Building podsteadr-player from $PLAYER_DIR"
+build_and_tag "$REGISTRY_PATH/podsteadr-player:$VERSION" "$PLAYER_DIR"
+
 echo ""
-echo "You can now install podsteadr from the App Store in Archipelago."
-echo "Or run directly: $RUNTIME run -d --name podsteadr-app -p 8095:8095 $IMAGE_TAG"
+echo "Built $REGISTRY_PATH/podsteadr:$VERSION"
+echo "Built $REGISTRY_PATH/podsteadr-player:$VERSION"
+echo ""
+echo "You can now install podsteadr from the App Store in Archipelago on this node."
