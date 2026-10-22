@@ -39,6 +39,10 @@ export const SERVICE_NAMES = new Set([
   // reached by Home Assistant over host.containers.internal — the user-facing
   // card is "pine" (the setup/status launcher), so the engines go to Services.
   'pine-whisper', 'pine-piper', 'pine-openwakeword',
+  // podsteadr stack: blossom (media blobs) and MediaMTX (ingest/HLS) are
+  // backends. The app ("podsteadr") and its player ("podsteadr-player") are
+  // user-facing and keep their My Apps cards and Open buttons.
+  'podsteadr-blossom', 'podsteadr-mediamtx',
 ])
 
 // Node-bundled internals that are real manifests (so they surface in the
