@@ -81,6 +81,8 @@ impl DockerPackageScanner {
             "pine-whisper",
             "pine-piper",
             "pine-openwakeword",
+            "podsteadr-blossom",
+            "podsteadr-mediamtx",
             "buildx_buildkit_default",
         ];
 

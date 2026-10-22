@@ -974,6 +974,10 @@ fn should_auto_start_stopped_container(name: &str, include_stack_members: bool) 
                 | "pine-piper"
                 | "pine-openwakeword"
                 | "pine"
+                | "podsteadr-blossom"
+                | "podsteadr-mediamtx"
+                | "podsteadr-player"
+                | "podsteadr-app"
         )
 }
 
@@ -1049,6 +1053,25 @@ fn stack_recovery_specs() -> &'static [StackRecoverySpec] {
             // heaviest/first member, so treat it as the stack anchor (its
             // presence means the stack was really installed, not orphan debris).
             anchor: "pine-whisper",
+        },
+        StackRecoverySpec {
+            name: "podsteadr",
+            network: "podsteadr-net",
+            // Only the members on podsteadr-net. The player runs on pasta (its
+            // FIPS gateway needs IPv6 egress) and must not be attached here.
+            aliases: &[
+                ("podsteadr-blossom", "blossom"),
+                ("podsteadr-mediamtx", "mediamtx"),
+                ("podsteadr-app", "podsteadr-app"),
+            ],
+            containers: &[
+                "podsteadr-blossom",
+                "podsteadr-mediamtx",
+                "podsteadr-player",
+                "podsteadr-app",
+            ],
+            // Blossom holds the published media and is first in startup order.
+            anchor: "podsteadr-blossom",
         },
     ]
 }

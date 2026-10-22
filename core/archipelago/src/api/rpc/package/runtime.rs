@@ -2312,6 +2312,15 @@ pub(super) fn orchestrator_uninstall_app_ids(package_id: &str) -> Vec<String> {
             "immich-redis".into(),
             "immich".into(),
         ],
+        // podsteadr: 4-member stack; same rationale as immich — without this,
+        // uninstalling "podsteadr" leaves blossom, mediamtx and the player
+        // enabled for the reconciler to resurrect forever.
+        "podsteadr" => vec![
+            "podsteadr-blossom".into(),
+            "podsteadr-mediamtx".into(),
+            "podsteadr-player".into(),
+            "podsteadr".into(),
+        ],
         _ => vec![package_id.to_string()],
     }
 }
