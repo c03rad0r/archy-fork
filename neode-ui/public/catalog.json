@@ -348,8 +348,8 @@
       "icon": "/assets/img/app-icons/podsteadr.svg",
       "author": "podsteadr",
       "category": "media",
-      "dockerImage": "localhost/podsteadr:1.0.0",
-      "repoUrl": "http://146.59.87.168:3000/ssmithx/podsteadr"
+      "dockerImage": "source.archipelago-foundation.org/lfg2025/podsteadr:1.0.0",
+      "repoUrl": "https://source.archipelago-foundation.org/ssmithx/podsteadr"
     },
     {
       "id": "jellyfin",

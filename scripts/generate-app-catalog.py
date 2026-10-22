@@ -100,7 +100,9 @@ def manifest_launch_port(app: dict[str, Any]) -> int | None:
 
 
 def manifest_service_ports(app: dict[str, Any]) -> list[int]:
-    """Declared API endpoints served by the gate also need mesh reachability."""
+    """Declared API endpoints need mesh reachability: those served by the gate,
+    and `auth: none` ones that authenticate themselves or are public by design
+    (e.g. podsteadr-blossom's RSS enclosure reads). `local` ports stay host-only."""
     interfaces = app.get("interfaces") or {}
     declared = {
         int(i["port"]) for i in interfaces.values()
@@ -109,7 +111,7 @@ def manifest_service_ports(app: dict[str, Any]) -> list[int]:
     }
     return [int(p["host"]) for p in app.get("ports", [])
             if str(p.get("host", "")).isdigit() and int(p["host"]) in declared
-            and p.get("auth") in ("open", "gated", "session")
+            and p.get("auth") in ("open", "gated", "session", "none")
             and p.get("protocol", "tcp") == "tcp"]
 
 

@@ -54,6 +54,20 @@ app:
         not a node session; reads are intentionally public per the config's
         own header comment.
 
+  # Declared so the catalog generator adds 8098 to the fips0 firewall
+  # allowance: feeds fetched over the mesh (http://<npub>.fips:8095) point
+  # their enclosures at http://<npub>.fips:8098/<sha256>, and mesh-only
+  # podcast clients (and other nodes' podsteadr-player gateways) must be
+  # able to fetch them.
+  interfaces:
+    main:
+      name: Blossom media
+      description: BUD-02 blob reads (episode audio/video, cover art) for RSS enclosures
+      type: api
+      port: 8098
+      protocol: http
+      path: /
+
   volumes:
     - type: bind
       source: /var/lib/archipelago/podsteadr-blossom/data

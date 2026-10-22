@@ -1837,6 +1837,7 @@ app:
             ("podsteadr-mediamtx", 8189),
             ("podsteadr-mediamtx", 8889),
             ("podsteadr-mediamtx", 8890),
+            ("podsteadr-player", 8097),
             ("router", 1900),
             ("router", 5353),
         ]

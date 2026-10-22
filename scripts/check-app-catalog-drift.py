@@ -42,6 +42,7 @@ INTERNAL_MANIFEST_IDS = {
     "pine-openwakeword",
     "podsteadr-blossom",
     "podsteadr-mediamtx",
+    "podsteadr-player",
 }
 
 LEGACY_STACK_CATALOG_IDS = {

@@ -10,17 +10,17 @@ app:
   # entry (127.0.1.1, e.g. from cloud-init) shadows the container network's DNS
   # alias for other containers looking up "podsteadr", and mediamtx's auth-webhook
   # callback resolves to the host's loopback instead of this container — every
-  # RTMP publish gets rejected with "connection refused" (observed on
-  # podsteadr.atobitcoin.io, 2026-07-30; see docker-compose.yml in the podsteadr
-  # repo for the original writeup). Carried forward unchanged into the manifest.
+  # RTMP publish gets rejected with "connection refused" (observed on a
+  # production node, 2026-07-30; see docker-compose.yml in the podsteadr repo
+  # for the original writeup). Carried forward unchanged into the manifest.
   container_name: podsteadr-app
 
   container:
-    # Built locally from the podsteadr repo (source lives outside this tree —
-    # see apps/podsteadr/README.md + build-from-prototype.sh), same pattern as
-    # apps/indeedhub. Not yet pushed to the shared registry; push-to-registry.sh
-    # is there for when fleet-wide install is needed.
-    image: localhost/podsteadr:1.0.0
+    # Built from the podsteadr repo (source lives outside this tree — see
+    # apps/podsteadr/README.md: build-from-prototype.sh builds it locally under
+    # this exact tag, push-to-registry.sh publishes it), same pattern as
+    # apps/indeedhub.
+    image: source.archipelago-foundation.org/lfg2025/podsteadr:1.0.0
     pull_policy: if-not-present
     network: podsteadr-net
     network_aliases: [podsteadr-app]
@@ -44,9 +44,12 @@ app:
     # bind-mount ownership assumptions, e.g. apps/botfights/manifest.yml).
     data_uid: "1000:1000"
 
+  # The whole stack installs, starts, stops and uninstalls together
+  # (stack_member_app_ids in core/archipelago/src/app_ops.rs).
   dependencies:
     - app_id: podsteadr-mediamtx
     - app_id: podsteadr-blossom
+    - app_id: podsteadr-player
     - storage: 2Gi
 
   resources:
@@ -130,7 +133,7 @@ app:
   metadata:
     author: podsteadr
     icon: /assets/img/app-icons/podsteadr.svg
-    repo: http://146.59.87.168:3000/ssmithx/podsteadr
+    repo: https://source.archipelago-foundation.org/ssmithx/podsteadr
     license: MIT
     tags:
       - nostr
