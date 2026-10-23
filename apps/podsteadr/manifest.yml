@@ -99,19 +99,22 @@ app:
     - BLOSSOM_URL_INTERNAL=http://blossom:3000
     - NOSTR_RELAYS=wss://relay.damus.io,wss://nos.lol,wss://relay.nostr.band
     - CASHU_MINT_URL_DEFAULT=https://mint.minibits.cash/Bitcoin
+    - ARCHIPELAGO_PROVIDER_PATH=/data/nostr-provider.js
 
   # podsteadr's Fastify server (fastify-static) isn't the nginx-served SPA
   # shape the platform auto-patches for NIP-07 injection (see "Nostr Signer
   # Bridge" in docs/app-developer-guide.md) — its frontend already
   # self-references /nostr-provider.js from index.html and vendors a copy at
-  # build time (podsteadr commit 133558d). That vendored copy goes stale
-  # across archy OTA releases, so re-copy the canonical host script over it
-  # on every install/reinstall instead of trusting the baked-in one.
+  # build time. That vendored copy goes stale across archy OTA releases and
+  # the root filesystem is read-only, so copy the canonical host script into
+  # /data on every install/reinstall; the server serves it from
+  # ARCHIPELAGO_PROVIDER_PATH and falls back to the vendored copy.
   hooks:
     post_install:
       - copy_from_host:
           src: "web-ui/nostr-provider.js"
-          dest: /app/public/nostr-provider.js
+          dest: /data/nostr-provider.js
+      - exec: ["test", "-s", "/data/nostr-provider.js"]
 
   health_check:
     type: http
