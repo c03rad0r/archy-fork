@@ -88,6 +88,7 @@ fn container_dependencies(name: &str) -> &'static [&'static str] {
 
         // Multi-container stacks
         "immich_server" => &["immich_postgres", "immich_redis"],
+        "podsteadr-app" => &["podsteadr-blossom", "podsteadr-mediamtx"],
         "penpot-backend" => &["penpot-postgres", "penpot-valkey"],
         "penpot-frontend" => &["penpot-backend"],
 

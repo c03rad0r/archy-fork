@@ -25,6 +25,8 @@ fn canonical_package_id(name: &str) -> &str {
         "immich-redis" => "immich_redis",
         "mempool-web" | "mempool-frontend" => "mempool",
         "btcpay" | "btcpayserver" => "btcpay-server",
+        // Not "podsteadr": see container_name in apps/podsteadr/manifest.yml.
+        "podsteadr-app" => "podsteadr",
         name => name,
     }
 }
@@ -669,6 +671,30 @@ mod lifecycle_regression_tests {
         }
         assert_eq!(canonical_package_id("immich-redis"), "immich_redis");
         assert_eq!(canonical_package_id("immich-server"), "immich");
+    }
+
+    #[test]
+    fn podsteadr_app_container_is_the_podsteadr_package() {
+        assert_eq!(canonical_package_id("podsteadr-app"), "podsteadr");
+        let installed = ["podsteadr".to_owned()].into_iter().collect();
+        let mut containers = vec![ContainerStatus {
+            id: "abc".to_string(),
+            name: "podsteadr-app".to_string(),
+            state: ContainerState::Running,
+            health: None,
+            exit_code: None,
+            started_at: None,
+            image: String::new(),
+            created: String::new(),
+            ports: Vec::new(),
+            lan_address: None,
+        }];
+        restore_absent_installed(&mut containers, &installed, &Default::default());
+        assert_eq!(
+            containers.len(),
+            1,
+            "no absent placeholder beside the running container"
+        );
     }
 
     #[test]
