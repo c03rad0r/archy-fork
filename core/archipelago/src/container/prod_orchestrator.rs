@@ -2447,8 +2447,22 @@ impl ProdContainerOrchestrator {
         }
 
         let mut resolved_manifest = lm.manifest.clone();
-        self.resolve_dynamic_env(&mut resolved_manifest).await?;
         let name = compute_container_name(&lm.manifest);
+        if let Err(e) = self.resolve_dynamic_env(&mut resolved_manifest).await {
+            // A catalog-only app has nothing to reconcile, and its env may
+            // reference secrets that only its install creates (btcpay's DB
+            // password). Report it absent, as the container check below would,
+            // instead of failing every boot pass for an app that isn't there.
+            if mode == ReconcileMode::ExistingOnly
+                && !is_required_baseline_app(&app_id)
+                && self.runtime.get_container_status(&name).await.is_err()
+                && !(self.use_quadlet_backends && self.quadlet_unit_exists(&name).await?)
+            {
+                tracing::debug!(app_id = %app_id, error = %format!("{e:#}"), "absent app's env does not resolve; leaving it absent");
+                return Ok(ReconcileAction::Left("absent".to_string()));
+            }
+            return Err(e);
+        }
 
         // An explicitly user-stopped app MUST stay stopped. The reconcile filter
         // already drops user-stopped apps, but its `dependency_required` override
@@ -8708,6 +8722,24 @@ app:
         assert!(!calls.iter().any(|c| c.starts_with("pull_image:")));
         assert!(!calls.iter().any(|c| c.starts_with("create_container:")));
         assert!(!calls.iter().any(|c| c.starts_with("start_container:")));
+    }
+
+    #[tokio::test]
+    async fn reconcile_existing_leaves_absent_app_with_unresolvable_secret_alone() {
+        let rt = Arc::new(MockRuntime::default());
+        let orch = orch_with(rt.clone()).await;
+        let manifest = AppManifest::parse(
+            "app:\n  id: catalog-only\n  name: catalog-only\n  version: 1.0.0\n  container:\n    image: localhost/catalog-only:1\n    secret_env:\n      - key: DB_PASS\n        secret_file: never-generated\n",
+        )
+        .unwrap();
+        orch.insert_manifest_for_test(manifest, PathBuf::from("/tmp/catalog-only"))
+            .await;
+        let report = orch.reconcile_existing().await;
+        assert!(report.failures.is_empty(), "{:?}", report.failures);
+        assert!(report.actions.contains(&(
+            "catalog-only".to_string(),
+            ReconcileAction::Left("absent".into())
+        )));
     }
 
     #[tokio::test]
