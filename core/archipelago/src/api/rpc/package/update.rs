@@ -33,7 +33,7 @@ impl RpcHandler {
         validate_app_id(package_id)?;
         let lifecycle_guard = crate::container::update_transaction::Guard::acquire_waiting(
             &self.config.data_dir,
-            crate::container::update_transaction::USER_LOCK_WAIT,
+            crate::container::update_transaction::BACKGROUND_LOCK_WAIT,
         )
         .await?;
         lifecycle_guard.require_clear()?;

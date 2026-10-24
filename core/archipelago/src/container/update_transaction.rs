@@ -72,9 +72,14 @@ pub(crate) trait Runtime: Sync {
 }
 
 const BUSY: &str = "An app lifecycle operation is active; retry when it completes";
-/// How long a user-initiated command waits for a background lock holder.
+/// How long start/stop/restart wait for a background lock holder; they hold
+/// the RPC open while waiting.
 /// Must stay well under the UI's 15s RPC timeout.
 pub(crate) const USER_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+/// Install, update and uninstall take the lock inside their background task,
+/// after the RPC has already answered, so they can outwait a long holder: the
+/// first reconcile pass after a restart, or a health-monitor restart (≤120s).
+pub(crate) const BACKGROUND_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
 
 pub(crate) struct Guard {
     _file: std::fs::File,
