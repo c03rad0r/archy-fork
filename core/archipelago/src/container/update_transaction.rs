@@ -72,8 +72,8 @@ pub(crate) trait Runtime: Sync {
 }
 
 const BUSY: &str = "An app lifecycle operation is active; retry when it completes";
-/// How long start/stop/restart wait for a background lock holder; they hold
-/// the RPC open while waiting.
+/// How long start/stop/restart wait for the lock while holding the RPC open
+/// before handing the wait to their background task.
 /// Must stay well under the UI's 15s RPC timeout.
 pub(crate) const USER_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 /// Install, update and uninstall take the lock inside their background task,
@@ -130,17 +130,28 @@ impl Guard {
     /// recovery) hold the lock briefly and often, so wait out a short hold
     /// instead of refusing the click outright.
     pub(crate) async fn acquire_waiting(data: &Path, wait: std::time::Duration) -> Result<Self> {
+        Self::acquire_within(data, wait)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!(BUSY))
+    }
+    /// Like `acquire_waiting`, but `Ok(None)` when the wait runs out.
+    pub(crate) async fn acquire_within(
+        data: &Path,
+        wait: std::time::Duration,
+    ) -> Result<Option<Self>> {
         if let Some(guard) = Self::try_acquire(data)? {
-            return Ok(guard);
+            return Ok(Some(guard));
         }
         // Registered while we wait, so a reconcile pass can yield to us.
         let _waiting = Waiting::register(data);
         let deadline = tokio::time::Instant::now() + wait;
         loop {
             if let Some(guard) = Self::try_acquire(data)? {
-                return Ok(guard);
+                return Ok(Some(guard));
             }
-            anyhow::ensure!(tokio::time::Instant::now() < deadline, BUSY);
+            if tokio::time::Instant::now() >= deadline {
+                return Ok(None);
+            }
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         }
     }

@@ -42,6 +42,53 @@ pub fn stop_timeout_secs(container_name: &str) -> &'static str {
     }
 }
 
+/// Lifecycle-lock admission for start/stop/restart. They answer the UI inside
+/// its 15s RPC timeout, but one reconcile step can hold the lock for longer
+/// than that, so a command whose lock isn't free within `USER_LOCK_WAIT` is
+/// still accepted and its background task waits for the lock instead.
+enum Admission {
+    Now(crate::container::update_transaction::Guard),
+    Deferred(std::path::PathBuf, Vec<String>),
+}
+
+async fn admit(data_dir: &Path, package_id: &str) -> Result<Admission> {
+    admit_within(
+        data_dir,
+        package_id,
+        crate::container::update_transaction::USER_LOCK_WAIT,
+    )
+    .await
+}
+
+async fn admit_within(data_dir: &Path, package_id: &str, wait: Duration) -> Result<Admission> {
+    use crate::container::update_transaction::Guard;
+    let names = super::config::all_container_names(package_id);
+    match Guard::acquire_within(data_dir, wait).await? {
+        Some(guard) => {
+            guard.require_clear()?;
+            guard.require_unheld(&names)?;
+            Ok(Admission::Now(guard))
+        }
+        None => Ok(Admission::Deferred(data_dir.to_path_buf(), names)),
+    }
+}
+
+impl Admission {
+    /// The lock for the background task, checked as `admit` would have.
+    async fn into_guard(self) -> Result<crate::container::update_transaction::Guard> {
+        use crate::container::update_transaction::{Guard, BACKGROUND_LOCK_WAIT};
+        match self {
+            Admission::Now(guard) => Ok(guard),
+            Admission::Deferred(data_dir, names) => {
+                let guard = Guard::acquire_waiting(&data_dir, BACKGROUND_LOCK_WAIT).await?;
+                guard.require_clear()?;
+                guard.require_unheld(&names)?;
+                Ok(guard)
+            }
+        }
+    }
+}
+
 impl RpcHandler {
     /// Start a package: start all containers in dependency order.
     ///
@@ -60,13 +107,7 @@ impl RpcHandler {
             .and_then(|v| v.as_str())
             .ok_or_else(|| anyhow::anyhow!("Missing package id"))?;
         validate_app_id(package_id)?;
-        let lifecycle_guard = crate::container::update_transaction::Guard::acquire_waiting(
-            &self.config.data_dir,
-            crate::container::update_transaction::USER_LOCK_WAIT,
-        )
-        .await?;
-        lifecycle_guard.require_clear()?;
-        lifecycle_guard.require_unheld(&super::config::all_container_names(package_id))?;
+        let admission = admit(&self.config.data_dir, package_id).await?;
         // A cuprate node that starts on a too-small disk fills it and takes
         // Archipelago down with it (no upstream pruning — see
         // dependencies::check_cuprate_disk_compatibility). Fail the start
@@ -111,7 +152,17 @@ impl RpcHandler {
         let op_lock = app_op_lock(package_id);
         let data_dir = self.config.data_dir.clone();
         tokio::spawn(async move {
-            let _lifecycle_guard = lifecycle_guard;
+            let _lifecycle_guard = match admission.into_guard().await {
+                Ok(guard) => guard,
+                Err(e) => {
+                    tracing::error!("package.start {} failed: {:#}", package_id_owned, e);
+                    install_log(&format!("START FAIL: {} — {:#}", package_id_owned, e)).await;
+                    if let Some(prev) = pre_state {
+                        set_package_state(&state_manager, &package_id_owned, prev).await;
+                    }
+                    return;
+                }
+            };
             let _op_guard = op_lock.lock().await;
             let result = if let Some(orchestrator) = orchestrator.as_ref() {
                 do_orchestrator_package_start(orchestrator.as_ref(), &to_start, &data_dir).await
@@ -175,13 +226,7 @@ impl RpcHandler {
             .and_then(|v| v.as_str())
             .ok_or_else(|| anyhow::anyhow!("Missing package id"))?;
         validate_app_id(package_id)?;
-        let lifecycle_guard = crate::container::update_transaction::Guard::acquire_waiting(
-            &self.config.data_dir,
-            crate::container::update_transaction::USER_LOCK_WAIT,
-        )
-        .await?;
-        lifecycle_guard.require_clear()?;
-        lifecycle_guard.require_unheld(&super::config::all_container_names(package_id))?;
+        let admission = admit(&self.config.data_dir, package_id).await?;
 
         let single_orchestrator_app =
             self.orchestrator.is_some() && uses_single_orchestrator_app(package_id);
@@ -247,7 +292,17 @@ impl RpcHandler {
         let op_lock = app_op_lock(package_id);
         let data_dir = self.config.data_dir.clone();
         tokio::spawn(async move {
-            let _lifecycle_guard = lifecycle_guard;
+            let _lifecycle_guard = match admission.into_guard().await {
+                Ok(guard) => guard,
+                Err(e) => {
+                    tracing::error!("package.stop {} failed: {:#}", package_id_owned, e);
+                    install_log(&format!("STOP FAIL: {} — {:#}", package_id_owned, e)).await;
+                    if let Some(prev) = pre_state {
+                        set_package_state(&state_manager, &package_id_owned, prev).await;
+                    }
+                    return;
+                }
+            };
             let _op_guard = op_lock.lock().await;
             let result = if let Some(orchestrator) = orchestrator.as_ref() {
                 do_orchestrator_package_stop(orchestrator.as_ref(), &to_stop, &data_dir).await
@@ -286,13 +341,7 @@ impl RpcHandler {
             .and_then(|v| v.as_str())
             .ok_or_else(|| anyhow::anyhow!("Missing package id"))?;
         validate_app_id(package_id)?;
-        let lifecycle_guard = crate::container::update_transaction::Guard::acquire_waiting(
-            &self.config.data_dir,
-            crate::container::update_transaction::USER_LOCK_WAIT,
-        )
-        .await?;
-        lifecycle_guard.require_clear()?;
-        lifecycle_guard.require_unheld(&super::config::all_container_names(package_id))?;
+        let admission = admit(&self.config.data_dir, package_id).await?;
         // Restart is stop + recreate, so on a disk that shrank below the cuprate
         // minimum after install it resumes the doomed unprunable sync just like
         // start would — same gate, same "fail before clearing user-stopped /
@@ -355,7 +404,17 @@ impl RpcHandler {
         let op_lock = app_op_lock(package_id);
         let data_dir = self.config.data_dir.clone();
         tokio::spawn(async move {
-            let _lifecycle_guard = lifecycle_guard;
+            let _lifecycle_guard = match admission.into_guard().await {
+                Ok(guard) => guard,
+                Err(e) => {
+                    tracing::error!("package.restart {} failed: {:#}", package_id_owned, e);
+                    install_log(&format!("RESTART FAIL: {} — {:#}", package_id_owned, e)).await;
+                    if let Some(prev) = pre_state {
+                        set_package_state(&state_manager, &package_id_owned, prev).await;
+                    }
+                    return;
+                }
+            };
             let _op_guard = op_lock.lock().await;
             let result = if let Some(orchestrator) = orchestrator.as_ref() {
                 do_orchestrator_package_restart(orchestrator.as_ref(), &to_restart, &data_dir).await
@@ -2363,6 +2422,39 @@ mod tests {
         }
     }
     use super::*;
+
+    #[tokio::test]
+    async fn busy_lifecycle_lock_defers_the_command_to_its_background_task() {
+        use crate::container::update_transaction::Guard;
+        let dir = tempfile::tempdir().unwrap();
+        let wait = Duration::from_millis(100);
+
+        // Free lock: admitted on the spot.
+        assert!(matches!(
+            super::admit_within(dir.path(), "podsteadr", wait)
+                .await
+                .unwrap(),
+            super::Admission::Now(_)
+        ));
+
+        // Held past the short wait: still accepted, deferred.
+        let held = Guard::acquire(dir.path()).unwrap();
+        let admission = super::admit_within(dir.path(), "podsteadr", wait)
+            .await
+            .unwrap();
+        assert!(matches!(admission, super::Admission::Deferred(..)));
+
+        // The background task gets the lock once the holder lets go.
+        let task = tokio::spawn(async move { admission.into_guard().await.map(drop) });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!task.is_finished());
+        drop(held);
+        tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .expect("deferred command never got the lock")
+            .unwrap()
+            .unwrap();
+    }
 
     #[tokio::test]
     async fn port_conflict_cleanup_preserves_live_host_listener() {
