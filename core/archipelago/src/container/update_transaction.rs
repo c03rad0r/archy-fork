@@ -81,6 +81,37 @@ pub(crate) const USER_LOCK_WAIT: std::time::Duration = std::time::Duration::from
 /// first reconcile pass after a restart, or a health-monitor restart (≤120s).
 pub(crate) const BACKGROUND_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
 
+/// User commands currently waiting for each data dir's lifecycle lock. The
+/// reconcile pass holds the lock for its whole walk (tens of seconds on a
+/// small node), so it checks this between apps and yields early.
+static WAITING: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+struct Waiting(PathBuf);
+impl Waiting {
+    fn register(data: &Path) -> Self {
+        WAITING.lock().unwrap().push(data.to_path_buf());
+        Self(data.to_path_buf())
+    }
+}
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        let mut waiting = WAITING.lock().unwrap();
+        if let Some(i) = waiting.iter().position(|d| *d == self.0) {
+            waiting.swap_remove(i);
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn register_waiting_for_test(data: &Path) -> impl Drop {
+    Waiting::register(data)
+}
+
+/// Whether a user command is waiting for `data`'s lifecycle lock.
+pub(crate) fn command_waiting(data: &Path) -> bool {
+    WAITING.lock().unwrap().iter().any(|d| d == data)
+}
+
 pub(crate) struct Guard {
     _file: std::fs::File,
     root: PathBuf,
@@ -99,6 +130,11 @@ impl Guard {
     /// recovery) hold the lock briefly and often, so wait out a short hold
     /// instead of refusing the click outright.
     pub(crate) async fn acquire_waiting(data: &Path, wait: std::time::Duration) -> Result<Self> {
+        if let Some(guard) = Self::try_acquire(data)? {
+            return Ok(guard);
+        }
+        // Registered while we wait, so a reconcile pass can yield to us.
+        let _waiting = Waiting::register(data);
         let deadline = tokio::time::Instant::now() + wait;
         loop {
             if let Some(guard) = Self::try_acquire(data)? {
@@ -1254,6 +1290,30 @@ mod tests {
             .await
             .unwrap();
         release.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn waiting_command_is_visible_only_while_it_waits() {
+        let root = tempfile::tempdir().unwrap();
+        let held = Guard::acquire(root.path()).unwrap();
+        assert!(!command_waiting(root.path()));
+        let data = root.path().to_path_buf();
+        let waiter = tokio::spawn(async move {
+            Guard::acquire_waiting(&data, std::time::Duration::from_secs(5))
+                .await
+                .map(drop)
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !command_waiting(root.path()) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "waiter never registered"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        drop(held);
+        waiter.await.unwrap().unwrap();
+        assert!(!command_waiting(root.path()));
     }
 
     #[tokio::test]
