@@ -71,6 +71,11 @@ pub(crate) trait Runtime: Sync {
     fn healthy(&self, id: &str) -> impl Future<Output = Result<bool>> + Send;
 }
 
+const BUSY: &str = "An app lifecycle operation is active; retry when it completes";
+/// How long a user-initiated command waits for a background lock holder.
+/// Must stay well under the UI's 15s RPC timeout.
+pub(crate) const USER_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
 pub(crate) struct Guard {
     _file: std::fs::File,
     root: PathBuf,
@@ -83,6 +88,22 @@ impl Guard {
         &self.root
     }
     pub(crate) fn acquire(data: &Path) -> Result<Self> {
+        Self::try_acquire(data)?.ok_or_else(|| anyhow::anyhow!(BUSY))
+    }
+    /// For user-initiated commands: background passes (reconcile, health
+    /// recovery) hold the lock briefly and often, so wait out a short hold
+    /// instead of refusing the click outright.
+    pub(crate) async fn acquire_waiting(data: &Path, wait: std::time::Duration) -> Result<Self> {
+        let deadline = tokio::time::Instant::now() + wait;
+        loop {
+            if let Some(guard) = Self::try_acquire(data)? {
+                return Ok(guard);
+            }
+            anyhow::ensure!(tokio::time::Instant::now() < deadline, BUSY);
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+    }
+    fn try_acquire(data: &Path) -> Result<Option<Self>> {
         let root = data.join("update-transactions");
         match std::fs::DirBuilder::new().mode(0o700).create(&root) {
             Ok(()) => {}
@@ -100,11 +121,14 @@ impl Guard {
             .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW)
             .open(root.join("lock"))?;
-        anyhow::ensure!(
-            unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0,
-            "An app lifecycle operation is active; retry when it completes"
-        );
-        Ok(Self { _file: file, root })
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            let err = std::io::Error::last_os_error();
+            if err.kind() == std::io::ErrorKind::WouldBlock {
+                return Ok(None);
+            }
+            return Err(err.into());
+        }
+        Ok(Some(Self { _file: file, root }))
     }
     fn path(&self, operation: &str) -> Result<PathBuf> {
         anyhow::ensure!(
@@ -1211,6 +1235,31 @@ mod tests {
         assert!(Guard::acquire(root.path()).is_err());
         drop(guard);
         assert!(Guard::acquire(root.path()).is_ok());
+    }
+
+    #[tokio::test]
+    async fn user_commands_wait_out_a_short_background_hold() {
+        let root = tempfile::tempdir().unwrap();
+        let held = Guard::acquire(root.path()).unwrap();
+        let release = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            drop(held);
+        });
+        Guard::acquire_waiting(root.path(), std::time::Duration::from_secs(5))
+            .await
+            .unwrap();
+        release.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn user_commands_give_up_when_the_hold_outlasts_the_wait() {
+        let root = tempfile::tempdir().unwrap();
+        let _held = Guard::acquire(root.path()).unwrap();
+        let err = Guard::acquire_waiting(root.path(), std::time::Duration::from_millis(300))
+            .await
+            .err()
+            .unwrap();
+        assert!(err.to_string().contains("lifecycle operation is active"));
     }
 }
 

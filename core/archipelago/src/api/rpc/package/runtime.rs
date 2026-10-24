@@ -60,8 +60,11 @@ impl RpcHandler {
             .and_then(|v| v.as_str())
             .ok_or_else(|| anyhow::anyhow!("Missing package id"))?;
         validate_app_id(package_id)?;
-        let lifecycle_guard =
-            crate::container::update_transaction::Guard::acquire(&self.config.data_dir)?;
+        let lifecycle_guard = crate::container::update_transaction::Guard::acquire_waiting(
+            &self.config.data_dir,
+            crate::container::update_transaction::USER_LOCK_WAIT,
+        )
+        .await?;
         lifecycle_guard.require_clear()?;
         lifecycle_guard.require_unheld(&super::config::all_container_names(package_id))?;
         // A cuprate node that starts on a too-small disk fills it and takes
@@ -172,8 +175,11 @@ impl RpcHandler {
             .and_then(|v| v.as_str())
             .ok_or_else(|| anyhow::anyhow!("Missing package id"))?;
         validate_app_id(package_id)?;
-        let lifecycle_guard =
-            crate::container::update_transaction::Guard::acquire(&self.config.data_dir)?;
+        let lifecycle_guard = crate::container::update_transaction::Guard::acquire_waiting(
+            &self.config.data_dir,
+            crate::container::update_transaction::USER_LOCK_WAIT,
+        )
+        .await?;
         lifecycle_guard.require_clear()?;
         lifecycle_guard.require_unheld(&super::config::all_container_names(package_id))?;
 
@@ -280,8 +286,11 @@ impl RpcHandler {
             .and_then(|v| v.as_str())
             .ok_or_else(|| anyhow::anyhow!("Missing package id"))?;
         validate_app_id(package_id)?;
-        let lifecycle_guard =
-            crate::container::update_transaction::Guard::acquire(&self.config.data_dir)?;
+        let lifecycle_guard = crate::container::update_transaction::Guard::acquire_waiting(
+            &self.config.data_dir,
+            crate::container::update_transaction::USER_LOCK_WAIT,
+        )
+        .await?;
         lifecycle_guard.require_clear()?;
         lifecycle_guard.require_unheld(&super::config::all_container_names(package_id))?;
         // Restart is stop + recreate, so on a disk that shrank below the cuprate
@@ -390,8 +399,11 @@ impl RpcHandler {
             .and_then(|v| v.as_str())
             .ok_or_else(|| anyhow::anyhow!("Missing package id"))?;
         validate_app_id(package_id)?;
-        let lifecycle_guard =
-            crate::container::update_transaction::Guard::acquire(&self.config.data_dir)?;
+        let lifecycle_guard = crate::container::update_transaction::Guard::acquire_waiting(
+            &self.config.data_dir,
+            crate::container::update_transaction::USER_LOCK_WAIT,
+        )
+        .await?;
         lifecycle_guard.require_clear()?;
         lifecycle_guard.require_unheld(&super::config::all_container_names(package_id))?;
         let preserve_data = params

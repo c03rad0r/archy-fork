@@ -31,8 +31,11 @@ impl RpcHandler {
             .and_then(|v| v.as_str())
             .ok_or_else(|| anyhow::anyhow!("Missing package id"))?;
         validate_app_id(package_id)?;
-        let lifecycle_guard =
-            crate::container::update_transaction::Guard::acquire(&self.config.data_dir)?;
+        let lifecycle_guard = crate::container::update_transaction::Guard::acquire_waiting(
+            &self.config.data_dir,
+            crate::container::update_transaction::USER_LOCK_WAIT,
+        )
+        .await?;
         lifecycle_guard.require_clear()?;
 
         // An Update click must not act on an hourly cache that predates the
