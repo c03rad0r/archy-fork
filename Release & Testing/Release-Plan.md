@@ -12,7 +12,7 @@ Retain all **48 requirement IDs**: IndeeHub A01–A13 and platform B01–B10, C0
 2. IndeeHub identity/Backstage/catalog precede authenticated checkout; checkout and recovery precede entitlement/player qualification. Publication must retain private-master and account isolation. First invoice, lost reply, withdrawal and restart must preserve one logical original operation.
 3. Connection UX precedes public files and private multi-file sharing. Cloud and native-identity dependencies remain separate from isolated provider fixtures.
 4. Finish coherent source/integration slices, mandatory regressions and independent review before package/installed acceptance. Test nonempty migration and rollback, not only fresh state.
-5. Freeze the integrated candidate (T22); qualify exact installed artifacts and operator scenarios (T23); hand off to the release owner (T24). Physical background/media acceptance precedes the final notification-artwork step.
+5. Freeze the integrated candidate (T22); qualify exact installed artifacts and operator scenarios (T23); hand off to the release owner (T24). B10 artwork remains the last feature-work correction after the other lanes; actual-device acceptance remains required before full closure. This does not impose a new blanket physical-acceptance prerequisite on independent source work.
 
 ## Guarded delivery groups
 

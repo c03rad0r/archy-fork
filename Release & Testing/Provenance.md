@@ -40,7 +40,7 @@ A bounded factual review was requested from both implementation owners; no whole
 - [x] Testing owner reviewed the execution-control contribution (R1–R5/native evidence boundaries only); command quoting correction applied. This is not full-plan/product approval.
 - [ ] Full scenario matrix and remaining process mappings reconciled with implementation owners.
 - [x] Final integrator manually reviewed all eight documents, checked all local links and the 48-requirement/30-task inventory, and ran a narrow private-data scan. No raw reports, implementation commits, credentials or operational attachments were imported. These checks are not a guarantee that all possible sensitive information can be detected.
-- [ ] Canonical docs commit/proposal and remote retrieval verified after publication.
+- [x] Initial docs proposal `8ef4306df1b88fcb7275245cf855c993c2170ba423ba2f6ce80758c0e188a8af` published on ngit. Commit `ffa93a041e8667920f9a74ba18b70affd8886ad0` was advertised identically by two Git servers; an independent fresh fetch verified all eight document bytes. Subsequent updates require their own remote verification; this is not a merge into main.
 - [ ] Implementation ref visibility separately verified; docs publication is not implementation publication.
 
 Exclude credentials/keys, access URLs, machine identifiers/addresses, home paths, runtime identities/PIDs/CIDs, private logs/screenshots/user/financial/session data and raw handoffs. Retain useful public source commits, test semantics, failure/UNRUN facts and review limits. No private operational attachment is required to read these summaries.
