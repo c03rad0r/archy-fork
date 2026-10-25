@@ -47,7 +47,7 @@ import RoutstrBudgetSection from '@/views/settings/RoutstrBudgetSection.vue'
 type Choice = 'claude' | 'openai' | 'routstr'
 interface ProviderStatus {
   schema: number
-  settings: { provider: 'auto' | 'local' | 'routstr' | 'claude' | 'openai'; openai_model: string }
+  settings: { provider: 'auto' | 'local' | 'routstr' | 'claude' | 'openai'; openai_model: string; routstr_peer?: string }
   claude_configured: boolean
   openai_configured: boolean
   local_ready: boolean | null
@@ -117,7 +117,7 @@ async function save() {
       key.value = ''
       if (status.value) status.value[provider === 'claude' ? 'claude_configured' : 'openai_configured'] = true
     } else if (!configured.value) return
-    await rpcClient.call({ method: 'system.settings.set', params: { key: 'ai_provider', value: JSON.stringify({ provider, openai_model: model.value.trim() }) } })
+    await rpcClient.call({ method: 'system.settings.set', params: { key: 'ai_provider', value: JSON.stringify({ provider, openai_model: model.value.trim(), routstr_peer: status.value?.settings.routstr_peer ?? '' }) } })
     emit('configured', provider, provider === 'openai' ? model.value.trim() : undefined); close()
   } catch { error.value = 'Could not save the connection. Check the key and model, then retry.' }
   finally { saving.value = false }
@@ -125,7 +125,7 @@ async function save() {
 async function useLocal() {
   error.value = ''
   try {
-    await rpcClient.call({ method: 'system.settings.set', params: { key: 'ai_provider', value: JSON.stringify({ provider: 'local', openai_model: model.value }) } })
+    await rpcClient.call({ method: 'system.settings.set', params: { key: 'ai_provider', value: JSON.stringify({ provider: 'local', openai_model: model.value, routstr_peer: status.value?.settings.routstr_peer ?? '' }) } })
     emit('configured', 'local'); close()
   } catch { error.value = 'Could not select local AI. Try again.' }
 }
@@ -134,7 +134,7 @@ async function continueRoutstr() {
   if (!state || state.routstr_remaining_sats <= 0) { error.value = 'Set a spending allowance before using Routstr.'; return }
   if (balance.value === null || balance.value <= 0) { error.value = 'Add ecash to this node before using Routstr.'; return }
   try {
-    await rpcClient.call({ method: 'system.settings.set', params: { key: 'ai_provider', value: JSON.stringify({ provider: 'routstr', openai_model: model.value }) } })
+    await rpcClient.call({ method: 'system.settings.set', params: { key: 'ai_provider', value: JSON.stringify({ provider: 'routstr', openai_model: model.value, routstr_peer: state.settings.routstr_peer ?? '' }) } })
     emit('configured', 'routstr'); close()
   } catch { error.value = 'Could not select Routstr. Try again.' }
 }
