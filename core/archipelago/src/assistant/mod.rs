@@ -18,6 +18,7 @@ pub mod evals;
 pub mod grants;
 pub mod history;
 pub mod loop_;
+pub(crate) mod routstr_transport;
 pub mod tools;
 pub mod untrusted;
 

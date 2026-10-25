@@ -1988,6 +1988,20 @@ app:
     }
 
     #[test]
+    fn routstr_provider_candidates_parse_with_canonical_schema() {
+        let provider = AppManifest::parse(include_str!("../../../apps/routstr/manifest.yml"))
+            .expect("Routstr provider candidate must satisfy the canonical schema");
+        assert_eq!(provider.app.id, "routstr");
+        assert_eq!(provider.app.ports.len(), 1);
+        assert_eq!(provider.app.ports[0].auth, Some(PortAuth::Local));
+
+        let runtime = AppManifest::parse(include_str!("../../../apps/llama-server/manifest.yml"))
+            .expect("Llama runtime candidate must satisfy the canonical schema");
+        assert_eq!(runtime.app.id, "llama-server");
+        assert!(runtime.app.ports.is_empty(), "raw model API must not be published");
+    }
+
+    #[test]
     fn hooks_reject_empty_exec() {
         let yaml = "app:\n  id: a\n  name: a\n  version: 1.0.0\n  container:\n    image: x:y\n  hooks:\n    post_install:\n      - exec: []\n";
         assert!(AppManifest::parse(yaml).is_err());

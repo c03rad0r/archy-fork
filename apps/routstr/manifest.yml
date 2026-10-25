@@ -1,0 +1,94 @@
+# Development candidate; not catalog-published or lifecycle-qualified.
+app:
+  id: routstr
+  name: Routstr Provider
+  version: 0.5.0
+  upstream:
+    kind: github
+    repo: Routstr/routstr-core
+  description: >-
+    Private Cashu inference payment gateway for an operator-configured
+    OpenAI-compatible runtime such as llama-server. Mesh serving requires
+    the forthcoming authenticated FIPS gateway; installation does not publish it.
+
+  container:
+    build:
+      context: /opt/archipelago/docker/routstr
+      dockerfile: Dockerfile
+      tag: localhost/archy-routstr:0.5.0-archy1
+    network: archy-net
+    generated_secrets:
+      - name: routstr-admin-password
+        kind: hex32
+    secret_env:
+      - key: ADMIN_PASSWORD
+        secret_file: routstr-admin-password
+
+  dependencies:
+    - storage: 2Gi
+  resources:
+    memory_limit: 1Gi
+    cpu_limit: 2
+  security:
+    capabilities: []
+    readonly_root: true
+    no_new_privileges: true
+    network_policy: isolated
+
+  ports:
+    - host: 8200
+      container: 8000
+      protocol: tcp
+      bind: 127.0.0.1
+      auth: local
+
+  volumes:
+    - type: bind
+      source: /var/lib/archipelago/routstr
+      target: /data
+      options: [rw]
+    - type: tmpfs
+      target: /tmp
+      tmpfs_options: rw,noexec,nosuid,size=128m
+
+  environment:
+    - DATABASE_URL=sqlite+aiosqlite:////data/keys.db
+    - ROUTSTR_SECRET_KEY_FILE=/data/routstr_secret.key
+    - MODELS_PATH=/data/models.json
+    - AUTO_GENERATE_NSEC=false
+    - ENABLE_ANALYTICS_SHARING=false
+    - HTTP_URL=
+    - ONION_URL=
+    - RELAYS=
+    - CASHU_MINTS=
+    - PRIMARY_MINT_URL=
+    - RECEIVE_LN_ADDRESS=
+    - UPSTREAM_BASE_URL=
+    - UPSTREAM_5XX_RETRY_ATTEMPTS=0
+    - ENABLE_PRICING_REFRESH=false
+    - ENABLE_MODELS_REFRESH=false
+    - ENABLE_MODEL_PATHS_REFRESH=false
+    - PROVIDERS_REFRESH_INTERVAL_SECONDS=0
+
+  # Process health only; does not claim a model or mint is ready.
+  health_check:
+    type: tcp
+    endpoint: localhost:8000
+    interval: 30s
+    timeout: 5s
+    retries: 3
+
+  interfaces:
+    main:
+      name: Private provider API
+      description: Host-local API; not a browser launch surface or public mesh endpoint.
+      type: api
+      port: 8200
+      protocol: http
+      path: /v1
+
+  metadata:
+    category: tools
+    tier: optional
+    author: Routstr
+    repo: https://github.com/Routstr/routstr-core
