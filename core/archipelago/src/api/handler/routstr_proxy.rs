@@ -187,7 +187,9 @@ async fn route_routstr_proxy(
 async fn forward_models(data_dir: &Path) -> Result<Response<Body>> {
     let settings = crate::settings::model_provider::ModelProvider::load(data_dir).await?;
     let models = match settings.routstr_peer() {
-        Some(peer) => crate::assistant::routstr_peer::fetch_models(&peer).await,
+        Some(peer) => crate::assistant::routstr_peer::fetch_models(&peer)
+            .await
+            .map(label_peer_models),
         None => fetch_models().await,
     };
     match models {
@@ -421,6 +423,23 @@ async fn forward_chat(req: Request<Body>, data_dir: &Path) -> Result<Response<Bo
         .header("Content-Type", "application/json")
         .body(Body::from(resp_body))
         .unwrap_or_else(|_| Response::new(Body::from("{}"))))
+}
+
+/// A peer's model names describe its own node ("Local model …"). In this
+/// node's picker they must say the model runs elsewhere.
+fn label_peer_models(mut models: Value) -> Value {
+    if let Some(list) = models.get_mut("data").and_then(Value::as_array_mut) {
+        for model in list {
+            let name = model
+                .get("name")
+                .and_then(Value::as_str)
+                .or_else(|| model.get("id").and_then(Value::as_str))
+                .unwrap_or("Model")
+                .to_string();
+            model["name"] = json!(format!("{name} · via mesh peer"));
+        }
+    }
+    models
 }
 
 fn context_length(models: &Value, model_id: &str) -> Option<u64> {
@@ -736,6 +755,20 @@ mod tests {
         };
         let quote = estimate_price_sats(&expensive, 40_000, 1024);
         assert!(quote >= 600, "quote {quote} should reflect real rates");
+    }
+
+    #[test]
+    fn peer_models_are_labelled_as_remote() {
+        let labelled = label_peer_models(json!({"data": [
+            {"id": "archy-llama", "name": "Qwen2.5 1.5B Instruct"},
+            {"id": "unnamed"},
+        ]}));
+        assert_eq!(
+            labelled["data"][0]["name"],
+            "Qwen2.5 1.5B Instruct · via mesh peer"
+        );
+        assert_eq!(labelled["data"][0]["id"], "archy-llama");
+        assert_eq!(labelled["data"][1]["name"], "unnamed · via mesh peer");
     }
 
     #[test]

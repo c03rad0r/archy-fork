@@ -86,9 +86,10 @@ app:
     - PROVIDERS_REFRESH_INTERVAL_SECONDS=0
     # Install-default price for the llama-server alias ($1 / $2 per million
     # prompt / completion tokens). Applied once; the operator's price wins.
-    # Name and context are re-stated every start and must match llama-server.
+    # Name and context are re-stated every start and must match the model file
+    # and llama-server's --ctx-size (apps/llama-server/README.md).
     - ARCHY_MODEL_ID=archy-llama
-    - ARCHY_MODEL_NAME=Local model (llama-server)
+    - ARCHY_MODEL_NAME=Qwen2.5 1.5B Instruct
     - ARCHY_MODEL_CONTEXT=8192
     - ARCHY_MODEL_MAX_COMPLETION=1024
     - ARCHY_DEFAULT_PROMPT_USD_PER_TOKEN=0.000001
