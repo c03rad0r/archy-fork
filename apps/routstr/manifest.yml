@@ -7,9 +7,10 @@ app:
     kind: github
     repo: Routstr/routstr-core
   description: >-
-    Private Cashu inference payment gateway for an operator-configured
-    OpenAI-compatible runtime such as llama-server. Mesh serving requires
-    the forthcoming authenticated FIPS gateway; installation does not publish it.
+    Private Cashu inference payment gateway for this node's llama-server.
+    Accepts the node wallet's mints and pays earnings out to the node wallet's
+    Lightning address. Mesh serving requires the authenticated FIPS gateway and
+    an explicit opt-in; installation does not publish it.
 
   container:
     build:
@@ -23,8 +24,20 @@ app:
     secret_env:
       - key: ADMIN_PASSWORD
         secret_file: routstr-admin-password
+      # llama-server's generated key: the only credential for its private API.
+      - key: UPSTREAM_API_KEY
+        secret_file: llama-server-api-key
+    # The node wallet owns which mints are trusted and where earnings go.
+    # Re-applied on every start by archy-start.py (Routstr's saved settings
+    # would otherwise win after the first boot).
+    derived_env:
+      - key: CASHU_MINTS
+        template: "{{ECASH_MINTS}}"
+      - key: RECEIVE_LN_ADDRESS
+        template: "{{ECASH_LN_ADDRESS}}"
 
   dependencies:
+    - app_id: llama-server
     - storage: 2Gi
   resources:
     memory_limit: 1Gi
@@ -60,15 +73,21 @@ app:
     - HTTP_URL=
     - ONION_URL=
     - RELAYS=
-    - CASHU_MINTS=
     - PRIMARY_MINT_URL=
-    - RECEIVE_LN_ADDRESS=
-    - UPSTREAM_BASE_URL=
+    - UPSTREAM_BASE_URL=http://llama-server:8080/v1
     - UPSTREAM_5XX_RETRY_ATTEMPTS=0
     - ENABLE_PRICING_REFRESH=false
     - ENABLE_MODELS_REFRESH=false
     - ENABLE_MODEL_PATHS_REFRESH=false
     - PROVIDERS_REFRESH_INTERVAL_SECONDS=0
+    # Install-default price for the llama-server alias ($1 / $2 per million
+    # prompt / completion tokens). Applied once; the operator's price wins.
+    - ARCHY_MODEL_ID=archy-llama
+    - ARCHY_MODEL_NAME=Local Llama
+    - ARCHY_MODEL_CONTEXT=4096
+    - ARCHY_MODEL_MAX_COMPLETION=1024
+    - ARCHY_DEFAULT_PROMPT_USD_PER_TOKEN=0.000001
+    - ARCHY_DEFAULT_COMPLETION_USD_PER_TOKEN=0.000002
 
   # Process health only; does not claim a model or mint is ready.
   health_check:

@@ -18,10 +18,23 @@ Do not install it over an existing Routstr wallet/database to test it.
   relative `.wallet` directory and logs. `/tmp` is disposable.
 - A dedicated generated admin secret enters through Podman secrets. No appliance
   Nostr private key is copied. Admin credential UI is not wired yet.
-- Fresh defaults configure no upstream, trusted mint, payout destination, Nostr
-  identity or publication address. Analytics and upstream 5xx retries are disabled.
-- Upstream persisted settings override several environment defaults. These defaults
-  are **not** an enforcement boundary for existing data or admin configuration.
+- Upstream is the node's private `llama-server` (`http://llama-server:8080/v1`),
+  authenticated with llama-server's generated key (`llama-server-api-key`).
+- **The node ecash wallet owns payment settings.** `CASHU_MINTS` renders from
+  `{{ECASH_MINTS}}` (the wallet's accepted mints; Minibits by default) and
+  `RECEIVE_LN_ADDRESS` from `{{ECASH_LN_ADDRESS}}` (the wallet's Minibits
+  address), so earnings above Routstr's 210-sat payout floor are paid to the node
+  wallet, where the existing claim flow redeems them. Never leave `CASHU_MINTS`
+  empty: Routstr then silently trusts its built-in `mint.minibits.cash` default.
+- Routstr's database copy of settings wins over the environment after the first
+  start, so `archy-start.py` (the image's PID 1) re-applies the mints and payout
+  address through the admin API on every start. Mint changes made in Routstr's
+  own admin UI are therefore overwritten by the node wallet's list.
+- The `archy-llama` model is priced once at install defaults ($1 / $2 per million
+  prompt / completion tokens, plus Routstr's 1% fee). Routstr refuses to serve an
+  unpriced model; an operator's later price is never replaced.
+- No Nostr identity or publication address; analytics and upstream 5xx retries
+  are disabled.
 - Upstream starts exchange-rate/background tasks; disabled pricing refresh does
   **not** establish zero external traffic. Runtime egress qualification is pending.
 - TCP health means the API listener is up, not that inference/payments are ready.
@@ -44,13 +57,14 @@ RPC/key handoff and model acquisition UI are still to be implemented. There is
 intentionally no automatic model download or default cloud upstream. Merely sharing `archy-net` does not
 isolate the runtime from other installed apps; that is a remaining security gate.
 
-## Payment compatibility blocker
+## Payment modes (observed at the pinned revision)
 
-At the pinned revision, `routstr/proxy.py` selects distinct `x-cashu` per-request
-and `authorization` funded-key branches. The existing Archipelago adapters use
-bearer Cashu tokens while expecting response-header change. Do not declare them
-compatible without testing the selected payment mode, persisted request identity,
-refund endpoint and net-cost settlement end to end.
+`X-Cashu: <token>` pays for one request and returns change in the `X-Cashu`
+response header (the whole token when the request is refused). `Authorization:
+Bearer <token>` instead funds a server-side `sk-` balance and returns no change
+until `POST /v1/balance/refund`, which replays the same token if repeated. Buyers
+must use `X-Cashu`; the existing Archipelago clients are fixed by the ngit
+proposal "fix(routstr): pay per request with X-Cashu so change is refunded".
 
 Upstream `routstr/balance.py` has persisted refund retrieval and pending outcomes;
 `routstr/upstream/base.py` emits millisatoshi cost headers. Neither is evidence

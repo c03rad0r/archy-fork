@@ -46,16 +46,40 @@ class ProviderPackageTests(unittest.TestCase):
         self.assertEqual(container["generated_secrets"], [
             {"name": "routstr-admin-password", "kind": "hex32"}])
         self.assertEqual(container["secret_env"], [
-            {"key": "ADMIN_PASSWORD", "secret_file": "routstr-admin-password"}])
+            {"key": "ADMIN_PASSWORD", "secret_file": "routstr-admin-password"},
+            {"key": "UPSTREAM_API_KEY", "secret_file": "llama-server-api-key"}])
         self.assertNotIn("ADMIN_PASSWORD", self.env)
         self.assertNotIn("NSEC", self.env)
         self.assertEqual(self.env["AUTO_GENERATE_NSEC"], "false")
 
-    def test_fresh_install_has_no_publication_payment_or_upstream(self):
-        for key in ("HTTP_URL", "ONION_URL", "RELAYS", "CASHU_MINTS",
-                    "PRIMARY_MINT_URL", "RECEIVE_LN_ADDRESS", "UPSTREAM_BASE_URL"):
+    def test_fresh_install_is_not_published(self):
+        for key in ("HTTP_URL", "ONION_URL", "RELAYS"):
             with self.subTest(key=key):
                 self.assertEqual(self.env[key], "")
+
+    def test_upstream_is_the_private_llama_runtime(self):
+        self.assertEqual(self.env["UPSTREAM_BASE_URL"], "http://llama-server:8080/v1")
+        self.assertIn({"app_id": "llama-server"}, self.app["dependencies"])
+
+    def test_mints_and_payout_come_from_the_node_wallet(self):
+        # An empty CASHU_MINTS makes Routstr fall back to a built-in public
+        # mint, so the mints must always be rendered, never left empty.
+        self.assertEqual(self.app["container"]["derived_env"], [
+            {"key": "CASHU_MINTS", "template": "{{ECASH_MINTS}}"},
+            {"key": "RECEIVE_LN_ADDRESS", "template": "{{ECASH_LN_ADDRESS}}"}])
+        self.assertNotIn("CASHU_MINTS", self.env)
+        self.assertNotIn("RECEIVE_LN_ADDRESS", self.env)
+        self.assertEqual(self.env["PRIMARY_MINT_URL"], "")
+
+    def test_start_wrapper_reapplies_wallet_settings_and_prices_once(self):
+        wrapper = (ROOT / "docker/routstr/archy-start.py").read_text()
+        self.assertIn('CMD ["/opt/routstr/.venv/bin/python", "/opt/archy/archy-start.py"]',
+                      self.dockerfile)
+        self.assertIn('"/admin/api/settings"', wrapper)
+        self.assertIn("if priced(", wrapper)
+        self.assertEqual(self.env["ARCHY_MODEL_ID"], "archy-llama")
+        for key in ("ARCHY_DEFAULT_PROMPT_USD_PER_TOKEN", "ARCHY_DEFAULT_COMPLETION_USD_PER_TOKEN"):
+            self.assertGreater(float(self.env[key]), 0)
         self.assertEqual(self.env["ENABLE_ANALYTICS_SHARING"], "false")
         self.assertEqual(self.env["UPSTREAM_5XX_RETRY_ATTEMPTS"], "0")
 

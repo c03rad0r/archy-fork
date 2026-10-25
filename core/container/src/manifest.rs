@@ -1442,6 +1442,15 @@ pub struct HostFacts {
     /// uploaders). Empty unless a manifest templates it; the orchestrator
     /// resolves it on demand and refuses to render an empty set.
     pub node_identity_pubkeys: String,
+    /// Mint URLs the node's ecash wallet accepts on its active network,
+    /// comma-joined, so a payment-receiving app takes the same mints the
+    /// node can redeem. Resolved on demand like `node_identity_pubkeys`;
+    /// an empty list refuses the render.
+    pub ecash_mints: String,
+    /// The node wallet's Lightning address (its Minibits `@minibits.cash`
+    /// address on mainnet), for apps that pay earnings out to the node.
+    /// Resolved on demand; empty when the wallet has none (e.g. testnet).
+    pub ecash_ln_address: String,
 }
 
 impl HostFacts {
@@ -1454,6 +1463,8 @@ impl HostFacts {
             disk_gb: 2000,
             bitcoin_host: "bitcoin-knots".to_string(),
             node_identity_pubkeys: "1111111111111111111111111111111111111111111111111111111111111111,2222222222222222222222222222222222222222222222222222222222222222".to_string(),
+            ecash_mints: "https://mint.minibits.cash/Bitcoin".to_string(),
+            ecash_ln_address: "node@minibits.cash".to_string(),
         }
     }
 }
@@ -1466,6 +1477,8 @@ const DERIVED_PLACEHOLDERS: &[&str] = &[
     "DISK_GB",
     "BITCOIN_HOST",
     "NODE_IDENTITY_PUBKEYS",
+    "ECASH_MINTS",
+    "ECASH_LN_ADDRESS",
 ];
 
 fn validate_derived_template(key: &str, template: &str) -> Result<(), ManifestError> {
@@ -1551,7 +1564,9 @@ impl ContainerConfig {
                     .replace("{{HOST_MDNS}}", &facts.host_mdns)
                     .replace("{{DISK_GB}}", &facts.disk_gb.to_string())
                     .replace("{{BITCOIN_HOST}}", &facts.bitcoin_host)
-                    .replace("{{NODE_IDENTITY_PUBKEYS}}", &facts.node_identity_pubkeys);
+                    .replace("{{NODE_IDENTITY_PUBKEYS}}", &facts.node_identity_pubkeys)
+                    .replace("{{ECASH_MINTS}}", &facts.ecash_mints)
+                    .replace("{{ECASH_LN_ADDRESS}}", &facts.ecash_ln_address);
                 format!("{}={}", e.key, value)
             })
             .collect()
@@ -1998,7 +2013,10 @@ app:
         let runtime = AppManifest::parse(include_str!("../../../apps/llama-server/manifest.yml"))
             .expect("Llama runtime candidate must satisfy the canonical schema");
         assert_eq!(runtime.app.id, "llama-server");
-        assert!(runtime.app.ports.is_empty(), "raw model API must not be published");
+        assert!(
+            runtime.app.ports.is_empty(),
+            "raw model API must not be published"
+        );
     }
 
     #[test]
@@ -2497,6 +2515,34 @@ app:
     }
 
     #[test]
+    fn resolve_derived_env_renders_node_ecash_wallet() {
+        let yaml = r#"
+app:
+  id: routstr
+  name: Routstr Provider
+  version: 0.5.0
+  container:
+    image: example/routstr:0.5.0
+    derived_env:
+      - key: CASHU_MINTS
+        template: "{{ECASH_MINTS}}"
+      - key: RECEIVE_LN_ADDRESS
+        template: "{{ECASH_LN_ADDRESS}}"
+"#;
+        let manifest = AppManifest::parse(yaml).expect("ecash placeholders are supported");
+        assert_eq!(
+            manifest
+                .app
+                .container
+                .resolve_derived_env(&HostFacts::sample()),
+            vec![
+                "CASHU_MINTS=https://mint.minibits.cash/Bitcoin".to_string(),
+                "RECEIVE_LN_ADDRESS=node@minibits.cash".to_string(),
+            ]
+        );
+    }
+
+    #[test]
     fn path_traversal_secret_file_is_rejected() {
         let yaml = r#"
 app:
@@ -2553,6 +2599,8 @@ app:
             disk_gb: 2000,
             bitcoin_host: "bitcoin-core".to_string(),
             node_identity_pubkeys: String::new(),
+            ecash_mints: String::new(),
+            ecash_ln_address: String::new(),
         };
 
         let out = c.resolve_derived_env(&facts);

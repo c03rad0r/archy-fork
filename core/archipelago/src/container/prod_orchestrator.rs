@@ -3946,6 +3946,8 @@ impl ProdContainerOrchestrator {
                 disk_gb: self.test_disk_gb.unwrap_or(1000),
                 bitcoin_host: "bitcoin-knots".to_string(),
                 node_identity_pubkeys: String::new(),
+                ecash_mints: String::new(),
+                ecash_ln_address: String::new(),
             };
         }
         #[allow(unreachable_code)]
@@ -3964,8 +3966,10 @@ impl ProdContainerOrchestrator {
                 // {{BITCOIN_HOST}}, rather than every app on every reconcile.
                 bitcoin_host: "bitcoin-knots".to_string(),
                 // Likewise filled on demand, only for manifests that use
-                // {{NODE_IDENTITY_PUBKEYS}}.
+                // {{NODE_IDENTITY_PUBKEYS}}; the ecash facts likewise.
                 node_identity_pubkeys: String::new(),
+                ecash_mints: String::new(),
+                ecash_ln_address: String::new(),
             }
         }
     }
@@ -3991,6 +3995,33 @@ impl ProdContainerOrchestrator {
              create one under Web5 \u{2192} Identities"
         );
         Ok(pubkeys)
+    }
+
+    /// The node wallet's accepted mints on its active network, for the
+    /// `{{ECASH_MINTS}}` placeholder. An empty list is an error: rendering it
+    /// would leave a payment app to fall back to its own built-in mints.
+    async fn ecash_mints(&self) -> Result<String> {
+        let mints = crate::wallet::ecash::load_accepted_mints(&self.data_dir)
+            .await?
+            .mints;
+        anyhow::ensure!(
+            !mints.is_empty(),
+            "the node wallet accepts no mints; add one under Wallet \u{2192} Ecash"
+        );
+        Ok(mints.join(","))
+    }
+
+    /// The node wallet's Lightning address, for `{{ECASH_LN_ADDRESS}}`. Not
+    /// fatal when unavailable (testnet, Minibits unreachable): the app then
+    /// gets an empty value and keeps its earnings until the next start.
+    async fn ecash_ln_address(&self) -> String {
+        match crate::wallet::minibits::lnaddress(&self.data_dir).await {
+            Ok(v) => v["address"].as_str().unwrap_or_default().to_string(),
+            Err(e) => {
+                tracing::warn!("ECASH_LN_ADDRESS unavailable, rendering it empty: {e:#}");
+                String::new()
+            }
+        }
     }
 
     /// The node's ed25519 public key as lowercase hex, read from
@@ -4320,6 +4351,22 @@ impl ProdContainerOrchestrator {
                         manifest.app.id
                     )
                 })?;
+        }
+        let templates = |name: &str| {
+            manifest
+                .app
+                .container
+                .derived_env
+                .iter()
+                .any(|e| e.template.contains(name))
+        };
+        if templates("{{ECASH_MINTS}}") {
+            facts.ecash_mints = self.ecash_mints().await.with_context(|| {
+                format!("resolving {{{{ECASH_MINTS}}}} for {}", manifest.app.id)
+            })?;
+        }
+        if templates("{{ECASH_LN_ADDRESS}}") {
+            facts.ecash_ln_address = self.ecash_ln_address().await;
         }
         let mut env = manifest.app.environment.clone();
         env.extend(manifest.app.container.resolve_derived_env(&facts));
@@ -7394,6 +7441,61 @@ app:
         assert!(
             !env.iter().any(|e| e.contains(&laptop_nostr)),
             "node identity leaked into {env:?}"
+        );
+    }
+
+    const ECASH_MINTS_YAML: &str = "app:\n  id: routstr\n  name: routstr\n  version: 1.0.0\n  container:\n    image: x:1\n    derived_env:\n      - key: CASHU_MINTS\n        template: \"{{ECASH_MINTS}}\"\n";
+
+    #[tokio::test]
+    async fn ecash_mints_placeholder_renders_the_node_wallets_accepted_mints() {
+        let rt = Arc::new(MockRuntime::default());
+        let orch = orch_with(rt).await;
+        // A fresh wallet accepts its network's default mint.
+        let mut manifest = AppManifest::parse(ECASH_MINTS_YAML).unwrap();
+        orch.resolve_dynamic_env(&mut manifest).await.unwrap();
+        assert!(manifest
+            .app
+            .environment
+            .contains(&"CASHU_MINTS=https://mint.minibits.cash/Bitcoin".to_string()));
+
+        crate::wallet::ecash::save_accepted_mints(
+            orch.data_dir(),
+            &crate::wallet::ecash::AcceptedMints {
+                mints: vec![
+                    "https://mint.minibits.cash/Bitcoin".to_string(),
+                    "https://mint.example".to_string(),
+                ],
+            },
+        )
+        .await
+        .unwrap();
+        let mut manifest = AppManifest::parse(ECASH_MINTS_YAML).unwrap();
+        orch.resolve_dynamic_env(&mut manifest).await.unwrap();
+        assert!(manifest.app.environment.contains(
+            &"CASHU_MINTS=https://mint.minibits.cash/Bitcoin,https://mint.example".to_string()
+        ));
+    }
+
+    #[tokio::test]
+    async fn ecash_mints_placeholder_refuses_an_empty_list() {
+        let rt = Arc::new(MockRuntime::default());
+        let orch = orch_with(rt).await;
+        crate::wallet::ecash::save_accepted_mints(
+            orch.data_dir(),
+            &crate::wallet::ecash::AcceptedMints { mints: vec![] },
+        )
+        .await
+        .unwrap();
+        let mut manifest = AppManifest::parse(ECASH_MINTS_YAML).unwrap();
+        let err = orch.resolve_dynamic_env(&mut manifest).await.unwrap_err();
+        assert!(format!("{err:#}").contains("ECASH_MINTS"), "{err:#}");
+        assert!(
+            !manifest
+                .app
+                .environment
+                .iter()
+                .any(|e| e.starts_with("CASHU_MINTS=")),
+            "an empty mint list must never render: Routstr would fall back to its own"
         );
     }
 

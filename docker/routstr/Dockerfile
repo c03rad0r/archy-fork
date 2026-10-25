@@ -30,4 +30,7 @@ ENV PYTHONPATH=/opt/routstr \
 # keys.db and the encryption key, not on the read-only application filesystem.
 WORKDIR /data
 EXPOSE 8000
-CMD ["/opt/routstr/.venv/bin/python", "-m", "uvicorn", "routstr:fastapi_app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
+# Starts uvicorn, then applies the node wallet's mints/payout address and the
+# install-default model price through Routstr's own admin API.
+COPY archy-start.py /opt/archy/archy-start.py
+CMD ["/opt/routstr/.venv/bin/python", "/opt/archy/archy-start.py"]

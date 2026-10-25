@@ -242,3 +242,28 @@ Payment contract, observed against Routstr v0.5.0 (20-sat token each):
 Still pending: manifest upstream/key wiring and post-install pricing, private
 stack network isolation, lifecycle qualification, the FIPS gateway, the buyer
 journal, and two-node acceptance.
+
+## Fourth slice: node wallet integration and default pricing (2026-10-25)
+
+Operator decisions: the seller trusts the node ecash wallet's mints (Minibits by
+default) and pays earnings to the wallet's Minibits Lightning address; the model
+ships priced, and mesh selling stays off until the operator opts in.
+
+- An empty `CASHU_MINTS` was shown live to make Routstr trust
+  `https://mint.minibits.cash/Bitcoin` silently (`_compute_primary_mint`).
+- Routstr persists settings on first start and its database then wins over env
+  (shown live: a changed `CASHU_MINTS` was ignored on restart).
+- New `derived_env` placeholders `{{ECASH_MINTS}}` (accepted mints; empty list
+  refuses the start) and `{{ECASH_LN_ADDRESS}}` (empty with a warning when
+  unavailable). Orchestrator and container tests pass in the isolated runner.
+- `docker/routstr/archy-start.py` is PID 1: starts uvicorn, re-applies mints and
+  payout address via `PATCH /admin/api/settings` on every start, prices
+  `archy-llama` once at $1/$2 per million tokens unless already priced, and maps
+  an orchestrator stop to exit 0. Verified live: fresh install priced and served;
+  changed wallet mints/address applied on restart; operator price kept; paid
+  X-Cashu completion at the operator price; stop exit 0, SIGKILL 137.
+- The buyer-side Bearer/X-Cashu defect is fixed separately on
+  `fix/routstr-xcashu-change`, ngit proposal
+  `437748339cad1c5d70d8f399dac084244be06b01844f121823552659c2dd450f`.
+
+Next: authenticated FIPS gateway with serving opt-in (default off).
