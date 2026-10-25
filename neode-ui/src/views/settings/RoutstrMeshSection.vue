@@ -250,7 +250,7 @@ onMounted(() => { void refresh(); void refreshEarnings() })
             :disabled="findingSellers"
             @click="findSellers"
           >{{ findingSellers ? 'Asking your federation…' : 'Find sellers' }}</button>
-          <p class="text-xs text-white/50 mt-2">Asks each node in your federation over the mesh whether it sells AI. Takes up to a few seconds.</p>
+          <p class="text-xs text-white/50 mt-2">Asks each node in your federation over the mesh whether it sells AI. Offline nodes make this take up to about 30 seconds.</p>
           <div v-if="sellersError" class="mt-3 alert-error text-sm">{{ sellersError }}</div>
           <p v-else-if="sellers && sellers.length === 0" class="mt-3 text-sm text-white/60">
             No node in your federation is selling AI right now.

@@ -94,6 +94,12 @@ class ProviderPackageTests(unittest.TestCase):
         # must time out before the node gateway (260s) does.
         self.assertLess(float(self.env["UPSTREAM_READ_TIMEOUT"]), 260)
 
+    def test_base_images_are_pinned_by_digest(self):
+        for dockerfile in ("docker/routstr/Dockerfile", "docker/llama-server/Dockerfile"):
+            for line in (ROOT / dockerfile).read_text().splitlines():
+                if line.startswith("FROM "):
+                    self.assertRegex(line.split()[1], r"@sha256:[0-9a-f]{64}$", dockerfile)
+
     def test_build_has_immutable_source_and_locked_dependencies(self):
         self.assertIn(f"git fetch --depth 1 origin {SOURCE_REVISION}", self.dockerfile)
         self.assertIn(f'"$(git rev-parse HEAD)" = {SOURCE_REVISION}', self.dockerfile)

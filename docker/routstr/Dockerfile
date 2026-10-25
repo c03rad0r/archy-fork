@@ -1,6 +1,6 @@
 # Candidate package: lifecycle and paid-provider acceptance remain pending.
-# Source is immutable; base-image digest qualification remains a release gate.
-FROM ghcr.io/astral-sh/uv:python3.14-bookworm-slim
+# Source is immutable; the base image is pinned by multi-arch index digest.
+FROM ghcr.io/astral-sh/uv:python3.14-bookworm-slim@sha256:7cf77f594be8042dab6daa9fe326f90962252268b4f120a7f5dccce4d947e6c1
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     git build-essential pkg-config libffi-dev libsecp256k1-dev \

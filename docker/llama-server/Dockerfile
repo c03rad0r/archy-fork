@@ -2,8 +2,8 @@
 # Every x86-64 CPU tier is built and the best one is loaded at startup, as
 # upstream's cpu.Dockerfile does: a single AVX2 build dies with SIGILL on
 # nodes (and VMs) without AVX.
-# Base-image digest qualification remains a release gate.
-FROM docker.io/ubuntu:24.04 AS build
+# Base image pinned by multi-arch index digest (amd64 and arm64 included).
+FROM docker.io/ubuntu:24.04@sha256:68ee22004a9109b44973313b02ff7b1de250f1de0f5ecb628d73f579aaff33ac AS build
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates git cmake make gcc-14 g++-14 \
     && rm -rf /var/lib/apt/lists/*
@@ -24,7 +24,7 @@ RUN git init . \
     && mkdir /out && cp build/bin/llama-server /out/ \
     && find build -name '*.so*' -exec cp -P {} /out/ \;
 
-FROM docker.io/ubuntu:24.04
+FROM docker.io/ubuntu:24.04@sha256:68ee22004a9109b44973313b02ff7b1de250f1de0f5ecb628d73f579aaff33ac
 RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 libstdc++6 curl \
     && rm -rf /var/lib/apt/lists/*
 # Backends are discovered beside the executable.
