@@ -423,6 +423,59 @@ async fn forward_chat(req: Request<Body>, data_dir: &Path) -> Result<Response<Bo
         .unwrap_or_else(|_| Response::new(Body::from("{}"))))
 }
 
+fn context_length(models: &Value, model_id: &str) -> Option<u64> {
+    models
+        .get("data")?
+        .as_array()?
+        .iter()
+        .find(|m| m.get("id").and_then(Value::as_str) == Some(model_id))?
+        .get("context_length")?
+        .as_u64()
+}
+
+/// Routstr's own refusal text ("Error forwarding request to upstream") names
+/// neither the cause nor the money. Say what most likely happened and what
+/// became of the payment.
+fn peer_failure_message(
+    body: &[u8],
+    context: Option<u64>,
+    paid_sats: u64,
+    returned_sats: u64,
+) -> String {
+    let error = serde_json::from_slice::<Value>(body)
+        .ok()
+        .and_then(|v| v.get("error").cloned());
+    let upstream_status = error
+        .as_ref()
+        .and_then(|e| e.get("upstream_status"))
+        .and_then(Value::as_u64);
+    let cause = match (upstream_status, context) {
+        (Some(400), Some(tokens)) => format!(
+            "The seller's model refused this request. It reads at most {tokens} tokens, so a \
+             long conversation may not fit; try a new chat."
+        ),
+        (Some(400), None) => "The seller's model refused this request; a long conversation \
+                              may not fit, so try a new chat."
+            .to_string(),
+        _ => match error
+            .as_ref()
+            .and_then(|e| e.get("message"))
+            .and_then(Value::as_str)
+        {
+            Some(text) => format!("The seller node could not answer: {text}."),
+            None => "The seller node could not answer.".to_string(),
+        },
+    };
+    let money = if returned_sats >= paid_sats {
+        format!("Your {paid_sats} sats were returned.")
+    } else if returned_sats > 0 {
+        format!("{returned_sats} of {paid_sats} sats were returned.")
+    } else {
+        format!("The {paid_sats} sats paid for it were not returned.")
+    };
+    format!("{cause} {money}")
+}
+
 /// The same request, bought from the operator's chosen peer node over FIPS.
 /// The token covers the seller's own worst-case reservation for the model;
 /// the unused part comes back as change and only the net is recorded.
@@ -506,6 +559,18 @@ async fn forward_chat_to_peer(
             "The Routstr peer did not answer. Any unspent payment was returned to your wallet.",
         ));
     };
+    if !(200..300).contains(&reply.status) {
+        let message = peer_failure_message(
+            &reply.body,
+            context_length(&models, model_id),
+            price_sats,
+            settled.returned_sats,
+        );
+        return Ok(json_response(
+            StatusCode::from_u16(reply.status).unwrap_or(StatusCode::BAD_GATEWAY),
+            json!({ "error": { "message": message } }),
+        ));
+    }
     Ok(Response::builder()
         .status(reply.status)
         .header("Content-Type", "application/json")
@@ -671,6 +736,27 @@ mod tests {
         };
         let quote = estimate_price_sats(&expensive, 40_000, 1024);
         assert!(quote >= 600, "quote {quote} should reflect real rates");
+    }
+
+    #[test]
+    fn peer_refusals_explain_the_cause_and_the_money() {
+        let too_long = br#"{"error":{"message":"Error forwarding request to upstream","upstream_status":400}}"#;
+        assert_eq!(
+            peer_failure_message(too_long, Some(8192), 8, 8),
+            "The seller's model refused this request. It reads at most 8192 tokens, so a long \
+             conversation may not fit; try a new chat. Your 8 sats were returned."
+        );
+        let busy =
+            br#"{"error":{"message":"this node is busy serving other requests; retry later"}}"#;
+        assert_eq!(
+            peer_failure_message(busy, Some(8192), 8, 3),
+            "The seller node could not answer: this node is busy serving other requests; retry \
+             later. 3 of 8 sats were returned."
+        );
+        assert_eq!(
+            peer_failure_message(b"not json", None, 8, 0),
+            "The seller node could not answer. The 8 sats paid for it were not returned."
+        );
     }
 
     #[test]

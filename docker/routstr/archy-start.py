@@ -3,9 +3,10 @@
 Routstr seeds settings from the environment on first start only; afterwards
 its database copy wins. The node wallet owns the mints and payout address
 (CASHU_MINTS, RECEIVE_LN_ADDRESS, rendered by the orchestrator from the node
-wallet), so they are re-applied through the admin API on every start. The model is
-priced once, at install defaults, and an operator's price is never replaced:
-Routstr refuses to serve an unpriced model.
+wallet), so they are re-applied through the admin API on every start. The model
+entry is re-stated on every start too, so buyers see the context size llama-server
+really has; it is priced at install defaults only while unpriced (Routstr refuses
+to serve an unpriced model), and an operator's price and on/off choice are kept.
 
 Failures here are logged and never stop Routstr: unconfigured, it serves no
 paid inference rather than the wrong mint.
@@ -70,17 +71,23 @@ def priced(model):
     return any(float(pricing.get(k) or 0) > 0 for k in ("prompt", "completion", "request"))
 
 
-def price_model_once(token):
+def sync_model(token):
     model_id = os.environ.get("ARCHY_MODEL_ID", "").strip()
     if not model_id:
         return
     path = f"/admin/api/upstream-providers/custom/models/{model_id}"
     try:
-        if priced(call("GET", path, token=token)):
-            return
+        existing = call("GET", path, token=token)
     except urllib.error.HTTPError as error:
         if error.code != 404:
             raise
+        existing = None
+    keep = existing if existing and priced(existing) else None
+    pricing = keep["pricing"] if keep else {
+        "prompt": os.environ["ARCHY_DEFAULT_PROMPT_USD_PER_TOKEN"],
+        "completion": os.environ["ARCHY_DEFAULT_COMPLETION_USD_PER_TOKEN"],
+        "request": "0", "image": "0", "web_search": "0", "internal_reasoning": "0",
+    }
     context = int(os.environ.get("ARCHY_MODEL_CONTEXT", "4096"))
     max_completion = int(os.environ.get("ARCHY_MODEL_MAX_COMPLETION", "1024"))
     call("POST", "/admin/api/upstream-providers/custom/models", {
@@ -91,20 +98,16 @@ def price_model_once(token):
         "context_length": context,
         "architecture": {
             "modality": "text->text", "input_modalities": ["text"],
-            "output_modalities": ["text"], "tokenizer": "Llama", "instruct_type": None,
+            "output_modalities": ["text"], "tokenizer": "Other", "instruct_type": None,
         },
-        "pricing": {
-            "prompt": os.environ["ARCHY_DEFAULT_PROMPT_USD_PER_TOKEN"],
-            "completion": os.environ["ARCHY_DEFAULT_COMPLETION_USD_PER_TOKEN"],
-            "request": "0", "image": "0", "web_search": "0", "internal_reasoning": "0",
-        },
+        "pricing": pricing,
         "top_provider": {
             "context_length": context, "max_completion_tokens": max_completion,
             "is_moderated": False,
         },
-        "enabled": True,
+        "enabled": keep.get("enabled", True) if keep else True,
     }, token)
-    log(f"priced {model_id} at install defaults")
+    log(f"{model_id}: context {context}, " + ("operator price kept" if keep else "priced at install defaults"))
 
 
 def configure(child):
@@ -115,7 +118,7 @@ def configure(child):
         password = os.environ["ADMIN_PASSWORD"]
         token = call("POST", "/admin/api/login", {"password": password})["token"]
         sync_settings(token)
-        price_model_once(token)
+        sync_model(token)
     except Exception as error:  # never take Routstr down over configuration
         log(f"configuration failed ({type(error).__name__}): {error}")
 

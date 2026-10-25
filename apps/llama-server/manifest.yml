@@ -27,14 +27,16 @@ app:
       - /models/model.gguf
       - --alias
       - archy-llama
+      # Qwen2.5-1.5B-Instruct (trained on 32k) at 8k: room for AIUI's
+      # ~2.4k-token instructions plus a conversation. A model trained on less
+      # is silently capped by llama-server; keep ARCHY_MODEL_CONTEXT in
+      # apps/routstr in step. Threads default to the physical core count.
       - --ctx-size
-      - "4096"
+      - "8192"
       - --parallel
       - "1"
       - --n-predict
       - "1024"
-      - --threads
-      - "4"
       - --no-webui
   dependencies:
     - storage: 10Gi

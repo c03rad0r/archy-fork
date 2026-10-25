@@ -76,12 +76,23 @@ class ProviderPackageTests(unittest.TestCase):
         self.assertIn('CMD ["/opt/routstr/.venv/bin/python", "/opt/archy/archy-start.py"]',
                       self.dockerfile)
         self.assertIn('"/admin/api/settings"', wrapper)
-        self.assertIn("if priced(", wrapper)
+        # Re-states the model every start, keeping an existing price.
+        self.assertIn("keep = existing if existing and priced(existing) else None", wrapper)
+        self.assertIn('pricing = keep["pricing"] if keep else', wrapper)
         self.assertEqual(self.env["ARCHY_MODEL_ID"], "archy-llama")
         for key in ("ARCHY_DEFAULT_PROMPT_USD_PER_TOKEN", "ARCHY_DEFAULT_COMPLETION_USD_PER_TOKEN"):
             self.assertGreater(float(self.env[key]), 0)
         self.assertEqual(self.env["ENABLE_ANALYTICS_SHARING"], "false")
         self.assertEqual(self.env["UPSTREAM_5XX_RETRY_ATTEMPTS"], "0")
+
+    def test_advertised_context_and_timeouts_match_the_runtime(self):
+        llama = yaml.safe_load((ROOT / "apps/llama-server/manifest.yml").read_text())
+        args = llama["app"]["container"]["custom_args"]
+        self.assertEqual(args[args.index("--ctx-size") + 1], self.env["ARCHY_MODEL_CONTEXT"])
+        self.assertNotIn("--threads", args)
+        # Routstr v0.5.0 keeps an X-Cashu token when its caller hangs up, so it
+        # must time out before the node gateway (260s) does.
+        self.assertLess(float(self.env["UPSTREAM_READ_TIMEOUT"]), 260)
 
     def test_build_has_immutable_source_and_locked_dependencies(self):
         self.assertIn(f"git fetch --depth 1 origin {SOURCE_REVISION}", self.dockerfile)

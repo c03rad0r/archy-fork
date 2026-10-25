@@ -79,7 +79,9 @@ impl RoutstrFipsTarget {
             .require_fips()
             .timeout(match operation {
                 RoutstrOperation::Models => Duration::from_secs(20),
-                RoutstrOperation::Completion => Duration::from_secs(180),
+                // Inside nginx's 300s for /aiui/api/routstr/, outside the
+                // seller gateway's 260s, which is outside Routstr's 240s.
+                RoutstrOperation::Completion => Duration::from_secs(280),
             });
         match operation {
             RoutstrOperation::Models => request,
@@ -129,7 +131,7 @@ mod tests {
         assert!(request.onion_host.is_empty());
         assert_eq!(request.fips_npub, Some(npub.as_str()));
         assert_eq!(request.path, "/routstr/v1/chat/completions");
-        assert_eq!(request.timeout, Duration::from_secs(180));
+        assert_eq!(request.timeout, Duration::from_secs(280));
         assert!(request.fips_timeout.is_none());
         assert!(request.headers.is_empty());
     }

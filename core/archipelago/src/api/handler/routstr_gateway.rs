@@ -120,7 +120,10 @@ async fn route_routstr_gateway(
         .redirect(reqwest::redirect::Policy::none())
         .timeout(match operation {
             RoutstrOperation::Models => Duration::from_secs(20),
-            RoutstrOperation::Completion => Duration::from_secs(170),
+            // Longer than the app's own upstream limit (UPSTREAM_READ_TIMEOUT
+            // 240s): Routstr v0.5.0 keeps the buyer's token when its caller
+            // hangs up first, so the gateway must never be the one to give up.
+            RoutstrOperation::Completion => Duration::from_secs(260),
         })
         .build()?;
     let url = format!(

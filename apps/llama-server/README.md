@@ -30,8 +30,15 @@ merely because the app is installed. Without a model it will fail to start; the
 model-import/readiness UI and install prerequisite checks are still pending, so
 this candidate is **not ready for catalog inclusion**.
 
-Initial limits: 8 GiB container memory, four CPU threads, 4096-token context, one
-slot and a 1024-token generation setting. These are an initial small-model test
+Tested model: Qwen2.5-1.5B-Instruct `q4_k_m` (Apache-2.0) from
+`Qwen/Qwen2.5-1.5B-Instruct-GGUF` revision
+`91cad51170dc346986eccefdc2dd33a9da36ead9`, sha256
+`6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e`.
+TinyLlama 1.1B was dropped: it is trained on 2048 tokens, llama-server silently
+caps the context to that, and AIUI's instructions alone are about 2.4k tokens.
+
+Initial limits: 8 GiB container memory, threads defaulting to the physical core
+count, 8192-token context, one slot and a 1024-token generation setting. These are an initial small-model test
 profile, not a promise that an arbitrary Llama model fits. Caller token bounds,
 admission control and actual limit enforcement must be tested separately; do not
 treat command-line defaults as the paid request budget ceiling.
