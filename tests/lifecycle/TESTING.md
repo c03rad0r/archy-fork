@@ -126,6 +126,7 @@ host, read-only, so they join `run.sh`/`run-gate.sh` automatically):
 | `bitcoin-receive.bats` | .116 ("Operation failed" on receive) and .228 (false "wallet is locked") | LND REST reachable on the **manifest** host port; `lnd.newaddress` returns a `bc1…` address on a running node; receive errors are specific, never the generic catch-all |
 | `port-drift.bats` | .116 (lnd REST stuck on host 8080 vs manifest 18080) | every installed backend's live `podman inspect` PortBindings match its manifest `ports:` (the external mirror of the orchestrator's `host_port_bindings_drifted`) |
 | `secret-completeness.bats` | .198 (bitcoin-knots needs `bitcoin-rpc-txrelay-rpcauth`, never generated → stack cascade) | every `secret_file` referenced by an installed backend manifest exists in the secrets dir |
+| `routstr.bats` | Selling AI over FIPS: stop/start failing under the reconcile lock (found 2026-10-25), a price or held ecash lost across restart/update/reinstall | llama-server and routstr running; catalog priced with the real context; only explicit https mints; seller gateway 404 on the main listener; llama-server has no host port; payout status readable; stop→start keeps price and held earnings; cascade: update and uninstall(preserve_data)→reinstall keep held earnings (back up `/var/lib/archipelago/routstr` first: it holds real ecash) |
 
 Backed by L0 unit tests (`cargo test … drift missing_secret lnd`) and a vitest
 for the frontend reason-code mapping (`bitcoinReceive.test.ts`). The release
