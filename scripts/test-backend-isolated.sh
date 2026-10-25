@@ -31,6 +31,7 @@ case "${ARCHY_TEST_PACKAGE:-archipelago}" in
   archipelago-publishing-tests) test_target=(-p archipelago-publishing-tests --lib) ;;
   archipelago-container) test_target=(-p archipelago-container --lib) ;;
   archipelago-security) test_target=(-p archipelago-security --lib) ;;
+  archipelago-openwrt) test_target=(-p archipelago-openwrt --lib) ;;
   *) echo 'Unsupported isolated test package' >&2; exit 2 ;;
 esac
 

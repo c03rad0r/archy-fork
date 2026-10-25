@@ -9,8 +9,8 @@ pub mod wifi;
 pub use assets::{AssetShape, PackageTarget, FEED_REPO, LEGACY_REPO};
 pub use config::TollGateConfig;
 pub use install::{
-    install_runtime_deps, install_tollgate, installed_tollgate_version, read_package_target,
-    TOLLGATE_VERSION,
+    install_runtime_deps, install_tollgate, installed_tollgate_version,
+    installed_tollgate_version_any, read_package_target, TOLLGATE_VERSION,
 };
 pub use verify::{manifest_url, verify_download, VerifyOutcome};
 pub use version::{package_version_from_pin, TOLLGATE_PACKAGE, TOLLGATE_SERVICE_BIN};
@@ -54,6 +54,7 @@ pub async fn provision(router: &Router, config: &TollGateConfig) -> Result<()> {
     // package so a failure names the dependency rather than the package.
     // NoDogSplash itself is installed above, before anything can start it.
     install::install_runtime_deps(router, pkg_mgr)?;
+
     // Wire NoDogSplash's webroot to TollGate's actual payment portal instead
     // of the generic stock splash page it ships with. Confirmed live: without
     // this, "click continue" on the stock page authorizes the client via
