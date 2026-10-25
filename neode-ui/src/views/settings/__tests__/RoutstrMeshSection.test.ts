@@ -13,12 +13,15 @@ const OWN = 'npub1' + 'p'.repeat(58)
 
 const STATUS = { enabled: true, sales: { requests: 6, earned_sats: 17, last_sale_at: 1792937840 }, payout: { held_sats: 17, payout_minimum_sats: 210, payout_address: 'node@minibits.cash' }, payout_error: null }
 
-function backend(selling: { enabled: boolean } | null, provider = { provider: 'routstr', openai_model: 'gpt-x', routstr_peer: '' }, status: unknown = STATUS) {
+const SELLERS = [{ name: 'archy-x250-pa3', npub: PEER, trust_level: 'trusted', models: [{ id: 'archy-llama', name: 'Qwen2.5 1.5B Instruct', quote_sats: 13 }] }]
+
+function backend(selling: { enabled: boolean } | null, provider = { provider: 'routstr', openai_model: 'gpt-x', routstr_peer: '' }, status: unknown = STATUS, sellers: unknown[] = SELLERS) {
   call.mockImplementation(async (req: { method: string; params?: { key?: string } }) => {
     if (req.method === 'fips.status') return { npub: OWN }
     if (req.method === 'system.settings.get' && req.params?.key === 'routstr_selling') return { value: selling }
     if (req.method === 'system.settings.get' && req.params?.key === 'ai_provider') return { value: provider }
     if (req.method === 'system.settings.get' && req.params?.key === 'routstr_selling_status') return { value: status }
+    if (req.method === 'routstr.find-sellers') return { sellers }
     return { saved: true }
   })
 }
@@ -82,6 +85,23 @@ describe('RoutstrMeshSection', () => {
     backend({ enabled: false }, undefined, { ...STATUS, enabled: false, sales: { requests: 0, earned_sats: 0, last_sale_at: null } })
     const w = mount(RoutstrMeshSection); await flushPromises()
     expect(w.text()).not.toContain('Earned (sats)')
+  })
+
+  it('finds federation sellers and buys from one without typing an address', async () => {
+    backend({ enabled: false })
+    const w = mount(RoutstrMeshSection); await flushPromises()
+    await button(w, 'Find sellers').trigger('click'); await flushPromises()
+    expect(w.text()).toContain('Qwen2.5 1.5B Instruct · 13 sats up front per message')
+    await button(w, 'Buy from archy-x250-pa3').trigger('click'); await flushPromises()
+    expect(writes()).toEqual([{ key: 'ai_provider', value: JSON.stringify({ provider: 'routstr', openai_model: 'gpt-x', routstr_peer: PEER }) }])
+    expect(w.text()).toContain('in use')
+  })
+
+  it('says so when no federation node is selling', async () => {
+    backend({ enabled: false }, undefined, undefined, [])
+    const w = mount(RoutstrMeshSection); await flushPromises()
+    await button(w, 'Find sellers').trigger('click'); await flushPromises()
+    expect(w.text()).toContain('No node in your federation is selling AI right now.')
   })
 
   it('offers a retry when settings cannot be loaded', async () => {

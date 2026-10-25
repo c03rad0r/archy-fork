@@ -105,6 +105,85 @@ pub(crate) async fn fetch_models(target: &RoutstrFipsTarget) -> Result<Value> {
     serde_json::from_slice(&body).context("peer Routstr catalog is not JSON")
 }
 
+/// One federated peer that answered as a Routstr seller.
+#[derive(Debug, serde::Serialize)]
+pub(crate) struct Seller {
+    pub name: String,
+    pub npub: String,
+    pub trust_level: String,
+    pub models: Vec<SellerModel>,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub(crate) struct SellerModel {
+    pub id: String,
+    pub name: String,
+    /// Sats sent up front per request; the unused part comes back.
+    pub quote_sats: Option<u64>,
+}
+
+const SELLER_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+const SELLER_PROBE_PARALLEL: usize = 8;
+
+/// Ask every federated peer with a mesh address whether it sells inference.
+/// Unpaid catalog reads only; peers that are offline, do not sell, or answer
+/// with anything but a catalog are left out.
+pub(crate) async fn find_sellers(data_dir: &Path) -> Result<Vec<Seller>> {
+    use futures_util::StreamExt;
+    let peers = crate::federation::load_nodes(data_dir).await?;
+    let mut sellers: Vec<Seller> = futures_util::stream::iter(peers)
+        .map(|peer| async move {
+            let npub = peer.fips_npub.clone()?;
+            let target = RoutstrFipsTarget::new(&npub).ok()?;
+            let models = tokio::time::timeout(SELLER_PROBE_TIMEOUT, fetch_models(&target))
+                .await
+                .ok()?
+                .ok()?;
+            seller_from_catalog(
+                peer.name.clone().unwrap_or_else(|| peer.did.clone()),
+                npub,
+                peer.trust_level.to_string(),
+                &models,
+            )
+        })
+        .buffer_unordered(SELLER_PROBE_PARALLEL)
+        .filter_map(|seller| async move { seller })
+        .collect()
+        .await;
+    sellers.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    Ok(sellers)
+}
+
+fn seller_from_catalog(
+    name: String,
+    npub: String,
+    trust_level: String,
+    models: &Value,
+) -> Option<Seller> {
+    let list = models.get("data")?.as_array()?;
+    let models: Vec<SellerModel> = list
+        .iter()
+        .filter_map(|m| {
+            let id = m.get("id")?.as_str()?.to_string();
+            Some(SellerModel {
+                name: m
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&id)
+                    .to_string(),
+                quote_sats: quote_sats(models, &id),
+                id,
+            })
+        })
+        .collect();
+    (!models.is_empty()).then_some(Seller {
+        name,
+        npub,
+        trust_level,
+        models,
+    })
+}
+
 /// Whole sats to put in the token: the seller's own worst-case reservation for
 /// this model (`sats_pricing.max_cost`), which Routstr requires up front, plus
 /// one sat for rounding. The unused part comes back as change.
@@ -494,6 +573,27 @@ mod tests {
             peer_failure_message(b"not json", None, 8, 0),
             "The seller node could not answer. The 8 sats paid for it were not returned."
         );
+    }
+
+    #[test]
+    fn a_seller_needs_at_least_one_model() {
+        let catalog = serde_json::json!({"data": [
+            {"id": "archy-llama", "name": "Qwen2.5 1.5B Instruct", "sats_pricing": {"max_cost": 11.6}},
+            {"id": "bare"},
+        ]});
+        let seller =
+            seller_from_catalog("pa3".into(), "npub1x".into(), "trusted".into(), &catalog).unwrap();
+        assert_eq!(seller.models.len(), 2);
+        assert_eq!(seller.models[0].name, "Qwen2.5 1.5B Instruct");
+        assert_eq!(seller.models[0].quote_sats, Some(13));
+        assert_eq!(seller.models[1].name, "bare");
+        assert_eq!(seller.models[1].quote_sats, None);
+        for empty in [
+            serde_json::json!({"data": []}),
+            serde_json::json!({"error": "no"}),
+        ] {
+            assert!(seller_from_catalog("x".into(), "n".into(), "t".into(), &empty).is_none());
+        }
     }
 
     #[test]

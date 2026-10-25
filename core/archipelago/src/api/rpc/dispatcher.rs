@@ -577,6 +577,7 @@ impl RpcHandler {
             "ai.permissions.get" => self.handle_ai_permissions_get().await,
             "ai.permissions.set" => self.handle_ai_permissions_set(params).await,
             "system.settings.get" => self.handle_system_settings_get(params).await,
+            "routstr.find-sellers" => self.handle_routstr_find_sellers().await,
             "system.settings.set" => self.handle_system_settings_set(params).await,
             "system.node-ca.generate" => self.handle_system_node_ca_generate().await,
             "system.kiosk-display.get" => self.handle_system_kiosk_display_get().await,

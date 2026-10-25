@@ -1107,6 +1107,15 @@ impl RpcHandler {
         }
     }
 
+    /// routstr.find-sellers — federated peers that sell AI over FIPS, with
+    /// their models, for the "Buy from a mesh peer" picker.
+    pub(in crate::api::rpc) async fn handle_routstr_find_sellers(
+        &self,
+    ) -> Result<serde_json::Value> {
+        let sellers = crate::assistant::routstr_peer::find_sellers(&self.config.data_dir).await?;
+        Ok(serde_json::json!({ "sellers": sellers }))
+    }
+
     /// ai.permissions.get — what the assistant may read about this node.
     ///
     /// Node-side because these grants were in per-origin localStorage, so they

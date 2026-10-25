@@ -14,6 +14,13 @@ interface SellingStatus {
   payout_error: string | null
 }
 
+interface Seller {
+  name: string
+  npub: string
+  trust_level: string
+  models: { id: string; name: string; quote_sats: number | null }[]
+}
+
 interface ProviderSettings {
   provider: string
   openai_model: string
@@ -30,6 +37,23 @@ const provider = ref<ProviderSettings | null>(null)
 const peerDraft = ref('')
 const savingPeer = ref(false)
 const peerError = ref('')
+const sellers = ref<Seller[] | null>(null)
+const findingSellers = ref(false)
+const sellersError = ref('')
+
+async function findSellers() {
+  findingSellers.value = true
+  sellersError.value = ''
+  try {
+    const res = await rpcClient.call<{ sellers: Seller[] }>({ method: 'routstr.find-sellers', timeout: 60_000 })
+    sellers.value = res.sellers
+  } catch (e) {
+    sellersError.value = e instanceof Error ? e.message : 'Could not search for sellers'
+  } finally {
+    findingSellers.value = false
+  }
+}
+
 const earnings = ref<SellingStatus | null>(null)
 const earningsLoading = ref(false)
 const earningsError = ref('')
@@ -220,7 +244,42 @@ onMounted(() => { void refresh(); void refreshEarnings() })
             : 'Empty: Routstr uses the public network.' }}
           Spending is limited by the Routstr AI budget.
         </p>
-        <label class="block text-sm text-white/60 mb-1" for="routstr-peer">Seller’s mesh address</label>
+        <div class="mb-4">
+          <button
+            class="px-4 py-2 glass-button rounded-lg text-sm font-medium disabled:opacity-50 min-h-[44px]"
+            :disabled="findingSellers"
+            @click="findSellers"
+          >{{ findingSellers ? 'Asking your federation…' : 'Find sellers' }}</button>
+          <p class="text-xs text-white/50 mt-2">Asks each node in your federation over the mesh whether it sells AI. Takes up to a few seconds.</p>
+          <div v-if="sellersError" class="mt-3 alert-error text-sm">{{ sellersError }}</div>
+          <p v-else-if="sellers && sellers.length === 0" class="mt-3 text-sm text-white/60">
+            No node in your federation is selling AI right now.
+          </p>
+          <ul v-else-if="sellers" class="mt-3 space-y-2">
+            <li
+              v-for="seller in sellers"
+              :key="seller.npub"
+              class="rounded-lg bg-white/5 px-4 py-3 flex flex-wrap items-center justify-between gap-3"
+            >
+              <div class="min-w-0">
+                <div class="text-sm text-white/90">
+                  {{ seller.name }}
+                  <span v-if="seller.npub === savedPeer" class="ml-2 text-xs font-mono px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300">in use</span>
+                </div>
+                <div v-for="model in seller.models" :key="model.id" class="text-xs text-white/60">
+                  {{ model.name }}<template v-if="model.quote_sats != null"> · {{ model.quote_sats }} sats up front per message, unused part returned</template>
+                </div>
+              </div>
+              <button
+                v-if="seller.npub !== savedPeer"
+                class="px-4 py-2 glass-button rounded-lg text-sm font-medium disabled:opacity-50 min-h-[44px]"
+                :disabled="savingPeer"
+                @click="savePeer(seller.npub)"
+              >Buy from {{ seller.name }}</button>
+            </li>
+          </ul>
+        </div>
+        <label class="block text-sm text-white/60 mb-1" for="routstr-peer">Or enter a seller’s mesh address</label>
         <div class="flex flex-wrap items-center gap-3">
           <input
             id="routstr-peer"
