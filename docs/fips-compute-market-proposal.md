@@ -163,8 +163,8 @@ with no terminal step:
 │ local      LAN AI      resale      │        │ model, sorted by price/latency/   │
 │ llama-     endpoints   upstreams   │        │ trust; PDF rendered locally       │
 │ server     (DGX Spark, (Routstr    │        └───────────────────────────────────┘
-│            AMD box)    over FIPS,  │
-│                        OpenRouter) │
+│ (Halo      other Halo  over FIPS,  │
+│  GPU)      boxes)      OpenRouter) │
 └────────────────────────────────────┘
 ```
 
