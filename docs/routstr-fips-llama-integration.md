@@ -416,5 +416,28 @@ the new image started on a copy of the v0.5.0 database):
 
 The last row is the remaining upstream gap: a request cancelled by a restart
 leaves a redeemed `in` row with no `out` row, so `POST /v1/balance/refund` says
-"pending" forever. The buyer drops such a claim after 24 hours. Reported
-upstream; see the eleventh slice.
+"pending" forever. The buyer drops such a claim after 24 hours. An upstream
+report is drafted (repro, cause, suggested fix: refund orphaned `in` rows at
+startup and in the sweeper, refund under `asyncio.shield` on cancellation, and
+a terminal status instead of an endless 425); not yet filed.
+
+## Eleventh slice: both changes on the real nodes (2026-10-25)
+
+Deployed to archy-x250-pa3 (seller) and archy-x250-beta (buyer): this branch
+plus ngit PR 2c9782a7 (the lifecycle lock fix the gate needs), local build
+only. pa3's Routstr data was backed up first to
+`/var/lib/archipelago/routstr.bak-pre-main-20261025` (with a consistent SQLite
+copy, integrity ok).
+
+- pa3: the orchestrator rewrote the Quadlet for the new image and applied it on
+  `package.restart`. Routstr reports `0.5.0+g8ce9ef6`; migrations ran; the node
+  wallet's mints and payout address were re-applied; the operator price and the
+  held earnings (75 sats) were kept.
+- From beta over FIPS: `POST /routstr/v1/balance/refund` without a token is
+  refused by the gateway (402); with an unknown token it reaches Routstr
+  ("Refund not found", 404); `/routstr/v1/wallet/refund` stays 404.
+- One paid AIUI request beta → pa3: paid 13 sats, 12 returned as change, the
+  journal left empty; pa3 then held 76 sats.
+- Lifecycle on pa3: cascade tier (package.update; uninstall with preserve_data
+  → reinstall) pass, held earnings kept; `run-gate.sh routstr`, 5 iterations,
+  destructive tier: **5/5 pass, 0 failures**, 2009 s.
