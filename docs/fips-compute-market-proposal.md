@@ -4,13 +4,17 @@
 beyond what "Starting point" lists. Decisions for the maintainer are collected
 at the end.
 
+**Reference platform:** AMD Ryzen AI Max+ 395 / 495 (Halo).
+
 **Builds on:** `feat/routstr-fips-llama` (seller gateway, buyer, settings UI,
 earnings card) and its ledger, `docs/routstr-fips-llama-integration.md`.
 
 ## The goal in one paragraph
 
 Any Archipelago node can sell AI compute, whether its own model, a GPU box on its
-LAN, or capacity it buys from someone else. Any Archipelago user can open AIUI,
+LAN, or capacity it buys from someone else. The reference platform for serving
+is an AMD Ryzen AI Max (Halo) node, which is both the Archipelago node and the
+AI server. Any Archipelago user can open AIUI,
 ask for a PDF or an image, and pay for the compute with ecash. Traffic goes over
 FIPS and payment over Cashu. It should feel like one open market, not a list of
 friends' addresses, and it should use the same model catalog conventions as the
@@ -25,8 +29,9 @@ so it is not an Archipelago-only island.
    Archipelago adds the missing third part: a FIPS endpoint in the listing. An
    Archipelago seller then appears in the same market as every public Routstr
    provider, and an Archipelago buyer sees both.
-2. **Make Routstr the single metering point on a seller node.** Local models,
-   LAN boxes (DGX Spark, the AMD machine) and resold upstreams all become
+2. **Make Routstr the single metering point on a seller node.** The node's own
+   GPU (on the Halo reference platform), LAN boxes (DGX Spark) and resold
+   upstreams all become
    Routstr *upstreams* behind one gateway, one price list, one wallet and one
    earnings card. Do not build a second billing path.
 3. **Add an asynchronous job API before images.** Synchronous HTTP with a bearer
@@ -68,6 +73,75 @@ Facts that shape the design:
 | The seller's FIPS source address is derived from the buyer's node key. | Purchases are pseudonymous but linkable: every seller sees the same buyer identity. |
 | The Routstr container runs with `network_policy: isolated` on `archy-net`. | It cannot reach a LAN GPU box or dial a FIPS npub without a deliberate, narrow egress path. |
 
+## Reference platform: AMD Ryzen AI Max ("Halo")
+
+The reference box for Archipelago serving compute is AMD's Halo platform:
+the Ryzen AI Max+ 395 ("Strix Halo") and its successor, the 495. What makes it
+the right reference, using the 395's published figures (confirm the 495's when
+hardware is in hand):
+
+- **One machine is both node and AI server.** x86-64 Linux, 16 Zen 5 cores,
+  an integrated Radeon 8060S GPU (40 RDNA 3.5 compute units) and an XDNA 2 NPU.
+  It runs the whole Archipelago stack and serves models, with no second box
+  and no LAN egress rules.
+- **Up to 128 GB of unified memory,** most of which the GPU can use. Models
+  that need a workstation GPU elsewhere fit here: 70B-class dense models
+  quantised, or large mixture-of-experts models.
+- **Memory bandwidth (about 256 GB/s) sets the speed, not compute.** Generation
+  speed is roughly bandwidth divided by the bytes of weights read per token.
+  The best models to sell from a Halo node are therefore mixture-of-experts
+  models, which read only their active experts per token, and mid-size dense
+  models. Large dense models fit but generate slowly. The pricing suggestion
+  and the catalog should say this rather than let operators discover it from
+  complaints.
+- **Low power for the capability.** That makes the cost-based price suggestion
+  (section 1) competitive. A Halo node can undercut cloud prices on the models
+  it runs well and still cover electricity.
+
+### What Archipelago needs for it
+
+1. **A GPU build of llama-server.** The current image is CPU-only. It already
+   loads its compute backends at runtime (`GGML_BACKEND_DL`), so the same
+   image can also ship a Vulkan backend. llama.cpp then uses the iGPU when it
+   is present and falls back to the CPU tiers when it is not. One image serves
+   both pa3-class laptops and Halo boxes.
+   - **Vulkan first:** it works on the iGPU through the standard Mesa (RADV)
+     driver with nothing AMD-specific in the image.
+   - **ROCm/HIP later,** as a measured alternative. Whether it is faster on
+     this iGPU, for which model types, and on which ROCm version, should be
+     benchmarked rather than assumed.
+2. **GPU access in a rootless container, without privileges.** The manifest
+   already allows `devices: [/dev/dri]`. Rootless Podman must also keep the
+   host user's `render`/`video` group membership in the container
+   (`--group-add keep-groups`), or the device node is unreadable. That is a
+   new, narrow manifest capability to add and test, not `privileged`.
+3. **Memory sizing.** How much of the unified memory the GPU may use is a host
+   setting (BIOS or kernel parameters, not the container). The node should read
+   what is actually available to the GPU and refuse to load a model that does
+   not fit, rather than let llama-server fail at start.
+4. **Model sets sized for the platform.** Ship a short, tested list per
+   memory size (64 GB, 128 GB) with measured tokens per second and the context
+   that fits. Do not let operators guess. Each entry is pinned by repository
+   revision and checksum, as Qwen2.5-1.5B is now.
+5. **The NPU is not in scope yet.** XDNA 2 runtimes on Linux are young, and
+   llama.cpp does not use them. Revisit when a supported, OpenAI-compatible
+   NPU path exists. The GPU is the serving path.
+6. **Images on the same box.** Image generation (FLUX, SDXL) on this iGPU is
+   possible through ROCm or Vulkan runtimes, with quality and speed to be
+   measured. It fits the job API in section 4: a Halo node could sell both text
+   and images from one machine.
+
+### Reference acceptance
+
+A Halo node is "reference" when, from a clean install, the following works
+with no terminal step:
+- llama-server starts on the GPU (verified from its log, not assumed);
+- one of the tested models serves with an AIUI-sized prompt inside every
+  timeout, with measured throughput shown in the catalog;
+- selling is on, and a buyer elsewhere on FIPS completes paid requests with
+  change returned;
+- the earnings card shows the sales, and a payout reaches the node wallet.
+
 ## Architecture
 
 ```
@@ -102,14 +176,14 @@ Three layers, each replaceable without touching the others:
 | Transport | HTTPS / onion for the public market | FIPS for node-to-node: no public IP, no TLS certificates, no port forwarding |
 | Settlement | Routstr `X-Cashu` per request, change in `x-cashu` | Buyer journal and reclaim; seller ledger and earnings; async jobs for slow work |
 
-## 1. Selling local AI: the node, the DGX Spark and the AMD box
+## 1. Selling local AI: the node's GPU, and boxes on the LAN
 
 ### What the operator should experience
 
 A "Sell AI" flow in Settings, one screen per step:
 
 1. **What can this node sell?** The node lists the sources it knows about:
-   - the local llama-server app, if installed;
+   - the local llama-server app, if installed, and whether it runs on a GPU;
    - LAN endpoints the operator adds, with a "Scan my network" button that
      probes the usual OpenAI-compatible ports on hosts the operator picks;
    - resale upstreams.
@@ -130,8 +204,10 @@ A "Sell AI" flow in Settings, one screen per step:
 
 ### LAN endpoints as Routstr upstreams
 
-The DGX Spark and the AMD machine are ordinary OpenAI-compatible servers to
-Routstr; which runtime they use (vLLM, NIM, Ollama, llama.cpp, LM Studio,
+A Halo reference node serves from its own GPU and needs none of this. LAN
+endpoints are for compute that lives on another machine: a DGX Spark, another
+Halo box, a workstation. To Routstr they are ordinary OpenAI-compatible
+servers; which runtime they use (vLLM, NIM, Ollama, llama.cpp, LM Studio,
 Lemonade) does not matter. Routstr's `generic` and `ollama` upstream types
 already handle them. What Archipelago must add:
 
@@ -164,9 +240,9 @@ sats from its own exchange-rate feeds. The node should show the operator both
 the currency price they set and today's sats price.
 
 Measured today: pa3, a dual-core 2015 laptop, runs Qwen2.5-1.5B at about
-5 tokens/s generation and 18 tokens/s prompt reading. A DGX Spark is in a
-different class, and the market should make that visible as latency and
-throughput figures, not just price.
+5 tokens/s generation and 18 tokens/s prompt reading. A Halo node or a DGX
+Spark is in a different class, and the market should make that visible as
+latency and throughput figures, not just price.
 
 ## 2. Reselling
 
@@ -289,7 +365,7 @@ is cheaper and more robust than one huge completion.
 | Path | Works with Routstr v0.5.0? | Where it fits |
 |---|---|---|
 | Chat models that return images inside `chat/completions` (several image-output models on OpenRouter) | Yes, settled and refunded like text | Buying from the public market, or reselling it |
-| Dedicated image generation (FLUX, SDXL via ComfyUI or diffusers on the DGX Spark or the AMD machine) | No: `/v1/images/generations` has no settlement handler | Selling local image compute; needs the job API below |
+| Dedicated image generation (FLUX, SDXL via ComfyUI or diffusers on a Halo node or a DGX Spark) | No: `/v1/images/generations` has no settlement handler | Selling local image compute; needs the job API below |
 
 ### The job API (needed for images, video and long work)
 
@@ -357,7 +433,8 @@ Each phase is useful alone, and each ends with a check on real nodes.
 | Phase | Delivers | Acceptance |
 |---|---|---|
 | 0 (done) | One local model sold to one chosen peer over FIPS; buyer journal; earnings card | pa3 → beta, 17 sats net, change always received |
-| 1. Seller sources | LAN endpoints as Routstr upstreams with narrow egress; model import with real context sizes; per-model pricing and cost-based suggestions; per-source concurrency | DGX Spark and the AMD machine sold through one gateway; a source switched off disappears from the catalog within a minute |
+| 1a. Halo reference node | llama-server with a Vulkan backend beside the CPU tiers; rootless GPU access (`/dev/dri`, keep-groups); GPU memory check; tested model set with measured throughput | The reference acceptance above, on a Ryzen AI Max+ 395 |
+| 1b. Seller sources | LAN endpoints as Routstr upstreams with narrow egress; model import with real context sizes; per-model pricing and cost-based suggestions; per-source concurrency | A DGX Spark on the LAN sold through the Halo node's gateway; a source switched off disappears from the catalog within a minute |
 | 2. Market | Listing with a `fips:` endpoint and identity binding; buyer index; AIUI picker grouped by model across mesh and public sellers; per-seller caps; local reputation | A buyer with no configured peer finds pa3's model in AIUI and pays it; a forged listing pointing at pa3 is ignored |
 | 3. Resale | FIPS egress for containers; `X-Cashu` resale upstream (upstream contribution) or federated Bearer accounts; ordered timeouts across hops | Node A resells node B's model to node C; every hop's ledger agrees; change returns end to end |
 | 4. Jobs and media | Job API with receipts; image generation on LAN GPUs; local PDF rendering in AIUI | "Make an image" and "make a PDF" in AIUI, paid over FIPS; killing the buyer mid-job loses nothing |
@@ -376,7 +453,7 @@ parallel. The upstream items decide how much Archipelago has to carry itself.
 3. **Resale settlement:** push for `X-Cashu` resale upstream in Routstr
    (recommended), or accept Bearer accounts between federated nodes?
 4. **Images first via:** chat models with image output (works now, buy-side
-   only), or the job API with local FLUX on the DGX Spark (needed to *sell*
+   only), or the job API with local FLUX on a Halo node (needed to *sell*
    images)?
 5. **Buyer privacy:** accept that the node key links purchases, or make
    rotating FIPS identities a requirement before the public market?
@@ -388,8 +465,12 @@ parallel. The upstream items decide how much Archipelago has to carry itself.
 - Can any two Archipelago nodes reach each other over FIPS through anchors,
   or only nodes on shared links? This decides whether "public market over
   FIPS" means global or regional.
-- What does the AMD machine run, and does it expose an OpenAI-compatible API?
-  The design assumes it does (llama.cpp, Ollama or Lemonade all do).
+- The 495's memory size, bandwidth and GPU, and whether llama.cpp's Vulkan
+  backend supports it on day one (the 395 is supported).
+- Vulkan vs ROCm on Strix Halo for the tested model set: speed, stability,
+  and which ROCm release, if any, to pin.
+- How much unified memory each Halo board lets the GPU use by default, and
+  whether the node can read it from Linux reliably.
 - Does Routstr's per-request `request` price field already work for flat
   pricing through the `generic` upstream? If so, simple per-call services
   could ship before the job API.
