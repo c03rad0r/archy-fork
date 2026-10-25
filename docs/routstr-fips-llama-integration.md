@@ -324,6 +324,19 @@ operator toggle in the UI, then two-node acceptance with a spending cap.
   - Existing-only reconcile resolves env (and logs an error) for a manifest
     that is on disk but not installed, e.g. routstr before llama-server's key
     exists.
-- Still open: the assistant's own Routstr fallback still uses the public
-  aggregator when a peer is set; streaming; choosing a peer from federation
-  instead of pasting an npub; lifecycle gate; base-image digest pins.
+- Still open: streaming; lifecycle gate; catalog publication.
+
+## Seventh slice: assistant, seller discovery, earnings, pins (2026-10-25)
+
+- Earnings card: the gateway records each answered sale (token minus change);
+  `routstr_selling_status` adds what Routstr holds for payout. Live on pa3:
+  17 sats held, matching the buyer's logs at the time.
+- The assistant's Routstr leg buys from the chosen peer too (no public
+  fallback). Live on beta: one question, two paid turns via pa3, 13 sent and
+  8 returned each, journal empty; 217 s end to end on pa3's CPU. Qwen2.5 tool
+  calls through llama-server b9860 work without extra flags.
+- "Find sellers": `routstr.find-sellers` probes every federated peer's
+  catalog over FIPS. Live on beta: 21 peers probed, pa3 found, 17 s.
+- Base images pinned by multi-arch index digest (ubuntu 24.04
+  `68ee2200…`, uv python3.14-bookworm-slim `7cf77f59…`). Rebuilding with the
+  pins gives image IDs identical to the deployed candidates.

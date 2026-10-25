@@ -4,7 +4,8 @@ CPU-only llama.cpp `b9860`, pinned to source revision
 `fdb1db877c526ec90f668eca1b858da5dba85560`. The build uses the upstream-documented
 GCC 14 toolchain with host-specific optimization disabled. No model is bundled;
 no Hugging Face model or Web UI asset download is requested. The image and lifecycle
-have not yet been tested. Base-image digest qualification remains pending.
+have been run on real nodes (archy-x250-pa3); the base image is pinned by
+multi-arch index digest.
 
 ## Connection boundary
 

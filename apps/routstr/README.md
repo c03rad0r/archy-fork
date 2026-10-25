@@ -14,7 +14,8 @@ Do not install it over an existing Routstr wallet/database to test it.
   `4aa58bf380dd41f8e3ab7dc768b8e1d112d92019`, using its frozen uv dependency lock.
 - Upstream's image workflow publishes moving `latest` images; we therefore build
   from reviewed source instead of inventing an upstream versioned image tag.
-  Base-image digest pinning and a production image build remain acceptance gates.
+  The base image is pinned by multi-arch index digest; a production image build
+  remains an acceptance gate.
 - Host API binds only `127.0.0.1:8200`. `auth: local` prevents the app gate from
   opening external listeners. There is deliberately no browser launch interface.
 - Root filesystem is read-only; `/data` contains the database, encryption key,
