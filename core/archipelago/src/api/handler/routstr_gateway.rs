@@ -292,7 +292,7 @@ async fn route_routstr_gateway(
         .timeout(match operation {
             RoutstrOperation::Models | RoutstrOperation::Refund => Duration::from_secs(20),
             // Longer than the app's own upstream limit (UPSTREAM_READ_TIMEOUT
-            // 240s): Routstr v0.5.0 keeps the buyer's token when its caller
+            // 240s): Routstr keeps the buyer's token when its caller
             // hangs up first, so the gateway must never be the one to give up.
             RoutstrOperation::Completion => Duration::from_secs(260),
         })

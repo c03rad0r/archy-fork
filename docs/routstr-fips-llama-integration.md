@@ -386,5 +386,35 @@ is still running, 404 when nothing was saved, 410 once swept). Upstream
   request can take). Before, a second paid request (AIUI and the assistant at
   once) could take an in-flight request's token back before the seller
   redeemed it.
-- This covers the paths where a v0.5.0+ seller saved the change. Which paths
-  those are depends on the seller's Routstr version; see the tenth slice.
+- This covers the paths where the seller saved the change. Which paths those
+  are depends on the seller's Routstr version; see the tenth slice.
+
+## Tenth slice: Routstr main with X-Cashu failure refunds (2026-10-25)
+
+The image now builds Routstr Core `main` at
+`8ce9ef69fc1b5ecd6f92f1baf54d8c2620ea0e89` (2026-10-24, v0.5.0 plus 87
+commits; upstream CI green on Python 3.11/3.12/3.14). No release is tagged
+after v0.5.0. It includes #829 (refund an X-Cashu payment when forwarding or
+settlement fails) and #872 (refund at most once). App version
+`0.5.0-archy2`, image `localhost/archy-routstr:0.5.0-archy2`; Routstr reports
+`0.5.0+g8ce9ef6`. Interfaces we use are unchanged (admin login, settings,
+balances, custom models, `/v1/info`, `/v1/models`, `/v1/balance/refund`); one
+additive migration (`models.image_pricing`, nullable, with a downgrade).
+
+Observed on the development host (fake-Lightning nutshell mint, 60-sat tokens,
+the new image started on a copy of the v0.5.0 database):
+
+| Case | v0.5.0 | 8ce9ef69 |
+|---|---|---|
+| Upgrade from a v0.5.0 database | n/a | migrations ran; mints re-applied; operator price kept |
+| Answered request | change in `x-cashu` | same; a claim returns the same change, every time |
+| Upstream timeout (read timeout 2 s) | token kept, no change | 424 with the refund in `x-cashu` and `refund_token`; claim returns it; all 59 sats Routstr received |
+| Buyer hangs up 3 s in | request aborted before redemption; buyer receives its own token back | request finishes; change saved; claim answers 425, then 200 with the change |
+| Seller Routstr restarts mid-request | not tested | token spent, no change saved; claim answers 425 indefinitely |
+
+(The mint charged 1 sat per swap, so a 60-sat token redeemed as 59.)
+
+The last row is the remaining upstream gap: a request cancelled by a restart
+leaves a redeemed `in` row with no `out` row, so `POST /v1/balance/refund` says
+"pending" forever. The buyer drops such a claim after 24 hours. Reported
+upstream; see the eleventh slice.

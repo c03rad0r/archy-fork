@@ -5,7 +5,7 @@ import unittest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
-SOURCE_REVISION = "4aa58bf380dd41f8e3ab7dc768b8e1d112d92019"
+SOURCE_REVISION = "8ce9ef69fc1b5ecd6f92f1baf54d8c2620ea0e89"
 
 
 class ProviderPackageTests(unittest.TestCase):
@@ -90,8 +90,9 @@ class ProviderPackageTests(unittest.TestCase):
         args = llama["app"]["container"]["custom_args"]
         self.assertEqual(args[args.index("--ctx-size") + 1], self.env["ARCHY_MODEL_CONTEXT"])
         self.assertNotIn("--threads", args)
-        # Routstr v0.5.0 keeps an X-Cashu token when its caller hangs up, so it
-        # must time out before the node gateway (260s) does.
+        # Routstr keeps an X-Cashu token without saving change when its caller
+        # hangs up, so it must time out (and refund) before the node gateway
+        # (260s) does.
         self.assertLess(float(self.env["UPSTREAM_READ_TIMEOUT"]), 260)
 
     def test_base_images_are_pinned_by_digest(self):

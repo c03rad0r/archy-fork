@@ -10,8 +10,14 @@ Do not install it over an existing Routstr wallet/database to test it.
 
 ## Package boundary
 
-- Builds Routstr Core v0.5.0 at immutable source commit
-  `4aa58bf380dd41f8e3ab7dc768b8e1d112d92019`, using its frozen uv dependency lock.
+- Builds Routstr Core `main` at immutable source commit
+  `8ce9ef69fc1b5ecd6f92f1baf54d8c2620ea0e89` (2026-10-24; v0.5.0 plus 87
+  commits, upstream CI green), using its frozen uv dependency lock. It includes
+  upstream #829 and #872: an X-Cashu payment is refunded when forwarding or
+  settlement fails (connect or read timeout, upstream error), in the error
+  response's `x-cashu` header and as saved change. No release is tagged after
+  v0.5.0 yet; move to the next tag once there is one. Routstr reports its
+  version as `0.5.0+g8ce9ef6`.
 - Upstream's image workflow publishes moving `latest` images; we therefore build
   from reviewed source instead of inventing an upstream versioned image tag.
   The base image is pinned by multi-arch index digest; a production image build

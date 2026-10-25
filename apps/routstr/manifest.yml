@@ -2,7 +2,7 @@
 app:
   id: routstr
   name: Routstr Provider
-  version: 0.5.0
+  version: 0.5.0-archy2
   upstream:
     kind: github
     repo: Routstr/routstr-core
@@ -16,7 +16,7 @@ app:
     build:
       context: /opt/archipelago/docker/routstr
       dockerfile: Dockerfile
-      tag: localhost/archy-routstr:0.5.0-archy1
+      tag: localhost/archy-routstr:0.5.0-archy2
     network: archy-net
     generated_secrets:
       - name: routstr-admin-password
@@ -76,9 +76,10 @@ app:
     - PRIMARY_MINT_URL=
     - UPSTREAM_BASE_URL=http://llama-server:8080/v1
     - UPSTREAM_5XX_RETRY_ATTEMPTS=0
-    # Below the node gateway's own limit: Routstr v0.5.0 keeps an X-Cashu
-    # token without refund when the upstream times out or the caller hangs up,
-    # so the slowest answer must still end inside every outer timeout.
+    # Below the node gateway's own limit. Routstr refunds an X-Cashu token
+    # when the upstream times out, but keeps it, saving no change, when its
+    # caller hangs up first, so the slowest answer must still end inside every
+    # outer timeout.
     - UPSTREAM_READ_TIMEOUT=240
     - ENABLE_PRICING_REFRESH=false
     - ENABLE_MODELS_REFRESH=false
