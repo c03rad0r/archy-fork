@@ -76,14 +76,45 @@ const DISCOVERY_CACHE_TTL: Duration = Duration::from_secs(300);
 /// concern.
 pub const ROUTSTR_MAX_TOKENS: u32 = 1024;
 const ROUTSTR_HTTP_TIMEOUT: Duration = Duration::from_secs(60);
-/// 13-ROUTSTR-FINDINGS.md row 6: **NOT OBSERVED** — no provider endpoint
-/// was ever discovered, so the probe never got to see a provider name its
-/// own header. `docs.routstr.com` cites `Authorization: Bearer cashuA…` as
-/// the primary spelling (an `X-Cashu` header is also documented as an
-/// alternative); Task 1's decision governs proceeding against this docs
-/// value, with the response-shape check in `send_paid_request` as the
-/// fail-loud check against a wrong guess.
-const PAYMENT_HEADER: &str = "Authorization";
+/// Routstr's per-request payment header. Observed against routstr-core
+/// v0.5.0 (`routstr/proxy.py`), the version the public aggregator runs:
+/// `X-Cashu: <token>` pays for one request and the provider returns the
+/// unspent part — or the whole token, when it refuses the request — as a
+/// new token in the `X-Cashu` response header. `Authorization: Bearer
+/// <token>` is a different flow: it funds a server-side API-key balance and
+/// returns no change, so the overquoted remainder of every request stayed on
+/// the provider.
+pub(crate) const PAYMENT_HEADER: &str = "X-Cashu";
+
+/// The change token in a Routstr response, if any. `X-Cashu` is what v0.5.0
+/// sends; `X-Cashu-Refund` is kept for providers that use the older name.
+pub(crate) fn change_token(headers: &reqwest::header::HeaderMap) -> Option<String> {
+    ["x-cashu-refund", "x-cashu"]
+        .iter()
+        .find_map(|h| headers.get(*h))
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(String::from)
+}
+
+/// Redeem a response's change token into the node wallet. Returns the sats
+/// received; a failed redemption is logged and counts as nothing reclaimed.
+pub(crate) async fn redeem_change(
+    data_dir: &std::path::Path,
+    headers: &reqwest::header::HeaderMap,
+) -> u64 {
+    let Some(change) = change_token(headers) else {
+        return 0;
+    };
+    match crate::wallet::ecash::receive_token(data_dir, &change).await {
+        Ok(sats) => sats,
+        Err(e) => {
+            tracing::warn!("routstr: redeeming the change token failed: {e}");
+            0
+        }
+    }
+}
 
 /// One Nostr-discovered Routstr provider, parsed from a `ROUTSTR_KIND`
 /// event's JSON content per `13-RESEARCH.md`'s cited shape (`endpoints`,
@@ -367,6 +398,18 @@ impl RoutstrBackend {
             tor_proxy,
         }
     }
+
+    /// Return reclaimed sats to the allowance, reloaded fresh from disk for
+    /// the same reason `send_with_providers` reloads it to record the spend.
+    async fn credit_reclaimed(&self, sats: u64) {
+        if sats == 0 {
+            return;
+        }
+        let mut budget = crate::assistant::AssistantBudget::load(&self.data_dir).await;
+        if let Err(e) = budget.record_refund(&self.data_dir, sats).await {
+            tracing::warn!(error = %e, "routstr: failed to persist {sats} reclaimed sats");
+        }
+    }
 }
 
 #[async_trait]
@@ -537,12 +580,29 @@ impl RoutstrBackend {
             .timeout(ROUTSTR_HTTP_TIMEOUT)
             .build()?;
         let url = format!("{}/v1/chat/completions", endpoint.trim_end_matches('/'));
-        let resp = client
+        let resp = match client
             .post(&url)
-            .header(PAYMENT_HEADER, format!("Bearer {token}"))
+            .header(PAYMENT_HEADER, token)
             .json(&body)
             .send()
-            .await?;
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                // Possibly never delivered: if the provider did not redeem
+                // the token its proofs are still ours. If it did, this
+                // fails harmlessly and the recorded spend stands.
+                if let Ok(sats) = crate::wallet::ecash::receive_token(&self.data_dir, token).await {
+                    self.credit_reclaimed(sats).await;
+                }
+                return Err(e.into());
+            }
+        };
+
+        // Change (or the whole token, on a refusal) comes back in a header.
+        // The full quote was recorded before sending, so credit it back.
+        let reclaimed = redeem_change(&self.data_dir, resp.headers()).await;
+        self.credit_reclaimed(reclaimed).await;
 
         if !resp.status().is_success() {
             let status = resp.status();
@@ -1016,10 +1076,27 @@ mod tests {
                 .headers
                 .get(&PAYMENT_HEADER.to_lowercase())
                 .map(|s| s.as_str()),
-            Some("Bearer cashuAsometesttoken"),
-            "the payment header spelling must match 13-ROUTSTR-FINDINGS.md's cited value: {:?}",
+            Some("cashuAsometesttoken"),
+            "per-request X-Cashu payment, so the provider returns change: {:?}",
             reqs[0].headers
         );
+        assert!(
+            !reqs[0].headers.contains_key("authorization"),
+            "a Bearer token would fund a provider-side balance that is never refunded"
+        );
+    }
+
+    #[test]
+    fn change_token_reads_routstr_response_headers() {
+        use reqwest::header::{HeaderMap, HeaderValue};
+        let mut headers = HeaderMap::new();
+        assert_eq!(change_token(&headers), None);
+        headers.insert("x-cashu", HeaderValue::from_static(" "));
+        assert_eq!(change_token(&headers), None, "blank is not a token");
+        headers.insert("x-cashu", HeaderValue::from_static("cashuBchange"));
+        assert_eq!(change_token(&headers).as_deref(), Some("cashuBchange"));
+        headers.insert("x-cashu-refund", HeaderValue::from_static("cashuBrefund"));
+        assert_eq!(change_token(&headers).as_deref(), Some("cashuBrefund"));
     }
 
     /// A price over the remaining budget declines WITHOUT touching the

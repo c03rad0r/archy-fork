@@ -325,7 +325,9 @@ async fn forward_chat(req: Request<Body>, data_dir: &Path) -> Result<Response<Bo
     let url = format!("{ROUTSTR_INSTANCE}/v1/chat/completions");
     let resp = match client
         .post(&url)
-        .header("Authorization", format!("Bearer {token}"))
+        // Per-request payment: the change comes back in-band. A Bearer token
+        // would instead fund a provider-side balance and return no change.
+        .header(crate::assistant::backends::routstr::PAYMENT_HEADER, &token)
         .header("Content-Type", "application/json")
         .json(&body)
         .send()
@@ -349,14 +351,9 @@ async fn forward_chat(req: Request<Body>, data_dir: &Path) -> Result<Response<Bo
     };
 
     let status = resp.status();
-    // Change comes back as a Cashu token header (docs.routstr.com names both
-    // spellings across versions); redeem it so only the net leaves the
-    // allowance.
-    let refund_token = ["x-cashu-refund", "x-cashu"]
-        .iter()
-        .find_map(|h| resp.headers().get(*h))
-        .and_then(|v| v.to_str().ok())
-        .map(String::from);
+    // Change comes back as a Cashu token header; redeem it so only the net
+    // leaves the allowance.
+    let refund_token = crate::assistant::backends::routstr::change_token(resp.headers());
     let resp_body = resp.bytes().await.unwrap_or_default();
 
     let mut reclaimed = 0u64;
