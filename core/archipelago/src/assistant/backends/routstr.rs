@@ -33,7 +33,7 @@ use std::path::PathBuf;
 use std::sync::{Mutex as StdMutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use async_trait::async_trait;
 use nostr_sdk::prelude::*;
 use serde::Deserialize;
@@ -423,6 +423,15 @@ impl Backend for RoutstrBackend {
         if self.policy.budget_sats == 0 {
             anyhow::bail!("Set a Routstr spending allowance before using AI.");
         }
+        // A chosen mesh peer replaces the public market for this node, here
+        // exactly as in AIUI: never fall back to a public provider.
+        let peer = crate::settings::model_provider::ModelProvider::load(&self.data_dir)
+            .await
+            .ok()
+            .and_then(|settings| settings.routstr_peer());
+        if let Some(peer) = peer {
+            return self.send_to_peer(&peer, system, tools, history).await;
+        }
         let providers = discover_providers(self.tor_proxy.as_deref()).await;
         self.send_with_providers(&providers, system, tools, history)
             .await
@@ -505,6 +514,88 @@ impl RoutstrBackend {
             .await
     }
 
+    /// One paid turn bought from the operator's chosen peer node over FIPS,
+    /// with the same journal, change handling and budget accounting as AIUI.
+    async fn send_to_peer(
+        &self,
+        peer: &crate::assistant::routstr_transport::RoutstrFipsTarget,
+        system: &str,
+        tools: &[ToolDef],
+        history: &[ChatMessage],
+    ) -> Result<BackendTurn> {
+        use crate::assistant::routstr_peer;
+        self.credit_reclaimed(routstr_peer::recover(&self.data_dir).await)
+            .await;
+        let models = routstr_peer::fetch_models(peer)
+            .await
+            .context("The chosen Routstr peer is unreachable over the mesh")?;
+        let Some((model, price_sats)) = routstr_peer::cheapest_model(&models) else {
+            anyhow::bail!("The chosen Routstr peer offers no priced models");
+        };
+        let remaining_sats = self.policy.budget_sats;
+        let Some(token) = attach_payment(
+            &self.data_dir,
+            &self.policy,
+            &self.accepted_mints,
+            price_sats,
+        )
+        .await?
+        else {
+            return Err(crate::assistant::BudgetExhausted {
+                remaining_sats,
+                quoted_price_sats: price_sats,
+            }
+            .into());
+        };
+        // Debited in full before sending; returned change is credited back.
+        let mut budget = crate::assistant::AssistantBudget::load(&self.data_dir).await;
+        if let Err(e) = budget.record_spend(&self.data_dir, price_sats).await {
+            tracing::warn!(error = %e, "routstr: failed to persist the budget spend");
+        }
+        let body = match self
+            .build_request_body(&model, system, tools, history)
+            .await
+        {
+            Ok(body) => body,
+            Err(blocked) => {
+                // Nothing was sent: the token is still ours.
+                if let Ok(sats) = crate::wallet::ecash::receive_token(&self.data_dir, &token).await
+                {
+                    self.credit_reclaimed(sats).await;
+                }
+                return Err(blocked);
+            }
+        };
+        let settled = routstr_peer::paid_completion(&self.data_dir, peer, token, &body).await?;
+        self.credit_reclaimed(settled.returned_sats).await;
+        tracing::info!(
+            peer = %peer.npub(),
+            model = %model,
+            paid = price_sats,
+            returned = settled.returned_sats,
+            "routstr: assistant turn via mesh peer"
+        );
+        let Some(reply) = settled.reply else {
+            anyhow::bail!(
+                "The Routstr peer did not answer. Any unspent payment was returned to your wallet."
+            );
+        };
+        if !(200..300).contains(&reply.status) {
+            anyhow::bail!(
+                "{}",
+                routstr_peer::peer_failure_message(
+                    &reply.body,
+                    routstr_peer::context_length(&models, &model),
+                    price_sats,
+                    settled.returned_sats,
+                )
+            );
+        }
+        let json: Value =
+            serde_json::from_slice(&reply.body).context("The Routstr peer's answer is not JSON")?;
+        parse_turn(&json)
+    }
+
     /// The actual OpenAI-shaped HTTP call, given an already-selected
     /// model/endpoint and an already-built payment token. Split out so
     /// tests can exercise the wire format (headers, `tools`, generation
@@ -519,6 +610,66 @@ impl RoutstrBackend {
         tools: &[ToolDef],
         history: &[ChatMessage],
     ) -> Result<BackendTurn> {
+        let body = self
+            .build_request_body(model, system, tools, history)
+            .await?;
+        let client = reqwest::Client::builder()
+            .timeout(ROUTSTR_HTTP_TIMEOUT)
+            .build()?;
+        let url = format!("{}/v1/chat/completions", endpoint.trim_end_matches('/'));
+        let resp = match client
+            .post(&url)
+            .header(PAYMENT_HEADER, token)
+            .json(&body)
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                // Possibly never delivered: if the provider did not redeem
+                // the token its proofs are still ours. If it did, this
+                // fails harmlessly and the recorded spend stands.
+                if let Ok(sats) = crate::wallet::ecash::receive_token(&self.data_dir, token).await {
+                    self.credit_reclaimed(sats).await;
+                }
+                return Err(e.into());
+            }
+        };
+
+        // Change (or the whole token, on a refusal) comes back in a header.
+        // The full quote was recorded before sending, so credit it back.
+        let reclaimed = redeem_change(&self.data_dir, resp.headers()).await;
+        self.credit_reclaimed(reclaimed).await;
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let txt = resp.text().await.unwrap_or_default();
+            // Task 1 decision (`proceed-docs-with-probe-first`): this IS
+            // the capability probe — a non-success status from a
+            // docs-shaped, unverified request (13-ROUTSTR-FINDINGS.md: 0/9
+            // claims confirmed) fails LOUDLY with the real status/body
+            // rather than being masked as a generic transport error.
+            anyhow::bail!(
+                "Routstr chat-completions HTTP {status} — this request was built against \
+                 docs.routstr.com only (13-ROUTSTR-FINDINGS.md: 0/9 claims independently \
+                 observed), so this may mean the header name or request shape guessed here is \
+                 wrong for this provider: {}",
+                txt.chars().take(180).collect::<String>()
+            );
+        }
+
+        parse_turn(&resp.json().await?)
+    }
+
+    /// The OpenAI-shaped request for one turn, screened before anything
+    /// leaves the node. Shared by the public-provider and mesh-peer legs.
+    async fn build_request_body(
+        &self,
+        model: &str,
+        system: &str,
+        tools: &[ToolDef],
+        history: &[ChatMessage],
+    ) -> Result<Value> {
         let mut messages: Vec<Value> = vec![json!({ "role": "system", "content": system })];
         messages.extend(history.iter().flat_map(message_to_wire));
 
@@ -576,83 +727,42 @@ impl RoutstrBackend {
             }
         }
 
-        let client = reqwest::Client::builder()
-            .timeout(ROUTSTR_HTTP_TIMEOUT)
-            .build()?;
-        let url = format!("{}/v1/chat/completions", endpoint.trim_end_matches('/'));
-        let resp = match client
-            .post(&url)
-            .header(PAYMENT_HEADER, token)
-            .json(&body)
-            .send()
-            .await
-        {
-            Ok(r) => r,
-            Err(e) => {
-                // Possibly never delivered: if the provider did not redeem
-                // the token its proofs are still ours. If it did, this
-                // fails harmlessly and the recorded spend stands.
-                if let Ok(sats) = crate::wallet::ecash::receive_token(&self.data_dir, token).await {
-                    self.credit_reclaimed(sats).await;
-                }
-                return Err(e.into());
-            }
-        };
-
-        // Change (or the whole token, on a refusal) comes back in a header.
-        // The full quote was recorded before sending, so credit it back.
-        let reclaimed = redeem_change(&self.data_dir, resp.headers()).await;
-        self.credit_reclaimed(reclaimed).await;
-
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let txt = resp.text().await.unwrap_or_default();
-            // Task 1 decision (`proceed-docs-with-probe-first`): this IS
-            // the capability probe — a non-success status from a
-            // docs-shaped, unverified request (13-ROUTSTR-FINDINGS.md: 0/9
-            // claims confirmed) fails LOUDLY with the real status/body
-            // rather than being masked as a generic transport error.
-            anyhow::bail!(
-                "Routstr chat-completions HTTP {status} — this request was built against \
-                 docs.routstr.com only (13-ROUTSTR-FINDINGS.md: 0/9 claims independently \
-                 observed), so this may mean the header name or request shape guessed here is \
-                 wrong for this provider: {}",
-                txt.chars().take(180).collect::<String>()
-            );
-        }
-
-        let json_resp: Value = resp.json().await?;
-        // Capability-probe half 2: the response must look like an OpenAI
-        // chat completion. Fail loudly rather than silently returning an
-        // empty/garbage answer if the shape doesn't match.
-        let Some(choice) = json_resp
-            .get("choices")
-            .and_then(|c| c.as_array())
-            .and_then(|a| a.first())
-        else {
-            anyhow::bail!(
-                "Routstr response had no 'choices' array — the docs-shaped response contract \
-                 did not match this provider's real response"
-            );
-        };
-        let message = choice.get("message").cloned().unwrap_or_default();
-        let raw_calls = message
-            .get("tool_calls")
-            .and_then(|v| v.as_array())
-            .cloned()
-            .unwrap_or_default();
-
-        if raw_calls.is_empty() {
-            let text = message
-                .get("content")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string();
-            return Ok(BackendTurn::Text(text));
-        }
-
-        Ok(BackendTurn::ToolCalls(parse_openai_tool_calls(&raw_calls)))
+        Ok(body)
     }
+}
+
+/// One assistant turn from an OpenAI-shaped chat completion.
+fn parse_turn(json_resp: &Value) -> Result<BackendTurn> {
+    // Capability-probe half 2: the response must look like an OpenAI
+    // chat completion. Fail loudly rather than silently returning an
+    // empty/garbage answer if the shape doesn't match.
+    let Some(choice) = json_resp
+        .get("choices")
+        .and_then(|c| c.as_array())
+        .and_then(|a| a.first())
+    else {
+        anyhow::bail!(
+            "Routstr response had no 'choices' array — the docs-shaped response contract \
+             did not match this provider's real response"
+        );
+    };
+    let message = choice.get("message").cloned().unwrap_or_default();
+    let raw_calls = message
+        .get("tool_calls")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    if raw_calls.is_empty() {
+        let text = message
+            .get("content")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string();
+        return Ok(BackendTurn::Text(text));
+    }
+
+    Ok(BackendTurn::ToolCalls(parse_openai_tool_calls(&raw_calls)))
 }
 
 #[cfg(test)]

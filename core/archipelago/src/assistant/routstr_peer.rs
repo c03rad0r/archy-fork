@@ -120,6 +120,73 @@ pub(crate) fn quote_sats(models: &Value, model_id: &str) -> Option<u64> {
     (max_cost.is_finite() && max_cost >= 0.0).then(|| max_cost.ceil() as u64 + 1)
 }
 
+/// The peer's cheapest model by up-front quote, for callers that do not let
+/// the operator pick one (the assistant).
+pub(crate) fn cheapest_model(models: &Value) -> Option<(String, u64)> {
+    models
+        .get("data")?
+        .as_array()?
+        .iter()
+        .filter_map(|m| {
+            let id = m.get("id")?.as_str()?;
+            Some((id.to_string(), quote_sats(models, id)?))
+        })
+        .min_by_key(|(_, quote)| *quote)
+}
+
+pub(crate) fn context_length(models: &Value, model_id: &str) -> Option<u64> {
+    models
+        .get("data")?
+        .as_array()?
+        .iter()
+        .find(|m| m.get("id").and_then(Value::as_str) == Some(model_id))?
+        .get("context_length")?
+        .as_u64()
+}
+
+/// Routstr's own refusal text ("Error forwarding request to upstream") names
+/// neither the cause nor the money. Say what most likely happened and what
+/// became of the payment.
+pub(crate) fn peer_failure_message(
+    body: &[u8],
+    context: Option<u64>,
+    paid_sats: u64,
+    returned_sats: u64,
+) -> String {
+    let error = serde_json::from_slice::<Value>(body)
+        .ok()
+        .and_then(|v| v.get("error").cloned());
+    let upstream_status = error
+        .as_ref()
+        .and_then(|e| e.get("upstream_status"))
+        .and_then(Value::as_u64);
+    let cause = match (upstream_status, context) {
+        (Some(400), Some(tokens)) => format!(
+            "The seller's model refused this request. It reads at most {tokens} tokens, so a \
+             long conversation may not fit; try a new chat."
+        ),
+        (Some(400), None) => "The seller's model refused this request; a long conversation \
+                              may not fit, so try a new chat."
+            .to_string(),
+        _ => match error
+            .as_ref()
+            .and_then(|e| e.get("message"))
+            .and_then(Value::as_str)
+        {
+            Some(text) => format!("The seller node could not answer: {text}."),
+            None => "The seller node could not answer.".to_string(),
+        },
+    };
+    let money = if returned_sats >= paid_sats {
+        format!("Your {paid_sats} sats were returned.")
+    } else if returned_sats > 0 {
+        format!("{returned_sats} of {paid_sats} sats were returned.")
+    } else {
+        format!("The {paid_sats} sats paid for it were not returned.")
+    };
+    format!("{cause} {money}")
+}
+
 async fn read_reply(mut response: reqwest::Response) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     while let Some(chunk) = response.chunk().await? {
@@ -409,6 +476,27 @@ mod tests {
     }
 
     #[test]
+    fn peer_refusals_explain_the_cause_and_the_money() {
+        let too_long = br#"{"error":{"message":"Error forwarding request to upstream","upstream_status":400}}"#;
+        assert_eq!(
+            peer_failure_message(too_long, Some(8192), 8, 8),
+            "The seller's model refused this request. It reads at most 8192 tokens, so a long \
+             conversation may not fit; try a new chat. Your 8 sats were returned."
+        );
+        let busy =
+            br#"{"error":{"message":"this node is busy serving other requests; retry later"}}"#;
+        assert_eq!(
+            peer_failure_message(busy, Some(8192), 8, 3),
+            "The seller node could not answer: this node is busy serving other requests; retry \
+             later. 3 of 8 sats were returned."
+        );
+        assert_eq!(
+            peer_failure_message(b"not json", None, 8, 0),
+            "The seller node could not answer. The 8 sats paid for it were not returned."
+        );
+    }
+
+    #[test]
     fn quote_is_the_sellers_reservation_rounded_up() {
         let models = serde_json::json!({"data": [
             {"id": "archy-llama", "sats_pricing": {"max_cost": 21.7534}},
@@ -419,5 +507,7 @@ mod tests {
         assert_eq!(quote_sats(&models, "free"), Some(1));
         assert_eq!(quote_sats(&models, "broken"), None);
         assert_eq!(quote_sats(&models, "missing"), None);
+        assert_eq!(cheapest_model(&models), Some(("free".to_string(), 1)));
+        assert_eq!(cheapest_model(&serde_json::json!({"data": []})), None);
     }
 }
