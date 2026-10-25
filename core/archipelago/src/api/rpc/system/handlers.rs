@@ -1116,6 +1116,48 @@ impl RpcHandler {
         Ok(serde_json::json!({ "sellers": sellers }))
     }
 
+    /// routstr.selling.* — the inference servers this node resells over FIPS
+    /// and the models it offers from each (`routstr_seller`). Operator only:
+    /// not reachable from the assistant's curated tool dispatch.
+    pub(in crate::api::rpc) async fn handle_routstr_selling(
+        &self,
+        method: &str,
+        params: Option<serde_json::Value>,
+    ) -> Result<serde_json::Value> {
+        use crate::routstr_seller as seller;
+        let params = params.unwrap_or_default();
+        let text = |key: &str| params.get(key).and_then(|v| v.as_str()).map(str::to_string);
+        let admin = seller::Admin::login(&self.config.data_dir).await?;
+        match method {
+            "routstr.selling.get" => Ok(serde_json::to_value(seller::selling(&admin).await?)?),
+            "routstr.selling.add-server" => {
+                let url =
+                    text("url").ok_or_else(|| anyhow::anyhow!("Enter the server's address"))?;
+                let (id, models) =
+                    seller::add_server(&admin, &url, text("api_key").as_deref()).await?;
+                Ok(serde_json::json!({ "id": id, "models": models }))
+            }
+            "routstr.selling.server-models" => {
+                let id = text("id").ok_or_else(|| anyhow::anyhow!("Missing server id"))?;
+                Ok(serde_json::json!({ "models": seller::server_models(&admin, &id).await? }))
+            }
+            "routstr.selling.remove-server" => {
+                let id = text("id").ok_or_else(|| anyhow::anyhow!("Missing server id"))?;
+                seller::remove_server(&admin, &id).await?;
+                Ok(serde_json::json!({ "removed": true }))
+            }
+            "routstr.selling.set-offers" => {
+                let id = text("id").ok_or_else(|| anyhow::anyhow!("Missing server id"))?;
+                let offers: Vec<seller::Offer> =
+                    serde_json::from_value(params.get("offers").cloned().unwrap_or_default())
+                        .map_err(|e| anyhow::anyhow!("Invalid offers: {e}"))?;
+                seller::set_offers(&admin, &id, offers).await?;
+                Ok(serde_json::to_value(seller::selling(&admin).await?)?)
+            }
+            other => anyhow::bail!("Unknown method {other}"),
+        }
+    }
+
     /// ai.permissions.get — what the assistant may read about this node.
     ///
     /// Node-side because these grants were in per-origin localStorage, so they

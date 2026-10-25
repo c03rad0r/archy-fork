@@ -2,7 +2,7 @@
 app:
   id: routstr
   name: Routstr Provider
-  version: 0.5.0-archy2
+  version: 0.5.0-archy3
   upstream:
     kind: github
     repo: Routstr/routstr-core
@@ -16,7 +16,7 @@ app:
     build:
       context: /opt/archipelago/docker/routstr
       dockerfile: Dockerfile
-      tag: localhost/archy-routstr:0.5.0-archy2
+      tag: localhost/archy-routstr:0.5.0-archy3
     network: archy-net
     generated_secrets:
       - name: routstr-admin-password

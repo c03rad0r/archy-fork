@@ -79,6 +79,10 @@ class ProviderPackageTests(unittest.TestCase):
         # Re-states the model every start, keeping an existing price.
         self.assertIn("keep = existing if existing and priced(existing) else None", wrapper)
         self.assertIn('pricing = keep["pricing"] if keep else', wrapper)
+        # Name and answer limit belong to the operator ("What you sell");
+        # only the context, which llama-server fixes, is re-stated.
+        self.assertIn('name = existing.get("name") or name', wrapper)
+        self.assertIn("max_completion = min(max_completion, context)", wrapper)
         self.assertEqual(self.env["ARCHY_MODEL_ID"], "archy-llama")
         for key in ("ARCHY_DEFAULT_PROMPT_USD_PER_TOKEN", "ARCHY_DEFAULT_COMPLETION_USD_PER_TOKEN"):
             self.assertGreater(float(self.env[key]), 0)

@@ -4,9 +4,11 @@ Routstr seeds settings from the environment on first start only; afterwards
 its database copy wins. The node wallet owns the mints and payout address
 (CASHU_MINTS, RECEIVE_LN_ADDRESS, rendered by the orchestrator from the node
 wallet), so they are re-applied through the admin API on every start. The model
-entry is re-stated on every start too, so buyers see the context size llama-server
-really has; it is priced at install defaults only while unpriced (Routstr refuses
-to serve an unpriced model), and an operator's price and on/off choice are kept.
+entry's context is re-stated on every start, so buyers see the context size
+llama-server really has. Its name, answer limit, price and on/off choice belong
+to the operator (Settings, "What you sell"): they are set at install defaults
+only when there is no entry yet, and priced only while unpriced (Routstr refuses
+to serve an unpriced model).
 
 Failures here are logged and never stop Routstr: unconfigured, it serves no
 paid inference rather than the wrong mint.
@@ -90,9 +92,16 @@ def sync_model(token):
     }
     context = int(os.environ.get("ARCHY_MODEL_CONTEXT", "4096"))
     max_completion = int(os.environ.get("ARCHY_MODEL_MAX_COMPLETION", "1024"))
+    name = os.environ.get("ARCHY_MODEL_NAME", model_id)
+    if existing:
+        name = existing.get("name") or name
+        kept = (existing.get("top_provider") or {}).get("max_completion_tokens")
+        if isinstance(kept, int) and kept > 0:
+            max_completion = kept
+    max_completion = min(max_completion, context)
     call("POST", "/admin/api/upstream-providers/custom/models", {
         "id": model_id,
-        "name": os.environ.get("ARCHY_MODEL_NAME", model_id),
+        "name": name,
         "description": "Local llama-server model",
         "created": 0,
         "context_length": context,

@@ -30,6 +30,7 @@
 use super::ApiHandler;
 use crate::api::rpc::{FipsPeerListener, PeerAddr};
 use crate::assistant::routstr_transport::RoutstrOperation;
+use crate::routstr_seller::ROUTSTR_APP;
 use anyhow::Result;
 use hyper::{Body, Request, Response, StatusCode};
 use std::path::Path;
@@ -37,8 +38,6 @@ use std::sync::OnceLock;
 use std::time::Duration;
 use tokio::sync::Semaphore;
 
-/// The Routstr app's host-local port (`apps/routstr/manifest.yml`).
-const ROUTSTR_APP: &str = "http://127.0.0.1:8200";
 /// A chat request is JSON text; anything larger is not a prompt this node's
 /// 4k-context model can take.
 const MAX_REQUEST_BYTES: usize = 256 * 1024;
@@ -123,40 +122,9 @@ pub(crate) async fn payout_status(data_dir: &Path) -> Result<PayoutStatus> {
 }
 
 async fn payout_status_from(app: &str, secret: &Path) -> Result<PayoutStatus> {
-    use anyhow::Context;
-    let password = tokio::fs::read_to_string(secret)
-        .await
-        .context("Routstr Provider is not installed")?;
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(15))
-        .build()?;
-    let login: serde_json::Value = client
-        .post(format!("{app}/admin/api/login"))
-        .json(&serde_json::json!({ "password": password.trim() }))
-        .send()
-        .await
-        .context("Routstr Provider is not running")?
-        .error_for_status()
-        .context("Routstr Provider refused the node's admin login")?
-        .json()
-        .await?;
-    let token = login
-        .get("token")
-        .and_then(|t| t.as_str())
-        .context("Routstr Provider returned no admin session")?;
-    let get = |path: &'static str| client.get(format!("{app}{path}")).bearer_auth(token).send();
-    let balances: serde_json::Value = get("/admin/api/balances")
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-    let settings: serde_json::Value = get("/admin/api/settings")
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
+    let admin = crate::routstr_seller::Admin::login_at(app, secret).await?;
+    let balances = admin.get("/admin/api/balances").await?;
+    let settings = admin.get("/admin/api/settings").await?;
     let held_sats = balances
         .as_array()
         .into_iter()

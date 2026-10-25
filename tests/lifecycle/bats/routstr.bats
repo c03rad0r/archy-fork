@@ -16,7 +16,7 @@
 
 load '../lib/rpc.bash'
 
-ROUTSTR_IMAGE="localhost/archy-routstr:0.5.0-archy2"
+ROUTSTR_IMAGE="localhost/archy-routstr:0.5.0-archy3"
 ROUTSTR_API="http://127.0.0.1:8200"
 
 setup_file() {

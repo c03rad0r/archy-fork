@@ -2,6 +2,7 @@
 import { ref, computed, onMounted } from 'vue'
 import { rpcClient } from '@/api/rpc-client'
 import { useToast } from '@/composables/useToast'
+import RoutstrSellModels from './RoutstrSellModels.vue'
 
 // Routstr over the FIPS mesh. Selling: this node's Routstr Provider app answers
 // paid requests from mesh peers (off by default). Buying: AIUI's Routstr
@@ -182,8 +183,8 @@ onMounted(() => { void refresh(); void refreshEarnings() })
               >{{ selling ? 'on' : 'off' }}</span>
             </div>
             <p class="text-sm text-white/60 mt-1">
-              Needs the Routstr Provider and Local Llama apps. Mesh peers can use only the
-              model list and chat; earnings go to this node’s ecash wallet.
+              Needs the Routstr Provider app, and Local Llama or an AI server on your network.
+              Mesh peers can use only the model list and chat; earnings go to this node’s ecash wallet.
             </p>
           </div>
           <button
@@ -229,6 +230,7 @@ onMounted(() => { void refresh(); void refreshEarnings() })
             <p v-else class="text-sm text-orange-300 mt-3">Payout status unavailable: {{ earnings.payout_error }}</p>
           </template>
         </div>
+        <RoutstrSellModels />
         <div v-if="ownNpub" class="mt-3 flex flex-wrap items-center gap-2 text-sm">
           <span class="text-white/50">Buyers enter this node’s mesh address:</span>
           <code class="font-mono text-white/80 break-all">{{ ownNpub }}</code>
