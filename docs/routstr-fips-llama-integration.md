@@ -324,7 +324,7 @@ operator toggle in the UI, then two-node acceptance with a spending cap.
   - Existing-only reconcile resolves env (and logs an error) for a manifest
     that is on disk but not installed, e.g. routstr before llama-server's key
     exists.
-- Still open: streaming; lifecycle gate; catalog publication.
+- Still open: streaming; catalog publication.
 
 ## Seventh slice: assistant, seller discovery, earnings, pins (2026-10-25)
 
@@ -340,3 +340,23 @@ operator toggle in the UI, then two-node acceptance with a spending cap.
 - Base images pinned by multi-arch index digest (ubuntu 24.04
   `68ee2200…`, uv python3.14-bookworm-slim `7cf77f59…`). Rebuilding with the
   pins gives image IDs identical to the deployed candidates.
+
+## Eighth slice: lifecycle gate on a real node (2026-10-25)
+
+- New suite `tests/lifecycle/bats/routstr.bats`.
+- First run on archy-x250-pa3: stop and start failed with "An app lifecycle
+  operation is active". The reconcile pass holds the lifecycle lock for the
+  whole pass (~50 s with ~70 apps). This is the bug fixed by ngit PR
+  2c9782a7 (operator actions wait; the pass yields).
+- With that PR applied locally on top of this branch (not pushed), on pa3:
+  - single run: 9/9 read-only and destructive tests pass;
+  - cascade tier (update; uninstall with preserve_data → reinstall): pass,
+    Routstr's held ecash unchanged (data dir backed up first to
+    `/var/lib/archipelago/routstr.bak-gate-20261025`);
+  - `run-gate.sh routstr`, 5 iterations, destructive tier: **5/5 pass,
+    0 failures**, 1980 s.
+- This branch therefore depends on PR 2c9782a7 for the gate. Merge that
+  first.
+- pa3's `archipelago-source` build loop, which made reconcile passes longer
+  and blocked installs, is fixed separately in ngit PR 84ecf252 (GitWorkshop
+  dependency refresh).
