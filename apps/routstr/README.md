@@ -70,6 +70,11 @@ until `POST /v1/balance/refund`, which replays the same token if repeated. Buyer
 must use `X-Cashu`; the existing Archipelago clients are fixed by the ngit
 proposal "fix(routstr): pay per request with X-Cashu so change is refunded".
 
+A buyer whose reply never carried its change claims it over the mesh at
+`POST /routstr/v1/balance/refund` with the original token: the seller gateway
+forwards only that token to Routstr's `POST /v1/balance/refund`, which returns
+the change it saved for the request (425 while the request is still running).
+
 Upstream `routstr/balance.py` has persisted refund retrieval and pending outcomes;
 `routstr/upstream/base.py` emits millisatoshi cost headers. Neither is evidence
 that an ambiguous completion can safely be resubmitted. Recovery must not issue

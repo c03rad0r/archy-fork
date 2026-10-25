@@ -360,3 +360,31 @@ operator toggle in the UI, then two-node acceptance with a spending cap.
 - pa3's `archipelago-source` build loop, which made reconcile passes longer
   and blocked installs, is fixed separately in ngit PR 84ecf252 (GitWorkshop
   dependency refresh).
+
+## Ninth slice: claiming change a reply never carried (2026-10-25)
+
+Routstr saves the change it owes for an `X-Cashu` request as an `out` row tied
+to the paying token, and `POST /v1/balance/refund` with that token in
+`X-Cashu` returns the same saved change on every call (425 while the request
+is still running, 404 when nothing was saved, 410 once swept). Upstream
+`routstr/balance.py` has not changed since v0.5.0.
+
+- Seller gateway: a third route, `POST /routstr/v1/balance/refund`, on the
+  peer allowlist. It forwards only the `X-Cashu` token (no body, so no
+  buyer-chosen payout address reaches Routstr), never waits for an inference
+  slot, and stays open when selling is off, so change owed for earlier sales
+  can still be claimed. FIPS peer listener only, as before.
+- Buyer (`assistant/routstr_peer.rs`): when a paid request ends without change
+  and taking the token back shows the seller redeemed it, the buyer claims the
+  saved change over FIPS (10 s timeout, not single-delivery: a claim is
+  idempotent). "Pending" (425, 429, 5xx, unreachable) keeps the journal entry
+  and is retried before later paid requests, at most once a minute and for at
+  most 24 hours. Recovered sats are credited to the budget as before.
+- Old journal entries that stored an unreceivable token as its own "change"
+  are read as plain tokens, so they are claimed too.
+- Recovery skips journal entries younger than 300 s (longer than a paid
+  request can take). Before, a second paid request (AIUI and the assistant at
+  once) could take an in-flight request's token back before the seller
+  redeemed it.
+- This covers the paths where a v0.5.0+ seller saved the change. Which paths
+  those are depends on the seller's Routstr version; see the tenth slice.

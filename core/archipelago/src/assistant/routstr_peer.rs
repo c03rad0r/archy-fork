@@ -7,6 +7,13 @@
 //! silently. Settlement only ever *receives* tokens into our own wallet, which
 //! is safe to repeat: a swap either takes proofs that are still ours or fails
 //! because the seller already spent them. A request is never sent twice.
+//!
+//! When the seller redeemed the token but its reply never carried the change
+//! (the connection broke, or the request failed after redemption), the change
+//! is claimed from the seller with the original token: Routstr saves what it
+//! owes under that token and returns the same saved change on every claim.
+//! The seller answers "pending" while the request is still running; such a
+//! claim stays in the journal and is retried, for at most a day.
 
 use anyhow::{Context, Result};
 use futures_util::future::BoxFuture;
@@ -18,6 +25,16 @@ use super::routstr_transport::{RoutstrFipsTarget, RoutstrOperation};
 
 const JOURNAL_DIR: &str = "assistant/routstr-peer-journal";
 const MAX_REPLY_BYTES: usize = 4 * 1024 * 1024;
+/// How long a seller may keep answering "pending" before the claim is dropped.
+const CLAIM_WINDOW_SECS: i64 = 24 * 3600;
+/// Least time between two claims for one request. Unsettled requests are
+/// retried before every paid request, which must not wait on the same claim
+/// over and over.
+const CLAIM_RETRY_SECS: i64 = 60;
+/// Longer than a paid request can take (the buyer gives up at 280 s). A
+/// younger entry may still be in flight and belongs to its own request:
+/// recovering it could take the token back before the seller redeems it.
+const IN_FLIGHT_SECS: i64 = 300;
 
 /// One paid request between "token built" and "settled".
 #[derive(Debug, Serialize, Deserialize)]
@@ -28,6 +45,12 @@ struct Entry {
     #[serde(default)]
     change: Option<String>,
     created_at: i64,
+    /// The seller redeemed the token without handing back change: the change
+    /// is claimed from the seller instead.
+    #[serde(default)]
+    claim: bool,
+    #[serde(default)]
+    last_claim_at: Option<i64>,
 }
 
 /// What the peer answered, if the request reached it.
@@ -60,6 +83,66 @@ impl Wallet for NodeWallet<'_> {
     }
 }
 
+/// What the seller answered to a claim for saved change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Claimed {
+    Change(String),
+    /// Still running, or the seller could not be asked: try again later.
+    Pending,
+    /// The seller saved no change for this token (none was owed, it was
+    /// already swept, or the seller does not offer claims).
+    Nothing,
+}
+
+/// Claiming saved change from a seller; a trait so settlement is testable
+/// without a peer.
+pub(crate) trait RefundDesk: Sync {
+    fn claim<'a>(&'a self, npub: &'a str, token: &'a str) -> BoxFuture<'a, Claimed>;
+}
+
+/// Claims over FIPS through the seller's gateway (`/routstr/v1/balance/refund`).
+pub(crate) struct MeshRefunds;
+
+impl RefundDesk for MeshRefunds {
+    fn claim<'a>(&'a self, npub: &'a str, token: &'a str) -> BoxFuture<'a, Claimed> {
+        Box::pin(async move {
+            let Ok(target) = RoutstrFipsTarget::new(npub) else {
+                return Claimed::Nothing;
+            };
+            let request = target
+                .request(RoutstrOperation::Refund)
+                .header("X-Cashu", token);
+            match request.send_json(&serde_json::json!({})).await {
+                Ok((response, _)) => claimed(
+                    response.status().as_u16(),
+                    response
+                        .headers()
+                        .get("x-cashu")
+                        .and_then(|v| v.to_str().ok()),
+                ),
+                Err(error) => {
+                    tracing::warn!("routstr peer: claiming change from {npub} failed: {error}");
+                    Claimed::Pending
+                }
+            }
+        })
+    }
+}
+
+/// Routstr answers a claim with the saved change (200), "pending" (425) while
+/// the paid request is still running, 404 when it saved nothing for the token
+/// and 410 once the change was swept.
+fn claimed(status: u16, change: Option<&str>) -> Claimed {
+    match status {
+        200..=299 => match change.map(str::trim) {
+            Some(change) if change.starts_with("cashu") => Claimed::Change(change.to_string()),
+            _ => Claimed::Nothing,
+        },
+        425 | 429 | 500..=599 => Claimed::Pending,
+        _ => Claimed::Nothing,
+    }
+}
+
 enum Received {
     Sats(u64),
     /// The seller spent it: nothing to take back, nothing to retry.
@@ -76,6 +159,72 @@ async fn receive(wallet: &dyn Wallet, token: &str) -> Received {
             tracing::warn!("routstr peer: receiving a token failed, kept for retry: {error}");
             Received::Retry
         }
+    }
+}
+
+/// What became of one unsettled request.
+enum Outcome {
+    /// Sats received back into the wallet.
+    Returned(u64),
+    /// Nothing (more) to take back.
+    Done,
+    /// Try again later; the entry may have changed and must be rewritten.
+    Keep,
+}
+
+/// Take back whatever an unsettled request is still owed: its change, the
+/// token itself if the seller never redeemed it, or else the change the seller
+/// saved for it.
+async fn take_back(
+    wallet: &dyn Wallet,
+    desk: &dyn RefundDesk,
+    entry: &mut Entry,
+    now: i64,
+) -> Outcome {
+    // Older journals stored an unreceivable token as its own "change".
+    if entry.change.as_deref() == Some(entry.token.as_str()) {
+        entry.change = None;
+    }
+    if let Some(change) = entry.change.clone() {
+        return match receive(wallet, &change).await {
+            Received::Sats(sats) => Outcome::Returned(sats),
+            Received::Spent => Outcome::Done,
+            Received::Retry => Outcome::Keep,
+        };
+    }
+    if !entry.claim {
+        match receive(wallet, &entry.token).await {
+            Received::Sats(sats) => return Outcome::Returned(sats),
+            Received::Retry => return Outcome::Keep,
+            // The seller redeemed it: what it owes back is claimed below.
+            Received::Spent => entry.claim = true,
+        }
+    }
+    if entry
+        .last_claim_at
+        .is_some_and(|at| now - at < CLAIM_RETRY_SECS)
+    {
+        return Outcome::Keep;
+    }
+    entry.last_claim_at = Some(now);
+    match desk.claim(&entry.npub, &entry.token).await {
+        Claimed::Change(change) => match receive(wallet, &change).await {
+            Received::Sats(sats) => Outcome::Returned(sats),
+            Received::Spent => Outcome::Done,
+            Received::Retry => {
+                entry.change = Some(change);
+                Outcome::Keep
+            }
+        },
+        Claimed::Pending if now - entry.created_at < CLAIM_WINDOW_SECS => Outcome::Keep,
+        Claimed::Pending => {
+            tracing::warn!(
+                "routstr peer: {} still has no change for a request from a day ago; claim dropped",
+                entry.npub
+            );
+            Outcome::Done
+        }
+        Claimed::Nothing => Outcome::Done,
     }
 }
 
@@ -150,7 +299,7 @@ pub(crate) async fn find_sellers(data_dir: &Path) -> Result<Vec<Seller>> {
         .filter_map(|seller| async move { seller })
         .collect()
         .await;
-    sellers.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    sellers.sort_by_key(|seller| seller.name.to_lowercase());
     Ok(sellers)
 }
 
@@ -286,34 +435,42 @@ pub(crate) async fn paid_completion(
     body: &Value,
 ) -> Result<Settled> {
     let wallet = NodeWallet(data_dir);
-    settle(data_dir, &wallet, target.npub(), token, |token| {
-        Box::pin(async move {
-            let request = target
-                .request(RoutstrOperation::Completion)
-                .header("X-Cashu", token);
-            let (response, _) = request.send_json(body).await?;
-            let status = response.status().as_u16();
-            let change = response
-                .headers()
-                .get("x-cashu")
-                .and_then(|v| v.to_str().ok())
-                .map(String::from);
-            // The change is already in hand; a body that fails to arrive
-            // must not lose it.
-            let body = read_reply(response).await.unwrap_or_default();
-            Ok(PeerReply {
-                status,
-                change,
-                body,
+    settle(
+        data_dir,
+        &wallet,
+        &MeshRefunds,
+        target.npub(),
+        token,
+        |token| {
+            Box::pin(async move {
+                let request = target
+                    .request(RoutstrOperation::Completion)
+                    .header("X-Cashu", token);
+                let (response, _) = request.send_json(body).await?;
+                let status = response.status().as_u16();
+                let change = response
+                    .headers()
+                    .get("x-cashu")
+                    .and_then(|v| v.to_str().ok())
+                    .map(String::from);
+                // The change is already in hand; a body that fails to arrive
+                // must not lose it.
+                let body = read_reply(response).await.unwrap_or_default();
+                Ok(PeerReply {
+                    status,
+                    change,
+                    body,
+                })
             })
-        })
-    })
+        },
+    )
     .await
 }
 
 async fn settle<'a>(
     data_dir: &Path,
     wallet: &dyn Wallet,
+    desk: &dyn RefundDesk,
     npub: &str,
     token: String,
     send: impl FnOnce(String) -> BoxFuture<'a, Result<PeerReply>>,
@@ -325,6 +482,8 @@ async fn settle<'a>(
         token: token.clone(),
         change: None,
         created_at: chrono::Utc::now().timestamp(),
+        claim: false,
+        last_claim_at: None,
     };
     if let Err(error) = write_entry(&path, &entry).await {
         // Not journaled, so not sent: take the token straight back.
@@ -339,26 +498,37 @@ async fn settle<'a>(
             None
         }
     };
-    // Change comes back on success and on refusal. Without change, a refused
-    // or undelivered request may have left the token unspent: take it back.
-    let to_receive = match &reply {
+    // Change comes back on success and on refusal. An answer without change
+    // was fully spent; a refused or undelivered request without change may
+    // have left the token unspent, or its change saved at the seller.
+    let fully_spent = match &reply {
         Some(PeerReply {
             change: Some(change),
             ..
-        }) => Some(change.clone()),
-        Some(reply) if (200..300).contains(&reply.status) => None,
-        _ => Some(token),
+        }) => {
+            entry.change = Some(change.clone());
+            false
+        }
+        Some(reply) => (200..300).contains(&reply.status),
+        None => false,
     };
-    let (returned_sats, pending) = match to_receive {
-        None => (0, false),
-        Some(back) => match receive(wallet, &back).await {
-            Received::Sats(sats) => (sats, false),
-            Received::Spent => (0, false),
-            Received::Retry => {
-                entry.change = Some(back);
-                (0, write_entry(&path, &entry).await.is_ok())
+    let (returned_sats, pending) = if fully_spent {
+        (0, false)
+    } else {
+        match take_back(wallet, desk, &mut entry, chrono::Utc::now().timestamp()).await {
+            Outcome::Returned(sats) => (sats, false),
+            Outcome::Done => (0, false),
+            Outcome::Keep => {
+                // If this rewrite fails, the entry as first written still
+                // holds the token, which recovers the same money.
+                if let Err(error) = write_entry(&path, &entry).await {
+                    tracing::warn!(
+                        "routstr peer: could not update journal entry {path:?}: {error}"
+                    );
+                }
+                (0, true)
             }
-        },
+        }
     };
     if !pending {
         remove_entry(&path).await;
@@ -373,10 +543,10 @@ async fn settle<'a>(
 /// Retry every journaled request that never settled. Returns the sats
 /// received back. Safe to run at any time and repeatedly.
 pub(crate) async fn recover(data_dir: &Path) -> u64 {
-    recover_with(data_dir, &NodeWallet(data_dir)).await
+    recover_with(data_dir, &NodeWallet(data_dir), &MeshRefunds).await
 }
 
-async fn recover_with(data_dir: &Path, wallet: &dyn Wallet) -> u64 {
+async fn recover_with(data_dir: &Path, wallet: &dyn Wallet, desk: &dyn RefundDesk) -> u64 {
     let Ok(mut entries) = tokio::fs::read_dir(journal_dir(data_dir)).await else {
         return 0;
     };
@@ -386,7 +556,7 @@ async fn recover_with(data_dir: &Path, wallet: &dyn Wallet) -> u64 {
         if path.extension().and_then(|e| e.to_str()) != Some("json") {
             continue;
         }
-        let Ok(entry) = tokio::fs::read(&path)
+        let Ok(mut entry) = tokio::fs::read(&path)
             .await
             .map_err(anyhow::Error::from)
             .and_then(|bytes| serde_json::from_slice::<Entry>(&bytes).map_err(Into::into))
@@ -394,14 +564,23 @@ async fn recover_with(data_dir: &Path, wallet: &dyn Wallet) -> u64 {
             tracing::warn!("routstr peer: unreadable journal entry {path:?} kept");
             continue;
         };
-        let token = entry.change.as_deref().unwrap_or(&entry.token);
-        match receive(wallet, token).await {
-            Received::Sats(sats) => {
+        let now = chrono::Utc::now().timestamp();
+        if now - entry.created_at < IN_FLIGHT_SECS {
+            continue;
+        }
+        match take_back(wallet, desk, &mut entry, now).await {
+            Outcome::Returned(sats) => {
                 recovered += sats;
                 remove_entry(&path).await;
             }
-            Received::Spent => remove_entry(&path).await,
-            Received::Retry => {}
+            Outcome::Done => remove_entry(&path).await,
+            Outcome::Keep => {
+                if let Err(error) = write_entry(&path, &entry).await {
+                    tracing::warn!(
+                        "routstr peer: could not update journal entry {path:?}: {error}"
+                    );
+                }
+            }
         }
     }
     if recovered > 0 {
@@ -436,6 +615,49 @@ mod tests {
         }
     }
 
+    /// Answers every claim the same way and records the tokens claimed with.
+    struct FakeDesk {
+        answer: Mutex<Claimed>,
+        claims: Mutex<Vec<String>>,
+    }
+
+    impl FakeDesk {
+        fn answering(answer: Claimed) -> Self {
+            Self {
+                answer: Mutex::new(answer),
+                claims: Mutex::default(),
+            }
+        }
+
+        fn claims(&self) -> Vec<String> {
+            self.claims.lock().unwrap().clone()
+        }
+    }
+
+    impl RefundDesk for FakeDesk {
+        fn claim<'a>(&'a self, npub: &'a str, token: &'a str) -> BoxFuture<'a, Claimed> {
+            assert_eq!(npub, "npub1x");
+            self.claims.lock().unwrap().push(token.to_string());
+            let answer = self.answer.lock().unwrap().clone();
+            Box::pin(async move { answer })
+        }
+    }
+
+    async fn only_entry(dir: &Path) -> (PathBuf, Entry) {
+        let mut entries = tokio::fs::read_dir(journal_dir(dir)).await.unwrap();
+        let path = entries.next_entry().await.unwrap().unwrap().path();
+        let entry = serde_json::from_slice(&tokio::fs::read(&path).await.unwrap()).unwrap();
+        (path, entry)
+    }
+
+    /// Make the only journal entry look `secs` old.
+    async fn age(dir: &Path, secs: i64) -> (PathBuf, Entry) {
+        let (path, mut entry) = only_entry(dir).await;
+        entry.created_at = chrono::Utc::now().timestamp() - secs;
+        write_entry(&path, &entry).await.unwrap();
+        (path, entry)
+    }
+
     fn reply(status: u16, change: Option<&str>) -> Result<PeerReply> {
         Ok(PeerReply {
             status,
@@ -461,10 +683,18 @@ mod tests {
     async fn change_is_received_and_the_journal_cleared() {
         let dir = tempfile::tempdir().unwrap();
         let wallet = FakeWallet::default();
-        let settled = settle(dir.path(), &wallet, "npub1x", "paid".into(), |token| {
-            assert_eq!(token, "paid");
-            Box::pin(async { reply(200, Some("change")) })
-        })
+        let desk = FakeDesk::answering(Claimed::Nothing);
+        let settled = settle(
+            dir.path(),
+            &wallet,
+            &desk,
+            "npub1x",
+            "paid".into(),
+            |token| {
+                assert_eq!(token, "paid");
+                Box::pin(async { reply(200, Some("change")) })
+            },
+        )
         .await
         .unwrap();
         assert_eq!(settled.returned_sats, 6);
@@ -477,13 +707,21 @@ mod tests {
     async fn the_request_is_journaled_before_it_is_sent() {
         let dir = tempfile::tempdir().unwrap();
         let wallet = FakeWallet::default();
+        let desk = FakeDesk::answering(Claimed::Nothing);
         let path = dir.path().to_path_buf();
-        settle(dir.path(), &wallet, "npub1x", "paid".into(), move |_| {
-            Box::pin(async move {
-                assert_eq!(journal_len(&path).await, 1, "sent before journaling");
-                reply(200, None)
-            })
-        })
+        settle(
+            dir.path(),
+            &wallet,
+            &desk,
+            "npub1x",
+            "paid".into(),
+            move |_| {
+                Box::pin(async move {
+                    assert_eq!(journal_len(&path).await, 1, "sent before journaling");
+                    reply(200, None)
+                })
+            },
+        )
         .await
         .unwrap();
         assert_eq!(journal_len(dir.path()).await, 0);
@@ -501,28 +739,37 @@ mod tests {
         ] {
             let dir = tempfile::tempdir().unwrap();
             let wallet = FakeWallet::default();
-            let settled = settle(dir.path(), &wallet, "npub1x", "token".into(), |_| {
+            let desk = FakeDesk::answering(Claimed::Change("never".into()));
+            let settled = settle(dir.path(), &wallet, &desk, "npub1x", "token".into(), |_| {
                 Box::pin(async { outcome })
             })
             .await
             .unwrap();
             assert_eq!(settled.returned_sats, 5);
             assert_eq!(*wallet.0.lock().unwrap(), ["token"]);
+            assert!(desk.claims().is_empty(), "an unspent token needs no claim");
             assert_eq!(journal_len(dir.path()).await, 0);
         }
     }
 
     #[tokio::test]
-    async fn a_token_the_seller_spent_is_not_retried() {
+    async fn a_spent_token_with_no_saved_change_is_not_retried() {
         let dir = tempfile::tempdir().unwrap();
         let wallet = FakeWallet::default();
-        let settled = settle(dir.path(), &wallet, "npub1x", "spent-token".into(), |_| {
-            Box::pin(async { Err(anyhow::anyhow!("timed out after possible delivery")) })
-        })
+        let desk = FakeDesk::answering(Claimed::Nothing);
+        let settled = settle(
+            dir.path(),
+            &wallet,
+            &desk,
+            "npub1x",
+            "spent-token".into(),
+            |_| Box::pin(async { Err(anyhow::anyhow!("timed out after possible delivery")) }),
+        )
         .await
         .unwrap();
         assert_eq!(settled.returned_sats, 0);
         assert!(!settled.kept_in_journal);
+        assert_eq!(desk.claims(), ["spent-token"]);
         assert_eq!(journal_len(dir.path()).await, 0);
     }
 
@@ -530,7 +777,8 @@ mod tests {
     async fn change_that_cannot_be_received_yet_is_kept_and_recovered_later() {
         let dir = tempfile::tempdir().unwrap();
         let wallet = FakeWallet::default();
-        let settled = settle(dir.path(), &wallet, "npub1x", "paid".into(), |_| {
+        let desk = FakeDesk::answering(Claimed::Nothing);
+        let settled = settle(dir.path(), &wallet, &desk, "npub1x", "paid".into(), |_| {
             Box::pin(async { reply(200, Some("down-change")) })
         })
         .await
@@ -540,7 +788,8 @@ mod tests {
 
         // Still down: kept. Then the journal is rewritten as if the mint came
         // back, and the change, not the spent token, is what gets received.
-        assert_eq!(recover_with(dir.path(), &wallet).await, 0);
+        age(dir.path(), IN_FLIGHT_SECS).await;
+        assert_eq!(recover_with(dir.path(), &wallet, &desk).await, 0);
         assert_eq!(journal_len(dir.path()).await, 1);
         let mut entries = tokio::fs::read_dir(journal_dir(dir.path())).await.unwrap();
         let path = entries.next_entry().await.unwrap().unwrap().path();
@@ -549,7 +798,7 @@ mod tests {
         assert_eq!(entry.change.as_deref(), Some("down-change"));
         entry.change = Some("change-ok".into());
         write_entry(&path, &entry).await.unwrap();
-        assert_eq!(recover_with(dir.path(), &wallet).await, 9);
+        assert_eq!(recover_with(dir.path(), &wallet, &desk).await, 9);
         assert_eq!(journal_len(dir.path()).await, 0);
         assert!(!wallet.0.lock().unwrap().contains(&"paid".to_string()));
     }
@@ -609,5 +858,197 @@ mod tests {
         assert_eq!(quote_sats(&models, "missing"), None);
         assert_eq!(cheapest_model(&models), Some(("free".to_string(), 1)));
         assert_eq!(cheapest_model(&serde_json::json!({"data": []})), None);
+    }
+
+    #[tokio::test]
+    async fn an_answer_without_change_was_fully_spent_and_is_not_claimed() {
+        let dir = tempfile::tempdir().unwrap();
+        let wallet = FakeWallet::default();
+        let desk = FakeDesk::answering(Claimed::Change("change".into()));
+        let settled = settle(dir.path(), &wallet, &desk, "npub1x", "paid".into(), |_| {
+            Box::pin(async { reply(200, None) })
+        })
+        .await
+        .unwrap();
+        assert_eq!(settled.returned_sats, 0);
+        assert!(desk.claims().is_empty());
+        assert!(wallet.0.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn change_the_seller_saved_is_claimed_when_the_reply_lost_it() {
+        for outcome in [
+            Err(anyhow::anyhow!("connection reset after delivery")),
+            reply(502, None),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let wallet = FakeWallet::default();
+            let desk = FakeDesk::answering(Claimed::Change("saved-change".into()));
+            let settled = settle(
+                dir.path(),
+                &wallet,
+                &desk,
+                "npub1x",
+                "spent-token".into(),
+                |_| Box::pin(async { outcome }),
+            )
+            .await
+            .unwrap();
+            assert_eq!(settled.returned_sats, 12);
+            assert!(!settled.kept_in_journal);
+            assert_eq!(desk.claims(), ["spent-token"]);
+            assert_eq!(*wallet.0.lock().unwrap(), ["spent-token", "saved-change"]);
+            assert_eq!(journal_len(dir.path()).await, 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_pending_claim_is_kept_and_retried_after_a_pause() {
+        let dir = tempfile::tempdir().unwrap();
+        let wallet = FakeWallet::default();
+        let desk = FakeDesk::answering(Claimed::Pending);
+        let settled = settle(
+            dir.path(),
+            &wallet,
+            &desk,
+            "npub1x",
+            "spent-token".into(),
+            |_| Box::pin(async { Err(anyhow::anyhow!("timed out after possible delivery")) }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(settled.returned_sats, 0);
+        assert!(settled.kept_in_journal);
+        let (path, mut entry) = age(dir.path(), IN_FLIGHT_SECS).await;
+        assert!(entry.claim);
+        assert!(entry.change.is_none());
+
+        // Too soon: the seller is not asked again.
+        assert_eq!(recover_with(dir.path(), &wallet, &desk).await, 0);
+        assert_eq!(desk.claims().len(), 1);
+
+        // A minute on, the seller has finished and saved the change; the
+        // spent token is not tried at the mint again.
+        entry.last_claim_at = Some(chrono::Utc::now().timestamp() - CLAIM_RETRY_SECS);
+        write_entry(&path, &entry).await.unwrap();
+        *desk.answer.lock().unwrap() = Claimed::Change("saved".into());
+        assert_eq!(recover_with(dir.path(), &wallet, &desk).await, 5);
+        assert_eq!(desk.claims().len(), 2);
+        assert_eq!(journal_len(dir.path()).await, 0);
+        assert_eq!(*wallet.0.lock().unwrap(), ["spent-token", "saved"]);
+    }
+
+    #[tokio::test]
+    async fn a_claim_still_pending_after_a_day_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let wallet = FakeWallet::default();
+        let desk = FakeDesk::answering(Claimed::Pending);
+        let now = chrono::Utc::now().timestamp();
+        let path = journal_dir(dir.path()).join("old.json");
+        let mut entry = Entry {
+            npub: "npub1x".into(),
+            token: "spent-token".into(),
+            change: None,
+            created_at: now - CLAIM_WINDOW_SECS + 120,
+            claim: true,
+            last_claim_at: None,
+        };
+        write_entry(&path, &entry).await.unwrap();
+        assert_eq!(recover_with(dir.path(), &wallet, &desk).await, 0);
+        assert_eq!(journal_len(dir.path()).await, 1, "inside the window: kept");
+
+        entry.created_at = now - CLAIM_WINDOW_SECS;
+        write_entry(&path, &entry).await.unwrap();
+        assert_eq!(recover_with(dir.path(), &wallet, &desk).await, 0);
+        assert_eq!(journal_len(dir.path()).await, 0);
+        assert_eq!(desk.claims().len(), 2);
+        assert!(
+            wallet.0.lock().unwrap().is_empty(),
+            "a claimed token is not retried at the mint"
+        );
+    }
+
+    #[tokio::test]
+    async fn claimed_change_behind_an_unreachable_mint_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let wallet = FakeWallet::default();
+        let desk = FakeDesk::answering(Claimed::Change("down-saved".into()));
+        let settled = settle(
+            dir.path(),
+            &wallet,
+            &desk,
+            "npub1x",
+            "spent-token".into(),
+            |_| Box::pin(async { reply(500, None) }),
+        )
+        .await
+        .unwrap();
+        assert!(settled.kept_in_journal);
+        let (_, entry) = only_entry(dir.path()).await;
+        assert_eq!(entry.change.as_deref(), Some("down-saved"));
+    }
+
+    #[tokio::test]
+    async fn an_older_journal_entry_with_the_token_as_change_is_still_claimed() {
+        let dir = tempfile::tempdir().unwrap();
+        let wallet = FakeWallet::default();
+        let desk = FakeDesk::answering(Claimed::Change("saved".into()));
+        let path = journal_dir(dir.path()).join("old.json");
+        crate::settings::model_provider::write_private(
+            &path,
+            br#"{"npub":"npub1x","token":"spent-token","change":"spent-token","created_at":0}"#,
+        )
+        .await
+        .unwrap();
+        assert_eq!(recover_with(dir.path(), &wallet, &desk).await, 5);
+        assert_eq!(journal_len(dir.path()).await, 0);
+    }
+
+    #[test]
+    fn seller_claim_answers_are_read_conservatively() {
+        assert_eq!(
+            claimed(200, Some(" cashuBsaved ")),
+            Claimed::Change("cashuBsaved".into())
+        );
+        assert_eq!(claimed(200, None), Claimed::Nothing);
+        assert_eq!(claimed(200, Some("not-a-token")), Claimed::Nothing);
+        for pending in [425, 429, 500, 502, 503] {
+            assert_eq!(claimed(pending, None), Claimed::Pending, "{pending}");
+        }
+        for nothing in [400, 402, 404, 410] {
+            assert_eq!(
+                claimed(nothing, Some("cashuBx")),
+                Claimed::Nothing,
+                "{nothing}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn recovery_leaves_a_request_that_may_still_be_in_flight_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let wallet = FakeWallet::default();
+        let desk = FakeDesk::answering(Claimed::Change("saved".into()));
+        let path = journal_dir(dir.path()).join("fresh.json");
+        let entry = Entry {
+            npub: "npub1x".into(),
+            token: "paid".into(),
+            change: None,
+            created_at: chrono::Utc::now().timestamp() - IN_FLIGHT_SECS + 30,
+            claim: false,
+            last_claim_at: None,
+        };
+        write_entry(&path, &entry).await.unwrap();
+        assert_eq!(recover_with(dir.path(), &wallet, &desk).await, 0);
+        assert!(
+            wallet.0.lock().unwrap().is_empty(),
+            "token taken back mid-request"
+        );
+        assert!(desk.claims().is_empty());
+        assert_eq!(journal_len(dir.path()).await, 1);
+
+        age(dir.path(), IN_FLIGHT_SECS).await;
+        assert_eq!(recover_with(dir.path(), &wallet, &desk).await, 4);
+        assert_eq!(journal_len(dir.path()).await, 0);
     }
 }

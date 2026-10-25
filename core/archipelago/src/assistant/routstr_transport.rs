@@ -18,6 +18,9 @@ use crate::fips::dial::PeerRequest;
 pub(crate) enum RoutstrOperation {
     Models,
     Completion,
+    /// Change Routstr saved for a paid request whose reply never carried it,
+    /// claimed with the original token (upstream `POST /v1/balance/refund`).
+    Refund,
 }
 
 impl RoutstrOperation {
@@ -25,20 +28,21 @@ impl RoutstrOperation {
         match self {
             Self::Models => "/routstr/v1/models",
             Self::Completion => "/routstr/v1/chat/completions",
+            Self::Refund => "/routstr/v1/balance/refund",
         }
     }
 
     pub(crate) fn method(self) -> hyper::Method {
         match self {
             Self::Models => hyper::Method::GET,
-            Self::Completion => hyper::Method::POST,
+            Self::Completion | Self::Refund => hyper::Method::POST,
         }
     }
 
     /// Exact match only: queries, encoded slashes, admin endpoints and trailing
     /// path components must never expand the peer-facing proxy surface.
     pub(crate) fn from_request(method: &hyper::Method, path: &str) -> Option<Self> {
-        [Self::Models, Self::Completion]
+        [Self::Models, Self::Completion, Self::Refund]
             .into_iter()
             .find(|operation| operation.method() == *method && operation.path() == path)
     }
@@ -82,9 +86,13 @@ impl RoutstrFipsTarget {
                 // Inside nginx's 300s for /aiui/api/routstr/, outside the
                 // seller gateway's 260s, which is outside Routstr's 240s.
                 RoutstrOperation::Completion => Duration::from_secs(280),
+                // A lookup, retried later while the seller answers "pending".
+                RoutstrOperation::Refund => Duration::from_secs(10),
             });
         match operation {
-            RoutstrOperation::Models => request,
+            // Repeating either is harmless: a refund claim returns the same
+            // saved change every time.
+            RoutstrOperation::Models | RoutstrOperation::Refund => request,
             RoutstrOperation::Completion => request.single_delivery(),
         }
     }
@@ -149,8 +157,24 @@ mod tests {
     }
 
     #[test]
+    fn routstr_refund_claim_is_mesh_only_and_short() {
+        let target = RoutstrFipsTarget::new(&valid_npub()).unwrap();
+        let request = target.request(RoutstrOperation::Refund);
+        assert!(request.require_fips);
+        assert!(!request.single_delivery);
+        assert!(request.onion_host.is_empty());
+        assert_eq!(request.path, "/routstr/v1/balance/refund");
+        assert_eq!(request.timeout, Duration::from_secs(10));
+        assert!(request.headers.is_empty());
+    }
+
+    #[test]
     fn routstr_route_policy_does_not_expose_arbitrary_proxy_paths() {
-        for operation in [RoutstrOperation::Models, RoutstrOperation::Completion] {
+        for operation in [
+            RoutstrOperation::Models,
+            RoutstrOperation::Completion,
+            RoutstrOperation::Refund,
+        ] {
             assert_eq!(
                 RoutstrOperation::from_request(&operation.method(), operation.path()),
                 Some(operation)
@@ -166,6 +190,9 @@ mod tests {
             ),
             (hyper::Method::GET, "/routstr/admin"),
             (hyper::Method::POST, "/routstr/v1/wallet/refund"),
+            (hyper::Method::GET, "/routstr/v1/balance/refund"),
+            (hyper::Method::POST, "/routstr/v1/balance/refund/"),
+            (hyper::Method::POST, "/routstr/v1/balance/info"),
             (hyper::Method::GET, "/routstr/v1/%2e%2e/admin"),
             (hyper::Method::GET, "/routstr/v1/models/../../admin"),
             (hyper::Method::GET, "/v1/models"),

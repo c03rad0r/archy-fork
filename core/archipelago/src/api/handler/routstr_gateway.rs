@@ -1,6 +1,6 @@
-//! Seller side of Routstr over FIPS: `/routstr/v1/models` and
-//! `/routstr/v1/chat/completions` on the peer listener, forwarded to this
-//! node's own Routstr app on `127.0.0.1:8200`.
+//! Seller side of Routstr over FIPS: `/routstr/v1/models`,
+//! `/routstr/v1/chat/completions` and `/routstr/v1/balance/refund` on the peer
+//! listener, forwarded to this node's own Routstr app on `127.0.0.1:8200`.
 //!
 //! Payment is the authentication. A buyer attaches an `X-Cashu` token, Routstr
 //! redeems it at a mint the node wallet trusts, and the unspent remainder comes
@@ -8,8 +8,16 @@
 //! `Authorization` (a Bearer token would open an `sk-` account whose change
 //! never returns to the buyer), no cookies, no query strings.
 //!
+//! A buyer whose reply never carried its change (the connection broke, or the
+//! request failed after Routstr redeemed the token) claims it afterwards with
+//! the original token: Routstr saves the change it owes under that token and
+//! hands back the same saved change on every claim. Only the token is
+//! forwarded, never a body (no payout to a buyer-chosen Lightning address).
+//!
 //! Refused (404, indistinguishable from "not offered") unless the operator
-//! turned selling on and the request arrived on the FIPS peer listener. The
+//! turned selling on and the request arrived on the FIPS peer listener. Refund
+//! claims need only the listener: change owed for earlier sales stays
+//! claimable after selling is turned off. The
 //! caller is named by its FIPS source address, which the FIPS daemon derives
 //! from the peer's node key; it is logged, never trusted for payment.
 //!
@@ -212,6 +220,16 @@ fn fips_caller(req: &Request<Body>) -> Option<std::net::Ipv6Addr> {
 
 /// A completion this gateway can settle: valid JSON, and not streamed, since
 /// Routstr returns the change in a header that must arrive with the answer.
+/// The buyer's `X-Cashu` token, if the request carries a plausible one.
+fn payment_token(req: &Request<Body>) -> Option<String> {
+    req.headers()
+        .get(PAYMENT_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|t| t.starts_with("cashu") && t.len() <= 64 * 1024)
+        .map(String::from)
+}
+
 fn check_completion(body: &[u8]) -> Result<(), &'static str> {
     let value: serde_json::Value =
         serde_json::from_slice(body).map_err(|_| "request body is not valid JSON")?;
@@ -225,7 +243,7 @@ fn check_completion(body: &[u8]) -> Result<(), &'static str> {
 }
 
 impl ApiHandler {
-    /// Entry point for the two exact routes (`RoutstrOperation::from_request`).
+    /// Entry point for the three exact routes (`RoutstrOperation::from_request`).
     pub(super) async fn handle_routstr_gateway(
         &self,
         operation: RoutstrOperation,
@@ -245,23 +263,34 @@ async fn route_routstr_gateway(
     let Some(caller) = fips_caller(&req) else {
         return Ok(not_offered());
     };
-    if req.uri().query().is_some()
-        || !crate::settings::routstr_selling::RoutstrSelling::enabled(data_dir).await
+    if req.uri().query().is_some() {
+        return Ok(not_offered());
+    }
+    if operation != RoutstrOperation::Refund
+        && !crate::settings::routstr_selling::RoutstrSelling::enabled(data_dir).await
     {
         return Ok(not_offered());
     }
-    let Ok(_slot) = slots.try_acquire() else {
-        return Ok(reply(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "this node is busy serving other requests; retry later",
-        ));
+    // A refund claim is a database lookup, not inference: it never queues
+    // behind (or is turned away by) the buyers being served.
+    let _slot = match operation {
+        RoutstrOperation::Refund => None,
+        RoutstrOperation::Models | RoutstrOperation::Completion => match slots.try_acquire() {
+            Ok(slot) => Some(slot),
+            Err(_) => {
+                return Ok(reply(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "this node is busy serving other requests; retry later",
+                ))
+            }
+        },
     };
 
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(match operation {
-            RoutstrOperation::Models => Duration::from_secs(20),
+            RoutstrOperation::Models | RoutstrOperation::Refund => Duration::from_secs(20),
             // Longer than the app's own upstream limit (UPSTREAM_READ_TIMEOUT
             // 240s): Routstr v0.5.0 keeps the buyer's token when its caller
             // hangs up first, so the gateway must never be the one to give up.
@@ -275,15 +304,17 @@ async fn route_routstr_gateway(
 
     let (outbound, paid_sats) = match operation {
         RoutstrOperation::Models => (client.get(&url), None),
+        RoutstrOperation::Refund => {
+            let Some(token) = payment_token(&req) else {
+                return Ok(reply(
+                    StatusCode::PAYMENT_REQUIRED,
+                    "attach the original Cashu token in the X-Cashu header",
+                ));
+            };
+            (client.post(&url).header("X-Cashu", token), None)
+        }
         RoutstrOperation::Completion => {
-            let Some(token) = req
-                .headers()
-                .get(PAYMENT_HEADER)
-                .and_then(|v| v.to_str().ok())
-                .map(str::trim)
-                .filter(|t| t.starts_with("cashu") && t.len() <= 64 * 1024)
-                .map(String::from)
-            else {
+            let Some(token) = payment_token(&req) else {
                 return Ok(reply(
                     StatusCode::PAYMENT_REQUIRED,
                     "attach a Cashu token in the X-Cashu header",
@@ -761,5 +792,75 @@ mod tests {
         .unwrap();
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
         assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn refund_claim_forwards_only_the_token_even_when_not_selling() {
+        let saved = "cashuBsavedchange";
+        let (url, seen) = fake_routstr(200, Some(saved.into())).await;
+        let dir = selling(false).await;
+        let req = request(RoutstrOperation::Refund, Some(FIPS_PEER), true)
+            .header("X-Cashu", TOKEN)
+            .header("Authorization", "Bearer sk-buyer-account")
+            .header("Cookie", "session=operator")
+            .body(Body::from(r#"{"lightning_address":"someone@example.com"}"#))
+            .unwrap();
+        // No free slot: a claim must not wait behind inference.
+        let response = route_routstr_gateway(
+            dir.path(),
+            &url,
+            &Semaphore::new(0),
+            RoutstrOperation::Refund,
+            req,
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["x-cashu"], saved);
+
+        {
+            let seen = seen.lock().unwrap();
+            assert_eq!(seen.len(), 1);
+            let (method, path, headers, body) = &seen[0];
+            assert_eq!(
+                (method.as_str(), path.as_str()),
+                ("POST", "/v1/balance/refund")
+            );
+            assert_eq!(headers["x-cashu"], TOKEN);
+            for leaked in ["authorization", "cookie"] {
+                assert!(headers.get(leaked).is_none(), "{leaked} forwarded");
+            }
+            assert!(body.is_empty(), "a payout address must never reach Routstr");
+        }
+        assert_eq!(load_ledger(dir.path()).await, SalesLedger::default());
+    }
+
+    #[tokio::test]
+    async fn refund_claim_needs_the_token_and_the_peer_listener() {
+        let (url, seen) = fake_routstr(200, Some("cashuBsavedchange".into())).await;
+        let dir = selling(true).await;
+        let no_token = request(RoutstrOperation::Refund, Some(FIPS_PEER), true)
+            .body(Body::empty())
+            .unwrap();
+        let off_listener = request(RoutstrOperation::Refund, Some(FIPS_PEER), false)
+            .header("X-Cashu", TOKEN)
+            .body(Body::empty())
+            .unwrap();
+        for (req, status) in [
+            (no_token, StatusCode::PAYMENT_REQUIRED),
+            (off_listener, StatusCode::NOT_FOUND),
+        ] {
+            let response = route_routstr_gateway(
+                dir.path(),
+                &url,
+                &Semaphore::new(1),
+                RoutstrOperation::Refund,
+                req,
+            )
+            .await
+            .unwrap();
+            assert_eq!(response.status(), status);
+        }
+        assert!(seen.lock().unwrap().is_empty());
     }
 }
