@@ -1061,6 +1061,23 @@ impl RpcHandler {
                         .unwrap_or_default();
                 Ok(serde_json::json!({ "value": settings }))
             }
+            "routstr_selling_status" => {
+                use crate::api::handler::routstr_gateway;
+                let data_dir = &self.config.data_dir;
+                let (selling, sales, payout) = tokio::join!(
+                    crate::settings::routstr_selling::RoutstrSelling::enabled(data_dir),
+                    routstr_gateway::load_ledger(data_dir),
+                    routstr_gateway::payout_status(data_dir),
+                );
+                let (payout, payout_error) = match payout {
+                    Ok(status) => (Some(status), None),
+                    Err(error) => (None, Some(format!("{error:#}"))),
+                };
+                Ok(serde_json::json!({ "value": {
+                    "enabled": selling, "sales": sales,
+                    "payout": payout, "payout_error": payout_error,
+                }}))
+            }
             "ai_provider_status" => {
                 let settings =
                     crate::settings::model_provider::ModelProvider::load(&self.config.data_dir)

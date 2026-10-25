@@ -14,6 +14,10 @@
 //! from the peer's node key; it is logged, never trusted for payment.
 //!
 //! One delivery per request: no retries, so a spent token is never replayed.
+//!
+//! Each answered completion is added to a small sales ledger (token value minus
+//! returned change, read from the tokens themselves), and `seller_status`
+//! reports it with what Routstr holds for payout.
 
 use super::ApiHandler;
 use crate::api::rpc::{FipsPeerListener, PeerAddr};
@@ -35,6 +39,144 @@ const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 /// while their payment is already held.
 const MAX_CONCURRENT: usize = 2;
 const PAYMENT_HEADER: &str = "x-cashu";
+const LEDGER_FILE: &str = "routstr-selling/ledger.json";
+const ADMIN_SECRET: &str = "routstr-admin-password";
+
+/// Totals of paid mesh requests this node answered. Gross: what buyers'
+/// tokens carried minus the change Routstr returned to them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct SalesLedger {
+    pub requests: u64,
+    pub earned_sats: u64,
+    pub last_sale_at: Option<i64>,
+}
+
+fn ledger_lock() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+pub(crate) async fn load_ledger(data_dir: &Path) -> SalesLedger {
+    tokio::fs::read(data_dir.join(LEDGER_FILE))
+        .await
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+async fn record_sale(data_dir: &Path, earned_sats: u64) {
+    let _held = ledger_lock().lock().await;
+    let mut ledger = load_ledger(data_dir).await;
+    ledger.requests += 1;
+    ledger.earned_sats = ledger.earned_sats.saturating_add(earned_sats);
+    ledger.last_sale_at = Some(chrono::Utc::now().timestamp());
+    let written = match serde_json::to_vec(&ledger) {
+        Ok(bytes) => {
+            crate::settings::model_provider::write_private(&data_dir.join(LEDGER_FILE), &bytes)
+                .await
+        }
+        Err(error) => Err(error.into()),
+    };
+    if let Err(error) = written {
+        tracing::warn!("routstr gateway: could not record the sale: {error}");
+    }
+}
+
+fn token_sats(token: &str) -> Option<u64> {
+    crate::wallet::cashu::CashuToken::deserialize(token)
+        .ok()
+        .map(|t| t.total_amount())
+}
+
+/// What the buyer paid for one answered request: the token minus the change.
+/// No change header means Routstr kept the whole token.
+fn earned_sats(paid: Option<u64>, change: Option<&str>) -> Option<u64> {
+    let returned = match change {
+        Some(change) => token_sats(change)?,
+        None => 0,
+    };
+    Some(paid?.saturating_sub(returned))
+}
+
+/// Earnings Routstr holds for this node (the operator's share, paid out to the
+/// node wallet's Lightning address once it reaches the payout minimum).
+#[derive(Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct PayoutStatus {
+    pub held_sats: u64,
+    pub payout_minimum_sats: u64,
+    pub payout_address: String,
+}
+
+/// Ask the node's own Routstr app, logging in with the admin password the
+/// orchestrator generated for it. The password is read here and sent only to
+/// the app on loopback; it is never returned or logged.
+pub(crate) async fn payout_status(data_dir: &Path) -> Result<PayoutStatus> {
+    payout_status_from(ROUTSTR_APP, &data_dir.join("secrets").join(ADMIN_SECRET)).await
+}
+
+async fn payout_status_from(app: &str, secret: &Path) -> Result<PayoutStatus> {
+    use anyhow::Context;
+    let password = tokio::fs::read_to_string(secret)
+        .await
+        .context("Routstr Provider is not installed")?;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(15))
+        .build()?;
+    let login: serde_json::Value = client
+        .post(format!("{app}/admin/api/login"))
+        .json(&serde_json::json!({ "password": password.trim() }))
+        .send()
+        .await
+        .context("Routstr Provider is not running")?
+        .error_for_status()
+        .context("Routstr Provider refused the node's admin login")?
+        .json()
+        .await?;
+    let token = login
+        .get("token")
+        .and_then(|t| t.as_str())
+        .context("Routstr Provider returned no admin session")?;
+    let get = |path: &'static str| client.get(format!("{app}{path}")).bearer_auth(token).send();
+    let balances: serde_json::Value = get("/admin/api/balances")
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let settings: serde_json::Value = get("/admin/api/settings")
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let held_sats = balances
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|entry| {
+            let owner = entry
+                .get("owner_balance")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            match entry.get("unit").and_then(|u| u.as_str()) {
+                Some("msat") => owner / 1000,
+                _ => owner,
+            }
+        })
+        .sum();
+    Ok(PayoutStatus {
+        held_sats,
+        payout_minimum_sats: settings
+            .get("min_payout_sat")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(210),
+        payout_address: settings
+            .get("receive_ln_address")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string(),
+    })
+}
 
 fn slots() -> &'static Semaphore {
     static SLOTS: OnceLock<Semaphore> = OnceLock::new();
@@ -131,8 +273,8 @@ async fn route_routstr_gateway(
         operation.path().trim_start_matches("/routstr")
     );
 
-    let outbound = match operation {
-        RoutstrOperation::Models => client.get(&url),
+    let (outbound, paid_sats) = match operation {
+        RoutstrOperation::Models => (client.get(&url), None),
         RoutstrOperation::Completion => {
             let Some(token) = req
                 .headers()
@@ -165,11 +307,13 @@ async fn route_routstr_gateway(
             if let Err(message) = check_completion(&body) {
                 return Ok(reply(StatusCode::BAD_REQUEST, message));
             }
-            client
+            let paid = token_sats(&token);
+            let request = client
                 .post(&url)
                 .header("Content-Type", "application/json")
                 .header("X-Cashu", token)
-                .body(body)
+                .body(body);
+            (request, paid)
         }
     };
 
@@ -207,6 +351,13 @@ async fn route_routstr_gateway(
         change_returned = change.is_some(),
         "routstr gateway: served mesh request"
     );
+    if operation == RoutstrOperation::Completion && status.is_success() {
+        let change_text = change.as_ref().and_then(|c| c.to_str().ok());
+        match earned_sats(paid_sats, change_text) {
+            Some(earned) => record_sale(data_dir, earned).await,
+            None => tracing::warn!(%caller, "routstr gateway: sale not recorded, unreadable token"),
+        }
+    }
 
     let mut builder = Response::builder()
         .status(status.as_u16())
@@ -256,15 +407,17 @@ mod tests {
     /// Requests the fake Routstr saw: (method, path, headers, body).
     type Seen = Arc<Mutex<Vec<(String, String, hyper::HeaderMap, Vec<u8>)>>>;
 
-    async fn fake_routstr(status: u16, change: Option<&'static str>) -> (String, Seen) {
+    async fn fake_routstr(status: u16, change: Option<String>) -> (String, Seen) {
         let seen: Seen = Arc::default();
         let log = seen.clone();
         let make = hyper::service::make_service_fn(move |_| {
             let log = log.clone();
+            let change = change.clone();
             async move {
                 Ok::<_, std::convert::Infallible>(hyper::service::service_fn(
                     move |req: Request<Body>| {
                         let log = log.clone();
+                        let change = change.clone();
                         async move {
                             let (parts, body) = req.into_parts();
                             let body = hyper::body::to_bytes(body).await.unwrap().to_vec();
@@ -333,6 +486,114 @@ mod tests {
         dir
     }
 
+    fn cashu(amounts: &[u64]) -> String {
+        let proofs = amounts
+            .iter()
+            .map(|&amount| crate::wallet::cashu::Proof {
+                amount,
+                id: "009a1f293253e41e".into(),
+                secret: format!("secret-{amount}"),
+                c: "02".to_string() + &"11".repeat(32),
+            })
+            .collect();
+        crate::wallet::cashu::CashuToken::new("https://mint.example", proofs)
+            .serialize()
+            .unwrap()
+    }
+
+    async fn paid_completion(url: &str, dir: &Path, token: String) {
+        let req = request(RoutstrOperation::Completion, Some(FIPS_PEER), true)
+            .header("X-Cashu", token)
+            .body(Body::from(r#"{"model":"archy-llama","messages":[]}"#))
+            .unwrap();
+        route_routstr_gateway(
+            dir,
+            url,
+            &Semaphore::new(1),
+            RoutstrOperation::Completion,
+            req,
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn answered_sales_are_recorded_as_token_minus_change() {
+        let dir = selling(true).await;
+        let (with_change, _) = fake_routstr(200, Some(cashu(&[8, 2]))).await;
+        let (no_change, _) = fake_routstr(200, None).await;
+        let (refusing, _) = fake_routstr(503, Some(cashu(&[8]))).await;
+        paid_completion(&with_change, dir.path(), cashu(&[8, 4, 1])).await;
+        paid_completion(&no_change, dir.path(), cashu(&[8, 4, 1])).await;
+        // A refusal returns the token and is not a sale.
+        paid_completion(&refusing, dir.path(), cashu(&[8])).await;
+        // 13 - 10 for the first; the whole 13 for the second (no change).
+        let ledger = load_ledger(dir.path()).await;
+        assert_eq!((ledger.requests, ledger.earned_sats), (2, 16));
+        assert!(ledger.last_sale_at.is_some());
+    }
+
+    #[test]
+    fn earnings_need_a_readable_payment() {
+        assert_eq!(earned_sats(Some(13), None), Some(13));
+        assert_eq!(earned_sats(Some(13), Some(&cashu(&[8, 2]))), Some(3));
+        assert_eq!(earned_sats(None, None), None);
+        assert_eq!(earned_sats(Some(13), Some("cashuBgarbage")), None);
+    }
+
+    #[tokio::test]
+    async fn payout_status_reads_the_owner_share_from_routstr() {
+        let make = hyper::service::make_service_fn(|_| async {
+            Ok::<_, std::convert::Infallible>(hyper::service::service_fn(
+                |req: Request<Body>| async move {
+                    let authed = req.headers().get("authorization").map(|v| v.as_bytes())
+                        == Some(b"Bearer admin-session".as_slice());
+                    let body = match (req.uri().path(), authed) {
+                        ("/admin/api/login", _) => {
+                            let sent = hyper::body::to_bytes(req.into_body()).await.unwrap();
+                            if sent.as_ref() == br#"{"password":"generated"}"# {
+                                r#"{"token":"admin-session"}"#
+                            } else {
+                                return Ok::<_, std::convert::Infallible>(
+                                    Response::builder().status(401).body(Body::empty()).unwrap(),
+                                );
+                            }
+                        }
+                        ("/admin/api/balances", true) => {
+                            r#"[{"mint_url":"https://m","unit":"sat","owner_balance":17,"user_balance":0},
+                                {"mint_url":"https://m","unit":"msat","owner_balance":5000}]"#
+                        }
+                        ("/admin/api/settings", true) => {
+                            r#"{"min_payout_sat":210,"receive_ln_address":"node@minibits.cash"}"#
+                        }
+                        _ => {
+                            return Ok(Response::builder().status(401).body(Body::empty()).unwrap())
+                        }
+                    };
+                    Ok(Response::new(Body::from(body)))
+                },
+            ))
+        });
+        let server = hyper::Server::bind(&"127.0.0.1:0".parse().unwrap()).serve(make);
+        let url = format!("http://{}", server.local_addr());
+        tokio::spawn(server);
+        let dir = tempfile::tempdir().unwrap();
+        let secret = dir.path().join(ADMIN_SECRET);
+        assert!(
+            payout_status_from(&url, &secret).await.is_err(),
+            "not installed"
+        );
+        tokio::fs::write(&secret, "generated\n").await.unwrap();
+        assert_eq!(
+            payout_status_from(&url, &secret).await.unwrap(),
+            PayoutStatus {
+                held_sats: 22,
+                payout_minimum_sats: 210,
+                payout_address: "node@minibits.cash".into(),
+            }
+        );
+    }
+
     #[tokio::test]
     async fn gateway_is_not_offered_until_the_operator_opts_in() {
         let (url, seen) = fake_routstr(200, None).await;
@@ -387,7 +648,7 @@ mod tests {
     #[tokio::test]
     async fn paid_completion_forwards_only_the_token_and_returns_change() {
         let change = "cashuBchangeforthebuyer";
-        let (url, seen) = fake_routstr(200, Some(change)).await;
+        let (url, seen) = fake_routstr(200, Some(change.into())).await;
         let dir = selling(true).await;
         let response = route_routstr_gateway(
             dir.path(),
@@ -418,7 +679,7 @@ mod tests {
 
     #[tokio::test]
     async fn refused_completion_still_hands_back_the_returned_token() {
-        let (url, _) = fake_routstr(503, Some("cashuBwholetokenback")).await;
+        let (url, _) = fake_routstr(503, Some("cashuBwholetokenback".into())).await;
         let dir = selling(true).await;
         let response = route_routstr_gateway(
             dir.path(),

@@ -11,11 +11,14 @@ import RoutstrMeshSection from '../RoutstrMeshSection.vue'
 const PEER = 'npub1' + 'q'.repeat(58)
 const OWN = 'npub1' + 'p'.repeat(58)
 
-function backend(selling: { enabled: boolean } | null, provider = { provider: 'routstr', openai_model: 'gpt-x', routstr_peer: '' }) {
+const STATUS = { enabled: true, sales: { requests: 6, earned_sats: 17, last_sale_at: 1792937840 }, payout: { held_sats: 17, payout_minimum_sats: 210, payout_address: 'node@minibits.cash' }, payout_error: null }
+
+function backend(selling: { enabled: boolean } | null, provider = { provider: 'routstr', openai_model: 'gpt-x', routstr_peer: '' }, status: unknown = STATUS) {
   call.mockImplementation(async (req: { method: string; params?: { key?: string } }) => {
     if (req.method === 'fips.status') return { npub: OWN }
     if (req.method === 'system.settings.get' && req.params?.key === 'routstr_selling') return { value: selling }
     if (req.method === 'system.settings.get' && req.params?.key === 'ai_provider') return { value: provider }
+    if (req.method === 'system.settings.get' && req.params?.key === 'routstr_selling_status') return { value: status }
     return { saved: true }
   })
 }
@@ -58,6 +61,27 @@ describe('RoutstrMeshSection', () => {
     expect(w.text()).toContain('npub1… (63 characters)')
     await button(w, 'Save').trigger('click'); await flushPromises()
     expect(writes()).toEqual([])
+  })
+
+  it('shows earnings and progress to the next payout while selling', async () => {
+    backend({ enabled: true })
+    const w = mount(RoutstrMeshSection); await flushPromises()
+    expect(w.text()).toContain('Earned (sats)')
+    expect(w.text()).toContain('17 / 210 sats')
+    expect(w.text()).toContain('node@minibits.cash')
+    expect(w.get('[role="progressbar"]').attributes('aria-valuenow')).toBe('8')
+  })
+
+  it('explains when payout status is unavailable', async () => {
+    backend({ enabled: true }, undefined, { ...STATUS, payout: null, payout_error: 'Routstr Provider is not installed' })
+    const w = mount(RoutstrMeshSection); await flushPromises()
+    expect(w.text()).toContain('Payout status unavailable: Routstr Provider is not installed')
+  })
+
+  it('hides earnings for a node that never sold', async () => {
+    backend({ enabled: false }, undefined, { ...STATUS, enabled: false, sales: { requests: 0, earned_sats: 0, last_sale_at: null } })
+    const w = mount(RoutstrMeshSection); await flushPromises()
+    expect(w.text()).not.toContain('Earned (sats)')
   })
 
   it('offers a retry when settings cannot be loaded', async () => {

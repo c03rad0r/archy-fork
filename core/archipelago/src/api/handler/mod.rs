@@ -13,7 +13,7 @@ mod registered_media;
 mod remote_input;
 mod remote_relay;
 mod rental_playback;
-mod routstr_gateway;
+pub(crate) mod routstr_gateway;
 mod routstr_proxy;
 mod terminal;
 mod websocket;

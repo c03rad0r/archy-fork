@@ -7,6 +7,13 @@ import { useToast } from '@/composables/useToast'
 // paid requests from mesh peers (off by default). Buying: AIUI's Routstr
 // requests go to one chosen peer instead of the public aggregator, paid from
 // the Routstr AI budget above.
+interface SellingStatus {
+  enabled: boolean
+  sales: { requests: number; earned_sats: number; last_sale_at: number | null }
+  payout: { held_sats: number; payout_minimum_sats: number; payout_address: string } | null
+  payout_error: string | null
+}
+
 interface ProviderSettings {
   provider: string
   openai_model: string
@@ -23,6 +30,32 @@ const provider = ref<ProviderSettings | null>(null)
 const peerDraft = ref('')
 const savingPeer = ref(false)
 const peerError = ref('')
+const earnings = ref<SellingStatus | null>(null)
+const earningsLoading = ref(false)
+const earningsError = ref('')
+
+const payoutProgress = computed(() => {
+  const payout = earnings.value?.payout
+  if (!payout || payout.payout_minimum_sats <= 0) return 0
+  return Math.min(100, Math.round((payout.held_sats / payout.payout_minimum_sats) * 100))
+})
+
+function formatTime(seconds: number | null | undefined) {
+  return seconds ? new Date(seconds * 1000).toLocaleString() : 'never'
+}
+
+async function refreshEarnings() {
+  earningsLoading.value = true
+  earningsError.value = ''
+  try {
+    const res = await rpcClient.call<{ value: SellingStatus }>({ method: 'system.settings.get', params: { key: 'routstr_selling_status' }, timeout: 20_000 })
+    earnings.value = res.value
+  } catch (e) {
+    earningsError.value = e instanceof Error ? e.message : 'Could not load earnings'
+  } finally {
+    earningsLoading.value = false
+  }
+}
 
 const savedPeer = computed(() => provider.value?.routstr_peer ?? '')
 const peerDraftValid = computed(() => {
@@ -97,7 +130,7 @@ function copyNpub() {
   )
 }
 
-onMounted(refresh)
+onMounted(() => { void refresh(); void refreshEarnings() })
 </script>
 
 <template>
@@ -134,6 +167,43 @@ onMounted(refresh)
             :disabled="savingSell"
             @click="setSelling(!selling)"
           >{{ savingSell ? 'Saving…' : selling ? 'Stop selling' : 'Start selling' }}</button>
+        </div>
+        <div v-if="selling || (earnings?.sales.requests ?? 0) > 0" class="mt-4 rounded-lg bg-white/5 px-4 py-3" aria-live="polite">
+          <div class="flex items-center justify-between gap-3">
+            <h4 class="text-sm font-medium text-white/80">Earnings</h4>
+            <button class="text-sm underline text-white/70 min-h-[44px]" :disabled="earningsLoading" @click="refreshEarnings">
+              {{ earningsLoading ? 'Refreshing…' : 'Refresh' }}
+            </button>
+          </div>
+          <div v-if="earningsError" class="text-sm text-red-300">{{ earningsError }}</div>
+          <template v-else-if="earnings">
+            <div class="grid grid-cols-2 gap-3 mt-2 text-center">
+              <div class="rounded-lg bg-white/5 py-3">
+                <div class="text-lg font-mono text-white/90">{{ earnings.sales.earned_sats.toLocaleString() }}</div>
+                <div class="text-xs text-white/50 mt-1">Earned (sats)</div>
+              </div>
+              <div class="rounded-lg bg-white/5 py-3">
+                <div class="text-lg font-mono text-white/90">{{ earnings.sales.requests.toLocaleString() }}</div>
+                <div class="text-xs text-white/50 mt-1">Requests answered</div>
+              </div>
+            </div>
+            <p class="text-xs text-white/50 mt-2">Last sale: {{ formatTime(earnings.sales.last_sale_at) }}</p>
+            <div v-if="earnings.payout" class="mt-3">
+              <div class="flex justify-between text-sm text-white/70">
+                <span>Waiting for payout</span>
+                <span class="font-mono">{{ earnings.payout.held_sats }} / {{ earnings.payout.payout_minimum_sats }} sats</span>
+              </div>
+              <div class="mt-1 h-2 rounded bg-white/10 overflow-hidden" role="progressbar" :aria-valuenow="payoutProgress" aria-valuemin="0" aria-valuemax="100" aria-label="Progress to next payout">
+                <div class="h-full bg-emerald-400/70" :style="{ width: payoutProgress + '%' }" />
+              </div>
+              <p class="text-xs text-white/50 mt-2">
+                Routstr Provider holds earnings and sends them to
+                <span class="font-mono break-all">{{ earnings.payout.payout_address || 'this node’s Lightning address' }}</span>
+                once they reach {{ earnings.payout.payout_minimum_sats }} sats.
+              </p>
+            </div>
+            <p v-else class="text-sm text-orange-300 mt-3">Payout status unavailable: {{ earnings.payout_error }}</p>
+          </template>
         </div>
         <div v-if="ownNpub" class="mt-3 flex flex-wrap items-center gap-2 text-sm">
           <span class="text-white/50">Buyers enter this node’s mesh address:</span>
