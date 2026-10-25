@@ -16,6 +16,9 @@ RUN git init . \
     && test "$(git rev-parse HEAD)" = 4aa58bf380dd41f8e3ab7dc768b8e1d112d92019 \
     && uv sync --frozen --no-dev --no-install-project \
     && rm -rf .git
+# alembic.ini's script_location is cwd-relative, but cwd is /data below.
+RUN sed -i 's|^script_location = migrations$|script_location = %(here)s/migrations|' alembic.ini \
+    && grep -qx 'script_location = %(here)s/migrations' alembic.ini
 
 ENV PYTHONPATH=/opt/routstr \
     PYTHONDONTWRITEBYTECODE=1 \

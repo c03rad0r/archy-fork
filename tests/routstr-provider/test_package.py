@@ -71,6 +71,10 @@ class ProviderPackageTests(unittest.TestCase):
         self.assertEqual(context, "/opt/archipelago/docker/routstr")
         self.assertTrue((ROOT / context.removeprefix("/opt/archipelago/") / "Dockerfile").is_file())
 
+    def test_migrations_resolve_independently_of_data_workdir(self):
+        # cwd is /data; a cwd-relative script_location fails every startup.
+        self.assertIn("script_location = %(here)s/migrations", self.dockerfile)
+
     def test_health_does_not_claim_paid_inference_readiness(self):
         self.assertEqual(self.app["health_check"]["type"], "tcp")
         self.assertEqual(self.app["health_check"]["endpoint"], "localhost:8000")
@@ -117,6 +121,13 @@ class LlamaPackageTests(unittest.TestCase):
         context = self.app["container"]["build"]["context"]
         self.assertEqual(context, "/opt/archipelago/docker/llama-server")
         self.assertTrue((ROOT / context.removeprefix("/opt/archipelago/") / "Dockerfile").is_file())
+
+    def test_cpu_build_runs_on_every_x86_64_tier(self):
+        # A single AVX2 build dies with SIGILL on nodes without AVX.
+        for option in ("-DGGML_BACKEND_DL=ON", "-DGGML_CPU_ALL_VARIANTS=ON"):
+            self.assertIn(option, self.dockerfile)
+        self.assertNotIn("-DBUILD_SHARED_LIBS=OFF", self.dockerfile)
+        self.assertIn("LD_LIBRARY_PATH=/opt/llama", self.dockerfile)
 
 
 if __name__ == "__main__":

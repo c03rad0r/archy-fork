@@ -148,7 +148,7 @@ Source-only results:
   (the manifest contains an encryption-key file path, not a literal key).
 - `python3 -m unittest discover -s tests/routstr-provider -p 'test_*.py' -v`:
   twelve provider/runtime packaging-invariant tests passed.
-- `git diff --check`: passed (new files remain uncommitted).
+- `git diff --check`: passed (later committed as `bc08073`).
 - Canonical Rust parsing: one isolated container test passed for both manifests
   through `ARCHY_TEST_PACKAGE=archipelago-container scripts/test-backend-isolated.sh
   routstr_provider_candidates`.
@@ -181,3 +181,64 @@ Next: compile/run the FIPS tests with the supported backend toolchain; build the
 candidate images in a disposable rootless runtime; then implement the authenticated
 mesh gateway and durable request journal before connecting paid callers. Configure
 and qualify the llama-server upstream/key handoff without exposing the raw runtime.
+
+## Third slice: toolchain, images and local paid inference (2026-10-25)
+
+Supersedes the second slice's blockers. Disposable rootless Podman 5.4.2 on the
+development host (not a node); fake-Lightning test mint; no real funds.
+
+Toolchain:
+- `088eee55` deliberately moved `monitoring/store.rs` to `AtomicU64::try_update`;
+  the distro Rust 1.94.1 is simply too old. The installed rustup stable 1.96.0
+  compiles it unchanged. The four `routstr_transport` tests **passed** through
+  `scripts/test-backend-isolated.sh` with that toolchain first on `PATH` and a
+  dedicated `CARGO_TARGET_DIR`. No monitoring code was patched.
+
+Image defects found by running them, both fixed with regression tests:
+- llama-server exited 132 (SIGILL) on a CPU without AVX: `GGML_NATIVE=OFF` still
+  bakes in AVX/AVX2. Now built like upstream's `cpu.Dockerfile`
+  (`GGML_BACKEND_DL=ON`, `GGML_CPU_ALL_VARIANTS=ON`): sse42 through zen4 backends,
+  best one loaded at start.
+- Routstr failed every startup: `alembic.ini` uses a cwd-relative
+  `script_location`, and the image's cwd is `/data`. Now `%(here)s/migrations`.
+
+Local stack (manifest security settings: read-only root, `--cap-drop=all`,
+no-new-privileges, tmpfs `/tmp`, model mounted read-only):
+- Model: TinyLlama-1.1B-Chat-v1.0 Q4_K_M, Apache-2.0, Llama architecture,
+  `TheBloke/TinyLlama-1.1B-Chat-v1.0-GGUF` revision
+  `52e7645ba7c309695bec7ac98f4f005b139cf465`, 668788096 bytes, sha256
+  `9fecc3b3cd76bba89d504f29b616eedf7da85b96540e490ca5824d3f7d2776a0` (verified).
+- llama-server: model loaded <1s; chat completions return 401 without or with a
+  wrong key and 200 with usage accounting with the dedicated key. `/health` and
+  `/v1/models` are public by upstream design (alias only).
+- Routstr with `UPSTREAM_BASE_URL=http://llama-server:8080/v1` and the llama key
+  as `UPSTREAM_API_KEY`: admin API redacts the key.
+- **Pricing is mandatory.** Routstr fails closed: an unpriced upstream model is
+  imported disabled and `/v1/models` is empty. `MODELS_PATH` is unread at this
+  revision; pricing goes through `POST /admin/api/upstream-providers/{id}/models`
+  (USD per token, converted to sats via Kraken/Coinbase/Binance price feeds).
+  Install therefore needs a post-start pricing step before the provider is usable.
+- Test mint: `docker.io/cashubtc/nutshell:0.20.0`
+  (`sha256:fae7b126ecc2ca797f3f572e5e86b3623bda26fdee0f97489ea9e3d09089950b`),
+  FakeWallet backend. 0.17.0 is incompatible with Routstr's bundled cashu 0.20.0
+  wallet (`KeysResponse.keysets.active` missing). Tokens must name the exact URL
+  in `CASHU_MINTS`; others are rejected as `untrusted_mint`.
+
+Payment contract, observed against Routstr v0.5.0 (20-sat token each):
+- `X-Cashu: <token>`: 200, charged 70 msat, change returned immediately as a new
+  token in the `x-cashu` response header (redeemed: +17 sat). On a 503 the
+  unspent token is also returned in `x-cashu`.
+- `Authorization: Bearer <token>`: 200, charged 53 msat, **no change header**; the
+  token becomes a server-side `sk-…` account holding the remainder (18947 msat).
+  `POST /v1/balance/refund` returns it as a token; a repeated refund call replays
+  the same (already-spent) token rather than paying twice.
+- Consequence: `api/handler/routstr_proxy.rs` sends Bearer but harvests change
+  from `x-cashu`/`x-cashu-refund`. Against a v0.5.0 server that change stays on
+  the provider's account and is never refunded. The public aggregator AIUI uses
+  may run a different version; this is proven only for routstr-core v0.5.0.
+  The FIPS buyer must use `X-Cashu` (per-request, change in-band) or an explicit
+  Bearer account with journaled refund.
+
+Still pending: manifest upstream/key wiring and post-install pricing, private
+stack network isolation, lifecycle qualification, the FIPS gateway, the buyer
+journal, and two-node acceptance.
