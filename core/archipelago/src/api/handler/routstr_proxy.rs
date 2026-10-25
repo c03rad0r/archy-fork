@@ -174,7 +174,7 @@ async fn route_routstr_proxy(
         return Ok(unauthorized());
     }
     match path.strip_prefix("/aiui/api/routstr/") {
-        Some("models") if req.method() == Method::GET => forward_models().await,
+        Some("models") if req.method() == Method::GET => forward_models(data_dir).await,
         Some("chat/completions") if req.method() == Method::POST => {
             forward_chat(req, data_dir).await
         }
@@ -184,8 +184,13 @@ async fn route_routstr_proxy(
 
 /// GET /aiui/api/routstr/models — the full catalog, passed through so AIUI
 /// can render ids/names and show sats pricing. Read-only and unpaid.
-async fn forward_models() -> Result<Response<Body>> {
-    match fetch_models().await {
+async fn forward_models(data_dir: &Path) -> Result<Response<Body>> {
+    let settings = crate::settings::model_provider::ModelProvider::load(data_dir).await?;
+    let models = match settings.routstr_peer() {
+        Some(peer) => crate::assistant::routstr_peer::fetch_models(&peer).await,
+        None => fetch_models().await,
+    };
+    match models {
         Ok(models) => Ok(json_response(StatusCode::OK, models)),
         Err(e) => {
             tracing::warn!("routstr proxy: models upstream failed: {}", e);
@@ -242,7 +247,15 @@ async fn forward_chat(req: Request<Body>, data_dir: &Path) -> Result<Response<Bo
 
     // D-05 gate, checked before any network I/O: a zero allowance means
     // Routstr is refused outright, with the UI path that arms it.
+    // Settle anything an earlier peer request left unsettled first, so its
+    // change counts toward this request's allowance.
+    let recovered = crate::assistant::routstr_peer::recover(data_dir).await;
     let mut budget = crate::assistant::AssistantBudget::load(data_dir).await;
+    if recovered > 0 {
+        if let Err(e) = budget.record_refund(data_dir, recovered).await {
+            tracing::warn!("routstr proxy: failed to credit recovered change: {e}");
+        }
+    }
     if budget.allowance_sats == 0 {
         return Ok(budget_refusal(
             "Routstr is disabled on this node — set a sats budget in Settings → System → \
@@ -257,6 +270,10 @@ async fn forward_chat(req: Request<Body>, data_dir: &Path) -> Result<Response<Bo
              Settings → System → Routstr AI budget to continue.",
             budget.spent_sats, budget.allowance_sats
         )));
+    }
+
+    if let Some(peer) = settings.routstr_peer() {
+        return forward_chat_to_peer(data_dir, &peer, body, &model_id, budget).await;
     }
 
     // Price the request from the catalog. An unknown model is a caller bug
@@ -406,6 +423,96 @@ async fn forward_chat(req: Request<Body>, data_dir: &Path) -> Result<Response<Bo
         .unwrap_or_else(|_| Response::new(Body::from("{}"))))
 }
 
+/// The same request, bought from the operator's chosen peer node over FIPS.
+/// The token covers the seller's own worst-case reservation for the model;
+/// the unused part comes back as change and only the net is recorded.
+async fn forward_chat_to_peer(
+    data_dir: &Path,
+    peer: &crate::assistant::routstr_transport::RoutstrFipsTarget,
+    mut body: Value,
+    model_id: &str,
+    mut budget: crate::assistant::AssistantBudget,
+) -> Result<Response<Body>> {
+    let models = match crate::assistant::routstr_peer::fetch_models(peer).await {
+        Ok(models) => models,
+        Err(e) => {
+            tracing::warn!("routstr proxy: peer catalog unreachable: {e}");
+            return Ok(bad_gateway(
+                "The chosen Routstr peer is unreachable over the mesh — cannot price this request",
+            ));
+        }
+    };
+    let Some(price_sats) = crate::assistant::routstr_peer::quote_sats(&models, model_id) else {
+        return Ok(json_response(
+            StatusCode::BAD_REQUEST,
+            json!({ "error": { "message": format!("the Routstr peer does not offer {model_id}") } }),
+        ));
+    };
+    let remaining = budget.remaining_sats();
+    if price_sats > remaining {
+        return Ok(budget_refusal(format!(
+            "The Routstr peer needs {price_sats} sats up front (the unused part is returned), but \
+             only {remaining} sats remain in this period's Routstr budget (Settings → System → \
+             Routstr AI budget)."
+        )));
+    }
+    let max_tokens = body
+        .get("max_tokens")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(MAX_COMPLETION_TOKENS)
+        .min(MAX_COMPLETION_TOKENS);
+    body["stream"] = json!(false);
+    body["max_tokens"] = json!(max_tokens);
+
+    let accepted_mints = crate::wallet::ecash::load_accepted_mints(data_dir)
+        .await
+        .map(|m| m.mints)
+        .unwrap_or_default();
+    let Some(token) = crate::swarm::payment::auto_pay_token(
+        data_dir,
+        &budget.payment_policy(),
+        &accepted_mints,
+        price_sats,
+    )
+    .await?
+    else {
+        return Ok(budget_refusal(format!(
+            "The node wallet could not fund this request ({price_sats} sats) — check the \
+             ecash balance and accepted mints in Settings → Wallet."
+        )));
+    };
+    // Debit in full before sending; returned change is credited back.
+    if let Err(e) = budget.record_spend(data_dir, price_sats).await {
+        tracing::warn!("routstr proxy: failed to persist the budget spend: {e}");
+    }
+    let settled =
+        crate::assistant::routstr_peer::paid_completion(data_dir, peer, token, &body).await?;
+    if settled.returned_sats > 0 {
+        if let Err(e) = budget.record_refund(data_dir, settled.returned_sats).await {
+            tracing::warn!("routstr proxy: failed to credit returned change: {e}");
+        }
+    }
+    tracing::info!(
+        peer = %peer.npub(),
+        model = %model_id,
+        paid = price_sats,
+        returned = settled.returned_sats,
+        kept_in_journal = settled.kept_in_journal,
+        status = settled.reply.as_ref().map(|r| r.status),
+        "routstr proxy: paid chat completion via mesh peer"
+    );
+    let Some(reply) = settled.reply else {
+        return Ok(bad_gateway(
+            "The Routstr peer did not answer. Any unspent payment was returned to your wallet.",
+        ));
+    };
+    Ok(Response::builder()
+        .status(reply.status)
+        .header("Content-Type", "application/json")
+        .body(Body::from(reply.body))
+        .unwrap_or_else(|_| Response::new(Body::from("{}"))))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -461,6 +568,7 @@ mod tests {
         crate::settings::model_provider::ModelProvider {
             provider: crate::settings::model_provider::Provider::Claude,
             openai_model: String::new(),
+            routstr_peer: String::new(),
         }
         .save(data_dir.path())
         .await

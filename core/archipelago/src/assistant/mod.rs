@@ -18,6 +18,7 @@ pub mod evals;
 pub mod grants;
 pub mod history;
 pub mod loop_;
+pub(crate) mod routstr_peer;
 pub(crate) mod routstr_transport;
 pub mod tools;
 pub mod untrusted;
@@ -1838,6 +1839,7 @@ mod tests {
         crate::settings::model_provider::ModelProvider {
             provider: crate::settings::model_provider::Provider::Auto,
             openai_model: String::new(),
+            routstr_peer: String::new(),
         }
         .save(handler.data_dir())
         .await

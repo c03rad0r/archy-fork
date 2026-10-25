@@ -67,6 +67,10 @@ impl RoutstrFipsTarget {
         Ok(Self { npub: npub.into() })
     }
 
+    pub(crate) fn npub(&self) -> &str {
+        &self.npub
+    }
+
     /// Request policy only. No credentials are attached and no I/O occurs here.
     /// A gateway caller must authenticate and journal the exact paid request
     /// before sending it. FIPS is required even if global settings prefer Tor.
