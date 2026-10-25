@@ -1054,6 +1054,13 @@ impl RpcHandler {
                         .await?;
                 Ok(serde_json::json!({ "value": settings }))
             }
+            "routstr_selling" => {
+                let settings =
+                    crate::settings::routstr_selling::RoutstrSelling::load(&self.config.data_dir)
+                        .await
+                        .unwrap_or_default();
+                Ok(serde_json::json!({ "value": settings }))
+            }
             "ai_provider_status" => {
                 let settings =
                     crate::settings::model_provider::ModelProvider::load(&self.config.data_dir)
@@ -1274,6 +1281,13 @@ impl RpcHandler {
                 let settings: crate::settings::model_provider::ModelProvider =
                     serde_json::from_str(value).context("Invalid AI provider settings")?;
                 settings.save(&self.config.data_dir).await?;
+                Ok(serde_json::json!({ "saved": true }))
+            }
+            "routstr_selling" => {
+                let settings: crate::settings::routstr_selling::RoutstrSelling =
+                    serde_json::from_str(value).context("Invalid Routstr selling setting")?;
+                settings.save(&self.config.data_dir).await?;
+                info!(enabled = settings.enabled, "Routstr mesh selling updated");
                 Ok(serde_json::json!({ "saved": true }))
             }
             _ => anyhow::bail!("Unknown setting: {}", key),

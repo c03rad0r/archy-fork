@@ -351,6 +351,11 @@ pub(super) fn extract_cookie(headers: &hyper::HeaderMap, name: &str) -> Option<S
 #[derive(Debug, Clone, Copy)]
 pub struct PeerAddr(pub std::net::SocketAddr);
 
+/// Marks a request that arrived on the FIPS peer listener (bound to the
+/// `fips0` ULA only). Inserted by the server accept loop, never by a client.
+#[derive(Debug, Clone, Copy)]
+pub struct FipsPeerListener;
+
 /// Extract the client IP for rate limiting.
 ///
 /// `X-Real-IP`/`X-Forwarded-For` are only honored when the connection

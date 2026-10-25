@@ -2,7 +2,10 @@
 
 This is the local-server foundation of
 [`docs/routstr-fips-llama-integration.md`](../../docs/routstr-fips-llama-integration.md).
-It is **not yet lifecycle-qualified, catalog-published, or a working FIPS gateway**.
+It is **not yet lifecycle-qualified or catalog-published**. The node's FIPS
+gateway (`/routstr/v1/models`, `/routstr/v1/chat/completions`) serves it to mesh
+peers only after the operator sets `routstr_selling` on; it has not yet been
+exercised between two real nodes.
 Do not install it over an existing Routstr wallet/database to test it.
 
 ## Package boundary

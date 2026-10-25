@@ -1,10 +1,11 @@
-//! Mesh-only request policy for the upcoming Routstr peer gateway.
+//! Mesh-only request policy for Routstr over FIPS.
 //!
-//! This module deliberately does not mint tokens, retry inference, expose routes,
-//! or select a public provider. Gateway authentication, durable request journals
-//! and settlement must be wired before enabling paid requests in either caller.
-//! The provider npub must come from an authenticated peer binding; syntactic
-//! validation here does not establish that binding or authorize the peer.
+//! `RoutstrOperation` is the exact route set the seller gateway
+//! (`api/handler/routstr_gateway.rs`) serves. `RoutstrFipsTarget` is the buyer
+//! side; it does not mint tokens, retry inference or select a public provider.
+//! A buyer must journal the exact paid request before sending it. The provider
+//! npub must come from an authenticated peer binding; syntactic validation here
+//! does not establish that binding or authorize the peer.
 
 use anyhow::{ensure, Context, Result};
 use nostr_sdk::prelude::{FromBech32, PublicKey, ToBech32};
@@ -59,7 +60,10 @@ impl RoutstrFipsTarget {
             "Invalid Routstr mesh identity"
         );
         let key = PublicKey::from_bech32(npub).context("Invalid Routstr mesh identity")?;
-        ensure!(key.to_bech32()? == npub, "Noncanonical Routstr mesh identity");
+        ensure!(
+            key.to_bech32()? == npub,
+            "Noncanonical Routstr mesh identity"
+        );
         Ok(Self { npub: npub.into() })
     }
 
@@ -104,7 +108,10 @@ mod tests {
             "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798".into(),
             format!("{}!", &npub[..62]),
         ] {
-            assert!(RoutstrFipsTarget::new(&invalid).is_err(), "accepted {invalid}");
+            assert!(
+                RoutstrFipsTarget::new(&invalid).is_err(),
+                "accepted {invalid}"
+            );
         }
     }
 
@@ -147,7 +154,10 @@ mod tests {
             (hyper::Method::POST, "/routstr/v1/models"),
             (hyper::Method::GET, "/routstr/v1/chat/completions"),
             (hyper::Method::POST, "/routstr/v1/chat/completions/"),
-            (hyper::Method::GET, "/routstr/v1/models?upstream=https://example.com"),
+            (
+                hyper::Method::GET,
+                "/routstr/v1/models?upstream=https://example.com",
+            ),
             (hyper::Method::GET, "/routstr/admin"),
             (hyper::Method::POST, "/routstr/v1/wallet/refund"),
             (hyper::Method::GET, "/routstr/v1/%2e%2e/admin"),

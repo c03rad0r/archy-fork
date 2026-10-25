@@ -1,0 +1,501 @@
+//! Seller side of Routstr over FIPS: `/routstr/v1/models` and
+//! `/routstr/v1/chat/completions` on the peer listener, forwarded to this
+//! node's own Routstr app on `127.0.0.1:8200`.
+//!
+//! Payment is the authentication. A buyer attaches an `X-Cashu` token, Routstr
+//! redeems it at a mint the node wallet trusts, and the unspent remainder comes
+//! back in the `x-cashu` response header. Nothing else is forwarded: no
+//! `Authorization` (a Bearer token would open an `sk-` account whose change
+//! never returns to the buyer), no cookies, no query strings.
+//!
+//! Refused (404, indistinguishable from "not offered") unless the operator
+//! turned selling on and the request arrived on the FIPS peer listener. The
+//! caller is named by its FIPS source address, which the FIPS daemon derives
+//! from the peer's node key; it is logged, never trusted for payment.
+//!
+//! One delivery per request: no retries, so a spent token is never replayed.
+
+use super::ApiHandler;
+use crate::api::rpc::{FipsPeerListener, PeerAddr};
+use crate::assistant::routstr_transport::RoutstrOperation;
+use anyhow::Result;
+use hyper::{Body, Request, Response, StatusCode};
+use std::path::Path;
+use std::sync::OnceLock;
+use std::time::Duration;
+use tokio::sync::Semaphore;
+
+/// The Routstr app's host-local port (`apps/routstr/manifest.yml`).
+const ROUTSTR_APP: &str = "http://127.0.0.1:8200";
+/// A chat request is JSON text; anything larger is not a prompt this node's
+/// 4k-context model can take.
+const MAX_REQUEST_BYTES: usize = 256 * 1024;
+const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+/// Local CPU inference: more parallel buyers only queue inside llama-server
+/// while their payment is already held.
+const MAX_CONCURRENT: usize = 2;
+const PAYMENT_HEADER: &str = "x-cashu";
+
+fn slots() -> &'static Semaphore {
+    static SLOTS: OnceLock<Semaphore> = OnceLock::new();
+    SLOTS.get_or_init(|| Semaphore::new(MAX_CONCURRENT))
+}
+
+fn reply(status: StatusCode, message: &str) -> Response<Body> {
+    let body = serde_json::json!({ "error": { "message": message } });
+    Response::builder()
+        .status(status)
+        .header("Content-Type", "application/json")
+        .header("Cache-Control", "no-store")
+        .body(Body::from(body.to_string()))
+        .unwrap_or_else(|_| Response::new(Body::empty()))
+}
+
+fn not_offered() -> Response<Body> {
+    Response::builder()
+        .status(StatusCode::NOT_FOUND)
+        .body(Body::empty())
+        .unwrap_or_else(|_| Response::new(Body::empty()))
+}
+
+/// The FIPS source address of a request from the peer listener, or `None`
+/// for every other surface (nginx, LAN, loopback), whatever its path.
+fn fips_caller(req: &Request<Body>) -> Option<std::net::Ipv6Addr> {
+    req.extensions().get::<FipsPeerListener>()?;
+    match req.extensions().get::<PeerAddr>()?.0.ip() {
+        std::net::IpAddr::V6(ip) if crate::fips::iface::is_ula(&ip) => Some(ip),
+        _ => None,
+    }
+}
+
+/// A completion this gateway can settle: valid JSON, and not streamed, since
+/// Routstr returns the change in a header that must arrive with the answer.
+fn check_completion(body: &[u8]) -> Result<(), &'static str> {
+    let value: serde_json::Value =
+        serde_json::from_slice(body).map_err(|_| "request body is not valid JSON")?;
+    if !value.is_object() {
+        return Err("request body must be a JSON object");
+    }
+    if value.get("stream").and_then(|s| s.as_bool()) == Some(true) {
+        return Err("streaming is not offered over the mesh; send stream: false");
+    }
+    Ok(())
+}
+
+impl ApiHandler {
+    /// Entry point for the two exact routes (`RoutstrOperation::from_request`).
+    pub(super) async fn handle_routstr_gateway(
+        &self,
+        operation: RoutstrOperation,
+        req: Request<Body>,
+    ) -> Result<Response<Body>> {
+        route_routstr_gateway(&self.config.data_dir, ROUTSTR_APP, slots(), operation, req).await
+    }
+}
+
+async fn route_routstr_gateway(
+    data_dir: &Path,
+    upstream: &str,
+    slots: &Semaphore,
+    operation: RoutstrOperation,
+    req: Request<Body>,
+) -> Result<Response<Body>> {
+    let Some(caller) = fips_caller(&req) else {
+        return Ok(not_offered());
+    };
+    if req.uri().query().is_some()
+        || !crate::settings::routstr_selling::RoutstrSelling::enabled(data_dir).await
+    {
+        return Ok(not_offered());
+    }
+    let Ok(_slot) = slots.try_acquire() else {
+        return Ok(reply(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "this node is busy serving other requests; retry later",
+        ));
+    };
+
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(match operation {
+            RoutstrOperation::Models => Duration::from_secs(20),
+            RoutstrOperation::Completion => Duration::from_secs(170),
+        })
+        .build()?;
+    let url = format!(
+        "{upstream}{}",
+        operation.path().trim_start_matches("/routstr")
+    );
+
+    let outbound = match operation {
+        RoutstrOperation::Models => client.get(&url),
+        RoutstrOperation::Completion => {
+            let Some(token) = req
+                .headers()
+                .get(PAYMENT_HEADER)
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|t| t.starts_with("cashu") && t.len() <= 64 * 1024)
+                .map(String::from)
+            else {
+                return Ok(reply(
+                    StatusCode::PAYMENT_REQUIRED,
+                    "attach a Cashu token in the X-Cashu header",
+                ));
+            };
+            let declared = req
+                .headers()
+                .get(hyper::header::CONTENT_LENGTH)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.parse::<usize>().ok());
+            if declared.is_some_and(|n| n > MAX_REQUEST_BYTES) {
+                return Ok(reply(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "request body is too large",
+                ));
+            }
+            let body = match read_limited(req.into_body(), MAX_REQUEST_BYTES).await {
+                Ok(body) => body,
+                Err(status) => return Ok(reply(status, "request body is too large or unreadable")),
+            };
+            if let Err(message) = check_completion(&body) {
+                return Ok(reply(StatusCode::BAD_REQUEST, message));
+            }
+            client
+                .post(&url)
+                .header("Content-Type", "application/json")
+                .header("X-Cashu", token)
+                .body(body)
+        }
+    };
+
+    let response = match outbound.send().await {
+        Ok(response) => response,
+        Err(error) => {
+            // Routstr never answered, so it holds nothing to give back; the
+            // buyer still holds its own token and decides whether it was spent.
+            tracing::warn!(%caller, ?operation, "routstr gateway: app unreachable: {error}");
+            return Ok(reply(
+                StatusCode::BAD_GATEWAY,
+                "inference provider is unavailable",
+            ));
+        }
+    };
+    let status = response.status();
+    let change = response.headers().get(PAYMENT_HEADER).cloned();
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .cloned()
+        .unwrap_or_else(|| reqwest::header::HeaderValue::from_static("application/json"));
+    let body = match read_response_limited(response, MAX_RESPONSE_BYTES).await {
+        Ok(body) => body,
+        Err(error) => {
+            // Change, if any, is in the header we already hold: still return it.
+            tracing::warn!(%caller, ?operation, "routstr gateway: response unreadable: {error}");
+            Vec::new()
+        }
+    };
+    tracing::info!(
+        %caller,
+        ?operation,
+        status = status.as_u16(),
+        change_returned = change.is_some(),
+        "routstr gateway: served mesh request"
+    );
+
+    let mut builder = Response::builder()
+        .status(status.as_u16())
+        .header("Content-Type", content_type.as_bytes())
+        .header("Cache-Control", "no-store");
+    if let Some(change) = change {
+        builder = builder.header("X-Cashu", change.as_bytes());
+    }
+    Ok(builder
+        .body(Body::from(body))
+        .unwrap_or_else(|_| Response::new(Body::empty())))
+}
+
+async fn read_limited(mut body: Body, limit: usize) -> Result<Vec<u8>, StatusCode> {
+    use hyper::body::HttpBody;
+    let mut out = Vec::new();
+    while let Some(chunk) = body.data().await {
+        let chunk = chunk.map_err(|_| StatusCode::BAD_REQUEST)?;
+        if out.len() + chunk.len() > limit {
+            return Err(StatusCode::PAYLOAD_TOO_LARGE);
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
+async fn read_response_limited(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        anyhow::ensure!(
+            out.len() + chunk.len() <= limit,
+            "response exceeds {limit} bytes"
+        );
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    const FIPS_PEER: &str = "[fd9d:1234::5]:40000";
+    const TOKEN: &str = "cashuBo2FteBtodHRwOi8vbWludDozMzM4";
+
+    /// Requests the fake Routstr saw: (method, path, headers, body).
+    type Seen = Arc<Mutex<Vec<(String, String, hyper::HeaderMap, Vec<u8>)>>>;
+
+    async fn fake_routstr(status: u16, change: Option<&'static str>) -> (String, Seen) {
+        let seen: Seen = Arc::default();
+        let log = seen.clone();
+        let make = hyper::service::make_service_fn(move |_| {
+            let log = log.clone();
+            async move {
+                Ok::<_, std::convert::Infallible>(hyper::service::service_fn(
+                    move |req: Request<Body>| {
+                        let log = log.clone();
+                        async move {
+                            let (parts, body) = req.into_parts();
+                            let body = hyper::body::to_bytes(body).await.unwrap().to_vec();
+                            log.lock().unwrap().push((
+                                parts.method.to_string(),
+                                parts.uri.to_string(),
+                                parts.headers,
+                                body,
+                            ));
+                            let mut response = Response::builder()
+                                .status(status)
+                                .header("Content-Type", "application/json")
+                                .header("Set-Cookie", "session=upstream");
+                            if let Some(change) = change {
+                                response = response.header("x-cashu", change);
+                            }
+                            Ok::<_, std::convert::Infallible>(
+                                response.body(Body::from(r#"{"ok":true}"#)).unwrap(),
+                            )
+                        }
+                    },
+                ))
+            }
+        });
+        let server = hyper::Server::bind(&"127.0.0.1:0".parse().unwrap()).serve(make);
+        let url = format!("http://{}", server.local_addr());
+        tokio::spawn(server);
+        (url, seen)
+    }
+
+    fn request(
+        operation: RoutstrOperation,
+        peer: Option<&str>,
+        on_peer_listener: bool,
+    ) -> hyper::http::request::Builder {
+        let mut builder = Request::builder()
+            .method(operation.method())
+            .uri(operation.path());
+        if let Some(peer) = peer {
+            builder = builder.extension(PeerAddr(peer.parse().unwrap()));
+        }
+        if on_peer_listener {
+            builder = builder.extension(FipsPeerListener);
+        }
+        builder
+    }
+
+    fn completion(stream: bool) -> Request<Body> {
+        request(RoutstrOperation::Completion, Some(FIPS_PEER), true)
+            .header("X-Cashu", TOKEN)
+            .header("Authorization", "Bearer sk-buyer-account")
+            .header("Cookie", "session=operator")
+            .header("X-Forwarded-For", "203.0.113.9")
+            .body(Body::from(format!(
+                r#"{{"model":"archy-llama","messages":[],"stream":{stream}}}"#
+            )))
+            .unwrap()
+    }
+
+    async fn selling(on: bool) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        crate::settings::routstr_selling::RoutstrSelling { enabled: on }
+            .save(dir.path())
+            .await
+            .unwrap();
+        dir
+    }
+
+    #[tokio::test]
+    async fn gateway_is_not_offered_until_the_operator_opts_in() {
+        let (url, seen) = fake_routstr(200, None).await;
+        let dir = selling(false).await;
+        let response = route_routstr_gateway(
+            dir.path(),
+            &url,
+            &Semaphore::new(1),
+            RoutstrOperation::Completion,
+            completion(false),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn gateway_is_only_reachable_from_the_fips_peer_listener() {
+        let (url, seen) = fake_routstr(200, None).await;
+        let dir = selling(true).await;
+        for (peer, on_listener) in [
+            // nginx / the dashboard, even with the right path.
+            (Some("127.0.0.1:5000"), false),
+            // A LAN ULA client on the main IPv6 listener.
+            (Some(FIPS_PEER), false),
+            // Marker without an address, and a non-ULA on the peer listener.
+            (None, true),
+            (Some("[2001:db8::1]:1"), true),
+        ] {
+            let req = request(RoutstrOperation::Models, peer, on_listener)
+                .body(Body::empty())
+                .unwrap();
+            let response = route_routstr_gateway(
+                dir.path(),
+                &url,
+                &Semaphore::new(1),
+                RoutstrOperation::Models,
+                req,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::NOT_FOUND,
+                "{peer:?} {on_listener}"
+            );
+        }
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn paid_completion_forwards_only_the_token_and_returns_change() {
+        let change = "cashuBchangeforthebuyer";
+        let (url, seen) = fake_routstr(200, Some(change)).await;
+        let dir = selling(true).await;
+        let response = route_routstr_gateway(
+            dir.path(),
+            &url,
+            &Semaphore::new(1),
+            RoutstrOperation::Completion,
+            completion(false),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["x-cashu"], change);
+        assert!(response.headers().get("set-cookie").is_none());
+
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1, "exactly one delivery");
+        let (method, path, headers, body) = &seen[0];
+        assert_eq!(
+            (method.as_str(), path.as_str()),
+            ("POST", "/v1/chat/completions")
+        );
+        assert_eq!(headers["x-cashu"], TOKEN);
+        for leaked in ["authorization", "cookie", "x-forwarded-for"] {
+            assert!(headers.get(leaked).is_none(), "{leaked} forwarded");
+        }
+        assert!(String::from_utf8_lossy(body).contains("archy-llama"));
+    }
+
+    #[tokio::test]
+    async fn refused_completion_still_hands_back_the_returned_token() {
+        let (url, _) = fake_routstr(503, Some("cashuBwholetokenback")).await;
+        let dir = selling(true).await;
+        let response = route_routstr_gateway(
+            dir.path(),
+            &url,
+            &Semaphore::new(1),
+            RoutstrOperation::Completion,
+            completion(false),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(response.headers()["x-cashu"], "cashuBwholetokenback");
+    }
+
+    #[tokio::test]
+    async fn unpayable_or_unsettleable_completions_never_reach_routstr() {
+        let (url, seen) = fake_routstr(200, None).await;
+        let dir = selling(true).await;
+        let no_token = request(RoutstrOperation::Completion, Some(FIPS_PEER), true)
+            .header("Authorization", "Bearer sk-buyer-account")
+            .body(Body::from(r#"{"model":"archy-llama"}"#))
+            .unwrap();
+        let oversized = request(RoutstrOperation::Completion, Some(FIPS_PEER), true)
+            .header("X-Cashu", TOKEN)
+            .body(Body::from(vec![b' '; MAX_REQUEST_BYTES + 1]))
+            .unwrap();
+        for (req, status) in [
+            (no_token, StatusCode::PAYMENT_REQUIRED),
+            (completion(true), StatusCode::BAD_REQUEST),
+            (oversized, StatusCode::PAYLOAD_TOO_LARGE),
+        ] {
+            let response = route_routstr_gateway(
+                dir.path(),
+                &url,
+                &Semaphore::new(1),
+                RoutstrOperation::Completion,
+                req,
+            )
+            .await
+            .unwrap();
+            assert_eq!(response.status(), status);
+        }
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn model_catalog_is_served_without_payment_and_without_queries() {
+        let (url, seen) = fake_routstr(200, None).await;
+        let dir = selling(true).await;
+        let req = request(RoutstrOperation::Models, Some(FIPS_PEER), true)
+            .body(Body::empty())
+            .unwrap();
+        let response = route_routstr_gateway(
+            dir.path(),
+            &url,
+            &Semaphore::new(1),
+            RoutstrOperation::Models,
+            req,
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(seen.lock().unwrap()[0].1, "/v1/models");
+
+        let req = Request::builder()
+            .uri("/routstr/v1/models?upstream=https://example.com")
+            .extension(PeerAddr(FIPS_PEER.parse().unwrap()))
+            .extension(FipsPeerListener)
+            .body(Body::empty())
+            .unwrap();
+        let response = route_routstr_gateway(
+            dir.path(),
+            &url,
+            &Semaphore::new(1),
+            RoutstrOperation::Models,
+            req,
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+}

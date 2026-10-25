@@ -267,3 +267,29 @@ ships priced, and mesh selling stays off until the operator opts in.
   `437748339cad1c5d70d8f399dac084244be06b01844f121823552659c2dd450f`.
 
 Next: authenticated FIPS gateway with serving opt-in (default off).
+
+## Fifth slice: seller FIPS gateway (2026-10-25)
+
+- `api/handler/routstr_gateway.rs` serves exactly `GET /routstr/v1/models` and
+  `POST /routstr/v1/chat/completions` (`RoutstrOperation::from_request`),
+  forwarded to the Routstr app on `127.0.0.1:8200`. Both are on
+  `is_peer_allowed_path`; every other `/routstr/...` path stays 404.
+- Refused with 404 unless `settings/routstr-selling.json` has `enabled: true`
+  (`system.settings` key `routstr_selling`; missing or corrupt reads as off; not
+  in the assistant's settable keys) **and** the request arrived on the FIPS peer
+  listener (new `FipsPeerListener` request extension) from a ULA source. The
+  path allowlist also admits these paths on the main listener, where the handler
+  refuses them.
+- Payment is the authentication: completions need an `X-Cashu` token (402
+  otherwise). Only `X-Cashu` and `Content-Type` are forwarded (no
+  `Authorization`, cookies, forwarded-for or query strings). Routstr's `x-cashu`
+  change header is passed back, also on refusals. `stream: true` is refused
+  (change arrives in a header). 256 KiB request / 4 MiB response caps, two
+  concurrent requests (503 beyond), no retries. The caller's FIPS address is
+  logged; tokens never are.
+- Tests: six gateway tests against a fake Routstr, the settings test and the
+  peer path filter, in the isolated runner (39 `routstr`/filter tests pass).
+- Not yet shown: a request from a second node over a real FIPS link.
+
+Next: buyer side (`RoutstrFipsTarget`, X-Cashu, durable request journal), an
+operator toggle in the UI, then two-node acceptance with a spending cap.

@@ -96,7 +96,7 @@ pub async fn save_key(data_dir: &Path, provider: &str, value: &str) -> Result<()
         write_private(&path, value.as_bytes()).await
     }
 }
-async fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) async fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     let parent = path.parent().context("Missing settings directory")?;
     fs::create_dir_all(parent).await?;
     let temporary = parent.join(format!(".provider-{}.tmp", uuid::Uuid::new_v4()));

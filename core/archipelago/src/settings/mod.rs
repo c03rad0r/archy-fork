@@ -11,3 +11,4 @@ pub mod transport;
 pub mod bitcoin_storage;
 
 pub mod model_provider;
+pub mod routstr_selling;
