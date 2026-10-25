@@ -419,7 +419,8 @@ leaves a redeemed `in` row with no `out` row, so `POST /v1/balance/refund` says
 "pending" forever. The buyer drops such a claim after 24 hours. An upstream
 report is drafted (repro, cause, suggested fix: refund orphaned `in` rows at
 startup and in the sweeper, refund under `asyncio.shield` on cancellation, and
-a terminal status instead of an endless 425); not yet filed.
+a terminal status instead of an endless 425). Filed as
+[Routstr/routstr-core#876](https://github.com/Routstr/routstr-core/issues/876).
 
 ## Eleventh slice: both changes on the real nodes (2026-10-25)
 
