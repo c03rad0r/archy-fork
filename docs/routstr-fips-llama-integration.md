@@ -293,3 +293,37 @@ Next: authenticated FIPS gateway with serving opt-in (default off).
 
 Next: buyer side (`RoutstrFipsTarget`, X-Cashu, durable request journal), an
 operator toggle in the UI, then two-node acceptance with a spending cap.
+
+## Sixth slice: buyer, settings UI and first two-node run (2026-10-25)
+
+- Buyer: `assistant/routstr_peer.rs`. With `routstr_peer` set in the AI provider
+  settings, AIUI's Routstr catalog and completions go to that peer over FIPS
+  only. The token is the seller's `sats_pricing.max_cost` rounded up plus one,
+  journaled (`assistant/routstr-peer-journal/`) before sending; change, or the
+  whole token after a refusal or no answer, is received back; a token the mint
+  reports spent is final; unreachable-mint cases stay journaled and are retried
+  before the next paid request. The X-Cashu fix (ngit `43774833…`) is
+  cherry-picked onto this branch.
+- UI: Settings → System → "AI over the mesh" (sell on/off with this node's
+  npub; buy-from-peer npub). The AI connection modal keeps `routstr_peer`.
+- Two-node run, operator-authorized with a 100-sat cap, on branch build
+  `e77fbe02`: seller archy-x250-pa3 (llama-server + Routstr installed from
+  preloaded images; mint `https://mint.minibits.cash/Bitcoin`; `archy-llama`
+  `max_cost` 6.44 sats), buyer archy-x250-beta (hostname bellevue).
+  - Selling off: the buyer's catalog request reached pa3 over FIPS and got 404.
+  - Selling on: catalog 200 over FIPS; one completion (28 prompt + 23
+    completion tokens) paid with an 8-sat token, 94 msat charged, 7 sats change
+    returned and received. Buyer wallet 120 → 119 sats, budget 1/100 spent,
+    journal empty. Seller logged `change_returned=true` and the caller's FIPS
+    address.
+- Found on the way, not fixed here:
+  - pa3's `archipelago-source` image build has failed every reconcile pass
+    since at least 2026-10-24; each pass holds the lifecycle lock, so installs
+    fail with "An app lifecycle operation is active" unless sent between passes.
+  - `package.install` requires `dockerImage` even for manifest-built apps.
+  - Existing-only reconcile resolves env (and logs an error) for a manifest
+    that is on disk but not installed, e.g. routstr before llama-server's key
+    exists.
+- Still open: the assistant's own Routstr fallback still uses the public
+  aggregator when a peer is set; streaming; choosing a peer from federation
+  instead of pasting an npub; lifecycle gate; base-image digest pins.
