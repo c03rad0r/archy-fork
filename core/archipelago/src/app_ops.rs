@@ -30,6 +30,26 @@ pub fn op_lock(app_key: &str) -> Arc<tokio::sync::Mutex<()>> {
         .clone()
 }
 
+static APP_COMMAND_QUEUES: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+> = std::sync::LazyLock::new(Default::default);
+
+/// The per-app queue start/stop/restart commands hold from the moment they
+/// are accepted until their work is done, so they run in arrival order even
+/// when one of them has to wait for the lifecycle lock in the background.
+/// Separate from `op_lock`, which a dependency start takes while holding the
+/// lifecycle lock: holding `op_lock` while waiting for that lock could
+/// deadlock, holding this cannot (nothing that holds the lifecycle lock
+/// waits on it).
+pub fn command_queue(app_key: &str) -> Arc<tokio::sync::Mutex<()>> {
+    APP_COMMAND_QUEUES
+        .lock()
+        .expect("APP_COMMAND_QUEUES poisoned")
+        .entry(app_key.to_string())
+        .or_default()
+        .clone()
+}
+
 /// Member APP ids (start order) for orchestrator-managed stacks. Every entry
 /// is a real manifest app id the orchestrator can `start()`/`stop()` so the
 /// quadlet .service is driven instead of raw podman racing systemd's --rm

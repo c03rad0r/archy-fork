@@ -46,10 +46,21 @@ pub fn stop_timeout_secs(container_name: &str) -> &'static str {
 /// its 15s RPC timeout, but one reconcile step can hold the lock for longer
 /// than that, so a command whose lock isn't free within `USER_LOCK_WAIT` is
 /// still accepted and its background task waits for the lock instead.
+///
+/// Every command also holds its app's place in `app_ops::command_queue` until
+/// it is done, so a deferred Stop cannot be overtaken by the Start sent after
+/// it: the Start would find the container still running and do nothing, and
+/// the Stop would then leave the app down (lifecycle gate, x250-pa3,
+/// 2026-10-26).
 enum Admission {
-    Now(crate::container::update_transaction::Guard),
-    Deferred(std::path::PathBuf, Vec<String>),
+    Now(Turn, crate::container::update_transaction::Guard),
+    Deferred(Turn, std::path::PathBuf, Vec<String>),
+    /// An earlier command for the same app is still queued or running.
+    Queued(Arc<tokio::sync::Mutex<()>>, std::path::PathBuf, Vec<String>),
 }
+
+/// A command's place at the head of its app's queue.
+type Turn = tokio::sync::OwnedMutexGuard<()>;
 
 async fn admit(data_dir: &Path, package_id: &str) -> Result<Admission> {
     admit_within(
@@ -63,29 +74,38 @@ async fn admit(data_dir: &Path, package_id: &str) -> Result<Admission> {
 async fn admit_within(data_dir: &Path, package_id: &str, wait: Duration) -> Result<Admission> {
     use crate::container::update_transaction::Guard;
     let names = super::config::all_container_names(package_id);
+    let queue = crate::app_ops::command_queue(orchestrator_app_id(package_id));
+    let Ok(turn) = queue.clone().try_lock_owned() else {
+        // Taking the lifecycle lock now would let this command overtake the
+        // earlier one, which may be waiting for that very lock.
+        return Ok(Admission::Queued(queue, data_dir.to_path_buf(), names));
+    };
     match Guard::acquire_within(data_dir, wait).await? {
         Some(guard) => {
             guard.require_clear()?;
             guard.require_unheld(&names)?;
-            Ok(Admission::Now(guard))
+            Ok(Admission::Now(turn, guard))
         }
-        None => Ok(Admission::Deferred(data_dir.to_path_buf(), names)),
+        None => Ok(Admission::Deferred(turn, data_dir.to_path_buf(), names)),
     }
 }
 
 impl Admission {
-    /// The lock for the background task, checked as `admit` would have.
-    async fn into_guard(self) -> Result<crate::container::update_transaction::Guard> {
+    /// The command's turn and the lifecycle lock for its background task,
+    /// checked as `admit` would have.
+    async fn into_guard(self) -> Result<(Turn, crate::container::update_transaction::Guard)> {
         use crate::container::update_transaction::{Guard, BACKGROUND_LOCK_WAIT};
-        match self {
-            Admission::Now(guard) => Ok(guard),
-            Admission::Deferred(data_dir, names) => {
-                let guard = Guard::acquire_waiting(&data_dir, BACKGROUND_LOCK_WAIT).await?;
-                guard.require_clear()?;
-                guard.require_unheld(&names)?;
-                Ok(guard)
+        let (turn, data_dir, names) = match self {
+            Admission::Now(turn, guard) => return Ok((turn, guard)),
+            Admission::Deferred(turn, data_dir, names) => (turn, data_dir, names),
+            Admission::Queued(queue, data_dir, names) => {
+                (queue.lock_owned().await, data_dir, names)
             }
-        }
+        };
+        let guard = Guard::acquire_waiting(&data_dir, BACKGROUND_LOCK_WAIT).await?;
+        guard.require_clear()?;
+        guard.require_unheld(&names)?;
+        Ok((turn, guard))
     }
 }
 
@@ -152,8 +172,8 @@ impl RpcHandler {
         let op_lock = app_op_lock(package_id);
         let data_dir = self.config.data_dir.clone();
         tokio::spawn(async move {
-            let _lifecycle_guard = match admission.into_guard().await {
-                Ok(guard) => guard,
+            let (_turn, _lifecycle_guard) = match admission.into_guard().await {
+                Ok(held) => held,
                 Err(e) => {
                     tracing::error!("package.start {} failed: {:#}", package_id_owned, e);
                     install_log(&format!("START FAIL: {} — {:#}", package_id_owned, e)).await;
@@ -292,8 +312,8 @@ impl RpcHandler {
         let op_lock = app_op_lock(package_id);
         let data_dir = self.config.data_dir.clone();
         tokio::spawn(async move {
-            let _lifecycle_guard = match admission.into_guard().await {
-                Ok(guard) => guard,
+            let (_turn, _lifecycle_guard) = match admission.into_guard().await {
+                Ok(held) => held,
                 Err(e) => {
                     tracing::error!("package.stop {} failed: {:#}", package_id_owned, e);
                     install_log(&format!("STOP FAIL: {} — {:#}", package_id_owned, e)).await;
@@ -404,8 +424,8 @@ impl RpcHandler {
         let op_lock = app_op_lock(package_id);
         let data_dir = self.config.data_dir.clone();
         tokio::spawn(async move {
-            let _lifecycle_guard = match admission.into_guard().await {
-                Ok(guard) => guard,
+            let (_turn, _lifecycle_guard) = match admission.into_guard().await {
+                Ok(held) => held,
                 Err(e) => {
                     tracing::error!("package.restart {} failed: {:#}", package_id_owned, e);
                     install_log(&format!("RESTART FAIL: {} — {:#}", package_id_owned, e)).await;
@@ -2434,7 +2454,7 @@ mod tests {
             super::admit_within(dir.path(), "podsteadr", wait)
                 .await
                 .unwrap(),
-            super::Admission::Now(_)
+            super::Admission::Now(..)
         ));
 
         // Held past the short wait: still accepted, deferred.
@@ -2454,6 +2474,50 @@ mod tests {
             .expect("deferred command never got the lock")
             .unwrap()
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_command_sent_after_a_deferred_one_runs_after_it() {
+        use crate::container::update_transaction::Guard;
+        let dir = tempfile::tempdir().unwrap();
+        let wait = Duration::from_millis(100);
+        let app = "op-order-test";
+        let ran = Arc::new(std::sync::Mutex::new(Vec::new()));
+
+        // A reconcile step holds the lifecycle lock: the Stop is deferred.
+        let held = Guard::acquire(dir.path()).unwrap();
+        let stop = super::admit_within(dir.path(), app, wait).await.unwrap();
+        assert!(matches!(stop, super::Admission::Deferred(..)));
+        let log = ran.clone();
+        let stop_task = tokio::spawn(async move {
+            let _held = stop.into_guard().await.unwrap();
+            log.lock().unwrap().push("stop");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        });
+
+        // The Start sent next must queue behind it, not race it for the lock.
+        let start = super::admit_within(dir.path(), app, wait).await.unwrap();
+        assert!(matches!(start, super::Admission::Queued(..)));
+        let log = ran.clone();
+        let start_task = tokio::spawn(async move {
+            let _held = start.into_guard().await.unwrap();
+            log.lock().unwrap().push("start");
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        drop(held);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            stop_task.await.unwrap();
+            start_task.await.unwrap();
+        })
+        .await
+        .expect("queued commands never ran");
+        assert_eq!(*ran.lock().unwrap(), vec!["stop", "start"]);
+
+        // Once both are done the next command is admitted directly again.
+        assert!(matches!(
+            super::admit_within(dir.path(), app, wait).await.unwrap(),
+            super::Admission::Now(..)
+        ));
     }
 
     #[tokio::test]
