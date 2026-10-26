@@ -52,9 +52,26 @@ catalog_entry() {
   return 1
 }
 
+# The node's selling status, once Routstr answers its admin API. The status
+# is a live read, and Routstr refuses connections for ~20s after its
+# container reports running (pa3, 2026-10-26), so wait rather than read once.
+payout_status() {
+  local deadline=$(( $(date +%s) + ${1:-90} ))
+  local status
+  while (( $(date +%s) < deadline )); do
+    status=$(rpc_result system.settings.get '{"key":"routstr_selling_status"}' 2>/dev/null) || status=""
+    if echo "$status" | jq -e '.value.payout != null' >/dev/null 2>&1; then
+      echo "$status"
+      return 0
+    fi
+    sleep 3
+  done
+  echo "$status"
+  return 1
+}
+
 held_sats() {
-  rpc_result system.settings.get '{"key":"routstr_selling_status"}' \
-    | jq -er '.value.payout.held_sats'
+  payout_status | jq -er '.value.payout.held_sats'
 }
 
 # ────────────────────────────────────────────────────────────────────
@@ -101,7 +118,7 @@ held_sats() {
 }
 
 @test "selling status reports what routstr holds for payout" {
-  run rpc_result system.settings.get '{"key":"routstr_selling_status"}'
+  run payout_status
   [ "$status" -eq 0 ]
   echo "$output" | jq -e '.value.payout_error == null and .value.payout.payout_minimum_sats > 0' >/dev/null
 }
