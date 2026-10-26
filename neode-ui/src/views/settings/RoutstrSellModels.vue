@@ -35,6 +35,24 @@ interface Row extends Offer {
   server_context: number | null
 }
 
+interface RelayCheck {
+  url: string
+  accepted: boolean
+  holds_listing: boolean
+  error?: string
+}
+
+// The node's Nostr listing (routstr.selling.set-listing): a public Routstr
+// provider announcement naming this node's FIPS address.
+interface Listing {
+  enabled: boolean
+  event_id?: string
+  npub?: string
+  endpoint?: string
+  checked_at?: number
+  relays: RelayCheck[]
+}
+
 interface Editor {
   loading: boolean
   error: string
@@ -54,6 +72,10 @@ const newKey = ref('')
 const adding = ref(false)
 const addError = ref('')
 const confirmRemove = ref<string | null>(null)
+const listing = ref<Listing>({ enabled: false, relays: [] })
+const listingBusy = ref(false)
+const listingError = ref('')
+const confirmPublish = ref(false)
 
 const DEFAULT_CONTEXT = 8192
 const DEFAULT_ANSWER = 1024
@@ -63,9 +85,10 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    const res = await rpcClient.call<{ servers?: Server[]; sats_per_usd?: number | null }>({ method: 'routstr.selling.get', timeout: 30_000 })
+    const res = await rpcClient.call<{ servers?: Server[]; sats_per_usd?: number | null; listing?: Listing }>({ method: 'routstr.selling.get', timeout: 30_000 })
     servers.value = res.servers ?? []
     satsPerUsd.value = res.sats_per_usd ?? null
+    listing.value = res.listing ?? { enabled: false, relays: [] }
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Could not load what this node sells'
   } finally {
@@ -140,9 +163,10 @@ async function save(server: Server) {
       prompt_usd_per_million: Number(offer.prompt_usd_per_million),
       completion_usd_per_million: Number(offer.completion_usd_per_million),
     }))
-    const res = await rpcClient.call<{ servers?: Server[]; sats_per_usd?: number | null }>({ method: 'routstr.selling.set-offers', params: { id: server.id, offers }, timeout: 60_000 })
+    const res = await rpcClient.call<{ servers?: Server[]; sats_per_usd?: number | null; listing?: Listing }>({ method: 'routstr.selling.set-offers', params: { id: server.id, offers }, timeout: 180_000 })
     servers.value = res.servers ?? []
     satsPerUsd.value = res.sats_per_usd ?? null
+    if (res.listing) listing.value = res.listing
     closeEditor(server.id)
     toast.success('Saved what this node sells')
   } catch (e) {
@@ -189,6 +213,44 @@ async function removeServer(server: Server) {
   } catch (e) {
     toast.error(e instanceof Error ? e.message : 'Could not remove the server')
   }
+}
+
+// Publishing is public, so the first press only asks for confirmation.
+async function setListing(enabled: boolean) {
+  if (enabled && !listing.value.enabled && !confirmPublish.value) {
+    confirmPublish.value = true
+    return
+  }
+  confirmPublish.value = false
+  listingBusy.value = true
+  listingError.value = ''
+  try {
+    listing.value = await rpcClient.call<Listing>({ method: 'routstr.selling.set-listing', params: { enabled }, timeout: 180_000 })
+    const held = listing.value.relays.filter(r => r.holds_listing).length
+    toast.success(enabled
+      ? `Listing published; ${held} of ${listing.value.relays.length} relays have it`
+      : 'Asked relays to delete the listing')
+  } catch (e) {
+    listingError.value = e instanceof Error ? e.message : 'Could not reach the relays'
+  } finally {
+    listingBusy.value = false
+  }
+}
+
+function relayStatus(relay: RelayCheck) {
+  if (listing.value.enabled) {
+    if (relay.holds_listing) return 'Has the listing'
+    return relay.accepted ? 'Accepted, not found when checked' : `Refused${relay.error ? `: ${relay.error}` : ''}`
+  }
+  return relay.holds_listing ? 'Still shows the listing' : 'Listing gone'
+}
+
+function relayOk(relay: RelayCheck) {
+  return listing.value.enabled ? relay.holds_listing : !relay.holds_listing
+}
+
+function checkedAt() {
+  return listing.value.checked_at ? new Date(listing.value.checked_at * 1000).toLocaleString() : ''
 }
 
 function sold(server: Server) {
@@ -296,6 +358,41 @@ onMounted(load)
         </li>
       </ul>
       <p v-if="servers.length === 0" class="text-sm text-white/60 mt-3">Install Routstr Provider to sell AI.</p>
+
+      <div v-if="servers.length > 0" class="mt-4 rounded-lg bg-white/5 px-4 py-3">
+        <h5 class="text-sm text-white/80">Announce on Nostr</h5>
+        <p class="text-xs text-white/50 mt-1">
+          Lists the models and prices above on Routstr’s public relays, so other mesh nodes can find this node.
+          Anyone can see this node’s mesh address, mints and prices; only nodes on the FIPS mesh can buy.
+        </p>
+        <p v-if="listing.enabled" class="text-xs text-white/60 mt-2">
+          Published<template v-if="checkedAt()">, checked {{ checkedAt() }}</template>. Saving prices publishes again.
+          <span v-if="listing.endpoint" class="block font-mono text-white/40 break-all mt-1">{{ listing.endpoint }}</span>
+        </p>
+        <ul v-if="listing.relays.length" class="mt-2 space-y-1" aria-label="Relays">
+          <li v-for="relay in listing.relays" :key="relay.url" class="text-xs flex flex-wrap gap-x-2">
+            <span class="font-mono text-white/60 break-all">{{ relay.url }}</span>
+            <span :class="relayOk(relay) ? 'text-green-300' : 'text-orange-300'">{{ relayStatus(relay) }}</span>
+          </li>
+        </ul>
+        <p v-if="confirmPublish" class="text-xs text-orange-300 mt-2">
+          This publishes to public relays. Press again to confirm.
+        </p>
+        <div v-if="listingError" class="mt-2 alert-error text-sm">{{ listingError }}</div>
+        <div class="flex flex-wrap gap-2 mt-3">
+          <button
+            class="px-4 py-2 glass-button rounded-lg text-sm font-medium disabled:opacity-50 min-h-[44px]"
+            :disabled="listingBusy"
+            @click="setListing(true)"
+          >{{ listingBusy ? 'Talking to relays…' : listing.enabled ? 'Publish again' : confirmPublish ? 'Confirm publish' : 'Publish listing' }}</button>
+          <button
+            v-if="listing.enabled"
+            class="px-4 py-2 glass-button rounded-lg text-sm font-medium disabled:opacity-50 min-h-[44px]"
+            :disabled="listingBusy"
+            @click="setListing(false)"
+          >Withdraw listing</button>
+        </div>
+      </div>
 
       <div class="mt-4">
         <h5 class="text-sm text-white/80">Add a server on your network</h5>

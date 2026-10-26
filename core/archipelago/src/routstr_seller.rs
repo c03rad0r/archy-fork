@@ -148,6 +148,19 @@ impl Admin {
         self.send(reqwest::Method::DELETE, path, None).await
     }
 
+    /// Routstr's public info: version and the mints it accepts.
+    pub(crate) async fn info(&self) -> Result<Value> {
+        Ok(self
+            .client
+            .get(format!("{}/v1/info", self.app))
+            .send()
+            .await
+            .context("Routstr Provider is not running")?
+            .error_for_status()?
+            .json()
+            .await?)
+    }
+
     /// The public catalog buyers see, with each model's sats quote.
     async fn catalog(&self) -> Result<Value> {
         Ok(self
@@ -380,7 +393,7 @@ fn parse_models(listing: &Value) -> Vec<ServerModel> {
 
 /// The ID buyers use for a model: Routstr strips anything before the first
 /// slash (`routstr/upstream/model_paths.py`, `public_model_id`).
-fn public_id(model_id: &str) -> &str {
+pub(crate) fn public_id(model_id: &str) -> &str {
     model_id.split_once('/').map_or(model_id, |(_, rest)| rest)
 }
 

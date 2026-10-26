@@ -1124,13 +1124,36 @@ impl RpcHandler {
         method: &str,
         params: Option<serde_json::Value>,
     ) -> Result<serde_json::Value> {
+        use crate::routstr_listing as listing;
         use crate::routstr_seller as seller;
         let params = params.unwrap_or_default();
+        let ctx = listing::Relays {
+            data_dir: &self.config.data_dir,
+            config_relays: &self.config.nostr_relays,
+            tor_proxy: self.config.nostr_tor_proxy.as_deref(),
+        };
         let text = |key: &str| params.get(key).and_then(|v| v.as_str()).map(str::to_string);
         let result: Result<serde_json::Value> = async {
             let admin = seller::Admin::login(&self.config.data_dir).await?;
             match method {
-                "routstr.selling.get" => Ok(serde_json::to_value(seller::selling(&admin).await?)?),
+                "routstr.selling.get" => {
+                    let mut out = serde_json::to_value(seller::selling(&admin).await?)?;
+                    out["listing"] =
+                        serde_json::to_value(listing::load(&self.config.data_dir).await)?;
+                    Ok(out)
+                }
+                "routstr.selling.set-listing" => {
+                    let on = params
+                        .get("enabled")
+                        .and_then(|v| v.as_bool())
+                        .ok_or_else(|| anyhow::anyhow!("Missing enabled"))?;
+                    let listing = if on {
+                        listing::publish(&ctx, &admin).await?
+                    } else {
+                        listing::withdraw(&ctx).await?
+                    };
+                    Ok(serde_json::to_value(listing)?)
+                }
                 "routstr.selling.add-server" => {
                     let url =
                         text("url").ok_or_else(|| anyhow::anyhow!("Enter the server's address"))?;
@@ -1145,6 +1168,7 @@ impl RpcHandler {
                 "routstr.selling.remove-server" => {
                     let id = text("id").ok_or_else(|| anyhow::anyhow!("Missing server id"))?;
                     seller::remove_server(&admin, &id).await?;
+                    listing::refresh(&ctx, &admin).await;
                     Ok(serde_json::json!({ "removed": true }))
                 }
                 "routstr.selling.set-offers" => {
@@ -1153,7 +1177,11 @@ impl RpcHandler {
                         serde_json::from_value(params.get("offers").cloned().unwrap_or_default())
                             .map_err(|e| anyhow::anyhow!("Invalid offers: {e}"))?;
                     seller::set_offers(&admin, &id, offers).await?;
-                    Ok(serde_json::to_value(seller::selling(&admin).await?)?)
+                    listing::refresh(&ctx, &admin).await;
+                    let mut out = serde_json::to_value(seller::selling(&admin).await?)?;
+                    out["listing"] =
+                        serde_json::to_value(listing::load(&self.config.data_dir).await)?;
+                    Ok(out)
                 }
                 other => anyhow::bail!("Unknown method {other}"),
             }

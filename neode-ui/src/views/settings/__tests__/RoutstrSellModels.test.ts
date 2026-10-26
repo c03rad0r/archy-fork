@@ -14,12 +14,22 @@ const LOCAL = {
 }
 const SPARK = { id: 'custom-2', url: 'http://192.168.88.198:8000/v1', local: false, has_key: true, offers: [] }
 
+const PUBLISHED = {
+  enabled: true, event_id: 'ab'.repeat(32), npub: 'npub1seller', endpoint: 'http://npub1seller.fips:5679/routstr', checked_at: 1_792_982_674,
+  relays: [
+    { url: 'wss://relay.routstr.com', accepted: true, holds_listing: true },
+    { url: 'wss://nos.lol', accepted: false, holds_listing: false, error: 'blocked: rate limited' },
+  ],
+}
+let listingReply: unknown = PUBLISHED
+
 function backend(servers: unknown[] = [LOCAL], models: Record<string, unknown[]> = {}) {
   call.mockImplementation(async (req: { method: string; params?: { id?: string } }) => {
     if (req.method === 'routstr.selling.get') return { servers, sats_per_usd: 1250 }
     if (req.method === 'routstr.selling.server-models') return { models: models[req.params!.id!] ?? [] }
     if (req.method === 'routstr.selling.add-server') return { id: 'custom-2', models: models['custom-2'] ?? [] }
     if (req.method === 'routstr.selling.set-offers') return { servers, sats_per_usd: 1250 }
+    if (req.method === 'routstr.selling.set-listing') return listingReply
     return {}
   })
 }
@@ -119,5 +129,51 @@ describe('RoutstrSellModels', () => {
     const w = mount(RoutstrSellModels); await flushPromises()
     expect(w.text()).toContain('Routstr Provider is not installed')
     expect(button(w, 'Retry').exists()).toBe(true)
+  })
+
+  it('publishes the Nostr listing only after confirmation and shows each relay', async () => {
+    backend()
+    listingReply = PUBLISHED
+    const w = mount(RoutstrSellModels); await flushPromises()
+    expect(w.text()).toContain('Announce on Nostr')
+    await button(w, 'Publish listing').trigger('click'); await flushPromises()
+    expect(sent('routstr.selling.set-listing')).toEqual([])
+    expect(w.text()).toContain('This publishes to public relays')
+    await button(w, 'Confirm publish').trigger('click'); await flushPromises()
+    expect(sent('routstr.selling.set-listing')).toEqual([{ enabled: true }])
+    expect(toast.success).toHaveBeenCalledWith('Listing published; 1 of 2 relays have it')
+    expect(w.text()).toContain('http://npub1seller.fips:5679/routstr')
+    expect(w.text()).toContain('wss://relay.routstr.comHas the listing')
+    expect(w.text()).toContain('Refused: blocked: rate limited')
+    expect(button(w, 'Publish again').exists()).toBe(true)
+  })
+
+  it('withdraws a published listing and reports relays that still show it', async () => {
+    call.mockImplementation(async (req: { method: string }) => {
+      if (req.method === 'routstr.selling.get') return { servers: [LOCAL], sats_per_usd: 1250, listing: PUBLISHED }
+      if (req.method === 'routstr.selling.set-listing') return {
+        enabled: false,
+        relays: [
+          { url: 'wss://relay.routstr.com', accepted: true, holds_listing: false },
+          { url: 'wss://relay.damus.io', accepted: true, holds_listing: true },
+        ],
+      }
+      return {}
+    })
+    const w = mount(RoutstrSellModels); await flushPromises()
+    await button(w, 'Withdraw listing').trigger('click'); await flushPromises()
+    expect(sent('routstr.selling.set-listing')).toEqual([{ enabled: false }])
+    expect(w.text()).toContain('Listing gone')
+    expect(w.text()).toContain('Still shows the listing')
+    expect(button(w, 'Withdraw listing')).toBeUndefined()
+  })
+
+  it('shows why publishing failed', async () => {
+    backend()
+    const w = mount(RoutstrSellModels); await flushPromises()
+    call.mockRejectedValueOnce(new Error('Selling AI: Nothing is for sale yet; choose a model and a price first'))
+    await button(w, 'Publish listing').trigger('click')
+    await button(w, 'Confirm publish').trigger('click'); await flushPromises()
+    expect(w.text()).toContain('Nothing is for sale yet')
   })
 })
