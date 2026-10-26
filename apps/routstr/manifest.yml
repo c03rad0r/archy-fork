@@ -25,8 +25,12 @@ app:
       - key: ADMIN_PASSWORD
         secret_file: routstr-admin-password
       # llama-server's generated key: the only credential for its private API.
+      # Optional only so that reconcile, which resolves secrets for every
+      # catalog app, does not fail on nodes without llama-server. Installing
+      # Routstr installs llama-server (a dependency) and its key first.
       - key: UPSTREAM_API_KEY
         secret_file: llama-server-api-key
+        optional: true
     # The node wallet owns which mints are trusted and where earnings go.
     # Re-applied on every start by archy-start.py (Routstr's saved settings
     # would otherwise win after the first boot).

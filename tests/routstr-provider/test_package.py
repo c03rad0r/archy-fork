@@ -47,7 +47,7 @@ class ProviderPackageTests(unittest.TestCase):
             {"name": "routstr-admin-password", "kind": "hex32"}])
         self.assertEqual(container["secret_env"], [
             {"key": "ADMIN_PASSWORD", "secret_file": "routstr-admin-password"},
-            {"key": "UPSTREAM_API_KEY", "secret_file": "llama-server-api-key"}])
+            {"key": "UPSTREAM_API_KEY", "secret_file": "llama-server-api-key", "optional": True}])
         self.assertNotIn("ADMIN_PASSWORD", self.env)
         self.assertNotIn("NSEC", self.env)
         self.assertEqual(self.env["AUTO_GENERATE_NSEC"], "false")
