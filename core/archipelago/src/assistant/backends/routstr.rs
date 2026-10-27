@@ -1,6 +1,6 @@
 //! The Routstr leg of the D-04 backend chain — the third and last fallback,
 //! reached only when Ollama and Claude are both unavailable. An OpenAI-
-//! compatible `POST /v1/chat/completions` paid per request in Cashu ecash,
+//! compatible `POST /v1/chat/completions` paid from a prepaid, Cashu-funded API key,
 //! with providers/models/prices discovered over Nostr (kind `ROUTSTR_KIND`).
 //!
 //! **Task 1's decision (`proceed-docs-with-probe-first`, see `13-13-SUMMARY.md`):**
@@ -41,6 +41,7 @@ use serde_json::{json, Value};
 
 use super::{Backend, BackendTurn};
 use crate::assistant::egress::{self, EgressVerdict};
+use crate::assistant::routstr_account;
 use crate::assistant::tools::{ChatMessage, Role, ToolCall, ToolDef};
 use crate::swarm::payment::PaymentPolicy;
 
@@ -76,15 +77,6 @@ const DISCOVERY_CACHE_TTL: Duration = Duration::from_secs(300);
 /// concern.
 pub const ROUTSTR_MAX_TOKENS: u32 = 1024;
 const ROUTSTR_HTTP_TIMEOUT: Duration = Duration::from_secs(60);
-/// 13-ROUTSTR-FINDINGS.md row 6: **NOT OBSERVED** — no provider endpoint
-/// was ever discovered, so the probe never got to see a provider name its
-/// own header. `docs.routstr.com` cites `Authorization: Bearer cashuA…` as
-/// the primary spelling (an `X-Cashu` header is also documented as an
-/// alternative); Task 1's decision governs proceeding against this docs
-/// value, with the response-shape check in `send_paid_request` as the
-/// fail-loud check against a wrong guess.
-const PAYMENT_HEADER: &str = "Authorization";
-
 /// One Nostr-discovered Routstr provider, parsed from a `ROUTSTR_KIND`
 /// event's JSON content per `13-RESEARCH.md`'s cited shape (`endpoints`,
 /// `models`, `pricing`). 13-ROUTSTR-FINDINGS.md rows 3-5 are all **NOT
@@ -242,22 +234,6 @@ fn select_provider(
         .min_by_key(|(_, _, price, _)| *price)
 }
 
-/// D-05: build the Cashu payment token via the existing budget-capped
-/// primitive — **never hand-rolled here** (T-13-89). `Ok(None)` means the
-/// price exceeds the remaining allowance, or the wallet/mint declined; the
-/// caller decides how to handle that (Task 2's own contract stops at "call
-/// this and propagate a clear error on `None`" — the typed, `loop_.rs`-
-/// downcastable signal is 13-13 Task 3's addition, see `send_paid_request`'s
-/// caller below).
-async fn attach_payment(
-    data_dir: &std::path::Path,
-    policy: &PaymentPolicy,
-    accepted_mints: &[String],
-    price_sats: u64,
-) -> Result<Option<String>> {
-    crate::swarm::payment::auto_pay_token(data_dir, policy, accepted_mints, price_sats).await
-}
-
 /// OpenAI-shape `tool_calls[]` parsing. This is the ONE backend whose
 /// `function.arguments` arrives as a JSON-ENCODED STRING (AI-SPEC §3
 /// Pitfall 2) rather than an already-parsed object (Ollama) or a native
@@ -367,6 +343,7 @@ impl RoutstrBackend {
             tor_proxy,
         }
     }
+
 }
 
 #[async_trait]
@@ -414,24 +391,28 @@ impl RoutstrBackend {
             );
         };
 
-        // D-05: pay via the existing budget-capped primitive — never
-        // hand-rolled here (T-13-89). A `None` return means the price
-        // exceeds the remaining allowance, or the wallet/mint declined.
+        // D-05: fund this provider's prepaid API key via the budget-capped
+        // primitive — never hand-rolled here (T-13-89). Only the shortfall
+        // between the key's credit and this quote is deposited, and the
+        // deposit is recorded against the allowance by `routstr_account`.
+        // `Declined` means the allowance or the wallet refused that deposit.
         // 13-13 Task 3: this is a TYPED signal (`crate::assistant::BudgetExhausted`),
         // not a plain string bail — `loop_.rs` downcasts it out of the
         // generic `Err` to stop the turn cleanly (no retry, no re-price,
         // no partial spend) rather than treating it like an ordinary
         // transport error that might be worth another attempt.
-        let token = match attach_payment(
+        let _account = routstr_account::lock().await;
+        let api_key = match routstr_account::fund(
             &self.data_dir,
+            &endpoint,
             &self.policy,
             &self.accepted_mints,
             price_sats,
         )
         .await?
         {
-            Some(t) => t,
-            None => {
+            routstr_account::Funding::Ready { api_key, .. } => api_key,
+            routstr_account::Funding::Declined { .. } => {
                 return Err(crate::assistant::BudgetExhausted {
                     remaining_sats: remaining_budget,
                     quoted_price_sats: price_sats,
@@ -440,30 +421,12 @@ impl RoutstrBackend {
             }
         };
 
-        // D-05/S-12: the payment already went through at this point — a
-        // Cashu token was built and its proofs already committed by
-        // `attach_payment`/`auto_pay_token`, regardless of whether the
-        // chat HTTP call below succeeds. Record it against the operator's
-        // persisted allowance NOW, before attempting the request, not
-        // after — reloaded fresh from disk (rather than mutating
-        // `self.policy`'s turn-start snapshot) so concurrent spend from
-        // elsewhere is never clobbered by a stale in-memory copy. A
-        // failure to persist is logged, never surfaced as a chat error —
-        // the payment already happened either way.
-        let mut budget = crate::assistant::AssistantBudget::load(&self.data_dir).await;
-        if let Err(e) = budget.record_spend(&self.data_dir, price_sats).await {
-            tracing::warn!(
-                error = %e,
-                "routstr: failed to persist the budget spend (the payment itself already succeeded)"
-            );
-        }
-
-        self.send_paid_request(&model, &endpoint, &token, system, tools, history)
+        self.send_paid_request(&model, &endpoint, &api_key, system, tools, history)
             .await
     }
 
     /// The actual OpenAI-shaped HTTP call, given an already-selected
-    /// model/endpoint and an already-built payment token. Split out so
+    /// model/endpoint and an already-funded API key. Split out so
     /// tests can exercise the wire format (headers, `tools`, generation
     /// cap, tool-call parsing) against a local HTTP stub without ever
     /// going through provider discovery or a real payment.
@@ -471,7 +434,7 @@ impl RoutstrBackend {
         &self,
         model: &str,
         endpoint: &str,
-        token: &str,
+        api_key: &str,
         system: &str,
         tools: &[ToolDef],
         history: &[ChatMessage],
@@ -537,9 +500,11 @@ impl RoutstrBackend {
             .timeout(ROUTSTR_HTTP_TIMEOUT)
             .build()?;
         let url = format!("{}/v1/chat/completions", endpoint.trim_end_matches('/'));
+        // The key's balance pays; the unspent part of the quote stays on it
+        // as credit for the next request.
         let resp = client
             .post(&url)
-            .header(PAYMENT_HEADER, format!("Bearer {token}"))
+            .bearer_auth(api_key)
             .json(&body)
             .send()
             .await?;
@@ -595,9 +560,11 @@ impl RoutstrBackend {
     }
 }
 
+/// Local HTTP stub standing in for a Routstr provider, shared with
+/// `assistant::routstr_account`'s tests.
 #[cfg(test)]
-mod tests {
-    use super::*;
+pub(crate) mod test_stub {
+    use serde_json::Value;
     use std::sync::Arc;
     use tokio::net::TcpListener;
     use tokio::sync::Mutex as AsyncMutex;
@@ -605,28 +572,28 @@ mod tests {
     /// One HTTP request captured by the stub server: the path hit, the
     /// headers, and the parsed JSON body sent.
     #[derive(Debug, Clone)]
-    struct CapturedRequest {
-        path: String,
-        headers: std::collections::HashMap<String, String>,
-        body: Value,
+    pub(crate) struct CapturedRequest {
+        pub(crate) path: String,
+        pub(crate) headers: std::collections::HashMap<String, String>,
+        pub(crate) body: Value,
     }
 
     /// A minimal local HTTP stub standing in for a Routstr provider's
     /// `/v1/chat/completions` endpoint. Same `hyper`-direct pattern as
     /// `ollama.rs`'s `StubOllama` (no mock-HTTP crate exists in this
     /// workspace).
-    struct StubRoutstr {
-        base_url: String,
-        captured: Arc<AsyncMutex<Vec<CapturedRequest>>>,
-        response: Arc<AsyncMutex<(u16, Value)>>,
+    pub(crate) struct StubRoutstr {
+        pub(crate) base_url: String,
+        pub(crate) captured: Arc<AsyncMutex<Vec<CapturedRequest>>>,
+        pub(crate) response: Arc<AsyncMutex<(u16, Value)>>,
     }
 
     impl StubRoutstr {
-        async fn start(response: Value) -> Self {
+        pub(crate) async fn start(response: Value) -> Self {
             Self::start_with_status(200, response).await
         }
 
-        async fn start_with_status(status: u16, response: Value) -> Self {
+        pub(crate) async fn start_with_status(status: u16, response: Value) -> Self {
             let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind stub");
             let addr = listener.local_addr().expect("local_addr");
             let captured = Arc::new(AsyncMutex::new(Vec::new()));
@@ -691,10 +658,17 @@ mod tests {
             }
         }
 
-        async fn captured(&self) -> Vec<CapturedRequest> {
+        pub(crate) async fn captured(&self) -> Vec<CapturedRequest> {
             self.captured.lock().await.clone()
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_stub::*;
+    use super::*;
+
 
     fn chat_response_text(text: &str) -> Value {
         json!({
@@ -872,7 +846,7 @@ mod tests {
             .send_paid_request(
                 "model-a",
                 &stub.base_url,
-                "cashuAtesttoken",
+                "sk-testkey",
                 "sys prompt",
                 &[tool],
                 &history,
@@ -945,7 +919,7 @@ mod tests {
             .send_paid_request(
                 "model-a",
                 &stub.base_url,
-                "cashuAtesttoken",
+                "sk-testkey",
                 "sys",
                 &[],
                 &[],
@@ -986,40 +960,25 @@ mod tests {
     }
 
     // -----------------------------------------------------------------
-    // Behavior 8: payment is attached using the header spelling
-    // 13-ROUTSTR-FINDINGS.md recorded, and the token comes from the
-    // existing primitive — never constructed here.
+    // Behavior 8: the request is paid from the node's prepaid API key
+    // (Routstr's recommended mode), never with a per-request token.
     // -----------------------------------------------------------------
     #[tokio::test]
-    async fn payment_token_is_attached_via_the_documented_header() {
+    async fn request_is_paid_with_the_api_key() {
         let stub = StubRoutstr::start(chat_response_text("ok")).await;
         let backend = backend_for(&stub.base_url, 1_000);
         backend
-            .send_paid_request(
-                "model-a",
-                &stub.base_url,
-                "cashuAsometesttoken",
-                "sys",
-                &[],
-                &[],
-            )
+            .send_paid_request("model-a", &stub.base_url, "sk-nodekey", "sys", &[], &[])
             .await
             .expect("send");
         let reqs = stub.captured().await;
-        // HTTP header names are case-insensitive on the wire — hyper
-        // canonicalizes to lowercase when iterating captured headers, so
-        // compare case-insensitively rather than assuming the exact
-        // capitalization `PAYMENT_HEADER` uses when constructing the
-        // request survives round-trip capture.
         assert_eq!(
-            reqs[0]
-                .headers
-                .get(&PAYMENT_HEADER.to_lowercase())
-                .map(|s| s.as_str()),
-            Some("Bearer cashuAsometesttoken"),
-            "the payment header spelling must match 13-ROUTSTR-FINDINGS.md's cited value: {:?}",
+            reqs[0].headers.get("authorization").map(|s| s.as_str()),
+            Some("Bearer sk-nodekey"),
+            "{:?}",
             reqs[0].headers
         );
+        assert!(!reqs[0].headers.contains_key("x-cashu"));
     }
 
     /// A price over the remaining budget declines WITHOUT touching the
@@ -1079,7 +1038,7 @@ mod tests {
             .send_paid_request(
                 "model-a",
                 &stub.base_url,
-                "cashuAtesttoken",
+                "sk-testkey",
                 "sys",
                 &[],
                 &history,
@@ -1105,7 +1064,7 @@ mod tests {
             .send_paid_request(
                 "model-a",
                 &stub.base_url,
-                "cashuAtesttoken",
+                "sk-testkey",
                 "sys",
                 &[],
                 &[],
@@ -1127,7 +1086,7 @@ mod tests {
             .send_paid_request(
                 "model-a",
                 &stub.base_url,
-                "cashuAtesttoken",
+                "sk-testkey",
                 "sys",
                 &[],
                 &[],
@@ -1153,7 +1112,7 @@ mod tests {
             .send_paid_request(
                 "model-a",
                 "http://127.0.0.1:1",
-                "cashuAtesttoken",
+                "sk-testkey",
                 "sys",
                 &[],
                 &[],
