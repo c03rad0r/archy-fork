@@ -11,6 +11,7 @@ import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -1191,6 +1192,34 @@ fun WebViewScreen(
                                     hasError = true
                                     isLoading = false
                                 }
+                            }
+
+                            // A VPS node's public IP accepts TCP, so it wins the
+                            // start race — but the node's management source guard
+                            // answers public sources with a bare nginx 404 by
+                            // design. That's an HTTP response, not a network
+                            // error, so onReceivedError never fired and the kiosk
+                            // sat on "404 Not Found" (podsteadr/redtailhawk,
+                            // 2026-10-28). Treat it as the wrong origin: switch to
+                            // the mesh and remember that for the next launch.
+                            override fun onReceivedHttpError(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                                errorResponse: WebResourceResponse?,
+                            ) {
+                                if (request?.isForMainFrame != true) return
+                                if (errorResponse?.statusCode != 404) return
+                                val mesh = meshFallbackUrl ?: return
+                                val url = request.url?.toString() ?: return
+                                if (triedMeshFallback || !url.startsWith(serverUrl)) return
+                                triedMeshFallback = true
+                                isLoading = true
+                                StartUrlCache.put(
+                                    appContext,
+                                    StartUrlCache.key(serverUrl, meshFallbackUrl),
+                                    mesh,
+                                )
+                                view?.loadUrl(mesh + url.removePrefix(serverUrl))
                             }
 
                             // Node apps (e.g. NetBird) terminate TLS with a
