@@ -28,6 +28,10 @@
 pub mod anchors;
 pub mod app_ports;
 pub mod config;
+/// Contract tests asserting the generated `fips.yaml` against the verbatim
+/// upstream example at the pinned tag. Test-only module — see the file header.
+#[cfg(test)]
+mod config_upstream_contract;
 pub mod dial;
 pub mod endpoints;
 pub mod iface;
