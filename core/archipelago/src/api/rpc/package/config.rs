@@ -497,6 +497,14 @@ pub(super) fn all_container_names(package_id: &str) -> Vec<String> {
             "netbird-dashboard".into(),
             "netbird-server".into(),
         ],
+        // podsteadr stack. The app's container is "podsteadr-app", not its
+        // app id (see apps/podsteadr/manifest.yml's container_name comment).
+        "podsteadr" => vec![
+            "podsteadr-app".into(),
+            "podsteadr-blossom".into(),
+            "podsteadr-mediamtx".into(),
+            "podsteadr-player".into(),
+        ],
         // Pine voice-assistant stack: launcher + the two Wyoming engines.
         "pine" => vec![
             "pine".into(),

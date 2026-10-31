@@ -1,6 +1,6 @@
 use super::config::{
-    get_app_capabilities, get_containers_for_app, get_data_dirs_for_app, get_health_check_args,
-    get_memory_limit, is_valid_docker_image,
+    all_container_names, get_app_capabilities, get_containers_for_app, get_data_dirs_for_app,
+    get_health_check_args, get_memory_limit, is_valid_docker_image,
 };
 use super::dependencies::{ordered_containers_for_start, startup_order};
 use super::install::install_log;
@@ -157,10 +157,7 @@ impl RpcHandler {
 
         // Clear user-stopped flag — user explicitly started this app.
         // Must happen BEFORE the spawn (ordering contract with crash recovery).
-        crate::crash_recovery::clear_user_stopped(&self.config.data_dir, package_id).await;
-        for name in &to_start {
-            crate::crash_recovery::clear_user_stopped(&self.config.data_dir, name).await;
-        }
+        clear_package_user_stopped(&self.config.data_dir, package_id, &to_start).await;
 
         let package_id_owned = package_id.to_string();
         let companion_app_id = package_id_owned.clone();
@@ -396,10 +393,7 @@ impl RpcHandler {
         // Restart does not mark user-stopped; user wants the app to keep
         // running. Clear any lingering marker so downstream layers don't
         // interpret the brief podman stop as user intent.
-        crate::crash_recovery::clear_user_stopped(&self.config.data_dir, package_id).await;
-        for name in &containers {
-            crate::crash_recovery::clear_user_stopped(&self.config.data_dir, name).await;
-        }
+        clear_package_user_stopped(&self.config.data_dir, package_id, &containers).await;
 
         let package_id_owned = package_id.to_string();
         let companion_app_id = package_id_owned.clone();
@@ -1275,6 +1269,19 @@ async fn do_orchestrator_package_stop(
         Ok(())
     } else {
         Err(anyhow::anyhow!("Stop failed: {}", errors.join("; ")))
+    }
+}
+
+/// Clear the user-stopped markers package.stop sets for `package_id`: the
+/// package id, `names` (what is being started), and every container name in
+/// the package's list. Stop marks live container names, which for some stacks
+/// differ from the member app ids start works with (podsteadr-app vs
+/// podsteadr, immich_server vs immich); a marker left behind keeps the
+/// reconcile guard and crash recovery from ever bringing that member back.
+async fn clear_package_user_stopped(data_dir: &Path, package_id: &str, names: &[String]) {
+    crate::crash_recovery::clear_user_stopped(data_dir, package_id).await;
+    for name in names.iter().cloned().chain(all_container_names(package_id)) {
+        crate::crash_recovery::clear_user_stopped(data_dir, &name).await;
     }
 }
 
@@ -2415,12 +2422,52 @@ pub(super) fn orchestrator_uninstall_app_ids(package_id: &str) -> Vec<String> {
             "immich-redis".into(),
             "immich".into(),
         ],
+        // podsteadr: 4-member stack; same rationale as immich — without this,
+        // uninstalling "podsteadr" leaves blossom, mediamtx and the player
+        // enabled for the reconciler to resurrect forever.
+        "podsteadr" => vec![
+            "podsteadr-blossom".into(),
+            "podsteadr-mediamtx".into(),
+            "podsteadr-player".into(),
+            "podsteadr".into(),
+        ],
         _ => vec![package_id.to_string()],
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn start_clears_stop_markers_on_container_names_that_differ_from_app_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        // What package.stop marks for podsteadr: the package id, the live
+        // container names, and the stack's member app ids.
+        for name in [
+            "podsteadr",
+            "podsteadr-app",
+            "podsteadr-player",
+            "podsteadr-mediamtx",
+            "podsteadr-blossom",
+            "unrelated-app",
+        ] {
+            crate::crash_recovery::mark_user_stopped(dir.path(), name).await;
+        }
+        // package.start works with member app ids only.
+        let members: Vec<String> = [
+            "podsteadr-blossom",
+            "podsteadr-mediamtx",
+            "podsteadr-player",
+            "podsteadr",
+        ]
+        .map(String::from)
+        .to_vec();
+        super::clear_package_user_stopped(dir.path(), "podsteadr", &members).await;
+        let left = crate::crash_recovery::load_user_stopped(dir.path()).await;
+        assert_eq!(
+            left,
+            std::collections::HashSet::from(["unrelated-app".to_string()])
+        );
+    }
     #[test]
     fn npm_environment_backup_is_private_exact_and_removed_on_drop() {
         use std::os::unix::fs::PermissionsExt;

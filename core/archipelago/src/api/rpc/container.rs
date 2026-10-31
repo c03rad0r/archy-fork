@@ -632,6 +632,7 @@ fn stack_health_members(app_id: &str) -> Option<&'static [&'static str]> {
             Some(&["archy-btcpay-db", "archy-nbxplorer", "btcpay-server"])
         }
         "immich" => Some(&["immich_postgres", "immich_redis", "immich_server"]),
+        "podsteadr" => Some(&["podsteadr-blossom", "podsteadr-mediamtx", "podsteadr-app"]),
         "indeedhub" => Some(&[
             "indeedhub-postgres",
             "indeedhub-redis",
@@ -676,6 +677,10 @@ fn status_app_id_candidates(app_id: &str) -> Vec<String> {
             push("immich");
             push("immich_server");
         }
+        "podsteadr" => {
+            push("podsteadr");
+            push("podsteadr-app");
+        }
         _ => push(app_id),
     }
 
@@ -698,6 +703,7 @@ fn status_container_name_candidates(app_id: &str) -> Vec<String> {
         "electrs" | "mempool-electrs" => push("electrumx"),
         "mempool" | "mempool-web" | "archy-mempool-web" => push("mempool"),
         "immich" => push("immich_server"),
+        "podsteadr" => push("podsteadr-app"),
         _ => {}
     }
 

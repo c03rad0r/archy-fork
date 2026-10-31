@@ -71,6 +71,12 @@ pub fn stack_member_app_ids(package_id: &str) -> &'static [&'static str] {
         }
         "netbird" => &["netbird-server", "netbird-dashboard", "netbird"],
         "pine" => &["pine-whisper", "pine-piper", "pine-openwakeword", "pine"],
+        "podsteadr" => &[
+            "podsteadr-blossom",
+            "podsteadr-mediamtx",
+            "podsteadr-player",
+            "podsteadr",
+        ],
         // The legacy umbrella id maps to the split stack (the orchestrator's
         // umbrella alias handles this too; listing it here keeps the RPC
         // layer's fan-out explicit).
@@ -104,6 +110,7 @@ pub fn owning_package(app_id: &str) -> &str {
         "netbird",
         "mempool",
         "pine",
+        "podsteadr",
     ];
     for stack in STACKS {
         if stack_member_app_ids(stack).contains(&app_id) {
@@ -140,6 +147,8 @@ mod tests {
         assert_eq!(owning_package("immich-postgres"), "immich");
         assert_eq!(owning_package("indeedhub-relay"), "indeedhub");
         assert_eq!(owning_package("archy-nbxplorer"), "btcpay-server");
+        assert_eq!(owning_package("podsteadr-player"), "podsteadr");
+        assert_eq!(owning_package("podsteadr"), "podsteadr");
         assert_eq!(owning_package("lnd"), "lnd");
     }
 

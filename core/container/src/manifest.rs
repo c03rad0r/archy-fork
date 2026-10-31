@@ -1950,6 +1950,13 @@ app:
         // DATUM's Stratum port is a raw public mining protocol; its separate
         // administration interface remains gated and loopback-bound.
         // Qortal 12392/12394 are its blockchain and QDN p2p wire protocols.
+        // podsteadr (2026-10-19): 8095 serves public RSS feeds and the
+        // marketplace API to podcast clients and other instances (the app
+        // gates its own sensitive routes with NIP-98); podsteadr-blossom 8098
+        // serves public enclosure reads (uploads need BUD-02 signed auth);
+        // podsteadr-mediamtx 1935/8189/8889/8890 are RTMP/ICE/WHIP ingest and
+        // HLS playback, with publish gated by a per-stream secret checked via
+        // podsteadr's auth webhook.
         // Compare exact endpoints, not just a count that can hide substitutions.
         let expected = [
             ("bitcoin-core", 8333),
@@ -1975,6 +1982,13 @@ app:
             ("pine-openwakeword", 10400),
             ("pine-piper", 10200),
             ("pine-whisper", 10300),
+            ("podsteadr", 8095),
+            ("podsteadr-blossom", 8098),
+            ("podsteadr-mediamtx", 1935),
+            ("podsteadr-mediamtx", 8189),
+            ("podsteadr-mediamtx", 8889),
+            ("podsteadr-mediamtx", 8890),
+            ("podsteadr-player", 8097),
             ("qortal", 12392),
             ("qortal", 12394),
             ("router", 1900),

@@ -341,6 +341,17 @@
       "repoUrl": "https://github.com/indeedhub/indeedhub"
     },
     {
+      "id": "podsteadr",
+      "title": "podsteadr",
+      "version": "1.0.0",
+      "description": "Self-hosted, nostr-native podcast publishing and livestreaming. Log in with Nostr, upload episodes or go live via OBS/WebRTC, publish to RSS with Podcasting 2.0 lightning payments.",
+      "icon": "/assets/img/app-icons/podsteadr.svg",
+      "author": "podsteadr",
+      "category": "media",
+      "dockerImage": "source.archipelago-foundation.org/lfg2025/podsteadr:1.0.0",
+      "repoUrl": "https://gitworkshop.dev/npub1krldcq2laqxeslseue8uyk24vg6mhmv0ra6ldc52hyfwdx5azd8se5j65x/relay.ngit.dev/podsteadr"
+    },
+    {
       "id": "jellyfin",
       "title": "Jellyfin",
       "version": "10.8.13",

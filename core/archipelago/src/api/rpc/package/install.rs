@@ -406,6 +406,9 @@ impl RpcHandler {
         if package_id == "pine" {
             return self.install_pine_stack().await;
         }
+        if package_id == "podsteadr" {
+            return self.install_podsteadr_stack().await;
+        }
         // Dependency checks. Prefer the scanner's cached package state so a
         // congested Podman API does not turn an already-running dependency into
         // a false install failure. Fall back to a bounded direct Podman probe
