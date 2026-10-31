@@ -49,6 +49,10 @@ impl RpcHandler {
             "auth.createDeviceToken" => self.handle_auth_create_device_token(params).await,
             "auth.listDeviceTokens" => self.handle_auth_list_device_tokens().await,
             "auth.revokeDeviceToken" => self.handle_auth_revoke_device_token(params).await,
+            "auth.signer.list" => self.handle_signer_list().await,
+            "auth.signer.remove" => self.handle_signer_remove(params).await,
+            "auth.signer.status" => self.handle_signer_status().await,
+            "auth.login.signer.available" => self.handle_signer_login_available().await,
 
             // Seed management (BIP-39 mnemonic)
             "seed.generate" => self.handle_seed_generate().await,
@@ -210,6 +214,13 @@ impl RpcHandler {
             "identity.publish-profile" => self.handle_identity_publish_profile(params).await,
             "identity.export-keys" => self.handle_identity_export_keys(params).await,
             "identity.create-nostr-key" => self.handle_identity_create_nostr_key(params).await,
+            "identity.link-nip46" => self.handle_identity_link_nip46(params).await,
+            "identity.link-nostrconnect-start" => {
+                self.handle_identity_link_nostrconnect_start(params).await
+            }
+            "identity.link-nostrconnect-finish" => {
+                self.handle_identity_link_nostrconnect_finish(params).await
+            }
             "identity.nostr-sign" => self.handle_identity_nostr_sign(params).await,
             "identity.nostr-encrypt-nip04" => {
                 self.handle_identity_nostr_encrypt_nip04(params).await

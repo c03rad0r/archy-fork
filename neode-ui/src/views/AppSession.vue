@@ -102,6 +102,8 @@
         :app-name="nostrBridge.consentRequest.value?.appName ?? appTitle"
         :method="nostrBridge.consentRequest.value?.method ?? ''"
         :identity-label="nostrBridge.consentRequest.value?.identityLabel"
+        :origin="nostrBridge.consentRequest.value?.origin"
+        :signer-label="nostrBridge.consentRequest.value?.signerLabel"
         :event-kind="nostrBridge.consentRequest.value?.eventKind"
         :content="nostrBridge.consentRequest.value?.content"
         :phase="nostrBridge.consentPhase.value"

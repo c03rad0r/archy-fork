@@ -259,7 +259,7 @@ class RPCClient {
   }
 
   // Convenience methods
-  async login(password: string): Promise<{ requires_totp?: boolean } | null> {
+  async login(password: string): Promise<{ requires_totp?: boolean; signer?: boolean } | null> {
     return this.call({
       method: 'auth.login',
       params: {

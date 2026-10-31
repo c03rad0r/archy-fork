@@ -146,6 +146,7 @@ dependencies = [
  "lofty",
  "mainline",
  "mdns-sd",
+ "nostr",
  "nostr-sdk",
  "percent-encoding",
  "qrcode",

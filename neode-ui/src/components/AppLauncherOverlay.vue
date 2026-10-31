@@ -191,6 +191,8 @@
               :app-name="store.consentRequest?.appName ?? ''"
               :method="store.consentRequest?.method ?? ''"
               :identity-label="store.consentRequest?.identityLabel"
+              :origin="store.consentRequest?.origin"
+              :signer-label="store.consentRequest?.signerLabel"
               :event-kind="store.consentRequest?.eventKind"
               :content="store.consentRequest?.content"
               :phase="store.consentPhase"

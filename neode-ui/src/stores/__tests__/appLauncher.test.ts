@@ -810,4 +810,44 @@ describe('useAppLauncherStore', () => {
       expect(senderMatchesApp('', 'https://framework-pt.local:7778')).toBe(false)
     })
   })
+
+  describe('consent copy source', () => {
+    const appUrl = 'http://192.0.2.10:19998'
+
+    async function askToSign(stored: Record<string, unknown> | null) {
+      localStorage.clear()
+      if (stored) localStorage.setItem(`archipelago_app_identity_${appUrl.replace(/[^a-z0-9]/gi, '_')}`, JSON.stringify(stored))
+      setActivePinia(createPinia())
+      const store = useAppLauncherStore()
+      const frame = { postMessage: vi.fn() } as unknown as Window
+      store.open({ url: appUrl, title: 'Custom app' })
+      store.setNostrFrame(frame)
+      const event = new MessageEvent('message', {
+        data: { type: 'nostr-request', id: 1, method: 'signEvent', params: { event: { kind: 1, content: 'hi' } } },
+        origin: appUrl,
+      })
+      Object.defineProperty(event, 'source', { value: frame })
+      window.dispatchEvent(event)
+      // The shared bridge queues requests; wait for this one to reach consent.
+      await vi.waitFor(() => expect(store.consentRequest).not.toBeNull())
+      return store
+    }
+
+    it('marks a linked identity so the dialog waits for the signer', async () => {
+      const store = await askToSign({ id: 'linked-1', name: 'Hardware key', origin: 'linked' })
+      expect(store.consentRequest).toMatchObject({ origin: 'linked', signerLabel: 'Hardware key' })
+      store.close(); store.$dispose()
+    })
+
+    it('leaves local and unmarked identities with the local copy', async () => {
+      const local = await askToSign({ id: 'id-primary', name: 'Primary', origin: 'local' })
+      expect(local.consentRequest).toMatchObject({ identityLabel: 'Primary' })
+      expect(local.consentRequest?.origin).toBeUndefined()
+      local.close(); local.$dispose()
+      const unmarked = await askToSign({ id: 'id-primary', name: 'Primary' })
+      expect(unmarked.consentRequest).toMatchObject({ identityLabel: 'Primary' })
+      expect(unmarked.consentRequest?.origin).toBeUndefined()
+      unmarked.close(); unmarked.$dispose()
+    })
+  })
 })

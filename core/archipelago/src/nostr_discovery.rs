@@ -40,6 +40,13 @@ pub(crate) async fn nostr_identity_exists(identity_dir: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// The node discovery public key (hex), if one exists. Never creates one.
+pub(crate) async fn existing_nostr_pubkey(identity_dir: &Path) -> Result<Option<String>> {
+    Ok(load_nostr_keys_if_exists(identity_dir)
+        .await?
+        .map(|keys| keys.public_key().to_hex()))
+}
+
 /// Load or create Nostr keys (secp256k1) for node discovery.
 pub(crate) async fn load_or_create_nostr_keys(identity_dir: &Path) -> Result<Keys> {
     let secret_path = identity_dir.join(NOSTR_SECRET_FILE);

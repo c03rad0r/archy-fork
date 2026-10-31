@@ -6,8 +6,9 @@
           <div class="flex min-h-[300px] flex-col items-center justify-center text-center">
             <NostrIdentityOrb size="medium" :state="phase === 'success' ? 'success' : 'loading'" :aria-label="phase === 'success' ? 'Nostr request approved' : 'Signing with Nostr identity'" />
             <h3 :id="`${dialogId}-title`" class="mt-4 text-xl font-semibold text-white">{{ phase === 'success' ? successTitle : progressTitle }}</h3>
-            <p class="mt-2 text-sm text-white/55">{{ phase === 'success' ? 'The app received the approved result.' : 'Your key stays on this node.' }}</p>
-            <p class="mt-4 text-[10px] uppercase tracking-[0.22em] text-white/25">NIP-07 · signed locally</p>
+            <p class="mt-2 text-sm text-white/55">{{ phase === 'success' ? 'The app received the approved result.' : progressNote }}</p>
+            <p v-if="phase === 'signing' && linked && !sharesKey" class="mt-2 max-w-xs text-xs text-white/45">Check the details on your signer before you approve.</p>
+            <p class="mt-4 text-[10px] uppercase tracking-[0.22em] text-white/25">{{ footerNote }}</p>
           </div>
         </template>
 
@@ -69,6 +70,8 @@ const METHOD_LABELS: Record<string, string> = {
 }
 const props = withDefaults(defineProps<{
   show: boolean; appName: string; method: string; identityLabel?: string; eventKind?: number; content?: string
+  /** 'linked' when the identity's key is on a remote signer; anything else is signed on this node. */
+  origin?: string; signerLabel?: string
   phase?: 'review' | 'signing' | 'success' | 'error'; error?: string
 }>(), { phase: 'review', error: '' })
 const emit = defineEmits<{ approve: [remember: boolean]; deny: [] }>()
@@ -81,7 +84,13 @@ useModalKeyboard(modalRef, computed(() => props.show), () => {
 })
 const methodLabel = computed(() => METHOD_LABELS[props.method] ?? props.method)
 const requestTitle = computed(() => props.method === 'getPublicKey' ? 'Share this identity?' : 'Approve this request?')
-const progressTitle = computed(() => props.method === 'getPublicKey' ? 'Sharing identity…' : 'Signing locally…')
+const linked = computed(() => props.origin === 'linked')
+const progressTitle = computed(() => props.method === 'getPublicKey' ? 'Sharing identity…' : linked.value ? 'Waiting for your signer…' : 'Signing locally…')
+const sharesKey = computed(() => props.method === 'getPublicKey')
+const progressNote = computed(() => !linked.value ? 'Your key stays on this node.'
+  : sharesKey.value ? 'Your key stays on your signer.' : `Approve on ${props.signerLabel || 'your signer'}`)
+const footerNote = computed(() => !linked.value ? 'NIP-07 · signed locally'
+  : sharesKey.value ? 'NIP-46 · key held on your signer' : 'NIP-46 · signed on your signer')
 const successTitle = computed(() => props.method === 'getPublicKey' ? 'Identity shared' : 'Request signed')
 const mediaApproval = computed(() => {
   if (![27236, 27237].includes(props.eventKind ?? 0) || !props.content) return null

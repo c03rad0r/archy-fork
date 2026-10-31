@@ -131,6 +131,7 @@ interface Identity {
   nostr_pubkey?: string
   nostr_npub?: string
   is_node?: boolean
+  origin?: 'local' | 'linked'
 }
 
 const props = defineProps<{

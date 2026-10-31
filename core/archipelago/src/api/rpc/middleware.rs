@@ -12,6 +12,11 @@ pub(crate) const UNAUTHENTICATED_METHODS: &[&str] = &[
     "auth.login",
     "auth.login.totp",
     "auth.login.backup",
+    // Signer login: the public "is a signer enrolled" flag, and the login
+    // itself (rate-limited with auth.login, see api/rpc/mod.rs).
+    "auth.login.signer.available",
+    "auth.login.signer.start",
+    "auth.login.signer.finish",
     "auth.isOnboardingComplete",
     "auth.isSetup",
     "auth.setup",
@@ -199,6 +204,13 @@ pub(super) fn sanitize_error_message(msg: &str) -> String {
         "This wallet has no backup phrase yet",
         // Restore against a mint that never implemented NUT-09.
         "This mint does not support restoring",
+        // Linked (NIP-46) signers: offline, denied, timed out or refused a
+        // method. The person has to act on their own device, so they need
+        // to know which of these it was.
+        "linked signer",
+        "the linked signer",
+        "linked identities",
+        "this identity's key lives in a linked signer",
     ];
     for prefix in &user_facing_prefixes {
         if msg.starts_with(prefix) {
@@ -208,7 +220,13 @@ pub(super) fn sanitize_error_message(msg: &str) -> String {
                 .replace("/usr/local/bin/", "[bin]/")
                 .replace("/etc/", "[config]/");
             return if sanitized.len() > 200 {
-                format!("{}...", &sanitized[..200])
+                // Cut on a character boundary: slicing inside a multi-byte
+                // character panics, and signer error text can be any script.
+                let mut end = 200;
+                while !sanitized.is_char_boundary(end) {
+                    end -= 1;
+                }
+                format!("{}...", &sanitized[..end])
             } else {
                 sanitized
             };
@@ -259,6 +277,61 @@ mod sanitize_tests {
     fn change_password_rejection_reaches_the_operator() {
         let msg = "Current password is incorrect";
         assert_eq!(sanitize_error_message(msg), msg);
+    }
+
+    #[test]
+    fn long_messages_are_cut_on_a_character_boundary() {
+        // 35 ASCII bytes, then two-byte characters: byte 200 falls inside one.
+        let msg = format!("linked signer sent a bad response: {}", "é".repeat(150));
+        let out = sanitize_error_message(&msg);
+        assert!(out.ends_with("..."));
+        assert!(out.len() <= 203);
+        assert!(msg.starts_with(out.trim_end_matches("...")));
+    }
+
+    #[test]
+    fn linked_signer_errors_reach_the_operator() {
+        for msg in [
+            "linked signer is offline (no reply from wss://relay.example.com)",
+            "linked signer denied the request",
+            "linked signer did not answer within 60 s",
+            "the linked signer refused nip44_encrypt",
+            "linked identities sign full events only",
+            "this identity's key lives in a linked signer",
+            "Invalid bunker URI: it names no relay",
+        ] {
+            assert_eq!(sanitize_error_message(msg), msg);
+        }
+    }
+
+    #[test]
+    fn signer_login_errors_reach_the_login_page() {
+        use crate::signer_login::*;
+        for msg in [
+            NOT_ENABLED,
+            ALREADY_WAITING,
+            PAUSED,
+            EXPIRED,
+            GONE,
+            OTHER_BROWSER,
+            PUBLIC_OFFLINE,
+            PUBLIC_DENIED,
+            PUBLIC_TIMEOUT,
+            PUBLIC_REFUSED,
+            PUBLIC_FAILED,
+            ENROL_BUSY_LOGIN,
+            ENROL_BUSY,
+            ENROL_EXPIRED,
+            "Invalid signer login: the code does not match",
+            crate::auth::LOGIN_SIGNERS_FULL,
+            "Already exists: this identity is already enrolled for login",
+            "Invalid identity: only an identity linked to a signer can log in",
+            "Invalid identity: it is no longer linked to this signer",
+            "Session expired. Please log in with your password again.",
+            "Missing Host header",
+        ] {
+            assert_eq!(sanitize_error_message(msg), msg);
+        }
     }
 
     #[test]

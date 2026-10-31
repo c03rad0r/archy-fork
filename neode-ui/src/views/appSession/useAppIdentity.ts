@@ -13,6 +13,8 @@ export interface SelectedIdentity {
   pubkey: string
   nostr_pubkey?: string
   nostr_npub?: string
+  /** 'linked' when the key lives on a remote signer. Absent on older stored picks. */
+  origin?: 'local' | 'linked'
 }
 
 function isIdentityAwareApp(id: string): boolean {

@@ -23,7 +23,7 @@ export const useAuthStore = defineStore('auth', () => {
   let totpAttempt: number | null = null
 
   // Actions
-  async function login(password: string): Promise<{ requires_totp?: boolean }> {
+  async function login(password: string): Promise<{ requires_totp?: boolean; signer?: boolean }> {
     if (pendingLogouts) throw new Error('Logout pending')
     totpAttempt = null
     const attempt = ++loginAttempt
@@ -37,7 +37,7 @@ export const useAuthStore = defineStore('auth', () => {
       if (attempt !== loginAttempt) throw new Error('Login attempt superseded')
       if (result && result.requires_totp) {
         totpAttempt = attempt
-        return { requires_totp: true }
+        return result.signer ? { requires_totp: true, signer: true } : { requires_totp: true }
       }
 
       resumeAppLaunchPolicy()
