@@ -111,6 +111,8 @@ mod native_publication_admission;
 mod remote_signer;
 mod rental_chunk_index;
 mod rental_readiness;
+mod routstr_listing;
+mod routstr_seller;
 pub mod seed;
 mod server;
 mod session;

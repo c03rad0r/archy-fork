@@ -77,7 +77,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tracing::{debug, error};
 
-pub use middleware::PeerAddr;
+pub use middleware::{FipsPeerListener, PeerAddr};
 // Re-exported `pub(crate)` (not just imported) so `crate::assistant`'s test
 // suite can assert directly against the live list that `assistant.*` is
 // never added to it — the Phase-10 hard constraint this crate must hold.

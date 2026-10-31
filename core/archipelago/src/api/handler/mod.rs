@@ -18,6 +18,7 @@ mod registered_media;
 mod remote_input;
 mod remote_relay;
 mod rental_playback;
+pub(crate) mod routstr_gateway;
 mod routstr_proxy;
 mod terminal;
 mod websocket;
@@ -867,6 +868,14 @@ impl ApiHandler {
     pub async fn handle_request(&self, req: Request<hyper::Body>) -> Result<Response<hyper::Body>> {
         let path = req.uri().path().to_string();
         let method = req.method().clone();
+
+        // Routstr seller gateway (FIPS peers only; refused in the handler
+        // unless the operator opted in).
+        if let Some(operation) =
+            crate::assistant::routstr_transport::RoutstrOperation::from_request(&method, &path)
+        {
+            return self.handle_routstr_gateway(operation, req).await;
+        }
 
         if path.starts_with("/api/rental-playback/") {
             return self

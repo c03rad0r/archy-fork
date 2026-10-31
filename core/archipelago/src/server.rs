@@ -1561,6 +1561,13 @@ pub fn is_peer_allowed_path(path: &str) -> bool {
             // fails with "Peer returned error: 404 Not Found" (and never
             // falls back to Tor, since a 404 is a successful HTTP exchange).
             | "/content"
+            // Routstr seller gateway: exactly three operations, refused in
+            // the handler unless the request came in on this listener (and,
+            // except for claiming saved change, the operator opted in).
+            // Never Routstr's admin or other wallet routes.
+            | "/routstr/v1/models"
+            | "/routstr/v1/chat/completions"
+            | "/routstr/v1/balance/refund"
     )
     // Prefix-matched content endpoints (peer file browse + fetch)
         || path.starts_with("/content/")
@@ -1704,6 +1711,9 @@ async fn accept_loop(
                             // forwarded headers on loopback (nginx) connections.
                             req.extensions_mut()
                                 .insert(crate::api::rpc::PeerAddr(peer_addr));
+                            if peer_only {
+                                req.extensions_mut().insert(crate::api::rpc::FipsPeerListener);
+                            }
                             if !request_surface_allowed(peer_only, peer_addr.ip(), &req) {
                                 let resp = hyper::Response::builder()
                                     .status(hyper::StatusCode::NOT_FOUND)
@@ -2513,6 +2523,22 @@ mod merge_tests {
             "items must be allowed"
         );
         assert!(is_peer_allowed_path("/rpc/v1"));
+        assert!(is_peer_allowed_path("/routstr/v1/models"));
+        assert!(is_peer_allowed_path("/routstr/v1/chat/completions"));
+        assert!(is_peer_allowed_path("/routstr/v1/balance/refund"));
+        for routstr_internal in [
+            "/routstr/admin",
+            "/routstr/v1/wallet/refund",
+            "/routstr/v1/balance/info",
+            "/routstr/v1/balance/refund/x",
+            "/routstr/v1/models/x",
+            "/v1/chat/completions",
+        ] {
+            assert!(
+                !is_peer_allowed_path(routstr_internal),
+                "{routstr_internal}"
+            );
+        }
         assert!(is_peer_allowed_path("/health"));
         // Mesh blob fetch + DWN sync — both were missing from the allowlist,
         // which made them deterministically 404 over FIPS and therefore

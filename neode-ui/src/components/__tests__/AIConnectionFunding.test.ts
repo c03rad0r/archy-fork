@@ -28,7 +28,7 @@ describe('AI setup funding refresh', () => {
     expect(writes()).toHaveLength(0)
     expect(w.emitted('configured')).toBeUndefined()
     await button(w, 'Use Routstr').trigger('click'); await flushPromises()
-    expect(writes().map(r => r.params)).toEqual([{ key: 'ai_provider', value: JSON.stringify({ provider: 'routstr', openai_model: '' }) }])
+    expect(writes().map(r => r.params)).toEqual([{ key: 'ai_provider', value: JSON.stringify({ provider: 'routstr', openai_model: '', routstr_peer: '' }) }])
     expect(w.emitted('configured')).toEqual([['routstr']])
     expect(vi.mocked(rpcClient.call).mock.calls.every(([r]) => ['system.settings.get', 'wallet.ecash-balance', 'system.settings.set'].includes(r.method))).toBe(true)
   })

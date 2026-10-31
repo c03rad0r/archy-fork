@@ -119,6 +119,10 @@ pub(super) fn sanitize_error_message(msg: &str) -> String {
         // sats, have 0 sats" behind "Operation failed. Check server logs."
         // sent the operator to journalctl for a message that was written for
         // them in the first place (ecash send, 2026-07-22).
+        // routstr.selling.* (what this node sells over the mesh): every
+        // message is written for the operator (an unreachable server, a
+        // refused address, a price out of range) and none carries a key.
+        "Selling AI: ",
         "Insufficient balance",
         "Insufficient funds",
         // On-chain send/sweep refusals from LND ("Failed to send: your
@@ -244,6 +248,13 @@ mod sanitize_tests {
     /// sanitizer eats them, a bad paste gives no hint and — worse — the
     /// warning about replacing an established phrase never reaches the person
     /// about to do it.
+    #[test]
+    fn ai_selling_errors_reach_the_operator() {
+        let msg =
+            "Selling AI: Could not reach the server; check the address and that it is running";
+        assert_eq!(sanitize_error_message(msg), msg);
+    }
+
     #[test]
     fn ecash_backup_phrase_errors_reach_the_operator() {
         for msg in [
@@ -431,6 +442,11 @@ pub(super) fn extract_cookie(headers: &hyper::HeaderMap, name: &str) -> Option<S
 /// into request extensions by the server accept loop.
 #[derive(Debug, Clone, Copy)]
 pub struct PeerAddr(pub std::net::SocketAddr);
+
+/// Marks a request that arrived on the FIPS peer listener (bound to the
+/// `fips0` ULA only). Inserted by the server accept loop, never by a client.
+#[derive(Debug, Clone, Copy)]
+pub struct FipsPeerListener;
 
 /// Extract the client IP for rate limiting.
 ///

@@ -303,6 +303,9 @@ impl RpcHandler {
                 if let Some(name) = &n.name {
                     obj["name"] = serde_json::json!(name);
                 }
+                if let Some(npub) = &n.fips_npub {
+                    obj["fips_npub"] = serde_json::json!(npub);
+                }
                 if let Some(last_seen) = &n.last_seen {
                     obj["last_seen"] = serde_json::json!(last_seen);
                 }
