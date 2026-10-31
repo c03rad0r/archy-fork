@@ -28,3 +28,19 @@ describe('resolveAppCredentials', () => {
     expect(resolveAppCredentials('unknown', { credentials: [] })).toBeNull()
   })
 })
+
+describe('shouldPromptBeforeLaunch', () => {
+  const credentials = [{ label: 'API key', value: 'k', sensitive: true }]
+
+  it('keeps the historical pre-launch prompt when the backend says nothing', () => {
+    expect(shouldPromptBeforeLaunch({ credentials })).toBe(true)
+  })
+
+  it('honours a manifest that asks for the prompt', () => {
+    expect(shouldPromptBeforeLaunch({ prompt_before_launch: true, credentials })).toBe(true)
+  })
+
+  it('skips the prompt for app-page-only credentials', () => {
+    expect(shouldPromptBeforeLaunch({ prompt_before_launch: false, credentials })).toBe(false)
+  })
+})

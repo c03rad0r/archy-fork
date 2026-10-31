@@ -125,6 +125,24 @@ describe('AppIconGrid', () => {
     expect(useAppLauncherStore(pinia).panelAppId).toBeNull()
   })
 
+  it.each([false, true, undefined])('honours prompt_before_launch=%s from icon-grid launches', async (prompt) => {
+    vi.mocked(fetchPackageCredentials).mockResolvedValueOnce({
+      title: 'Connect Qortal Hub',
+      prompt_before_launch: prompt,
+      credentials: [{ label: 'API key', value: 'test-key', sensitive: true }],
+    })
+    const wrapper = mount(AppIconGrid, {
+      props: { apps: [['qortal', makePkg('qortal')]] },
+      global: { plugins: [pinia], stubs: { teleport: true } },
+    })
+    await wrapper.get('.app-icon-item').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text().includes('Connect Qortal Hub')).toBe(prompt !== false)
+    expect(useAppLauncherStore(pinia).panelAppId).toBe(prompt === false ? 'qortal' : null)
+    wrapper.unmount()
+  })
+
   it('opens unresolved new-tab apps externally on mobile', async () => {
     Object.defineProperty(window, 'innerWidth', {
       value: 390,

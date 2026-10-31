@@ -740,6 +740,18 @@
       "dockerImage": "localhost/archipelago-public-web-router:0.1.0",
       "category": "networking",
       "icon": "/assets/img/app-icons/nginx.svg"
+    },
+    {
+      "id": "qortal",
+      "title": "Qortal",
+      "version": "6.1.9",
+      "description": "Qortal Core node — the blockchain, QDN data network and local API behind Qortal Hub. Connect desktop or mobile Hub to your own node, and browse Qortal websites and Q-Apps through the built-in gateway.",
+      "icon": "/assets/img/app-icons/qortal.png",
+      "author": "Qortal Project",
+      "category": "community",
+      "tier": "optional",
+      "dockerImage": "source.archipelago-foundation.org/lfg2025/qortal-core:6.1.9",
+      "repoUrl": "https://github.com/Qortal/qortal"
     }
   ]
 }

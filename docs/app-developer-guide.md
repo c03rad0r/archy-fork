@@ -126,6 +126,7 @@ app:
 | `app.devices` | Explicit device paths |
 | `app.metadata` | Catalog-facing presentation metadata such as icon, category, tier, repo/source, author, feature bullets, and [launch hints](#browser-iframe-and-companion-launch-modes) |
 | `app.interfaces.main` | Optional primary UI launch surface with `port`, `protocol`, and `path` |
+| `app.credentials` | Operator-facing credentials (an API key, a first login) shown on the app's dashboard page behind the node session; secret items must come from the app's own `generated_secrets`. See [Credentials](app-manifest-spec.md#credentials) |
 
 Additional extension keys may exist for current integrations, for example Bitcoin, Lightning, or app-specific launch/interface metadata. Treat extension keys as transitional unless they are documented as reusable platform primitives.
 

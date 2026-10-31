@@ -77,6 +77,7 @@ because a wrong source produces a confident wrong verdict.
 | `interfaces` | map | — | Launch surfaces, keyed by name (`main`): `{ name, description, type, port, protocol, path }`. |
 | `hooks` | LifecycleHooks | — | Allow-listed lifecycle hooks. See [Hooks](#hooks). |
 | `upstream` | UpstreamSource | — | Where the app comes from, so release tooling can tell when the pin has fallen behind. See [Upstream tracking](#upstream-tracking). |
+| `credentials` | AppCredentials | — | Operator-facing credentials the dashboard shows behind the node session. See [Credentials](#credentials). |
 | _anything else_ | — | — | Unknown keys are absorbed into an `extensions` map (serde flatten) and treated as transitional metadata — e.g. `container_name`, `metadata`, `category`, `bitcoin_integration`, `lightning_integration`. These are **not** typed schema; do not rely on them being validated. |
 
 ## `container:` (ContainerConfig)
@@ -188,6 +189,40 @@ and can be revoked. Every subsequent HTTP request checks current scope, expiry
 and revocation; an already established stream or WebSocket is not disconnected
 by this first implementation. AppGate strips guest credentials before proxying.
 Do not treat the guest gate as authorization for an application's internal API.
+
+## Credentials
+
+Some apps hand the operator something to use elsewhere: an API key for an
+external client, a first login. Declare it and the dashboard shows it on the
+app's page through `package.credentials`, which requires the node session.
+Never serve a secret from the app's own UI instead: a container cannot verify
+the dashboard session, and the operator can switch a gated port to `open` at
+runtime.
+
+```yaml
+credentials:
+  title: Connect Qortal Hub
+  description: Add this node in Hub, then enter the API key.
+  prompt_before_launch: false   # default false
+  items:
+    - label: API key
+      secret_file: qortal-api-key   # one of THIS app's generated_secrets files
+    - label: Username
+      value: admin                  # static value
+```
+
+| Field | Notes |
+|-------|-------|
+| `title` | Card heading. Required, non-empty. |
+| `description` | Optional guidance shown under the title. |
+| `prompt_before_launch` | `true` also shows the card as a modal before each launch from the Apps tab. Use it for login details the app itself asks for; leave it `false` for credentials used by something else. |
+| `items[].label` | Required, non-empty. |
+| `items[].value` / `items[].secret_file` | Exactly one. `secret_file` must be a file this app's own `container.generated_secrets` produce (a bcrypt secret's plaintext is `<name>.pw`), so a manifest can never surface another app's secret. Read at request time; secret items always render masked. |
+| `items[].sensitive` | Mask a static `value` too. |
+
+Validation fails closed: an unknown `secret_file`, an item with both or
+neither source, or an empty `items` list rejects the manifest. Nodes running an
+older daemon ignore the block (it lands in `extensions`).
 
 ## Launch metadata
 

@@ -2008,8 +2008,82 @@ autopilot.active=false\n",
             }
         }
 
+        // Manifest-declared credentials: the generic path every new app uses
+        // instead of a branch above. validate() has already confined each
+        // secret_file to this app's own generated_secrets.
+        if let Some(declared) = manifest_credentials(app_id) {
+            let secrets_dir = self.config.data_dir.join("secrets");
+            let mut credentials = Vec::with_capacity(declared.items.len());
+            for item in &declared.items {
+                let value = match (&item.value, &item.secret_file) {
+                    (Some(value), _) => value.clone(),
+                    (None, Some(file)) => {
+                        let path = secrets_dir.join(file);
+                        let raw = tokio::task::spawn_blocking(move || -> Result<String> {
+                            use std::io::Read;
+                            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+                            let mut source = std::fs::OpenOptions::new()
+                                .read(true)
+                                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                                .open(path)?;
+                            let metadata = source.metadata()?;
+                            anyhow::ensure!(metadata.is_file() && metadata.permissions().mode() & 0o077 == 0,
+                                "Credential storage requires review");
+                            let mut value = String::new();
+                            source.by_ref().take(4097).read_to_string(&mut value)?;
+                            anyhow::ensure!(value.len() <= 4096, "Credential exceeds size limit");
+                            Ok(value)
+                        }).await??;
+                        let value = raw.trim().to_string();
+                        anyhow::ensure!(!value.is_empty(), "{} is empty", item.label);
+                        value
+                    }
+                    (None, None) => continue,
+                };
+                credentials.push(serde_json::json!({
+                    "label": item.label,
+                    "value": value,
+                    "sensitive": item.sensitive || item.secret_file.is_some(),
+                }));
+            }
+            return Ok(serde_json::json!({
+                "title": declared.title,
+                "description": declared.description,
+                "prompt_before_launch": declared.prompt_before_launch,
+                "credentials": credentials,
+            }));
+        }
+
         Ok(serde_json::json!({ "credentials": [] }))
     }
+}
+
+/// The `credentials` block of `app_id`'s effective manifest: the verified
+/// catalog's entry first (origin wins), then the disk fallback.
+fn manifest_credentials(app_id: &str) -> Option<archipelago_container::AppCredentials> {
+    if let Some((_, value)) = crate::container::app_catalog::catalog_manifest_values()
+        .into_iter()
+        .find(|(id, _)| id == app_id)
+    {
+        if let Some(manifest) =
+            crate::container::app_catalog::catalog_manifest_overlay(app_id, value)
+        {
+            return manifest.app.credentials;
+        }
+    }
+    for apps_dir in super::runtime::manifest_apps_dirs() {
+        let path = apps_dir.join(app_id).join("manifest.yml");
+        let Ok(contents) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        // parse() validates, so a secret_file outside this app's own
+        // generated_secrets never reaches the reader above.
+        let Ok(manifest) = archipelago_container::AppManifest::parse(&contents) else {
+            continue;
+        };
+        return manifest.app.credentials;
+    }
+    None
 }
 
 /// Extract Portainer's first-run `setup_token=…` from the live container's
