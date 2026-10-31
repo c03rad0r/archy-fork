@@ -17,6 +17,31 @@ and app cleanup must preserve wallets, persistent data and uninstall decisions.
 Do not mark the new paid-file incident resolved merely because the earlier
 Framework LND startup incident was closed.
 
+## UI/UX changes need maintainer UAT
+
+Applies to every contributor and every AI agent. A change "touches UI" when it
+alters anything a person sees or does in the dashboard, an app UI, the kiosk or
+the setup flow: files under `neode-ui/` or `web/`, locale strings, styles and
+assets, launch surfaces in app manifests, or backend changes that alter
+UI-visible text, settings, states or errors.
+
+When a PR touches UI:
+
+- Start the PR description with this line, verbatim:
+  `Requires UI/UX UAT approval from the maintainer`
+- Follow it with a `Screens and flows to review` section listing:
+  - each affected screen, by name and route;
+  - each flow to walk through, as numbered steps from where it starts;
+  - the states to check: empty, loading, error, success, and anything else
+    the change adds;
+  - layouts to check: desktop and phone width, light and dark, and kiosk if
+    affected;
+  - any setup the reviewer needs first (an app installed, a setting on, test
+    funds);
+  - what changed, so the reviewer knows what to compare.
+- Do not merge, and do not mark the PR approved, until the maintainer has
+  approved the UI/UX. An agent never approves its own UI change.
+
 ## Gitea and ngit mirror parity
 
 Nostr Git (`ngit`) is the canonical contribution and review platform. Gitea

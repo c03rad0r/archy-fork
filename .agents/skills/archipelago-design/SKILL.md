@@ -13,6 +13,10 @@ Terminal, setup flows, dialogs, dashboards, and app wrappers. Read
 
 ## Rules
 
+- A PR with any UI change starts its description with
+  `Requires UI/UX UAT approval from the maintainer`, then lists the screens and
+  flows to review (see `AGENTS.md`). It is not merged before the maintainer
+  approves.
 - Find and reuse the closest shared component and pattern before creating one.
 - Use semantic `--archy-*` tokens and the pinned kit version. A bespoke color,
   font, radius, shadow, or z-index needs a documented reason.

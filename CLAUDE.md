@@ -36,6 +36,15 @@ lost by sitting uncommitted in a shared tree across sessions. To prevent that:
 - **Never commit secrets** (mnemonics, private keys, API tokens). Signing is done
   offline; artifacts (catalog/manifest) are signed, not the keys.
 
+## UI/UX changes need maintainer UAT
+
+Any PR that touches UI (`neode-ui/`, `web/`, locale strings, styles, app launch
+surfaces, or backend changes to UI-visible text, settings, states or errors)
+must start its description with this line, verbatim:
+`Requires UI/UX UAT approval from the maintainer`. It must then list the screens
+and flows to review. It is not merged until the maintainer approves.
+[`AGENTS.md`](AGENTS.md) has the full rule and what the list must cover.
+
 ## Invariants (never violate)
 
 - **Rootless Podman only.** No rootful, no Docker-socket mounts, no privileged
