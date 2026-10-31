@@ -4,7 +4,9 @@ import { createPinia, setActivePinia } from 'pinia'
 import i18n from '@/i18n'
 import { defineComponent, h } from 'vue'
 
+const completeSigner = vi.hoisted(() => vi.fn().mockResolvedValue(undefined))
 const store = vi.hoisted(() => ({
+  beginSignerLogin: vi.fn(() => completeSigner),
   login: vi.fn(),
   completeLoginAfterTotp: vi.fn().mockResolvedValue(undefined),
   logout: vi.fn(),
@@ -159,7 +161,7 @@ describe('Login with a signer', () => {
       polls[0]!({ status: 'approved' })
       await flushPromises()
       expect(w.find('[data-testid="signer-late-approved"]').text()).toContain('approved the login you cancelled')
-      expect(store.completeLoginAfterTotp).not.toHaveBeenCalled()
+      expect(completeSigner).not.toHaveBeenCalled()
       expect(replaceMock).not.toHaveBeenCalled()
     })
 
@@ -182,7 +184,7 @@ describe('Login with a signer', () => {
       await w.find('[data-testid="signer-late-continue"]').trigger('click')
       await vi.advanceTimersByTimeAsync(700)
       await flushPromises()
-      expect(store.completeLoginAfterTotp).toHaveBeenCalledTimes(1)
+      expect(completeSigner).toHaveBeenCalledTimes(1)
       expect(replaceMock).toHaveBeenCalledWith('/dashboard')
     })
   })
@@ -202,7 +204,7 @@ describe('Login with a signer', () => {
     await flushPromises()
 
     expect(api.loginFinish).toHaveBeenCalledTimes(2)
-    expect(store.completeLoginAfterTotp).toHaveBeenCalledTimes(1)
+    expect(completeSigner).toHaveBeenCalledTimes(1)
     expect(replaceMock).toHaveBeenCalledWith('/dashboard')
   })
 
@@ -243,7 +245,7 @@ describe('Login with a signer', () => {
     expect(w.find('[role="alert"]').text()).toBe(shown)
     expect(w.find('[data-testid="signer-code"]').exists()).toBe(false)
     expect(w.find('[data-testid="signer-login-button"]').exists()).toBe(true)
-    expect(store.completeLoginAfterTotp).not.toHaveBeenCalled()
+    expect(completeSigner).not.toHaveBeenCalled()
   })
 
   it('words the busy refusal as a warning, never an invitation to wait and press', async () => {
@@ -327,7 +329,7 @@ describe('Login on a 2FA node', () => {
     await flushPromises()
     await vi.advanceTimersByTimeAsync(700)
     await flushPromises()
-    expect(store.completeLoginAfterTotp).toHaveBeenCalledTimes(1)
+    expect(completeSigner).toHaveBeenCalledTimes(1)
     expect(replaceMock).toHaveBeenCalledWith('/dashboard')
     vi.useRealTimers()
   })

@@ -1434,14 +1434,15 @@ fn host_port_collisions<'m>(
         let pair = |x: &str, y: &str| (a == x && b == y) || (a == y && b == x);
         pair("bitcoin-core", "bitcoin-knots") || pair("mempool", "archy-mempool-web")
     }
-    let mut by_port: std::collections::BTreeMap<u16, Vec<&str>> = Default::default();
+    let mut by_port: std::collections::BTreeMap<(u16, &str), Vec<&str>> = Default::default();
     for m in manifests {
         for p in &m.app.ports {
-            by_port.entry(p.host).or_default().push(m.app.id.as_str());
+            let protocol = if p.protocol.is_empty() { "tcp" } else { p.protocol.as_str() };
+            by_port.entry((p.host, protocol)).or_default().push(m.app.id.as_str());
         }
     }
     let mut out = Vec::new();
-    for (port, apps) in by_port {
+    for ((port, _protocol), apps) in by_port {
         for i in 0..apps.len() {
             for j in i + 1..apps.len() {
                 if apps[i] != apps[j] && !mutually_exclusive(apps[i], apps[j]) {
@@ -8779,6 +8780,17 @@ app:
             found,
             vec![(8082, "strfry".to_string(), "vaultwarden".to_string())]
         );
+        // TCP UI and UDP WebRTC ICE may share the numeric port. Two UDP
+        // listeners on it still collide, as do implicit and explicit TCP.
+        let mut udp = with_port("ice", 8082);
+        udp.app.ports[0].protocol = "udp".into();
+        assert!(host_port_collisions([&a, &udp].into_iter()).is_empty());
+        let mut other_udp = with_port("other-ice", 8082);
+        other_udp.app.ports[0].protocol = "udp".into();
+        assert_eq!(host_port_collisions([&udp, &other_udp].into_iter()).len(), 1);
+        let mut implicit_tcp = with_port("implicit", 8082);
+        implicit_tcp.app.ports[0].protocol.clear();
+        assert_eq!(host_port_collisions([&a, &implicit_tcp].into_iter()).len(), 1);
     }
 
     #[test]

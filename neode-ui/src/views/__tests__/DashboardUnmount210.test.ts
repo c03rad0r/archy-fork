@@ -77,7 +77,13 @@ function retained(a:Awaited<ReturnType<typeof admit>>){expect(frame()).toBe(a.f)
 function dialog(){const node=Array.from(document.querySelectorAll('[role="dialog"]')).find(d=>d.textContent?.includes('IndeeHub · Cloud video'));expect(node).toBeDefined();return new DOMWrapper(node!)}
 async function button(text:string){const b=dialog().findAll('button').find(b=>b.text().includes(text));expect(b).toBeDefined();await b!.trigger('click');await settle()}
 function responses(a:Awaited<ReturnType<typeof admit>>){return a.out.mock.calls.map(c=>c[0]).filter(m=>m.type==='archipelago-media-registration-response')}
-function noEffects(){expect(vi.mocked(rpcClient.call).mock.calls.filter(c=>c[0].method!=='media.registration.context')).toEqual([])}
+function noEffects(){
+ const calls=vi.mocked(rpcClient.call).mock.calls
+ // The remounted dashboard reads its new sign-in notice once. It is not a
+ // resumed registration mutation; keep every other unexpected call forbidden.
+ expect(calls.filter(c=>c[0].method==='auth.signer.status').length).toBeLessThanOrEqual(1)
+ expect(calls.filter(c=>!['media.registration.context','auth.signer.status'].includes(c[0].method))).toEqual([])
+}
 
 
 let lightbox:VueWrapper|undefined

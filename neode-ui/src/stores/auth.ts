@@ -105,6 +105,34 @@ export const useAuthStore = defineStore('auth', () => {
     })
   }
 
+  /** Capture ownership before the remote signer can approve, including late replies. */
+  function beginSignerLogin(): () => Promise<void> {
+    if (pendingLogouts) throw new Error('Logout pending')
+    const attempt = ++loginAttempt
+    const generation = sessionGeneration
+    const requireOwner = () => {
+      if (pendingLogouts || generation !== sessionGeneration || attempt !== loginAttempt) {
+        throw new Error('Signer login superseded')
+      }
+    }
+    return async () => {
+      requireOwner()
+      // A successful prompt is not itself proof of an authenticated cookie.
+      await rpcClient.call({ method: 'system.get-hostname' })
+      requireOwner()
+      totpAttempt = null
+      resumeAppLaunchPolicy()
+      sessionClosed.value = false
+      isAuthenticated.value = true
+      sessionValidated = true
+      try { localStorage.setItem('neode-auth', 'true') } catch { /* unavailable storage */ }
+      const sync = useSyncStore()
+      await sync.initializeData()
+      requireOwner()
+      sync.connectWebSocket().catch(() => {})
+    }
+  }
+
   async function logout(): Promise<void> {
     ++pendingLogouts
     ++sessionGeneration
@@ -198,6 +226,7 @@ export const useAuthStore = defineStore('auth', () => {
     // Actions
     login,
     completeLoginAfterTotp,
+    beginSignerLogin,
     logout,
     checkSession,
     needsSessionValidation,

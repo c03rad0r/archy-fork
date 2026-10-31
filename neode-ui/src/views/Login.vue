@@ -323,6 +323,7 @@ const totpSigner = ref(false)
 const signerPortOk = signerLoginAllowedHere()
 const connectingSigner = ref(false)
 let signerStartedAt: number | undefined
+let completeSignerLogin: (() => Promise<void>) | undefined
 const signerApproval = useSignerApproval<LoginFinish>(
   () => signerApi.loginStart(),
   (attemptId, signal) => signerApi.loginFinish(attemptId, signal),
@@ -625,6 +626,7 @@ async function handleSignerLogin() {
   if (loading.value || signerApproval.phase.value === 'starting' || signerApproval.phase.value === 'waiting') return
   if (signerApproval.waitingInBackground.value) return
   error.value = null
+  completeSignerLogin = store.beginSignerLogin()
   const res = await signerApproval.run()
   if (!res) {
     if (signerApproval.phase.value === 'failed') {
@@ -646,7 +648,8 @@ async function handleSignerLogin() {
 async function enterDashboardAfterSigner(viaSigner = true) {
   loading.value = true
   try {
-    await store.completeLoginAfterTotp()
+    if (!completeSignerLogin) throw new Error('No current signer login')
+    await completeSignerLogin()
     stopSynthwave()
     whooshAway.value = true
     playLoginSuccessWhoosh()
