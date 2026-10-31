@@ -7,6 +7,7 @@ mod pine_ha;
 pub(crate) use install::patch_indeedhub_nostr_provider;
 pub(crate) use pine_ha::wyoming_satellite_keeper;
 mod progress;
+mod qortal_credentials;
 mod runtime;
 mod set_config;
 mod stacks;

@@ -1,0 +1,119 @@
+{
+  "app": {
+    "id": "podsteadr-mediamtx",
+    "name": "MediaMTX fixture",
+    "version": "1.19.2-fixture.1",
+    "description": "Fixture-only integration review candidate; not an approved managed installation.",
+    "category": "media",
+    "container_name": "mediamtx",
+    "container": {
+      "image": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "pull_policy": "never",
+      "network": "podsteadr-fixture-net",
+      "network_aliases": [
+        "mediamtx"
+      ],
+      "data_uid": "1000:1000"
+    },
+    "dependencies": [
+      {
+        "storage": "10Gi"
+      }
+    ],
+    "resources": {
+      "cpu_limit": 1,
+      "memory_limit": "512Mi",
+      "disk_limit": "10Gi"
+    },
+    "security": {
+      "capabilities": [],
+      "readonly_root": true,
+      "no_new_privileges": true,
+      "network_policy": "isolated"
+    },
+    "volumes": [
+      {
+        "type": "tmpfs",
+        "target": "/tmp",
+        "options": [
+          "rw",
+          "nosuid",
+          "nodev",
+          "size=64m"
+        ]
+      },
+      {
+        "type": "bind",
+        "source": "/var/lib/archipelago/fixture-podsteadr-test/recordings",
+        "target": "/recordings",
+        "options": [
+          "rw"
+        ]
+      },
+      {
+        "type": "bind",
+        "source": "/var/lib/archipelago/fixture-podsteadr-test/mediamtx.yml",
+        "target": "/mediamtx.yml",
+        "options": [
+          "ro"
+        ]
+      }
+    ],
+    "environment": [],
+    "metadata": {
+      "author": "Archipelago",
+      "license": "MIT",
+      "tags": [
+        "fixture-only"
+      ]
+    },
+    "files": [
+      {
+        "path": "/var/lib/archipelago/fixture-podsteadr-test/mediamtx.yml",
+        "overwrite": false,
+        "content": "# Fixture network aliases; not an installed first-start contract.\nlogLevel: info\napi: yes\napiAddress: :9997\nauthMethod: http\nauthHTTPAddress: http://podsteadr-app:8095/api/mediamtx/auth\nauthHTTPExclude:\n  - action: api\n  - action: metrics\n  - action: pprof\nrtsp: no\nsrt: no\nmoq: no\nrtmp: yes\nrtmpAddress: :1935\nhls: yes\nhlsAddress: :8888\nhlsVariant: mpegts\nhlsAlwaysRemux: yes\nhlsAllowOrigins: [\"*\"]\nwebrtc: yes\nwebrtcAddress: :8889\nwebrtcLocalUDPAddress: :8189\nwebrtcAllowOrigins: [\"*\"]\npathDefaults:\n  record: yes\n  recordPath: /recordings/%path/%Y-%m-%d_%H-%M-%S-%f\n  recordFormat: fmp4\n  recordPartDuration: 1s\n  recordSegmentDuration: 1h\n  recordDeleteAfter: 168h\npaths:\n  \"~^live/[A-Za-z0-9]+$\": {}\n"
+      }
+    ],
+    "ports": [
+      {
+        "host": 1935,
+        "container": 1935,
+        "protocol": "tcp",
+        "bind": "127.0.0.1",
+        "auth": "none",
+        "auth_rationale": "Disposable loopback-only fixture; application protocol authentication remains mandatory. Not approved public exposure."
+      },
+      {
+        "host": 8889,
+        "container": 8889,
+        "protocol": "tcp",
+        "bind": "127.0.0.1",
+        "auth": "none",
+        "auth_rationale": "Disposable loopback-only fixture; application protocol authentication remains mandatory. Not approved public exposure."
+      },
+      {
+        "host": 8189,
+        "container": 8189,
+        "protocol": "udp",
+        "bind": "127.0.0.1",
+        "auth": "none",
+        "auth_rationale": "Disposable loopback-only fixture; application protocol authentication remains mandatory. Not approved public exposure."
+      },
+      {
+        "host": 8890,
+        "container": 8888,
+        "protocol": "tcp",
+        "bind": "127.0.0.1",
+        "auth": "none",
+        "auth_rationale": "Disposable loopback-only fixture; application protocol authentication remains mandatory. Not approved public exposure."
+      }
+    ],
+    "health_check": {
+      "type": "tcp",
+      "endpoint": "localhost:1935",
+      "interval": "30s",
+      "timeout": "5s",
+      "retries": 3
+    }
+  }
+}

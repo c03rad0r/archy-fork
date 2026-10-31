@@ -29,7 +29,7 @@
           <input
             v-model="searchQuery"
             type="text"
-            placeholder="Search your files and peer files…"
+            :placeholder="activeTab === 'libraries' ? 'Search files loaded in this library…' : 'Search your files and peer files…'"
             aria-label="Search files"
             data-controller-no-submit
             class="app-header-search min-w-0 flex-1 text-white placeholder-white/50 focus:outline-none transition-colors"
@@ -64,7 +64,7 @@
         <input
           v-model="searchQuery"
           type="text"
-          placeholder="Search your files and peer files…"
+          :placeholder="activeTab === 'libraries' ? 'Search files loaded in this library…' : 'Search your files and peer files…'"
           aria-label="Search files"
           data-controller-no-submit
           class="app-header-search w-full min-w-0 text-white placeholder-white/50 focus:outline-none transition-colors"
@@ -73,7 +73,8 @@
     </div>
 
     <!-- ═════════════ Search results (any tab, when a query is active) ═════════════ -->
-    <div v-if="searchActive">
+    <SourceLibraries v-if="activeTab === 'libraries'" :search="searchQuery" :category="selectedCategory" />
+    <div v-else-if="searchActive">
       <div v-if="searching" class="glass-card p-8 text-center text-white/50 text-sm flex items-center justify-center gap-3">
         <svg class="animate-spin h-4 w-4" fill="none" viewBox="0 0 24 24">
           <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
@@ -127,7 +128,7 @@
         Loading your files…
       </div>
       <div v-else-if="!fileBrowserRunning" class="glass-card p-8 text-center">
-        <p class="text-white/60 mb-3">Install File Browser from the App Store to get started with your cloud storage.</p>
+        <p class="text-white/60 mb-3">File Browser provides local folders. You can also connect a Nextcloud or Immich account in Libraries independently.</p>
         <RouterLink to="/dashboard/marketplace" class="glass-button inline-flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-medium">
           Open App Store
         </RouterLink>
@@ -391,10 +392,11 @@
 
     <!-- Not Installed Hint (Folders tab only — My Files has its own) -->
     <div v-if="!fileBrowserRunning && !searchActive && activeTab === 'folders'" class="glass-card p-8 mt-6 text-center">
-      <p class="text-white/60 mb-3">Install File Browser from the App Store to get started with your cloud storage.</p>
+      <p class="text-white/60 mb-3">File Browser provides local folders. You can also connect a Nextcloud or Immich account in Libraries independently.</p>
       <RouterLink to="/dashboard/marketplace" class="glass-button inline-flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-medium">
         Open App Store
       </RouterLink>
+      <button class="glass-button ml-3 px-5 py-2.5 rounded-lg text-sm font-medium" @click="activeTab = 'libraries'">Open Libraries</button>
     </div>
 
     <!-- Share with peers -->
@@ -415,7 +417,7 @@
       :show="lightboxIndex !== null"
       :fetch-blob-url="cloudStore.fetchBlobUrl"
       :stream-url="cloudStore.streamUrl"
-      :download-url="cloudStore.downloadUrl"
+      :download-file="cloudStore.downloadFile"
       file-actions
       @share="item => handleShare(item.path, item.name, item.isDir)"
       @delete="item => handleDelete(item.path)"
@@ -450,6 +452,7 @@ import { getFileCategory } from '../composables/useFileType'
 import { useAudioPlayer } from '../composables/useAudioPlayer'
 import { usePaidItemViewer, paidItemKey } from '../composables/usePaidItemViewer'
 import FileCard from '../components/cloud/FileCard.vue'
+import SourceLibraries from '../components/cloud/SourceLibraries.vue'
 import ShareModal from '../components/cloud/ShareModal.vue'
 import MediaLightbox from '../components/cloud/MediaLightbox.vue'
 
@@ -473,7 +476,7 @@ const sectionCounts = computed(() => countsResource.entry.data ?? {})
 const countsLoading = computed(() => countsResource.entry.loadState === 'loading')
 
 // ── Tabs / categories / search state ────────────────────────────────────────
-type TabId = 'folders' | 'mine' | 'peers' | 'paid'
+type TabId = 'folders' | 'mine' | 'peers' | 'paid' | 'libraries'
 type CategoryId = 'all' | 'photos' | 'music' | 'documents'
 
 const TABS: Array<{ id: TabId; name: string }> = [
@@ -481,6 +484,7 @@ const TABS: Array<{ id: TabId; name: string }> = [
   { id: 'mine', name: 'My Files' },
   { id: 'peers', name: 'Peer Files' },
   { id: 'paid', name: 'Paid Files' },
+  { id: 'libraries', name: 'Libraries' },
 ]
 const CATEGORIES: Array<{ id: CategoryId; name: string }> = [
   { id: 'all', name: 'All' },

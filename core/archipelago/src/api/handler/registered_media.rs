@@ -61,7 +61,7 @@ impl ApiHandler {
         let path = request.uri().path().to_owned();
         let (base, action) = path.rsplit_once('/').context("Invalid rental action")?;
         anyhow::ensure!(
-            matches!(action, "prepare" | "start") && request.method() == hyper::Method::POST,
+            matches!(action, "inspect" | "prepare" | "start") && request.method() == hyper::Method::POST,
             "Invalid rental action"
         );
         let (content, purchase) = route(base)?;
@@ -95,9 +95,13 @@ impl ApiHandler {
         let identity =
             Arc::new(NodeIdentity::load_existing(&self.config.data_dir.join("identity")).await?);
         anyhow::ensure!(identity.did_key()? == audience, "Node identity changed");
-        let result = if action == "prepare" {
+        let result = if action == "prepare" || action == "inspect" {
             anyhow::ensure!(input.ready_id.is_none(), "Prepare does not start a rental");
-            let prior = crate::registered_media::paid_window(
+            let prior = if action == "inspect" {
+                anyhow::ensure!(!input.retry, "Inspection cannot retry preparation");
+                crate::registered_media::inspect_paid_window(&self.config.data_dir, &identity,
+                    content, purchase, &buyer, &input.capability).await?
+            } else { crate::registered_media::paid_window(
                 &self.config.data_dir,
                 &identity,
                 content,
@@ -105,7 +109,7 @@ impl ApiHandler {
                 &buyer,
                 &input.capability,
             )
-            .await?;
+            .await? };
             let metadata = crate::registered_media::registered_metadata(
                 &self.config.data_dir,
                 &identity,
@@ -119,6 +123,11 @@ impl ApiHandler {
             );
             if let Some(window) = prior.as_ref().filter(|window| clock() >= window.expires_at) {
                 serde_json::json!({"state":"expired", "viewing_seconds":metadata.0.viewing_seconds,"started_at":window.started_at,"expires_at":window.expires_at})
+            } else if action == "inspect" {
+                anyhow::ensure!(!input.retry, "Inspection cannot retry preparation");
+                serde_json::json!({"state":"active", "viewing_seconds":metadata.0.viewing_seconds,
+                    "started_at":prior.as_ref().map(|window| window.started_at),
+                    "expires_at":prior.as_ref().map(|window| window.expires_at)})
             } else {
                 let state = crate::registered_media::prepare_paid(
                     self.config.data_dir.clone(),

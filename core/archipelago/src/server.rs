@@ -23,10 +23,17 @@ use tokio::net::TcpListener;
 use tracing::{debug, error, info, warn};
 
 pub struct Server {
+    handshake_lifecycle: Arc<nostr_handshake::HandshakeLifecycle>,
+    handshake_background: tokio::sync::Mutex<HandshakeBackground>,
     _config: Config,
     _identity: Arc<NodeIdentity>,
     api_handler: Arc<ApiHandler>,
     _state_manager: Arc<StateManager>,
+}
+
+pub(crate) struct HandshakeBackground {
+    pub(crate) task: Option<tokio::task::JoinHandle<()>>,
+    pub(crate) failed: bool,
 }
 
 struct ContainerScanGuard<'a> {
@@ -53,6 +60,36 @@ impl Server {
         config: Config,
         orchestrator: Option<Arc<dyn ContainerOrchestrator>>,
         dev_orchestrator: Option<Arc<DevContainerOrchestrator>>,
+    ) -> Result<Self> {
+        Self::initialize_with_handshakes(|lifecycle| {
+            Self::new_inner(config, orchestrator, dev_orchestrator, lifecycle)
+        }).await
+    }
+
+    // This is the actual startup error continuation, shared by normal startup
+    // and source tests injecting a failing initializer after owner creation.
+    pub(crate) async fn initialize_with_handshakes<F, Fut>(initialize: F) -> Result<Self>
+    where
+        F: FnOnce(Arc<nostr_handshake::HandshakeLifecycle>) -> Fut,
+        Fut: std::future::Future<Output = Result<Self>>,
+    {
+        let lifecycle = Arc::new(nostr_handshake::HandshakeLifecycle::start());
+        match initialize(lifecycle.clone()).await {
+            Ok(server) => Ok(server),
+            Err(error) => {
+                lifecycle.close();
+                tracing::warn!("STOPPING: handshake teardown after server initialization failure");
+                lifecycle.join().await?;
+                Err(error)
+            }
+        }
+    }
+
+    async fn new_inner(
+        config: Config,
+        orchestrator: Option<Arc<dyn ContainerOrchestrator>>,
+        dev_orchestrator: Option<Arc<DevContainerOrchestrator>>,
+        handshake_lifecycle: Arc<nostr_handshake::HandshakeLifecycle>,
     ) -> Result<Self> {
         let state_manager = Arc::new(StateManager::new());
 
@@ -280,32 +317,16 @@ impl Server {
         );
 
         let api_handler = Arc::new(
-            ApiHandler::new(
+            ApiHandler::new_with_handshake_admission(
                 config.clone(),
                 state_manager.clone(),
                 metrics_store,
                 orchestrator,
                 dev_orchestrator,
+                handshake_lifecycle.admission(),
             )
             .await?,
         );
-
-        // Background handshake poll: fetch inbound nostr peer requests every
-        // 30 seconds instead of only when a user presses the Federation Poll
-        // button (requests used to sit on relays unseen — 2026-07-22). The
-        // handler's own discoverability gate makes this a no-op until the
-        // user opts in.
-        {
-            let rpc = api_handler.rpc_handler().clone();
-            tokio::spawn(async move {
-                let mut tick = tokio::time::interval(std::time::Duration::from_secs(30));
-                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                loop {
-                    tick.tick().await;
-                    rpc.background_handshake_poll().await;
-                }
-            });
-        }
 
         // Initialize mesh networking service (if config has enabled: true)
         {
@@ -1108,7 +1129,31 @@ impl Server {
             });
         }
 
+        // Start only after every fallible initialization step. Both this
+        // producer and manual requests use the SAME admission capability.
+        let rpc = api_handler.rpc_handler().clone();
+        let mut stop = handshake_lifecycle.subscribe_stop();
+        let handshake_background = tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(30));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                if *stop.borrow_and_update() { break; }
+                tokio::select! {
+                    biased;
+                    _ = stop.changed() => break,
+                    _ = tick.tick() => {}
+                }
+                tokio::select! {
+                    biased;
+                    _ = stop.changed() => break,
+                    _ = rpc.background_handshake_poll() => {}
+                }
+            }
+        });
+
         Ok(Self {
+            handshake_lifecycle,
+            handshake_background: tokio::sync::Mutex::new(HandshakeBackground { task: Some(handshake_background), failed: false }),
             _config: config,
             _identity: identity,
             api_handler,
@@ -1128,6 +1173,34 @@ impl Server {
     ///
     /// When `shutdown` completes, both listeners stop accepting and drain
     /// in-flight requests (bounded by `DRAIN_TIMEOUT`).
+    pub(crate) async fn stop_handshakes(&self) -> Result<()> {
+        Self::join_handshake_tasks(&self.handshake_lifecycle, &self.handshake_background).await
+    }
+
+    pub(crate) async fn join_handshake_tasks(
+        lifecycle: &nostr_handshake::HandshakeLifecycle,
+        background: &tokio::sync::Mutex<HandshakeBackground>,
+    ) -> Result<()> {
+        lifecycle.close();
+        tracing::warn!("STOPPING/cleanup-unresolved: awaiting handshake producer, cleanup and supervisor joins");
+        let mut background = background.lock().await;
+        if let Some(task) = background.task.as_mut() {
+            let joined = task.await;
+            background.task = None;
+            if let Err(error) = joined {
+                tracing::error!(%error, "STOPPING/cleanup-unresolved: handshake background join failed");
+                background.failed = true;
+            }
+        }
+        // Do not short-circuit the cleanup driver even if the producer failed.
+        lifecycle.join().await?;
+        if background.failed {
+            // A failed producer is not a successful service-stop receipt.
+            std::future::pending::<()>().await;
+        }
+        Ok(())
+    }
+
     pub async fn serve_with_shutdown(
         &self,
         main_addr: SocketAddr,
@@ -1136,14 +1209,22 @@ impl Server {
         let active_connections = Arc::new(tokio::sync::Semaphore::new(1024));
         let (tx, rx_main) = tokio::sync::watch::channel(false);
 
+        let listener = match TcpListener::bind(main_addr).await {
+            Ok(listener) => listener,
+            Err(error) => {
+                self.stop_handshakes().await?;
+                return Err(error.into());
+            }
+        };
         let main_task = tokio::spawn(accept_loop(
             self.api_handler.clone(),
-            TcpListener::bind(main_addr).await?,
+            listener,
             active_connections.clone(),
             false, // main listener: no path filter
             rx_main,
             main_addr,
         ));
+        crate::c01_launcher::application_listening()?;
 
         // The mesh is IPv6-only: a phone reaching the node over its fips0
         // ULA lands on port 80 over v6, where a 0.0.0.0 listener never
@@ -1223,7 +1304,8 @@ impl Server {
         ));
 
         shutdown.await;
-        info!("Shutdown signal received, draining connections...");
+        self.handshake_lifecycle.close();
+        info!("STOPPING: admission closed; draining connections and handshake cleanup");
         let _ = tx.send(true);
 
         // Wait up to 5s for in-flight requests.
@@ -1231,7 +1313,7 @@ impl Server {
         let drain_timeout = std::time::Duration::from_secs(5);
         while active_connections.available_permits() < 1024 {
             if drain_start.elapsed() > drain_timeout {
-                warn!("Drain timeout reached, forcing shutdown");
+                warn!("HTTP drain timeout reached; handshake cleanup is still required");
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -1250,6 +1332,7 @@ impl Server {
         gate_task.abort();
         let _ = peer_task.await;
 
+        self.stop_handshakes().await?;
         info!("Shutdown complete");
         Ok(())
     }
@@ -1478,6 +1561,13 @@ pub fn is_peer_allowed_path(path: &str) -> bool {
             // fails with "Peer returned error: 404 Not Found" (and never
             // falls back to Tor, since a 404 is a successful HTTP exchange).
             | "/content"
+            // Routstr seller gateway: exactly three operations, refused in
+            // the handler unless the request came in on this listener (and,
+            // except for claiming saved change, the operator opted in).
+            // Never Routstr's admin or other wallet routes.
+            | "/routstr/v1/models"
+            | "/routstr/v1/chat/completions"
+            | "/routstr/v1/balance/refund"
     )
     // Prefix-matched content endpoints (peer file browse + fetch)
         || path.starts_with("/content/")
@@ -1520,8 +1610,16 @@ fn request_surface_allowed(
     peer: std::net::IpAddr,
     request: &hyper::Request<hyper::Body>,
 ) -> bool {
+    // Protected rental bytes and control must enter through the dedicated
+    // FIPS-bound peer listener. This flag comes from listener construction,
+    // never a Host/forwarded header or a claimed peer address. Native clients
+    // require FIPS too, but that alone cannot constrain other callers.
+    let path = request.uri().path();
+    if ((path.starts_with("/content/registered_") && path.contains("/rental/")) || crate::native_rental_peer::is_path(path)) && !peer_only {
+        return false;
+    }
     if peer_only {
-        return is_peer_allowed_path(request.uri().path());
+        return is_peer_allowed_path(path);
     }
     // Keep purpose-built content/peer HTTP endpoints reachable with their
     // existing handler-level checks. The general RPC dispatcher is a management
@@ -1613,6 +1711,9 @@ async fn accept_loop(
                             // forwarded headers on loopback (nginx) connections.
                             req.extensions_mut()
                                 .insert(crate::api::rpc::PeerAddr(peer_addr));
+                            if peer_only {
+                                req.extensions_mut().insert(crate::api::rpc::FipsPeerListener);
+                            }
                             if !request_surface_allowed(peer_only, peer_addr.ip(), &req) {
                                 let resp = hyper::Response::builder()
                                     .status(hyper::StatusCode::NOT_FOUND)
@@ -2236,6 +2337,7 @@ fn ensure_main_lan_address(pkg: &mut crate::data_model::PackageDataEntry, port: 
         .or_insert_with(|| crate::data_model::InterfaceAddress {
             tor_address: String::new(),
             lan_address: None,
+            lan_port_auth: None,
         });
     if main.lan_address.is_none() {
         main.lan_address = Some(format!("http://localhost:{port}"));
@@ -2421,6 +2523,22 @@ mod merge_tests {
             "items must be allowed"
         );
         assert!(is_peer_allowed_path("/rpc/v1"));
+        assert!(is_peer_allowed_path("/routstr/v1/models"));
+        assert!(is_peer_allowed_path("/routstr/v1/chat/completions"));
+        assert!(is_peer_allowed_path("/routstr/v1/balance/refund"));
+        for routstr_internal in [
+            "/routstr/admin",
+            "/routstr/v1/wallet/refund",
+            "/routstr/v1/balance/info",
+            "/routstr/v1/balance/refund/x",
+            "/routstr/v1/models/x",
+            "/v1/chat/completions",
+        ] {
+            assert!(
+                !is_peer_allowed_path(routstr_internal),
+                "{routstr_internal}"
+            );
+        }
         assert!(is_peer_allowed_path("/health"));
         // Mesh blob fetch + DWN sync — both were missing from the allowlist,
         // which made them deterministically 404 over FIPS and therefore
@@ -2593,6 +2711,58 @@ mod merge_tests {
 #[cfg(test)]
 mod management_surface_tests {
     use super::*;
+
+    #[test]
+    fn protected_rentals_require_the_dedicated_peer_listener_not_claimed_headers() {
+        for peer in ["127.0.0.1", "::1", "192.168.1.2", "fd00::1", "198.18.0.2"] {
+            for suffix in [
+                "",
+                "/prepare",
+                "/start",
+                "/lightning-status",
+                "?transport=fips",
+            ] {
+                for method in ["GET", "POST", "HEAD", "OPTIONS"] {
+                    let path = format!("/content/registered_00000000-0000-4000-8000-000000000001/rental/00000000-0000-4000-8000-000000000002{suffix}");
+                    let request = hyper::Request::builder()
+                        .uri(path)
+                        .method(method)
+                        .header("host", "peer.fips")
+                        .header("x-forwarded-for", "fd00::1")
+                        .header("x-real-ip", "fd00::1")
+                        .header("x-archipelago-public-ingress", "fips")
+                        .body(hyper::Body::empty())
+                        .unwrap();
+                    assert!(!request_surface_allowed(
+                        false,
+                        peer.parse().unwrap(),
+                        &request
+                    ));
+                    // Admission here is not authorization: method, peer proof,
+                    // paid capability and lease checks still run in the handler.
+                    assert!(request_surface_allowed(
+                        true,
+                        peer.parse().unwrap(),
+                        &request
+                    ));
+                }
+            }
+        }
+        let broker = hyper::Request::builder()
+            .uri("/api/rental-playback/opaque")
+            .body(hyper::Body::empty())
+            .unwrap();
+        assert!(request_surface_allowed(
+            false,
+            "127.0.0.1".parse().unwrap(),
+            &broker
+        ));
+        assert!(!request_surface_allowed(
+            true,
+            "fd00::1".parse().unwrap(),
+            &broker
+        ));
+    }
 
     #[test]
     fn public_api_listener_rejects_management_despite_forged_headers() {

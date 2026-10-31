@@ -180,6 +180,10 @@ ensure_ngit_runtime
 NEW_VERSION=$(git rev-parse --short HEAD)
 log "Now at: $NEW_VERSION"
 
+# Prepare the unchanged HOME/Work default before build/install or unit updates.
+# The helper refuses root and never changes ownership or modes of existing data.
+sudo -H -u archipelago -- /bin/bash "$REPO_DIR/image-recipe/configs/prepare-terminal-workspace.sh" /home/archipelago || exit 1
+
 # Build backend
 log "Building Rust backend (release)..."
 cd "$BACKEND_DIR"

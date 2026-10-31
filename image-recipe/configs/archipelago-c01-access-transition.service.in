@@ -1,0 +1,26 @@
+# UNINSTALLED; no [Install], no Wants/Requires from a boot or runtime unit.
+# Execute only inside the one approved guarded migration after qualification.
+[Unit]
+Description=Guarded C01 known-writer and access-policy transition
+After=local-fs.target
+Conflicts=archipelago-c01-access.service
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/usr/bin/python3 -I -S /usr/lib/archipelago/c01_access.py transition
+Environment=PYTHONDONTWRITEBYTECODE=1
+Delegate=yes
+DelegateSubgroup=supervisor
+UMask=0077
+Restart=no
+KillMode=mixed
+SendSIGKILL=no
+TimeoutStartSec=infinity
+TimeoutStopSec=infinity
+TasksMax=64
+MemoryMax=256M
+MemorySwapMax=0
+CPUQuota=100%
+LimitCORE=0

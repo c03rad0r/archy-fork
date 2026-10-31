@@ -341,6 +341,17 @@
       "repoUrl": "https://github.com/indeedhub/indeedhub"
     },
     {
+      "id": "podsteadr",
+      "title": "podsteadr",
+      "version": "1.0.0",
+      "description": "Self-hosted, nostr-native podcast publishing and livestreaming. Log in with Nostr, upload episodes or go live via OBS/WebRTC, publish to RSS with Podcasting 2.0 lightning payments.",
+      "icon": "/assets/img/app-icons/podsteadr.svg",
+      "author": "podsteadr",
+      "category": "media",
+      "dockerImage": "source.archipelago-foundation.org/lfg2025/podsteadr:1.0.0",
+      "repoUrl": "https://gitworkshop.dev/npub1krldcq2laqxeslseue8uyk24vg6mhmv0ra6ldc52hyfwdx5azd8se5j65x/relay.ngit.dev/podsteadr"
+    },
+    {
       "id": "jellyfin",
       "title": "Jellyfin",
       "version": "10.8.13",
@@ -740,6 +751,18 @@
       "dockerImage": "localhost/archipelago-public-web-router:0.1.0",
       "category": "networking",
       "icon": "/assets/img/app-icons/nginx.svg"
+    },
+    {
+      "id": "qortal",
+      "title": "Qortal",
+      "version": "6.1.9",
+      "description": "Qortal Core node — the blockchain, QDN data network and local API behind Qortal Hub. Connect desktop or mobile Hub to your own node, and browse Qortal websites and Q-Apps through the built-in gateway.",
+      "icon": "/assets/img/app-icons/qortal.png",
+      "author": "Qortal Project",
+      "category": "community",
+      "tier": "optional",
+      "dockerImage": "source.archipelago-foundation.org/lfg2025/qortal-core:6.1.9",
+      "repoUrl": "https://github.com/Qortal/qortal"
     }
   ]
 }

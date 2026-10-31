@@ -8,9 +8,13 @@ container to explicitly published website listeners.
 
 Setup stores the private enrollment and derived routes in
 `/var/lib/archipelago/public-web-router/config/router.json` (0600). The app mounts
-that directory read-only, watches for atomic replacement, validates input, and
-supervises only its own Caddy and frpc processes. Removing or invalidating config
-stops both. The gateway CA is pinned; HTTPS SNI passes through to Caddy. Caddy
+that directory read-only, watches for atomic replacement, validates staged managed
+files, and supervises only its own Caddy and frpc processes. A failed staged
+nonempty update keeps the last validated managed files and restarts the corresponding
+child command set; a deliberate zero-route transition stops both children and
+removes only generated router files. Missing, malformed, or policy-invalid source
+configuration deactivates routing without touching unrelated state.
+The gateway CA is pinned; HTTPS SNI passes through to Caddy. Caddy
 keeps certificate keys under the persistent `/data` bind mount. Uninstall and
 Disconnect must preserve that data unless the user explicitly requests removal.
 

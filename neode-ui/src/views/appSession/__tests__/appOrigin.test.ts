@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { appOrigin, matchPageScheme } from '../appSessionConfig'
+import { appOrigin, appPortIsGateFronted, matchPageScheme, resolveAppUrl } from '../appSessionConfig'
+import { __setSignedCatalogForTests } from '../../discover/curatedApps'
 
 // An HTTPS dashboard cannot embed an HTTP app frame — browsers block it as
 // mixed content — so the app origin has to follow the page's scheme. Plain-HTTP
@@ -13,7 +14,10 @@ function setLocation(protocol: string, hostname: string) {
   })
 }
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.unstubAllGlobals()
+  __setSignedCatalogForTests(null)
+})
 
 describe('appOrigin', () => {
   it('stays on http for an http dashboard', () => {
@@ -51,5 +55,53 @@ describe('matchPageScheme', () => {
   it('leaves an already-https URL untouched', () => {
     setLocation('https:', 'node')
     expect(matchPageScheme('https://node:8080/app')).toBe('https://node:8080/app')
+  })
+})
+
+// A sideloaded app is not in the signed catalogue, so the daemon reports the
+// auth its installed manifest declares for the launch port (`lan-port-auth`).
+describe('daemon-reported port auth', () => {
+  const RUNTIME = 'http://localhost:8095'
+
+  it('treats a reported gated or open port as gate-fronted', () => {
+    expect(appPortIsGateFronted('sideloaded', 8095, 'gated')).toBe(true)
+    expect(appPortIsGateFronted('sideloaded', 8095, 'open')).toBe(true)
+  })
+
+  it('does not treat other or missing reports as gate-fronted', () => {
+    expect(appPortIsGateFronted('sideloaded', 8095)).toBe(false)
+    expect(appPortIsGateFronted('sideloaded', 8095, null)).toBe(false)
+    expect(appPortIsGateFronted('sideloaded', 8095, 'none')).toBe(false)
+    expect(appPortIsGateFronted('sideloaded', 8095, 'local')).toBe(false)
+    expect(appPortIsGateFronted('sideloaded', 8095, 'session')).toBe(false)
+  })
+
+  it('frames a sideloaded gated app over https on an https dashboard', () => {
+    setLocation('https:', 'test-node.local')
+    expect(resolveAppUrl('sideloaded', undefined, RUNTIME, 'gated')).toBe('https://test-node.local:8095')
+  })
+
+  it('leaves the frame on http on an http dashboard', () => {
+    setLocation('http:', 'test-node.local')
+    expect(resolveAppUrl('sideloaded', undefined, RUNTIME, 'gated')).toBe('http://test-node.local:8095')
+  })
+
+  it('leaves an app without a gated report on http over an https dashboard', () => {
+    setLocation('https:', 'test-node.local')
+    expect(resolveAppUrl('sideloaded', undefined, RUNTIME)).toBe('http://test-node.local:8095')
+    expect(resolveAppUrl('sideloaded', undefined, RUNTIME, 'none')).toBe('http://test-node.local:8095')
+  })
+
+  it('lets the signed catalogue win over the report', () => {
+    __setSignedCatalogForTests({
+      apps: {
+        listed: {
+          version: '1.0.0',
+          manifest: { app: { id: 'listed', ports: [{ host: 8095, container: 80, auth: 'none' }] } },
+        },
+      },
+    })
+    setLocation('https:', 'test-node.local')
+    expect(resolveAppUrl('listed', undefined, RUNTIME, 'gated')).toBe('http://test-node.local:8095')
   })
 })

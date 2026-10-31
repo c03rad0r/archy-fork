@@ -15,7 +15,7 @@
 //! `PeerReject` is recorded against the matching outbound row.
 
 use super::RpcHandler;
-use crate::federation::pending::{self, PendingPeerRequest, PendingState};
+use crate::federation::pending::{self, PendingPeerRequest};
 use crate::nostr_handshake::{self, HandshakeMessage};
 use anyhow::{Context, Result};
 use nostr_sdk::FromBech32;
@@ -193,10 +193,6 @@ impl RpcHandler {
         } else {
             recipient_raw.to_string()
         };
-        let recipient_npub = nostr_sdk::PublicKey::from_hex(&recipient_hex)
-            .ok()
-            .and_then(|pk| nostr_sdk::ToBech32::to_bech32(&pk).ok())
-            .unwrap_or_default();
         let message = params.get("message").and_then(|v| v.as_str());
         let optional_name = params.get("name").and_then(|v| v.as_str());
 
@@ -206,30 +202,26 @@ impl RpcHandler {
         let our_version = &data.server_info.version;
         let our_name = optional_name.or(data.server_info.name.as_deref());
 
+        // Canonical UUIDv7 required by correlation: capture ONCE for the explicit
+        // action, reuse byte-for-byte after lost replies. Never renew on retry.
+        let operation_id = params.get("operation_id").and_then(|v| v.as_str())
+            .context(nostr_handshake::MIGRATION_REQUIRED)?;
+        let new_request = params.get("new_request").and_then(|v| v.as_bool())
+            .context("Explicit new_request intent is required")?;
+        nostr_handshake::require_activation_for(&self.config.data_dir).await?;
+        let _decision = pending::outbound_decision_guard().await;
         let identity_dir = self.config.data_dir.join("identity");
-        nostr_handshake::send_peer_request(
-            &identity_dir,
-            &recipient_hex,
-            &our_did,
-            our_version,
-            our_name,
-            message,
-            &self.handshake_relays().await,
-            self.config.nostr_tor_proxy.as_deref(),
-        )
-        .await?;
-
-        // Record the outbound request so the user can see "Sent" status
-        // and so the eventual NIP-44 PeerInvite reply can be matched.
-        let row = pending::insert_outbound(
-            &self.config.data_dir,
-            recipient_hex.clone(),
-            recipient_npub,
-            String::new(), // remote DID unknown until they reply
-            None,
-            message.map(String::from),
-        )
-        .await?;
+        let (row, event) = pending::correlation::prepare_outbound(&self.config.data_dir,
+            pending::correlation::Command {
+                operation_id: operation_id.to_owned(), recipient: recipient_hex.clone(), new_request,
+                rpc_name: Some(nostr_handshake::RpcNameInput { name: optional_name.map(String::from) }),
+                payload: nostr_handshake::RequestPayload { from_did: our_did, version: our_version.clone(),
+                    name: our_name.map(String::from), message: message.map(String::from) },
+            }).await?;
+        // The operation survives failure/lost RPC reply. Retry its operation_id;
+        // relay acknowledgement is not remote approval or membership.
+        nostr_handshake::publish_prepared(&identity_dir, &event, &self.handshake_relays().await,
+            self.config.nostr_tor_proxy.as_deref()).await?;
 
         Ok(serde_json::json!({
             "ok": true,
@@ -264,7 +256,9 @@ impl RpcHandler {
                     .and_then(|v| v.as_array())
                     .map(|a| a.len())
                     .unwrap_or(0);
-                if new > 0 || applied > 0 {
+                let terminal = ["rejected_outbound", "cancelled_inbound"].iter()
+                    .filter_map(|key| res.get(*key).and_then(|v| v.as_array())).any(|rows| !rows.is_empty());
+                if new > 0 || applied > 0 || terminal {
                     tracing::info!(
                         new_requests = new,
                         applied_invites = applied,
@@ -298,9 +292,11 @@ impl RpcHandler {
                 "discovery_disabled": true,
             }));
         }
+        nostr_handshake::require_activation_for(&self.config.data_dir).await?;
         let identity_dir = self.config.data_dir.join("identity");
         let relays = self.handshake_relays().await;
         let handshakes = nostr_handshake::poll_handshakes(
+            &self.handshake_admission,
             &identity_dir,
             &relays,
             self.config.nostr_tor_proxy.as_deref(),
@@ -312,64 +308,63 @@ impl RpcHandler {
         let mut applied_invites: Vec<String> = Vec::new();
         let mut rejected_outbound: Vec<String> = Vec::new();
         let mut cancelled_inbound: Vec<String> = Vec::new();
-        let mut skipped: Vec<String> = Vec::new();
+        let skipped: Vec<String> = Vec::new();
 
         for hs in &handshakes {
+            let _decision = std::sync::Arc::new(pending::outbound_decision_guard().await);
             match &hs.message {
-                HandshakeMessage::PeerRequest {
-                    from_did,
-                    version: _,
-                    name,
-                    message,
-                } => {
-                    match pending::insert_inbound(
-                        &self.config.data_dir,
-                        hs.from_nostr_pubkey.clone(),
-                        hs.from_nostr_npub.clone(),
-                        from_did.clone(),
-                        name.clone(),
-                        message.clone(),
-                    )
-                    .await
-                    {
-                        Ok(Some(row)) => new_requests.push(row),
-                        Ok(None) => skipped.push(hs.from_nostr_pubkey.clone()),
-                        Err(e) => {
-                            tracing::warn!(
-                                from = %hs.from_nostr_pubkey,
-                                error = %e,
-                                "Dropped peer request (rate limit or storage error)"
-                            );
-                            skipped.push(hs.from_nostr_pubkey.clone());
-                        }
+                HandshakeMessage::CorrelatedRequest { .. } => {
+                    if let Some(row) = pending::correlation::receive_request(&self.config.data_dir, &hs.signed_event).await? {
+                        new_requests.push(row);
                     }
                 }
-                HandshakeMessage::PeerInvite { invite_code } => {
-                    let _decision = pending::outbound_decision_guard().await;
-                    // Match against an outbound Sent request from this nostr
-                    // pubkey. If we never sent them anything, ignore — we
-                    // don't accept unsolicited invites over Nostr.
-                    let pendings = pending::load_pending(&self.config.data_dir).await?;
-                    let matching = pendings.iter().find(|r| {
-                        r.outbound
-                            && r.from_nostr_pubkey == hs.from_nostr_pubkey
-                            && matches!(r.state, PendingState::Sent)
-                    });
-                    let Some(row) = matching else {
-                        tracing::warn!(
-                            from = %hs.from_nostr_pubkey,
-                            "Ignoring unsolicited PeerInvite — no matching Sent request"
-                        );
+                HandshakeMessage::CorrelatedDecision { original_request, decision } => {
+                    let prior = pending::load_pending(&self.config.data_dir).await?.into_iter()
+                        .find(|r| r.source_event_id.as_deref() == Some(original_request.id.to_hex().as_str()));
+                    // Accepting may mean the rename committed but its reply or
+                    // completion journal was lost. Authenticate the exact same
+                    // envelope and reconcile stable membership truth; never call
+                    // the grant path again, even after the original horizon.
+                    if let (Some(row), nostr_handshake::PeerDecision::Accept { .. }) = (&prior, decision) {
+                        if pending::correlation::recovery_required(&self.config.data_dir).await?.contains(&row.id) {
+                            let (proof, _, authenticated) = nostr_handshake::authenticate_decision(
+                                &identity_dir, &hs.signed_event, true).await?;
+                            anyhow::ensure!(proof.id == original_request.id, "C01 recovery generation mismatch");
+                            let nostr_handshake::PeerDecision::Accept { invite_code } = authenticated else {
+                                anyhow::bail!("C01 recovery decision mismatch");
+                            };
+                            let code = crate::federation::restrict_discovery_invite(&invite_code, &row.from_did)?;
+                            if let Some((node, _store)) = crate::federation::reconcile_correlated_membership(
+                                &self.config.data_dir, &code).await? {
+                                let (data, _) = self.state_manager.get_snapshot().await;
+                                crate::federation::correlated_membership::notify(&self.config.data_dir, &proof,
+                                    &hs.signed_event.id.to_hex(), &invite_code,
+                                    data.server_info.tor_address.as_deref().context("C01 local onion missing")?).await?;
+                                pending::correlation::complete_acceptance(&self.config.data_dir, &row.id,
+                                    &hs.signed_event.id.to_hex(), &node.did).await?;
+                                applied_invites.push(node.did);
+                                continue;
+                            }
+                        }
+                    }
+                    let effect = pending::correlation::receive_decision(&self.config.data_dir, &hs.signed_event).await?;
+                    if let Some(row) = prior {
+                        match decision {
+                            nostr_handshake::PeerDecision::Reject { .. } => rejected_outbound.push(row.id),
+                            nostr_handshake::PeerDecision::Cancel { .. } => cancelled_inbound.push(row.id),
+                            _ => {}
+                        }
+                    }
+                    let pending::correlation::DecisionEffect::Apply { row, invite_code } = effect else {
                         continue;
                     };
                     let scoped_invite = match crate::federation::restrict_discovery_invite(
-                        invite_code,
+                        &invite_code,
                         &row.from_did,
                     ) {
                         Ok(code) => code,
                         Err(_) => {
-                            tracing::warn!("Rejected peer invite with mismatched identity");
-                            continue;
+                            anyhow::bail!("C01_ACCEPTANCE_RECOVERY_REQUIRED: correlated invite identity is invalid; no membership applied");
                         }
                     };
                     let row_id = row.id.clone();
@@ -380,44 +375,33 @@ impl RpcHandler {
                     let local_onion = data.server_info.tor_address.clone().unwrap_or_default();
                     let local_pubkey = data.server_info.pubkey.clone();
 
-                    let identity_dir2 = self.config.data_dir.join("identity");
-                    let node_identity =
-                        crate::identity::NodeIdentity::load_or_create(&identity_dir2).await?;
-                    let local_fips_npub = crate::identity::fips_npub(&identity_dir2)
-                        .await
-                        .unwrap_or(None);
-                    let local_name = data.server_info.name.clone();
-                    match crate::federation::accept_invite(
+                    let target = crate::federation::parse_invite(&scoped_invite)?;
+                    let removed = crate::federation::load_removed_dids(&self.config.data_dir).await?;
+                    anyhow::ensure!(!removed.contains(&target.did), "C01_ACCEPTANCE_RECOVERY_REQUIRED: peer removed; no new grant");
+                    // Admission was checked before durable Accepting. From here,
+                    // time belongs to the final owner gate: an outer clock check
+                    // could refuse after the claim without recording deferral.
+                    // The protected owner executes the actual nodes.json rename
+                    // after final validation. Move decision/removal serialization
+                    // into that job so cancelling this waiter cannot release it.
+                    match crate::federation::commit_correlated_invite(
                         &self.config.data_dir,
                         &scoped_invite,
                         &local_did,
                         &local_onion,
                         &local_pubkey,
-                        local_fips_npub.as_deref(),
-                        local_name.as_deref(),
-                        |bytes| node_identity.sign(bytes),
+                        original_request.id.to_hex(),
+                        hs.event_id.clone(),
+                        _decision.clone(),
                     )
                     .await
                     {
                         Ok(node) => {
-                            // Approved-by-them: their box already has us as Observer
-                            // (their approval handler added us under that trust level
-                            // before sending the invite). Discovery invites are now
-                            // minted with trust=observer, so accept_invite already
-                            // lands on Observer; keep this explicit demotion as a
-                            // safety net for legacy Trusted-only invite codes — the
-                            // discovery flow should never auto-trust.
-                            // `None` source: this is an automatic safety-net
-                            // demotion, not an operator decision, so it must
-                            // not overwrite how the peer actually got here.
-                            let _ = crate::federation::set_trust_level(
-                                &self.config.data_dir,
-                                &node.did,
-                                crate::federation::TrustLevel::Observer,
-                                None,
-                            )
-                            .await;
-
+                            // Complete both actual commits before marking the
+                            // requester Accepted. Failure retains Accepting for
+                            // exact truth reconciliation and acknowledgement retry.
+                            crate::federation::correlated_membership::notify(&self.config.data_dir,
+                                original_request, &hs.event_id, &invite_code, &local_onion).await?;
                             // Mirror into the mesh peer table immediately so the
                             // chat UI can address the new peer without waiting
                             // for the next mesh restart.
@@ -432,61 +416,32 @@ impl RpcHandler {
                                 .await;
                             }
 
-                            pending::complete_outbound(
+                            pending::correlation::complete_acceptance(
                                 &self.config.data_dir,
                                 &row_id,
-                                &hs.from_nostr_pubkey,
+                                &hs.event_id,
                                 &node.did,
                             )
                             .await?;
                             applied_invites.push(node.did);
                         }
                         Err(e) => {
+                            #[cfg(target_os = "linux")]
+                            if e.is::<pending::correlation::storage_bridge::DeferredEffect>() {
+                                return Err(e); // Definitely uninvoked; same live owner may resume.
+                            }
                             tracing::warn!(
                                 from = %hs.from_nostr_pubkey,
                                 error = %e,
                                 "Failed to apply PeerInvite"
                             );
+                            anyhow::bail!("C01_ACCEPTANCE_RECOVERY_REQUIRED: membership outcome uncertain; original generation retained");
                         }
                     }
                 }
-                HandshakeMessage::PeerReject { reason } => {
-                    let _decision = pending::outbound_decision_guard().await;
-                    let pendings = pending::load_pending(&self.config.data_dir).await?;
-                    if let Some(row) = pendings.iter().find(|r| {
-                        r.outbound
-                            && r.from_nostr_pubkey == hs.from_nostr_pubkey
-                            && matches!(r.state, PendingState::Sent)
-                    }) {
-                        let row_id = row.id.clone();
-                        pending::set_state(&self.config.data_dir, &row_id, PendingState::Rejected)
-                            .await?;
-                        rejected_outbound.push(row_id);
-                        tracing::info!(
-                            from = %hs.from_nostr_pubkey,
-                            reason = ?reason,
-                            "Outbound peer request rejected"
-                        );
-                    }
-                }
-                HandshakeMessage::PeerCancel { reason } => {
-                    // Peer withdrew their PeerRequest — drop our matching
-                    // inbound pending row so it disappears from the UI.
-                    let pendings = pending::load_pending(&self.config.data_dir).await?;
-                    if let Some(row) = pendings.iter().find(|r| {
-                        !r.outbound
-                            && r.from_nostr_pubkey == hs.from_nostr_pubkey
-                            && matches!(r.state, PendingState::Pending)
-                    }) {
-                        let row_id = row.id.clone();
-                        pending::delete(&self.config.data_dir, &row_id).await?;
-                        cancelled_inbound.push(row_id);
-                        tracing::info!(
-                            from = %hs.from_nostr_pubkey,
-                            reason = ?reason,
-                            "Inbound peer request cancelled by sender"
-                        );
-                    }
+                HandshakeMessage::PeerRequest { .. } | HandshakeMessage::PeerInvite { .. }
+                | HandshakeMessage::PeerReject { .. } | HandshakeMessage::PeerCancel { .. } => {
+                    anyhow::bail!(nostr_handshake::MIGRATION_REQUIRED);
                 }
             }
         }

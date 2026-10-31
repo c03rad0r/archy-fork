@@ -67,6 +67,11 @@ class Migration(unittest.TestCase):
         if self.fail and self.fail(args):
             self.fail=None
             raise RuntimeError('injected failure')
+        if 'nft' in args and '-f' in args and '--check' not in args:
+            # Model the applied table so production readback exercises a real
+            # before/after transition rather than a constant success response.
+            assert isinstance(input, str)
+            self.rules=input.removeprefix('delete table inet web_tunnel\n')
         if 'cat' in args or ('list' in args and 'nft' in args): return self.rules
         if 'grep' in args: return 'PreUp = nft -f /etc/wireguard/wg-web.nft\nPostDown = nft delete table inet web_tunnel'
         if 'show' in args: return 'active'

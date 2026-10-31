@@ -278,6 +278,18 @@ impl SessionStore {
     /// Upgrade a pending session to a full session with token rotation.
     /// Deletes the old pending session and creates a new full session with a fresh token.
     /// Returns the new plaintext token so the caller can set it as the new cookie.
+    /// Whether `token` is an unexpired pending 2FA session. Unlike
+    /// `get_pending_secret` it does not count as a TOTP attempt, so a
+    /// signer login can poll against it.
+    pub async fn is_pending(&self, token: &str) -> bool {
+        let hash = hash_token(token);
+        let sessions = self.sessions.read().await;
+        sessions.get(&hash).is_some_and(|session| {
+            matches!(session.session_type, SessionType::PendingTotp { .. })
+                && session.created_at.elapsed().unwrap_or_default().as_secs() < PENDING_SESSION_TTL
+        })
+    }
+
     pub async fn upgrade_to_full(&self, token: &str) -> Option<String> {
         let old_hash = hash_token(token);
         let mut sessions = self.sessions.write().await;
@@ -562,6 +574,24 @@ mod tests {
         assert!(store.validate(&token).await);
         store.remove(&token).await;
         assert!(!store.validate(&token).await);
+    }
+
+    #[tokio::test]
+    async fn is_pending_does_not_use_up_totp_attempts() {
+        let store = SessionStore::new_for_tests(
+            std::env::temp_dir().join(format!("archipelago-sessions-test-{}.json", uniq())),
+        );
+        let pending = store.create_pending(vec![1, 2, 3]).await;
+        let full = store.create().await;
+        for _ in 0..(MAX_TOTP_ATTEMPTS as usize * 3) {
+            assert!(store.is_pending(&pending).await);
+        }
+        assert!(store.get_pending_secret(&pending).await.is_some());
+        assert!(!store.is_pending(&full).await);
+        assert!(!store.is_pending("not-a-session").await);
+        let upgraded = store.upgrade_to_full(&pending).await.unwrap();
+        assert!(!store.is_pending(&pending).await);
+        assert!(!store.is_pending(&upgraded).await);
     }
 
     #[tokio::test]

@@ -73,6 +73,16 @@ pub trait ContainerRuntime: Send + Sync {
     }
     async fn remove_container(&self, name: &str) -> Result<()>;
     async fn get_container_status(&self, name: &str) -> Result<ContainerStatus>;
+    /// Local-engine evidence for a captured running container and the effective
+    /// installed image. Unsupported runtimes must fail, not attest a label.
+    async fn verify_container_image(
+        &self,
+        _id: &str,
+        _name: &str,
+        _expected: &str,
+    ) -> Result<String> {
+        anyhow::bail!("Installed image verification is unavailable")
+    }
     async fn get_container_logs(&self, name: &str, lines: u32) -> Result<Vec<String>>;
     async fn list_containers(&self) -> Result<Vec<ContainerStatus>>;
 
@@ -148,6 +158,34 @@ impl PodmanRuntime {
 
 #[async_trait]
 impl ContainerRuntime for PodmanRuntime {
+    async fn verify_container_image(&self, id: &str, name: &str, expected: &str) -> Result<String> {
+        if let Ok(identity) = self.client.verify_container_image(id, name, expected).await {
+            return Ok(identity);
+        }
+        // Podman can run daemonless. The fallback is explicitly LOCAL, captures
+        // only identity fields (never Env), and applies the identical comparison.
+        crate::image_identity::escaped_reference(expected)?;
+        anyhow::ensure!(
+            id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()),
+            "Invalid runtime identity"
+        );
+        let evidence = tokio::time::timeout(Duration::from_secs(15), async {
+            let selected = self.podman_cli(&["--remote=false", "image", "inspect", "--format", "{{.Id}}", "--", expected]).await?;
+            anyhow::ensure!(selected.status.success(), "Image inspection failed");
+            let selected = String::from_utf8(selected.stdout)?;
+            let live = self.podman_cli(&["--remote=false", "container", "inspect", "--format",
+                r#"{"Id":{{json .Id}},"Name":{{json .Name}},"Image":{{json .Image}},"State":{"Running":{{json .State.Running}}}}"#,
+                "--", id]).await?;
+            anyhow::ensure!(live.status.success(), "Container inspection failed");
+            let live = serde_json::from_slice(&live.stdout)?;
+            crate::image_identity::verify(id, name, &serde_json::json!({"Id":selected.trim()}), &live)
+        }).await;
+        match evidence {
+            Ok(Ok(identity)) => Ok(identity),
+            _ => anyhow::bail!("Installed runtime image could not be verified"),
+        }
+    }
+
     async fn pull_image(&self, image: &str, signature: Option<&str>) -> Result<()> {
         self.client.pull_image(image, signature).await
     }
@@ -1010,6 +1048,12 @@ impl AutoRuntime {
 
 #[async_trait]
 impl ContainerRuntime for AutoRuntime {
+    async fn verify_container_image(&self, id: &str, name: &str, expected: &str) -> Result<String> {
+        self.runtime
+            .verify_container_image(id, name, expected)
+            .await
+    }
+
     fn cli_name(&self) -> &'static str {
         self.runtime.cli_name()
     }

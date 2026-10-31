@@ -84,8 +84,8 @@ const PRE_CATALOG_GATED_PORTS: Partial<Record<string, number>> = {
   'blossom': GENERATED_APP_PORTS.blossom,
 }
 
-export function appPortIsGateFronted(appId: string, port: number | string): boolean {
-  return portIsGateFronted(appId, port) || PRE_CATALOG_GATED_PORTS[appId] === Number(port)
+export function appPortIsGateFronted(appId: string, port: number | string, reportedAuth?: string | null): boolean {
+  return portIsGateFronted(appId, port, reportedAuth) || PRE_CATALOG_GATED_PORTS[appId] === Number(port)
 }
 
 /** External HTTPS apps -- always loaded directly */
@@ -127,7 +127,13 @@ export function canonicalAppUrl(url: string): string {
 }
 
 /** Resolve app URL using direct port mapping (source of truth) */
-export function resolveAppUrl(id: string, routeQueryPath?: string, runtimeUrl?: string): string {
+export function resolveAppUrl(
+  id: string,
+  routeQueryPath?: string,
+  runtimeUrl?: string,
+  /** The daemon's `lan-port-auth` for `runtimeUrl`'s port. */
+  runtimeAuth?: string | null,
+): string {
   // Demo: route to the app's mock UI or real external site (mempool.space,
   // indee.tx1138.com). Carry through a deep-link path (e.g. /tx/<hash> for
   // mempool). Non-demoable apps fall through to a generic notice page.
@@ -186,7 +192,7 @@ export function resolveAppUrl(id: string, routeQueryPath?: string, runtimeUrl?: 
     // would fail to connect over https at all.
     try {
       const port = new URL(base).port
-      if (appPortIsGateFronted(id, port)) base = matchPageScheme(base)
+      if (appPortIsGateFronted(id, port, runtimeAuth)) base = matchPageScheme(base)
     } catch { /* keep as-is */ }
     if (routeQueryPath) base += routeQueryPath
     return base

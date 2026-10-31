@@ -95,6 +95,7 @@ async fn read_record(dir: &Path, id: &str) -> Result<SessionRecord> {
 
 async fn tmux_alive(name: &str) -> bool {
     Command::new("tmux")
+        .current_dir("/")
         .args(["has-session", "-t", name])
         .output()
         .await
@@ -150,36 +151,116 @@ pub(crate) async fn list_response() -> Result<Response<hyper::Body>> {
         )?))?)
 }
 
+fn default_workspace() -> PathBuf {
+    // Supplied by the supervisor from the qualified runtime config. Manager
+    // HOME is a private metadata view and must never be exported to the runtime.
+    std::env::var_os("ARCHIPELAGO_RUNTIME_WORKSPACE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("/tmp"))
+                .join("Work")
+        })
+}
+
+async fn runtime_workspace(workspace: &str, create_default: bool) -> Result<Option<String>> {
+    if !Path::new(workspace).is_absolute() || workspace.contains('\0') {
+        return Ok(None);
+    }
+    // `sh` is an exact proxy alias in the managed view. Positional arguments
+    // preserve spaces/metacharacters; no caller text becomes shell source.
+    // cd tests actual traversal rights and pwd rejects aliases resolving to /.
+    let mut command = Command::new("sh");
+    command.current_dir("/").kill_on_drop(true).args([
+        "-c",
+        "set -eu; if [ \"$2\" = create ]; then mkdir -p -- \"$1\"; fi; cd -P -- \"$1\"; [ \"$PWD\" != / ]; printf '%s' \"$PWD\"",
+        "archy-terminal-workspace",
+        workspace,
+        if create_default { "create" } else { "existing" },
+    ]);
+    let output =
+        tokio::time::timeout(std::time::Duration::from_secs(10), command.output()).await??;
+    if !output.status.success() {
+        return Ok(None);
+    }
+    let canonical = String::from_utf8(output.stdout)?;
+    if canonical.is_empty()
+        || canonical.len() > 4096
+        || !Path::new(&canonical).is_absolute()
+        || canonical == "/"
+        || canonical.contains('\0')
+    {
+        return Err(anyhow!("invalid runtime workspace response"));
+    }
+    Ok(Some(canonical))
+}
+
+async fn remove_new_session(name: &str) -> Result<()> {
+    let mut command = Command::new("tmux");
+    command
+        .current_dir("/")
+        .kill_on_drop(true)
+        .args(["kill-session", "-t", name]);
+    let output =
+        tokio::time::timeout(std::time::Duration::from_secs(3), command.output()).await??;
+    if !output.status.success() {
+        return Err(anyhow!("cleanup of new terminal session failed"));
+    }
+    Ok(())
+}
+
+async fn pane_in_workspace(target: &str, workspace: &str) -> bool {
+    // The server can acknowledge new-session before its child has run chdir.
+    // Bound the observation, but allow that scheduling race to settle.
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            let mut inspect = Command::new("tmux");
+            inspect.current_dir("/").kill_on_drop(true).args([
+                "display-message",
+                "-p",
+                "-t",
+                target,
+                "#{pane_current_path}",
+            ]);
+            if let Ok(out) = inspect.output().await {
+                if out.status.success()
+                    && out.stdout.strip_suffix(b"\n") == Some(workspace.as_bytes())
+                {
+                    return;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .is_ok()
+}
+
 pub(crate) async fn create(body: &[u8]) -> Result<Response<hyper::Body>> {
     let request: CreateRequest = serde_json::from_slice(body).unwrap_or(CreateRequest {
         name: None,
         workspace: None,
     });
     let workspace_was_requested = request.workspace.is_some();
-    let workspace = request.workspace.unwrap_or_else(|| {
-        std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/tmp"))
-            .join("Work")
-            .to_string_lossy()
-            .into_owned()
-    });
-    let workspace_path = PathBuf::from(&workspace);
-    if !workspace_was_requested {
-        tokio::fs::create_dir_all(&workspace_path).await?;
-    }
-    if !workspace_path.is_absolute() || !workspace_path.is_dir() || workspace_path == Path::new("/")
-    {
+    let workspace = request
+        .workspace
+        .unwrap_or_else(|| default_workspace().to_string_lossy().into_owned());
+    let Some(workspace) = runtime_workspace(&workspace, !workspace_was_requested).await? else {
         return Ok(build_response(
             StatusCode::BAD_REQUEST,
             "application/json",
             hyper::Body::from(r#"{"error":"workspace must be an existing non-root directory"}"#),
         ));
-    }
+    };
     let id = format!("s-{}", Uuid::new_v4().simple());
     let tmux_name = format!("archy-{id}");
+    // tmux's -c is a format string even when passed as a separate argv value.
+    // Both session and pane cwd independently expand this original argument.
+    let literal_workspace = workspace.replace('#', "##");
     let output = match Command::new("tmux")
-        .args(["new-session", "-d", "-s", &tmux_name, "-c", &workspace])
+        .current_dir("/")
+        .args(["new-session", "-d", "-P", "-F", "#{pane_id}", "-s", &tmux_name, "-c", &literal_workspace])
         .output()
         .await
     {
@@ -200,6 +281,19 @@ pub(crate) async fn create(body: &[u8]) -> Result<Response<hyper::Body>> {
             hyper::Body::from(r#"{"error":"tmux could not start the session"}"#),
         ));
     }
+    // tmux silently falls back to HOME or / if -c cannot be entered. Check the
+    // actual pane before claiming/persisting a workspace, including a directory
+    // disappearing between runtime validation and the server's spawn.
+    let pane = std::str::from_utf8(&output.stdout).ok().and_then(|s| s.strip_suffix('\n'));
+    let pane = pane.filter(|s| s.strip_prefix('%').is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())));
+    if pane.is_none() || !pane_in_workspace(pane.unwrap(), &workspace).await {
+        remove_new_session(&tmux_name).await?;
+        return Ok(build_response(
+            StatusCode::CONFLICT,
+            "application/json",
+            hyper::Body::from(r#"{"error":"terminal workspace changed or could not be entered"}"#),
+        ));
+    }
     let name = request
         .name
         .filter(|n| !n.trim().is_empty())
@@ -213,7 +307,21 @@ pub(crate) async fn create(body: &[u8]) -> Result<Response<hyper::Body>> {
         tmux: tmux_name,
         updated_at: chrono::Utc::now().timestamp(),
     };
-    write_record(&state_dir(), &record).await?;
+    if let Err(error) = write_record(&state_dir(), &record).await {
+        // This request created exactly this session. Failed persistence must
+        // not leave an untracked shell, or disturb any pre-existing session.
+        match remove_new_session(&record.tmux).await {
+            Ok(()) => {
+                return Err(error.context("terminal session metadata persistence failed"));
+            }
+            _ => {
+                return Err(anyhow!(
+                    "terminal metadata failed ({error}); cleanup of new session {} failed or timed out",
+                    record.id
+                ));
+            }
+        }
+    }
     Ok(Response::builder()
         .status(StatusCode::CREATED)
         .header("Content-Type", "application/json")
@@ -250,11 +358,12 @@ pub(crate) async fn websocket(req: Request<hyper::Body>) -> Result<Response<hype
             loop {
                 tokio::select! {
                     _ = interval.tick() => {
-                        // Capture the visible pane only. Asking tmux for a large
-                        // historical range injects hundreds of blank rows into
-                        // xterm on every reconnect, producing a misleading
-                        // giant initial scrollbar. xterm owns live scrollback.
-                        let output = Command::new("tmux").args(["capture-pane", "-p", "-e", "-t", &record.tmux]).output().await;
+                        // Each message replaces the client's terminal buffer;
+                        // visible-only snapshots therefore lose all scrollback.
+                        // Include at most 1000 retained history lines plus the
+                        // visible pane. tmux clamps this start to actual history
+                        // (it does not pad missing history with blank rows).
+                        let output = Command::new("tmux").current_dir("/").args(["capture-pane", "-p", "-e", "-S", "-1000", "-t", &record.tmux]).output().await;
                         if let Ok(output) = output {
                             let text = String::from_utf8_lossy(&output.stdout).into_owned();
                             if text != last { last = text.clone(); if tx.send(Message::Text(serde_json::json!({"type":"output", "data":text}).to_string())).await.is_err() { break; } }
@@ -264,8 +373,8 @@ pub(crate) async fn websocket(req: Request<hyper::Body>) -> Result<Response<hype
                         Some(Ok(Message::Text(text))) => {
                             let Ok(message) = serde_json::from_str::<ClientMessage>(&text) else { continue };
                             match message.kind.as_str() {
-                                "input" => if let Some(data) = message.data { let mut command = Command::new("tmux"); command.args(["send-keys", "-t", &record.tmux]); if let Some(key) = tmux_key_for_input(&data) { command.arg(key); } else { command.args(["-l", "--", &data]); } let _ = command.output().await; },
-                                "resize" => if let (Some(cols), Some(rows)) = (message.cols, message.rows) { let _ = Command::new("tmux").args(["resize-window", "-t", &record.tmux, "-x", &cols.to_string(), "-y", &rows.to_string()]).output().await; },
+                                "input" => if let Some(data) = message.data { let mut command = Command::new("tmux"); command.current_dir("/").args(["send-keys", "-t", &record.tmux]); if let Some(key) = tmux_key_for_input(&data) { command.arg(key); } else { command.args(["-l", "--", &data]); } let _ = command.output().await; },
+                                "resize" => if let (Some(cols), Some(rows)) = (message.cols, message.rows) { let _ = Command::new("tmux").current_dir("/").args(["resize-window", "-t", &record.tmux, "-x", &cols.to_string(), "-y", &rows.to_string()]).output().await; },
                                 "ping" => { let _ = tx.send(Message::Text(r#"{"type":"pong"}"#.into())).await; },
                                 _ => {}
                             }
@@ -286,5 +395,140 @@ impl ApiHandler {
         req: Request<hyper::Body>,
     ) -> Result<Response<hyper::Body>> {
         websocket(req).await
+    }
+}
+
+#[cfg(test)]
+mod runtime_workspace_tests {
+    use super::*;
+    use anyhow::ensure;
+
+    #[tokio::test]
+    #[ignore = "requires runtime_service_fixture private manager view, proxy and persistent runtime tmux"]
+    async fn actual_runtime_workspace_contract() -> Result<()> {
+        ensure!(std::env::var("ARCHY_RUNTIME_TERMINAL_FIXTURE").as_deref() == Ok("1"));
+        ensure!(unsafe { libc::geteuid() } == 61001);
+        ensure!(std::env::var("HOME")? == "/run/archipelago-c01/manager");
+        let workspace = default_workspace();
+        ensure!(workspace == Path::new("/home/runtime-fixture/Work"));
+        ensure!(
+            !workspace.exists(),
+            "runtime workspace leaked into manager mount view"
+        );
+        ensure!(!Path::new("/run/archipelago-c01/manager/Work").exists());
+        for option in ["base-index", "pane-base-index"] {
+            ensure!(Command::new("tmux").current_dir("/")
+                .args(["set-option", "-g", option, "1"]).output().await?.status.success());
+        }
+        let mut records = Vec::new();
+        for body in [
+            serde_json::json!({}),
+            serde_json::json!({"workspace": workspace.join("explicit ; literal")}),
+            serde_json::json!({"workspace": workspace.join("literal##dir")}),
+            serde_json::json!({"workspace": workspace.join("literal#{pane_id}###")}),
+        ] {
+            let response = create(&serde_json::to_vec(&body)?).await?;
+            ensure!(
+                response.status() == StatusCode::CREATED,
+                "workspace creation refused"
+            );
+            let record: SessionRecord =
+                serde_json::from_slice(&hyper::body::to_bytes(response.into_body()).await?)?;
+            let expected = body["workspace"]
+                .as_str()
+                .unwrap_or("/home/runtime-fixture/Work");
+            ensure!(record.workspace == expected);
+            ensure!(pane_in_workspace(&record.tmux, expected).await);
+            let output = Command::new("tmux")
+                .current_dir("/")
+                .args([
+                    "send-keys",
+                    "-t",
+                    &record.tmux,
+                    "printf 'WORKSPACE=%s\\n' \"$PWD\"; cat preserved",
+                    "Enter",
+                ])
+                .output()
+                .await?;
+            ensure!(output.status.success());
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    let output = Command::new("tmux")
+                        .current_dir("/")
+                        .args(["capture-pane", "-p", "-t", &record.tmux])
+                        .output()
+                        .await?;
+                    let text = String::from_utf8_lossy(&output.stdout);
+                    if text.contains(&format!("WORKSPACE={expected}"))
+                        && text.contains("preserved-work-inode")
+                    {
+                        return Ok::<_, anyhow::Error>(());
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            })
+            .await??;
+            let saved = read_record(&state_dir(), &record.id).await?;
+            ensure!(saved.workspace == expected && saved.tmux == record.tmux);
+            records.push(record);
+        }
+        for workspace in [
+            "/",
+            "/home/runtime-fixture/missing",
+            "/home/runtime-fixture/Work/preserved",
+            "/home/runtime-fixture/root-alias",
+            "relative",
+            "/run/archipelago-c01/manager",
+        ] {
+            let response = create(&serde_json::to_vec(
+                &serde_json::json!({"workspace": workspace}),
+            )?)
+            .await?;
+            ensure!(
+                response.status() == StatusCode::BAD_REQUEST,
+                "invalid runtime workspace accepted: {workspace}"
+            );
+        }
+        // Exercise tmux's real silent fallback, then the same observation gate
+        // used by create(). It must not count a running shell as correct cwd.
+        let fallback = format!("archy-fallback-{}", Uuid::new_v4().simple());
+        let started = Command::new("tmux")
+            .current_dir("/")
+            .args([
+                "new-session",
+                "-d",
+                "-s",
+                &fallback,
+                "-c",
+                "/home/runtime-fixture/missing",
+            ])
+            .output()
+            .await?;
+        ensure!(started.status.success());
+        ensure!(!pane_in_workspace(&fallback, "/home/runtime-fixture/missing").await);
+        remove_new_session(&fallback).await?;
+        ensure!(
+            runtime_workspace("/home/runtime-fixture/created-default", true).await?
+                == Some("/home/runtime-fixture/created-default".into())
+        );
+        let listed = list(&state_dir()).await?;
+        ensure!(listed.len() == records.len());
+        for record in records {
+            let reconnected = listed.iter().find(|item| item.id == record.id).unwrap();
+            ensure!(reconnected.workspace == record.workspace && reconnected.tmux == record.tmux);
+            ensure!(tmux_alive(&record.tmux).await);
+            remove_new_session(&record.tmux).await?;
+        }
+        ensure!(!Path::new("/run/archipelago-c01/manager/Work").exists());
+        let marker = Command::new("sh")
+            .current_dir("/")
+            .args([
+                "-c",
+                "printf passed > /var/lib/runtime-data/native-terminal-pass",
+            ])
+            .output()
+            .await?;
+        ensure!(marker.status.success());
+        Ok(())
     }
 }

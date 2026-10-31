@@ -87,12 +87,19 @@ impl EndpointRateLimiter {
         limits.insert("lnd.bump-quote".to_string(), (30, 60));
         limits.insert("lnd.payinvoice".to_string(), (10, 300));
         limits.insert("lnd.openchannel".to_string(), (3, 300));
+        // Peer preparation performs bounded network I/O, but never spends.
+        limits.insert("lnd.connectpeer".to_string(), (6, 60));
         limits.insert("lnd.closechannel".to_string(), (3, 300));
         limits.insert("lnd.create-psbt".to_string(), (5, 300));
         limits.insert("lnd.finalize-psbt".to_string(), (5, 300));
         // Identity/credential operations
         limits.insert("identity.create".to_string(), (10, 300));
         limits.insert("identity.import-nostr".to_string(), (5, 300));
+        limits.insert("identity.link-nip46".to_string(), (10, 300));
+        limits.insert("identity.link-nostrconnect-start".to_string(), (10, 300));
+        // Polled: each call waits up to 10 s, so a 5-minute pairing makes
+        // about 30, and up to four pairings can run at once.
+        limits.insert("identity.link-nostrconnect-finish".to_string(), (150, 300));
         limits.insert("identity.issue-credential".to_string(), (20, 300));
         // Explicit publishing actions can allocate credentials or perform
         // bounded network I/O. Saving/previewing never invokes these actions.
@@ -119,6 +126,15 @@ impl EndpointRateLimiter {
         limits.insert("update.apply".to_string(), (10, 60));
         limits.insert("system.reboot".to_string(), (2, 300));
         limits.insert("system.shutdown".to_string(), (2, 300));
+        // Login signers. A login start also counts against the login limiter
+        // and a node-wide budget (signer_login.rs); a finish is polled (each
+        // waits up to 10 s, over a 2-minute attempt).
+        limits.insert("auth.login.signer.start".to_string(), (10, 300));
+        limits.insert("auth.login.signer.finish".to_string(), (60, 300));
+        limits.insert("auth.login.signer.available".to_string(), (60, 60));
+        limits.insert("auth.signer.enrol.start".to_string(), (5, 300));
+        limits.insert("auth.signer.enrol.finish".to_string(), (60, 300));
+        limits.insert("auth.signer.remove".to_string(), (5, 300));
         // Password and TOTP changes
         limits.insert("auth.changePassword".to_string(), (3, 300));
         limits.insert("auth.totp.setup".to_string(), (3, 300));
@@ -244,6 +260,22 @@ impl EndpointRateLimiter {
         let entry = requests.entry(key).or_default();
         entry.retain(|t| now.duration_since(*t).as_secs() < window);
         entry.len() < max_req
+    }
+
+    /// Atomically admit and record a privileged operation, including concurrent callers.
+    pub async fn admit(&self, method: &str, ip: IpAddr) -> bool {
+        let Some(&(max_req, window)) = self.limits.get(method) else {
+            return true;
+        };
+        let mut requests = self.requests.write().await;
+        let entry = requests.entry((method.to_owned(), ip)).or_default();
+        let now = Instant::now();
+        entry.retain(|t| now.duration_since(*t).as_secs() < window);
+        if entry.len() >= max_req {
+            return false;
+        }
+        entry.push(now);
+        true
     }
 
     /// Record a request for rate limiting purposes.
@@ -380,6 +412,33 @@ mod tests {
                 "{method} has no rate limit entry"
             );
         }
+    }
+
+    /// Every signer login and login-signer method has a limit, and a start
+    /// is capped tighter than the finish polls it leads to.
+    #[tokio::test]
+    async fn signer_login_methods_are_registered() {
+        let limiter = EndpointRateLimiter::new();
+        for method in [
+            "auth.login.signer.available",
+            "auth.login.signer.start",
+            "auth.login.signer.finish",
+            "auth.signer.enrol.start",
+            "auth.signer.enrol.finish",
+            "auth.signer.remove",
+        ] {
+            assert!(
+                limiter.limits.contains_key(method),
+                "{method} has no rate limit entry"
+            );
+        }
+        let ip = test_ip();
+        for _ in 0..10 {
+            assert!(limiter.check("auth.login.signer.start", ip).await);
+            limiter.record("auth.login.signer.start", ip).await;
+        }
+        assert!(!limiter.check("auth.login.signer.start", ip).await);
+        assert!(limiter.check("auth.login.signer.finish", ip).await);
     }
 
     /// G-B3: `assistant.chat` is rate-limited per authenticated session —

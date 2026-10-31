@@ -1,12 +1,13 @@
-import { appHasMediaBridge, appRequiresHostFrame, appLaunchPolicyLoaded, ensureAppLaunchPolicy, ensureNodeAppAvailable, nodeAppIsAvailable } from '@/views/discover/curatedApps'
+import { appHasMediaBridge, appHasVideoPip, appRequiresHostFrame, appLaunchPolicyLoaded, ensureAppLaunchPolicy, ensureNodeAppAvailable, nodeAppIsAvailable } from '@/views/discover/curatedApps'
 import { defineStore } from 'pinia'
 import { ref, watch, onScopeDispose } from 'vue'
-import { rpcClient } from '@/api/rpc-client'
+import { fetchPackageCredentials } from '@/api/packageCredentials'
 import { recordAppLaunch } from '@/utils/appUsage'
 import { requestExternalOpen } from '@/api/remote-relay'
 import { openInAppOrNewTab, isCompanionApp, type InAppLaunchMeta } from '@/utils/openExternal'
 import { directAppUrl, HOST_FRAME_APPS, HTTPS_APP_IDS, resolveAppUrl } from '@/views/appSession/appSessionConfig'
 import { appPortIsGateFronted } from '@/views/appSession/appSessionConfig'
+import { reportedPortAuth } from '@/views/discover/curatedApps'
 import { useAppStore } from '@/stores/app'
 import { resolveAppIcon, isAppReadyForLaunch } from '@/views/apps/appsConfig'
 import { useToast } from '@/composables/useToast'
@@ -222,6 +223,9 @@ export const useAppLauncherStore = defineStore('appLauncher', () => {
   /** Active app in the store-driven session (no route change) */
   const panelAppId = ref<string | null>(null)
   const mediaAppId = ref<string | null>(null)
+  // Retention identity is not new capability admission. Keep return/close UI
+  // available when a video session's verified policy later expires or changes.
+  const mediaIsVideo = ref(false)
   /** Optional deep-link path inside the active app (e.g. /tx/<hash> for mempool) */
   const panelPath = ref<string | null>(null)
   let launchGeneration = 0
@@ -235,7 +239,8 @@ export const useAppLauncherStore = defineStore('appLauncher', () => {
   function retainMediaSession(appId: string, version: string, generation: number | null): boolean {
     const installed = useAppStore().data?.['package-data']?.[appId]
     if (generation === null || generation !== launchGeneration || panelAppId.value !== appId
-      || installed?.manifest.version !== version || !appHasMediaBridge(appId, version)) return false
+      || installed?.manifest.version !== version || !(appHasMediaBridge(appId, version) || appHasVideoPip(appId, version))) return false
+    mediaIsVideo.value = appHasVideoPip(appId, version)
     mediaAppId.value = appId
     mediaVersion = version
     return true
@@ -256,8 +261,9 @@ export const useAppLauncherStore = defineStore('appLauncher', () => {
     // connected (for example GitWorkshop's consent-gated NIP-07 provider).
     const retainedMedia = mediaAppId.value === appId && mediaVersion === pkg?.manifest.version
     if (!IS_DEMO && isCompanionApp() && !opts.basicFrameOnly && !retainedMedia && !HOST_FRAME_APPS.has(appId) && !appRequiresHostFrame(appId, pkg?.manifest.version) && !appHasMediaBridge(appId, pkg?.manifest.version)) {
-      const runtimeUrl = useAppStore().data?.['package-data']?.[appId]?.installed?.['interface-addresses']?.main?.['lan-address'] || undefined
-      const launchUrl = directAppUrl(appId) || resolveAppUrl(appId, opts.path, runtimeUrl)
+      const main = useAppStore().data?.['package-data']?.[appId]?.installed?.['interface-addresses']?.main
+      const runtimeUrl = main?.['lan-address'] || undefined
+      const launchUrl = directAppUrl(appId) || resolveAppUrl(appId, opts.path, runtimeUrl, main?.['lan-port-auth'])
       if (launchUrl) {
         openInAppOrNewTab(launchUrl, launchMeta(appId))
         return
@@ -292,7 +298,10 @@ export const useAppLauncherStore = defineStore('appLauncher', () => {
     // page never changes: panel mode renders beside the page, overlay and
     // fullscreen modes render above it (AppSession styles per display mode).
     // Closing always returns the user exactly where they launched from.
-    if (!opts.basicFrameOnly && pkg && appHasMediaBridge(appId, pkg.manifest.version)) { mediaAppId.value = appId; mediaVersion = pkg.manifest.version }
+    if (!opts.basicFrameOnly && pkg && (appHasMediaBridge(appId, pkg.manifest.version) || appHasVideoPip(appId, pkg.manifest.version))) {
+      mediaIsVideo.value = appHasVideoPip(appId, pkg.manifest.version)
+      mediaAppId.value = appId; mediaVersion = pkg.manifest.version
+    }
     panelPath.value = opts.path ?? null
     panelAppId.value = appId
   }
@@ -379,11 +388,7 @@ export const useAppLauncherStore = defineStore('appLauncher', () => {
       // Portainer's token is lifecycle-dependent, so this must be live on
       // every launch. Caching a pre-initialisation null (or an already-used
       // token) recreates the skipped/stale interstitial bug.
-      result = await rpcClient.call<AppCredentialsResponse>({
-        method: 'package.credentials',
-        params: { app_id: appId },
-        timeout: 5000,
-      })
+      result = await fetchPackageCredentials(appId, { timeout: 5000 })
     } catch {
       result = null
     }
@@ -392,6 +397,7 @@ export const useAppLauncherStore = defineStore('appLauncher', () => {
     const resolved = resolveAppCredentials(appId, result)
     if (!resolved) {
       credentialPrompt.value.show = false
+      credentialPrompt.value.loading = false
       pendingCredentialLaunch = null
       openSessionNow(appId, { ...opts, skipCredentialPrompt: true })
       return
@@ -468,7 +474,11 @@ export const useAppLauncherStore = defineStore('appLauncher', () => {
       const sameHost = u.hostname === window.location.hostname
       const alwaysHttps = !!resolvedId && HTTPS_APP_IDS.has(resolvedId)
       const httpsPage = window.location.protocol === 'https:'
-      const gateFronted = !!resolvedId && appPortIsGateFronted(resolvedId, u.port)
+      const gateFronted = !!resolvedId && appPortIsGateFronted(
+        resolvedId,
+        u.port,
+        reportedPortAuth(useAppStore().data?.['package-data']?.[resolvedId]?.installed?.['interface-addresses']?.main, u.port),
+      )
       if (u.protocol === 'http:' && sameHost && (alwaysHttps || (httpsPage && gateFronted))) {
         // Pure prefix swap — never re-serialize the URL (URL.href would add
         // a trailing slash and change the string the caller handed over).
@@ -647,6 +657,7 @@ export const useAppLauncherStore = defineStore('appLauncher', () => {
     closePanel,
     panelAppId,
     mediaAppId,
+    mediaIsVideo,
     mediaSessionGeneration,
     retainMediaSession,
     panelPath,

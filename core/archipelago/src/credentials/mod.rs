@@ -12,3 +12,4 @@ pub use operations::{
 };
 pub use presentation::{create_presentation, verify_presentation, VerifiablePresentation};
 pub use store::load_credentials;
+pub(crate) use store::{open_cloud_secret, seal_cloud_secret};

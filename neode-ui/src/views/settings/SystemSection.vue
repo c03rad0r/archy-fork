@@ -4,6 +4,7 @@ import KioskDisplaySection from '@/views/settings/KioskDisplaySection.vue'
 import ClaudeAuthSection from '@/views/settings/ClaudeAuthSection.vue'
 import AIDataAccessSection from '@/views/settings/AIDataAccessSection.vue'
 import RoutstrBudgetSection from '@/views/settings/RoutstrBudgetSection.vue'
+import RoutstrMeshSection from '@/views/settings/RoutstrMeshSection.vue'
 import WebhookSection from '@/views/settings/WebhookSection.vue'
 import TelemetrySection from '@/views/settings/TelemetrySection.vue'
 import SshOverMeshCard from '@/views/settings/SshOverMeshCard.vue'
@@ -18,6 +19,7 @@ import SystemDangerZone from '@/views/settings/SystemDangerZone.vue'
   <KioskDisplaySection />
   <ClaudeAuthSection />
   <RoutstrBudgetSection />
+  <RoutstrMeshSection />
   <AIDataAccessSection />
   <WebhookSection />
   <TelemetrySection />

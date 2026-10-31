@@ -1,6 +1,7 @@
 import { config } from "../config.js";
 import { logger } from "../logger.js";
 import { digestFetch } from "./digest.js";
+import { minerDisplayName } from "./display-name.js";
 import { parseClientsHtml, parseThreadsHtml } from "./parse.js";
 import type { CurrentJob, DatumSnapshot, MinerStat, NetworkStat, PoolStat } from "./types.js";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
@@ -242,6 +243,8 @@ async function applyContributionLedger(miners: MinerStat[], fetchedAt: number): 
   const totalWork = [...contributionLedger.values()].reduce((sum, entry) => sum + entry.totalAcceptedWork, 0);
   const decorate = (miner: MinerStat, entry: ContributionEntry): MinerStat => ({
     ...miner,
+    // Also replace legacy names on offline entries restored from the ledger.
+    nickname: minerDisplayName(miner),
     contributionAcceptedWork: entry.totalAcceptedWork,
     contributionAcceptedShares: entry.totalAcceptedShares,
     contributionPct: totalWork > 0 ? (entry.totalAcceptedWork / totalWork) * 100 : 0,
@@ -446,13 +449,19 @@ async function pollOnce(): Promise<DatumSnapshot> {
   }
 }
 
+// Single-cycle seam for disposable tests; scheduled polling remains serialized.
+export async function pollNow(): Promise<DatumSnapshot> {
+  lastSnapshot = await pollOnce();
+  return lastSnapshot;
+}
+
 export function startPoller(): void {
   if (timer) return;
   const tick = async (): Promise<void> => {
     if (pollInFlight) return;
     pollInFlight = true;
     try {
-      lastSnapshot = await pollOnce();
+      await pollNow();
     } finally {
       pollInFlight = false;
     }

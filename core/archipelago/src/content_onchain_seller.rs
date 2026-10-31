@@ -403,6 +403,7 @@ mod tests {
             seller_did: crate::identity::did_key_from_pubkey_hex(&hex::encode([8; 32])).unwrap(),
             content_id: "file".into(),
             price_sats: 546,
+            rental: None,
         };
         journal
             .prepare(
@@ -528,6 +529,7 @@ mod tests {
             seller_did: crate::identity::did_key_from_pubkey_hex(&hex::encode([8; 32])).unwrap(),
             content_id: "file".into(),
             price_sats: 546,
+            rental: None,
         };
         let complete = serde_json::json!({"binding":binding,"state":"cancelled_unallocated","address":null,"allocation_dispatched":false,"can_switch_method":true});
         for key in [

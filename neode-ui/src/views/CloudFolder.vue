@@ -150,7 +150,7 @@
       :show="lightboxIndex !== null"
       :fetch-blob-url="cloudStore.fetchBlobUrl"
       :stream-url="cloudStore.streamUrl"
-      :download-url="cloudStore.downloadUrl"
+      :download-file="cloudStore.downloadFile"
       file-actions
       @share="item => handleShare(item.path, item.name, item.isDir)"
       @delete="item => handleDelete(item.path)"

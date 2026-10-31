@@ -18,6 +18,24 @@ fn is_valid_v3_onion(addr: &str) -> bool {
 }
 
 const FILE_CATALOG_PROTOCOL: &str = "https://archipelago.dev/protocols/file-catalog/v1";
+const MAX_INDEEHUB_BRIDGE_ITEMS: usize = 4096;
+
+fn indeehub_peer_summary(
+    peers_total: usize,
+    peers_reached: usize,
+    items: Vec<serde_json::Value>,
+) -> Result<serde_json::Value> {
+    anyhow::ensure!(
+        peers_reached <= peers_total && items.len() <= MAX_INDEEHUB_BRIDGE_ITEMS,
+        "Invalid IndeeHub peer catalog summary"
+    );
+    Ok(serde_json::json!({
+        "items": items,
+        "peers_reached": peers_reached,
+        "peers_total": peers_total,
+        "partial": peers_reached < peers_total,
+    }))
+}
 
 fn parse_content_access(params: &serde_json::Value) -> Result<AccessControl> {
     let access_type = match params.get("access") {
@@ -274,6 +292,7 @@ async fn cache_peer_response(
 
 async fn file_cached_purchase_in_files(
     data_dir: &std::path::Path,
+    runtime_data_dir: &std::path::Path,
     item: &crate::content_owned::OwnedItem,
 ) -> Result<String> {
     let folder = if item.mime_type.starts_with("image/") || item.mime_type.starts_with("video/") {
@@ -283,7 +302,7 @@ async fn file_cached_purchase_in_files(
     } else {
         "Documents"
     };
-    let root = data_dir.join("filebrowser");
+    let root = runtime_data_dir.join("filebrowser");
     anyhow::ensure!(
         tokio::fs::metadata(&root).await?.is_dir(),
         "Files storage is unavailable"
@@ -379,9 +398,8 @@ impl RpcHandler {
         };
 
         // Resolve actual file size from disk
-        let file_path = content_server::content_file_path(&self.config.data_dir, &item);
-        if let Ok(metadata) = tokio::fs::metadata(&file_path).await {
-            item.size_bytes = metadata.len();
+        if let Ok(file) = content_server::open_shared_content(&self.config.data_dir, self.config.runtime_data_dir(), &item.filename).await {
+            item.size_bytes = file.metadata().await?.len();
         }
 
         let catalog = content_server::add_item(&self.config.data_dir, item.clone()).await?;
@@ -968,7 +986,7 @@ impl RpcHandler {
         )
         .await
         .context("Paid file could not be saved; retry delivery without paying again")?;
-        if let Err(error) = file_cached_purchase_in_files(&self.config.data_dir, &item).await {
+        if let Err(error) = file_cached_purchase_in_files(&self.config.data_dir, self.config.runtime_data_dir(), &item).await {
             tracing::warn!("Lightning purchase cached; optional Files copy failed: {error:#}");
         }
         cached_purchase_response(&self.config.data_dir, onion, content_id, cache_only, 0).await
@@ -1167,7 +1185,7 @@ impl RpcHandler {
         )
         .await
         .context("Paid file could not be saved; retry delivery without paying again")?;
-        if let Err(error) = file_cached_purchase_in_files(&self.config.data_dir, &item).await {
+        if let Err(error) = file_cached_purchase_in_files(&self.config.data_dir, self.config.runtime_data_dir(), &item).await {
             tracing::warn!("On-chain purchase cached; optional Files copy failed: {error:#}");
         }
         cached_purchase_response(&self.config.data_dir, onion, content_id, cache_only, 0).await
@@ -1429,6 +1447,7 @@ impl RpcHandler {
             .into_iter()
             .filter(|node| is_valid_v3_onion(&node.onion))
             .collect();
+        let peers_total = peers.len();
         let calls = peers.into_iter().map(|node| async move {
             let onion = node.onion.clone();
             let request_onion = onion.clone();
@@ -1477,15 +1496,14 @@ impl RpcHandler {
                     "transport".to_string(),
                     serde_json::json!(transport.to_string()),
                 );
+                anyhow::ensure!(
+                    items.len() < MAX_INDEEHUB_BRIDGE_ITEMS,
+                    "IndeeHub peer catalog exceeds bridge capacity"
+                );
                 items.push(serde_json::Value::Object(listing));
             }
         }
-        Ok(serde_json::json!({
-            "items": items,
-            "peers_reached": reached,
-            "peers_total": reached,
-            "partial": false,
-        }))
+        indeehub_peer_summary(peers_total, reached, items)
     }
 
     /// `content.owned-get` — return a purchased item's bytes (base64) from the
@@ -1522,6 +1540,35 @@ impl RpcHandler {
 #[cfg(test)]
 #[path = "content_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod indeehub_peer_summary_tests {
+    use super::*;
+
+    #[test]
+    fn reports_unreachable_peers_as_partial_instead_of_complete() {
+        let summary =
+            indeehub_peer_summary(2, 1, vec![serde_json::json!({ "id": "signed-film" })]).unwrap();
+        assert_eq!(summary["peers_total"], 2);
+        assert_eq!(summary["peers_reached"], 1);
+        assert_eq!(summary["partial"], true);
+        assert_eq!(summary["items"].as_array().unwrap().len(), 1);
+
+        let empty = indeehub_peer_summary(0, 0, vec![]).unwrap();
+        assert_eq!(empty["partial"], false);
+    }
+
+    #[test]
+    fn rejects_impossible_or_unbounded_bridge_results() {
+        assert!(indeehub_peer_summary(1, 2, vec![]).is_err());
+        assert!(indeehub_peer_summary(
+            1,
+            1,
+            vec![serde_json::Value::Null; MAX_INDEEHUB_BRIDGE_ITEMS + 1],
+        )
+        .is_err());
+    }
+}
 
 #[cfg(test)]
 mod invoice_delivery_response_tests {

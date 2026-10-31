@@ -31,7 +31,8 @@ describe('native provider on ordinary HTTP node origins',()=>{
   const messages=parent.postMessage.mock.calls.map(([message])=>message)
   stop.abort();await closedCheck
   expect(parent.postMessage.mock.lastCall![0]).toMatchObject({action:'cancel',id:messages[0].id,playbackProtocol:2})
-  expect(timers.size).toBe(1)
+   // The retained request has its bounded host-ack timer plus overall deadline.
+   expect(timers.size).toBe(2)
   for(const receive of listeners)receive({source:parent,origin:'http://node.local',data:{type:'archipelago-rental-response',id:messages[1].id,result:{playbackProtocol:2,handle:'d'.repeat(64)}}})
   await expect(retained).resolves.toMatchObject({playbackProtocol:2});expect(timers.size).toBe(0)
   parent.postMessage.mockClear()
@@ -52,10 +53,14 @@ describe('native provider on ordinary HTTP node origins',()=>{
   const omitted=window.archipelagoRental.request({title:'Omitted'},{playbackProtocol:2})
   const messages=parent.postMessage.mock.calls.map(([message])=>message)
   expect(messages).toHaveLength(3)
-  expect(messages[0]).toMatchObject({type:'archipelago-rental-request',action:'request',playbackProtocol:2,renewExpired:true})
+   expect(messages[0]).toMatchObject({type:'archipelago-rental-request',action:'capabilities',playbackProtocol:2})
   expect(messages[1]).toMatchObject({type:'archipelago-rental-request',action:'request',playbackProtocol:2,renewExpired:false})
   expect(messages[2]).toMatchObject({type:'archipelago-rental-request',action:'request',playbackProtocol:2,renewExpired:false})
-  for(const message of messages) for(const receive of listeners) receive({source:parent,origin:'http://node.local',data:{type:'archipelago-rental-response',id:message.id,result:{ok:true}}})
+   for(const message of messages) for(const receive of listeners) receive({source:parent,origin:'http://node.local',data:{type:'archipelago-rental-response',id:message.id,result:message.action === 'capabilities' ? {inspectionProtocol:1} : {ok:true}}})
+   await Promise.resolve(); await Promise.resolve()
+   const renewed = parent.postMessage.mock.lastCall![0]
+   expect(renewed).toMatchObject({action:'request',renewExpired:true})
+   for(const receive of listeners) receive({source:parent,origin:'http://node.local',data:{type:'archipelago-rental-response',id:renewed.id,result:{ok:true}}})
   await expect(renewal).resolves.toEqual({ok:true})
   await expect(fresh).resolves.toEqual({ok:true})
   await expect(omitted).resolves.toEqual({ok:true})

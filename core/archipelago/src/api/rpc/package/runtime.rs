@@ -1,6 +1,6 @@
 use super::config::{
-    get_app_capabilities, get_containers_for_app, get_data_dirs_for_app, get_health_check_args,
-    get_memory_limit, is_valid_docker_image,
+    all_container_names, get_app_capabilities, get_containers_for_app, get_data_dirs_for_app,
+    get_health_check_args, get_memory_limit, is_valid_docker_image,
 };
 use super::dependencies::{ordered_containers_for_start, startup_order};
 use super::install::install_log;
@@ -42,6 +42,79 @@ pub fn stop_timeout_secs(container_name: &str) -> &'static str {
     }
 }
 
+/// Lifecycle-lock admission for start/stop/restart. They answer the UI inside
+/// its 15s RPC timeout, but one reconcile step can hold the lock for longer
+/// than that, so a command whose lock isn't free within `USER_LOCK_WAIT` is
+/// still accepted and its background task waits for the lock instead.
+///
+/// Every command also holds its app's place in `app_ops::command_queue` until
+/// it is done, so a deferred Stop cannot be overtaken by the Start sent after
+/// it: the Start would find the container still running and do nothing, and
+/// the Stop would then leave the app down (lifecycle gate, x250-pa3,
+/// 2026-10-26).
+enum Admission {
+    Now(Turn, crate::container::update_transaction::Guard),
+    Deferred(Turn, std::path::PathBuf, Vec<String>),
+    /// An earlier command for the same app is still queued or running.
+    Queued(PendingTurn, std::path::PathBuf, Vec<String>),
+}
+
+/// A command's place at the head of its app's queue.
+type Turn = tokio::sync::OwnedMutexGuard<()>;
+type PendingTurn = std::pin::Pin<Box<dyn std::future::Future<Output = Turn> + Send>>;
+
+async fn admit(data_dir: &Path, package_id: &str) -> Result<Admission> {
+    admit_within(
+        data_dir,
+        package_id,
+        crate::container::update_transaction::USER_LOCK_WAIT,
+    )
+    .await
+}
+
+async fn admit_within(data_dir: &Path, package_id: &str, wait: Duration) -> Result<Admission> {
+    use crate::container::update_transaction::Guard;
+    let names = super::config::all_container_names(package_id);
+    let queue = crate::app_ops::command_queue(orchestrator_app_id(package_id));
+    // Register in Tokio's FIFO now, before returning to the RPC handler.
+    // Creating the future only in the spawned worker orders by scheduling,
+    // allowing a later Start to overtake an already accepted Stop.
+    let mut pending: PendingTurn = Box::pin(queue.lock_owned());
+    let turn = match futures_util::poll!(pending.as_mut()) {
+        std::task::Poll::Ready(turn) => turn,
+        std::task::Poll::Pending => {
+            return Ok(Admission::Queued(pending, data_dir.to_path_buf(), names));
+        }
+    };
+    match Guard::acquire_within(data_dir, wait).await? {
+        Some(guard) => {
+            guard.require_clear()?;
+            guard.require_unheld(&names)?;
+            Ok(Admission::Now(turn, guard))
+        }
+        None => Ok(Admission::Deferred(turn, data_dir.to_path_buf(), names)),
+    }
+}
+
+impl Admission {
+    /// The command's turn and the lifecycle lock for its background task,
+    /// checked as `admit` would have.
+    async fn into_guard(self) -> Result<(Turn, crate::container::update_transaction::Guard)> {
+        use crate::container::update_transaction::{Guard, BACKGROUND_LOCK_WAIT};
+        let (turn, data_dir, names) = match self {
+            Admission::Now(turn, guard) => return Ok((turn, guard)),
+            Admission::Deferred(turn, data_dir, names) => (turn, data_dir, names),
+            Admission::Queued(pending, data_dir, names) => {
+                (pending.await, data_dir, names)
+            }
+        };
+        let guard = Guard::acquire_waiting(&data_dir, BACKGROUND_LOCK_WAIT).await?;
+        guard.require_clear()?;
+        guard.require_unheld(&names)?;
+        Ok((turn, guard))
+    }
+}
+
 impl RpcHandler {
     /// Start a package: start all containers in dependency order.
     ///
@@ -60,10 +133,7 @@ impl RpcHandler {
             .and_then(|v| v.as_str())
             .ok_or_else(|| anyhow::anyhow!("Missing package id"))?;
         validate_app_id(package_id)?;
-        let lifecycle_guard =
-            crate::container::update_transaction::Guard::acquire(&self.config.data_dir)?;
-        lifecycle_guard.require_clear()?;
-        lifecycle_guard.require_unheld(&super::config::all_container_names(package_id))?;
+        let admission = admit(&self.config.data_dir, package_id).await?;
         // A cuprate node that starts on a too-small disk fills it and takes
         // Archipelago down with it (no upstream pruning — see
         // dependencies::check_cuprate_disk_compatibility). Fail the start
@@ -87,10 +157,7 @@ impl RpcHandler {
 
         // Clear user-stopped flag — user explicitly started this app.
         // Must happen BEFORE the spawn (ordering contract with crash recovery).
-        crate::crash_recovery::clear_user_stopped(&self.config.data_dir, package_id).await;
-        for name in &to_start {
-            crate::crash_recovery::clear_user_stopped(&self.config.data_dir, name).await;
-        }
+        clear_package_user_stopped(&self.config.data_dir, package_id, &to_start).await;
 
         let package_id_owned = package_id.to_string();
         let companion_app_id = package_id_owned.clone();
@@ -108,7 +175,17 @@ impl RpcHandler {
         let op_lock = app_op_lock(package_id);
         let data_dir = self.config.data_dir.clone();
         tokio::spawn(async move {
-            let _lifecycle_guard = lifecycle_guard;
+            let (_turn, _lifecycle_guard) = match admission.into_guard().await {
+                Ok(held) => held,
+                Err(e) => {
+                    tracing::error!("package.start {} failed: {:#}", package_id_owned, e);
+                    install_log(&format!("START FAIL: {} — {:#}", package_id_owned, e)).await;
+                    if let Some(prev) = pre_state {
+                        set_package_state(&state_manager, &package_id_owned, prev).await;
+                    }
+                    return;
+                }
+            };
             let _op_guard = op_lock.lock().await;
             let result = if let Some(orchestrator) = orchestrator.as_ref() {
                 do_orchestrator_package_start(orchestrator.as_ref(), &to_start, &data_dir).await
@@ -172,10 +249,7 @@ impl RpcHandler {
             .and_then(|v| v.as_str())
             .ok_or_else(|| anyhow::anyhow!("Missing package id"))?;
         validate_app_id(package_id)?;
-        let lifecycle_guard =
-            crate::container::update_transaction::Guard::acquire(&self.config.data_dir)?;
-        lifecycle_guard.require_clear()?;
-        lifecycle_guard.require_unheld(&super::config::all_container_names(package_id))?;
+        let admission = admit(&self.config.data_dir, package_id).await?;
 
         let single_orchestrator_app =
             self.orchestrator.is_some() && uses_single_orchestrator_app(package_id);
@@ -241,7 +315,17 @@ impl RpcHandler {
         let op_lock = app_op_lock(package_id);
         let data_dir = self.config.data_dir.clone();
         tokio::spawn(async move {
-            let _lifecycle_guard = lifecycle_guard;
+            let (_turn, _lifecycle_guard) = match admission.into_guard().await {
+                Ok(held) => held,
+                Err(e) => {
+                    tracing::error!("package.stop {} failed: {:#}", package_id_owned, e);
+                    install_log(&format!("STOP FAIL: {} — {:#}", package_id_owned, e)).await;
+                    if let Some(prev) = pre_state {
+                        set_package_state(&state_manager, &package_id_owned, prev).await;
+                    }
+                    return;
+                }
+            };
             let _op_guard = op_lock.lock().await;
             let result = if let Some(orchestrator) = orchestrator.as_ref() {
                 do_orchestrator_package_stop(orchestrator.as_ref(), &to_stop, &data_dir).await
@@ -280,10 +364,7 @@ impl RpcHandler {
             .and_then(|v| v.as_str())
             .ok_or_else(|| anyhow::anyhow!("Missing package id"))?;
         validate_app_id(package_id)?;
-        let lifecycle_guard =
-            crate::container::update_transaction::Guard::acquire(&self.config.data_dir)?;
-        lifecycle_guard.require_clear()?;
-        lifecycle_guard.require_unheld(&super::config::all_container_names(package_id))?;
+        let admission = admit(&self.config.data_dir, package_id).await?;
         // Restart is stop + recreate, so on a disk that shrank below the cuprate
         // minimum after install it resumes the doomed unprunable sync just like
         // start would — same gate, same "fail before clearing user-stopped /
@@ -312,10 +393,7 @@ impl RpcHandler {
         // Restart does not mark user-stopped; user wants the app to keep
         // running. Clear any lingering marker so downstream layers don't
         // interpret the brief podman stop as user intent.
-        crate::crash_recovery::clear_user_stopped(&self.config.data_dir, package_id).await;
-        for name in &containers {
-            crate::crash_recovery::clear_user_stopped(&self.config.data_dir, name).await;
-        }
+        clear_package_user_stopped(&self.config.data_dir, package_id, &containers).await;
 
         let package_id_owned = package_id.to_string();
         let companion_app_id = package_id_owned.clone();
@@ -346,7 +424,17 @@ impl RpcHandler {
         let op_lock = app_op_lock(package_id);
         let data_dir = self.config.data_dir.clone();
         tokio::spawn(async move {
-            let _lifecycle_guard = lifecycle_guard;
+            let (_turn, _lifecycle_guard) = match admission.into_guard().await {
+                Ok(held) => held,
+                Err(e) => {
+                    tracing::error!("package.restart {} failed: {:#}", package_id_owned, e);
+                    install_log(&format!("RESTART FAIL: {} — {:#}", package_id_owned, e)).await;
+                    if let Some(prev) = pre_state {
+                        set_package_state(&state_manager, &package_id_owned, prev).await;
+                    }
+                    return;
+                }
+            };
             let _op_guard = op_lock.lock().await;
             let result = if let Some(orchestrator) = orchestrator.as_ref() {
                 do_orchestrator_package_restart(orchestrator.as_ref(), &to_restart, &data_dir).await
@@ -390,8 +478,11 @@ impl RpcHandler {
             .and_then(|v| v.as_str())
             .ok_or_else(|| anyhow::anyhow!("Missing package id"))?;
         validate_app_id(package_id)?;
-        let lifecycle_guard =
-            crate::container::update_transaction::Guard::acquire(&self.config.data_dir)?;
+        let lifecycle_guard = crate::container::update_transaction::Guard::acquire_waiting(
+            &self.config.data_dir,
+            crate::container::update_transaction::BACKGROUND_LOCK_WAIT,
+        )
+        .await?;
         lifecycle_guard.require_clear()?;
         lifecycle_guard.require_unheld(&super::config::all_container_names(package_id))?;
         let preserve_data = params
@@ -571,22 +662,28 @@ impl RpcHandler {
         if !preserve_data {
             self.set_uninstall_stage(package_id, "Removing app data")
                 .await;
-            let data_dirs = get_data_dirs_for_app(package_id);
+            // Resolve only raw entries from the fixed cleanup table. Validate
+            // every target before allowing any removal command to run.
+            let data_dirs = get_data_dirs_for_app(package_id).iter().map(|path|
+                crate::container::data_manager::app_cleanup_target(
+                    self.config.runtime_data_dir(), &self.config.data_dir, path))
+                .collect::<Result<Vec<_>>>()?;
             for dir in &data_dirs {
-                tracing::info!("Uninstall {}: removing data {}", package_id, dir);
+                tracing::info!("Uninstall {}: removing data {}", package_id, dir.display());
                 let rm_out = tokio::process::Command::new("sudo")
-                    .args(["rm", "-rf", dir])
+                    .args(["rm", "-rf", "--"])
+                    .arg(dir)
                     .output()
                     .await;
                 match rm_out {
                     Ok(o) if !o.status.success() => {
                         let stderr = String::from_utf8_lossy(&o.stderr);
-                        let msg = format!("Failed to remove data {}: {}", dir, stderr.trim());
+                        let msg = format!("Failed to remove data {}: {}", dir.display(), stderr.trim());
                         tracing::error!("Uninstall {}: {}", package_id, msg);
                         cleanup_errors.push(msg);
                     }
                     Err(e) => {
-                        let msg = format!("Failed to remove data {}: {}", dir, e);
+                        let msg = format!("Failed to remove data {}: {}", dir.display(), e);
                         tracing::error!("Uninstall {}: {}", package_id, msg);
                         cleanup_errors.push(msg);
                     }
@@ -1172,6 +1269,19 @@ async fn do_orchestrator_package_stop(
         Ok(())
     } else {
         Err(anyhow::anyhow!("Stop failed: {}", errors.join("; ")))
+    }
+}
+
+/// Clear the user-stopped markers package.stop sets for `package_id`: the
+/// package id, `names` (what is being started), and every container name in
+/// the package's list. Stop marks live container names, which for some stacks
+/// differ from the member app ids start works with (podsteadr-app vs
+/// podsteadr, immich_server vs immich); a marker left behind keeps the
+/// reconcile guard and crash recovery from ever bringing that member back.
+async fn clear_package_user_stopped(data_dir: &Path, package_id: &str, names: &[String]) {
+    crate::crash_recovery::clear_user_stopped(data_dir, package_id).await;
+    for name in names.iter().cloned().chain(all_container_names(package_id)) {
+        crate::crash_recovery::clear_user_stopped(data_dir, &name).await;
     }
 }
 
@@ -2312,12 +2422,52 @@ pub(super) fn orchestrator_uninstall_app_ids(package_id: &str) -> Vec<String> {
             "immich-redis".into(),
             "immich".into(),
         ],
+        // podsteadr: 4-member stack; same rationale as immich — without this,
+        // uninstalling "podsteadr" leaves blossom, mediamtx and the player
+        // enabled for the reconciler to resurrect forever.
+        "podsteadr" => vec![
+            "podsteadr-blossom".into(),
+            "podsteadr-mediamtx".into(),
+            "podsteadr-player".into(),
+            "podsteadr".into(),
+        ],
         _ => vec![package_id.to_string()],
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn start_clears_stop_markers_on_container_names_that_differ_from_app_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        // What package.stop marks for podsteadr: the package id, the live
+        // container names, and the stack's member app ids.
+        for name in [
+            "podsteadr",
+            "podsteadr-app",
+            "podsteadr-player",
+            "podsteadr-mediamtx",
+            "podsteadr-blossom",
+            "unrelated-app",
+        ] {
+            crate::crash_recovery::mark_user_stopped(dir.path(), name).await;
+        }
+        // package.start works with member app ids only.
+        let members: Vec<String> = [
+            "podsteadr-blossom",
+            "podsteadr-mediamtx",
+            "podsteadr-player",
+            "podsteadr",
+        ]
+        .map(String::from)
+        .to_vec();
+        super::clear_package_user_stopped(dir.path(), "podsteadr", &members).await;
+        let left = crate::crash_recovery::load_user_stopped(dir.path()).await;
+        assert_eq!(
+            left,
+            std::collections::HashSet::from(["unrelated-app".to_string()])
+        );
+    }
     #[test]
     fn npm_environment_backup_is_private_exact_and_removed_on_drop() {
         use std::os::unix::fs::PermissionsExt;
@@ -2351,6 +2501,114 @@ mod tests {
         }
     }
     use super::*;
+
+    #[tokio::test]
+    async fn busy_lifecycle_lock_defers_the_command_to_its_background_task() {
+        use crate::container::update_transaction::Guard;
+        let dir = tempfile::tempdir().unwrap();
+        let wait = Duration::from_millis(100);
+
+        // Free lock: admitted on the spot.
+        assert!(matches!(
+            super::admit_within(dir.path(), "podsteadr", wait)
+                .await
+                .unwrap(),
+            super::Admission::Now(..)
+        ));
+
+        // Held past the short wait: still accepted, deferred.
+        let held = Guard::acquire(dir.path()).unwrap();
+        let admission = super::admit_within(dir.path(), "podsteadr", wait)
+            .await
+            .unwrap();
+        assert!(matches!(admission, super::Admission::Deferred(..)));
+
+        // The background task gets the lock once the holder lets go.
+        let task = tokio::spawn(async move { admission.into_guard().await.map(drop) });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!task.is_finished());
+        drop(held);
+        tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .expect("deferred command never got the lock")
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_command_sent_after_a_deferred_one_runs_after_it() {
+        use crate::container::update_transaction::Guard;
+        let dir = tempfile::tempdir().unwrap();
+        let wait = Duration::from_millis(100);
+        let app = "op-order-test";
+        let ran = Arc::new(std::sync::Mutex::new(Vec::new()));
+
+        // A reconcile step holds the lifecycle lock: the Stop is deferred.
+        let held = Guard::acquire(dir.path()).unwrap();
+        let stop = super::admit_within(dir.path(), app, wait).await.unwrap();
+        assert!(matches!(stop, super::Admission::Deferred(..)));
+        let log = ran.clone();
+        let stop_task = tokio::spawn(async move {
+            let _held = stop.into_guard().await.unwrap();
+            log.lock().unwrap().push("stop");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        });
+
+        // The Start sent next must queue behind it, not race it for the lock.
+        let start = super::admit_within(dir.path(), app, wait).await.unwrap();
+        assert!(matches!(start, super::Admission::Queued(..)));
+        let log = ran.clone();
+        let start_task = tokio::spawn(async move {
+            let _held = start.into_guard().await.unwrap();
+            log.lock().unwrap().push("start");
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        drop(held);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            stop_task.await.unwrap();
+            start_task.await.unwrap();
+        })
+        .await
+        .expect("queued commands never ran");
+        assert_eq!(*ran.lock().unwrap(), vec!["stop", "start"]);
+
+        // Once both are done the next command is admitted directly again.
+        assert!(matches!(
+            super::admit_within(dir.path(), app, wait).await.unwrap(),
+            super::Admission::Now(..)
+        ));
+    }
+
+    #[tokio::test]
+    async fn queued_commands_preserve_admission_order_when_workers_start_reversed() {
+        let dir = tempfile::tempdir().unwrap();
+        let wait = Duration::from_millis(10);
+        let app = "reversed-worker-order-test";
+        let first = super::admit_within(dir.path(), app, wait).await.unwrap();
+        let second = super::admit_within(dir.path(), app, wait).await.unwrap();
+        let third = super::admit_within(dir.path(), app, wait).await.unwrap();
+        let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let third_log = log.clone();
+        let third_task = tokio::spawn(async move {
+            let _held = third.into_guard().await.unwrap();
+            third_log.lock().unwrap().push(3);
+        });
+        // Poll the later worker first while the first admission holds the turn.
+        tokio::task::yield_now().await;
+        drop(first);
+        tokio::task::yield_now().await;
+        assert!(!third_task.is_finished(), "third command overtook unstarted second worker");
+        let second_log = log.clone();
+        let second_task = tokio::spawn(async move {
+            let _held = second.into_guard().await.unwrap();
+            second_log.lock().unwrap().push(2);
+        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            second_task.await.unwrap();
+            third_task.await.unwrap();
+        }).await.unwrap();
+        assert_eq!(*log.lock().unwrap(), vec![2, 3]);
+    }
 
     #[tokio::test]
     async fn port_conflict_cleanup_preserves_live_host_listener() {

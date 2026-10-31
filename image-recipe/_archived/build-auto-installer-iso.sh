@@ -474,7 +474,9 @@ RUN echo "en_US.UTF-8 UTF-8" > /etc/locale.gen && locale-gen
 RUN useradd -m -s /bin/bash -G sudo,dialout,audio archipelago && \
     echo "archipelago:archipelago" | chpasswd && \
     echo "root:archipelago" | chpasswd && \
-    echo "archipelago ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/archipelago
+    echo "archipelago ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/archipelago && \
+    chmod 0440 /etc/sudoers.d/archipelago && \
+    visudo -c -f /etc/sudoers.d/archipelago
 # Verify password hash was set (not locked)
 RUN grep -q "^archipelago:$" /etc/shadow && echo "Password set OK" || echo "WARNING: password may not be set"
 
@@ -1246,6 +1248,7 @@ cp "$ROOTFS_TAR" "$ARCH_DIR/rootfs.tar"
 # mount lands), so the installer overwrites the rootfs copy with this one.
 mkdir -p "$ARCH_DIR/configs"
 cp "$SCRIPT_DIR/../configs/archipelago.service" "$ARCH_DIR/configs/archipelago.service"
+cp "$SCRIPT_DIR/../configs/prepare-terminal-workspace.sh" "$ARCH_DIR/configs/prepare-terminal-workspace.sh"
 echo "   Using archipelago.service from configs/ (installer overrides rootfs copy)"
 
 # Capture backend binary from live server
@@ -3427,6 +3430,9 @@ fi
 # the service races the LUKS data mount on cold boot and "[FAILED]"-loops for
 # minutes on every fresh install).
 if [ -f "$BOOT_MEDIA/archipelago/configs/archipelago.service" ]; then
+    # Prepare only the account's Work directory, without root-owned files or
+    # broadening the running service's home permissions. Refuse unsafe layouts.
+    chroot /mnt/target runuser -u archipelago -- /bin/bash -s -- /home/archipelago < "$BOOT_MEDIA/archipelago/configs/prepare-terminal-workspace.sh" || exit 1
     cp "$BOOT_MEDIA/archipelago/configs/archipelago.service" /mnt/target/etc/systemd/system/archipelago.service
     echo "   Installed archipelago.service from ISO configs (overrides rootfs copy)"
 elif [ ! -f /mnt/target/etc/systemd/system/archipelago.service ]; then

@@ -8,7 +8,9 @@
  */
 (function () {
   'use strict';
-  if (window.__archipelagoNostr) return;
+  // A real NIP-07 extension is authoritative when already injected.
+  // Never replace it with the dashboard bridge on standalone app pages.
+  if (window.nostr || window.__archipelagoNostr) return;
   window.__archipelagoNostr = true;
 
   var providerScript = document.currentScript;
@@ -302,6 +304,7 @@
   };
 
   window.archipelagoNostr = {
+    provider: window.nostr,
     selectIdentity: selectIdentity,
     onIdentitySelected: onIdentitySelected,
     getSelectedIdentity: getSelectedIdentity,

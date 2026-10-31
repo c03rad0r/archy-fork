@@ -9,6 +9,14 @@ export interface ResumableUploadOptions {
 }
 type Transport = (url: string, init?: RequestInit) => Promise<Response>
 class Retryable extends Error {}
+/** Cancellation stops work, but cannot roll back a final save already sent. */
+export class UploadCancelled extends DOMException {
+  readonly saveOutcome: 'not-saved' | 'uncertain' | 'confirmed'
+  constructor(saveOutcome: 'not-saved' | 'uncertain' | 'confirmed') {
+    super('Upload cancelled', 'AbortError')
+    this.saveOutcome = saveOutcome
+  }
+}
 const abortError = () => new DOMException('Upload cancelled', 'AbortError')
 const encodePath = (path: string) => path.split('/').map(encodeURIComponent).join('/')
 
@@ -47,15 +55,21 @@ export async function resumableUpload(
   let checksum: string | undefined
   let retry = 0
   let finished = false
+  let saveOutcome: 'not-saved' | 'uncertain' | 'confirmed' = 'not-saved'
 
-  const request = async (url: string, init: RequestInit = {}, signal = options.signal) => {
+  const request = async (url: string, init: RequestInit = {}, signal = options.signal, finalSave = false) => {
     if (signal.aborted) throw abortError()
     const controller = new AbortController()
     const abort = () => controller.abort()
     signal.addEventListener('abort', abort, { once: true })
     const timer = setTimeout(abort, 60_000)
     try {
+      if (finalSave) saveOutcome = 'uncertain'
       const response = await transport(url, { ...init, signal: controller.signal, cache: 'no-store' })
+      // Retain a valid save acknowledgement even when cancellation wins task ownership.
+      if (finalSave && response.ok && !response.headers.get('content-type')?.includes('text/html')) saveOutcome = 'confirmed'
+      // A transport may settle after cancellation; its late reply cannot finish the task.
+      if (signal.aborted) throw abortError()
       if (response.status === 408 || response.status === 429 || (response.status >= 500 && response.status !== 507)) {
         throw new Retryable('Server temporarily unavailable')
       }
@@ -100,7 +114,7 @@ export async function resumableUpload(
             if (source.size !== file.size) throw new Error('Upload changed before it could be saved')
             // File Browser decodes destination twice: protect literal %, + and ?.
             const query = new URLSearchParams({ action: 'rename', destination: encodeURIComponent(destination), override: 'true', rename: 'false' })
-            const saved = await request(`${resource(stage)}?${query}`, { method: 'PATCH' })
+            const saved = await request(`${resource(stage)}?${query}`, { method: 'PATCH' }, options.signal, true)
             if (saved.status === 404) throw new Retryable('Checking completed upload')
             if (!saved.ok) throw new Error(`Could not save uploaded file (HTTP ${saved.status})`)
             finished = true
@@ -153,6 +167,9 @@ export async function resumableUpload(
     }
     options.onProgress(file.size)
     options.onPaused?.(false)
+  } catch (error) {
+    if (options.signal.aborted) throw new UploadCancelled(saveOutcome)
+    throw error
   } finally {
     if (!finished) {
       // Never delete the destination. TUS deletion also removes its cache entry;

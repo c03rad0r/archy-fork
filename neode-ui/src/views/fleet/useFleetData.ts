@@ -447,7 +447,16 @@ export function useFleetData() {
           nodeHistory.value = []
           nodeHistoryMessage.value = 'History is unavailable for this node.'
         } else {
-          nodeHistory.value = normalizeNodeHistoryResponse(data)
+          const history = normalizeNodeHistoryResponse(data)
+          // LineChart accepts only numbers: reject incomplete samples atomically,
+          // rather than coercing unknown metrics to zero or replacing good history.
+          if ((!Array.isArray(data.history) && !Array.isArray(data.entries)) ||
+              history.some(entry => !entry || typeof entry !== 'object' ||
+                typeof entry.timestamp !== 'string' || !Number.isFinite(new Date(entry.timestamp).getTime()) ||
+                [entry.cpu_pct, entry.mem_pct, entry.disk_pct].some(value => percentageOrNull(value) === null))) {
+            throw new Error('Invalid fleet history response')
+          }
+          nodeHistory.value = history
           nodeHistoryMessage.value = ''
         }
       }
@@ -467,7 +476,11 @@ export function useFleetData() {
     loading.value = !nodes.value.length
     refreshing.value = true
     try {
-      await Promise.all([fetchFleetStatus(), fetchFleetAlerts()])
+      await Promise.all([
+        fetchFleetStatus(),
+        fetchFleetAlerts(),
+        ...(selectedNodeId.value ? [fetchNodeHistory(selectedNodeId.value)] : []),
+      ])
     } finally {
       if (!disposed && request === refreshRequest) {
         loading.value = false

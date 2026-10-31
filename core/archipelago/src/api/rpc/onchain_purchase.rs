@@ -175,6 +175,7 @@ impl RpcHandler {
                     seller_did: peer.did.clone(),
                     content_id: params.content_id.clone(),
                     price_sats: params.price_sats.context("Expected price required")?,
+                    rental: None,
                 },
                 params.onion.clone(),
             )?
@@ -466,8 +467,54 @@ mod tests {
             seller_did: crate::identity::did_key_from_pubkey_hex(&hex::encode([8; 32])).unwrap(),
             content_id: "file".into(),
             price_sats: 546,
+            rental: None,
         }
     }
+
+    fn signed_rental_params(binding: &Binding) -> Value {
+        use nostr_sdk::{EventBuilder, Keys, Kind, Tag, Timestamp};
+        let expected = crate::content_purchase_caller::ExpectedRental {
+            publication: None,
+            seller_did: binding.seller_did.clone(),
+            content_id: binding.content_id.clone(),
+            sha256: "ab".repeat(32),
+            price_sats: binding.price_sats,
+            viewing_seconds: 3600,
+        };
+        // Same signed-event construction as native_rental_checkout's fixture,
+        // with current validity so these requests reach cross-rail admission.
+        let now = u64::try_from(chrono::Utc::now().timestamp()).unwrap();
+        let producer = Keys::generate();
+        let terms = json!({"nodeDid":expected.seller_did,"contentId":expected.content_id,
+            "sha256":expected.sha256,"priceSats":expected.price_sats,
+            "viewingSeconds":expected.viewing_seconds,"paymentMethods":["cashu"]});
+        let tags = [
+            ("d", "crossrail-project".to_owned()),
+            ("title", "Cross-rail rental fixture".to_owned()),
+            ("protocol", "archipelago-rental-v1".to_owned()),
+            ("t", "archipelago-rental-v1".to_owned()),
+            ("rental", terms.to_string()),
+            ("expiration", (now + 3600).to_string()),
+        ]
+        .into_iter()
+        .map(|(key, value)| Tag::parse(vec![key.to_owned(), value]).unwrap());
+        let event = EventBuilder::new(Kind::Custom(34235), "cross-rail fixture")
+            .tags(tags)
+            .custom_created_at(Timestamp::from(now))
+            .sign_with_keys(&producer)
+            .unwrap();
+        let publication: crate::native_rental_checkout::Publication =
+            serde_json::from_value(serde_json::to_value(event).unwrap()).unwrap();
+        assert_eq!(publication.pubkey, producer.public_key().to_hex());
+        publication.verify(&expected).unwrap();
+        publication.verify_fresh(now).unwrap();
+        json!({"publication":publication,"seller_did":expected.seller_did,
+            "content_id":expected.content_id,"expected_sha256":expected.sha256,
+            "expected_price_sats":expected.price_sats,
+            "expected_viewing_seconds":expected.viewing_seconds,
+            "max_wallet_debit":binding.price_sats})
+    }
+
     #[tokio::test]
     async fn rental_preserves_unresolved_lightning_operation_on_review_and_delayed_consent() {
         let data = tempfile::tempdir().unwrap();
@@ -509,6 +556,7 @@ mod tests {
                 seller_did: binding.seller_did.clone(),
                 content_id: binding.content_id.clone(),
                 price_sats: 546,
+                rental: None,
             },
             seller_onion: onion,
             external_exposure: true,
@@ -520,6 +568,7 @@ mod tests {
         };
         journal.save_buyer(&record).unwrap();
         drop(journal);
+        let params = signed_rental_params(&binding);
         for consent in [
             None,
             Some(json!({
@@ -527,12 +576,10 @@ mod tests {
                 "envelope_sha256": "cd".repeat(32), "wallet_debit_sats": 546
             })),
         ] {
+            let mut request = params.clone();
+            request["consent"] = consent.unwrap_or(serde_json::Value::Null);
             let error = handler
-                .handle_content_rental_purchase(Some(json!({
-                    "seller_did": binding.seller_did, "content_id": binding.content_id,
-                    "expected_sha256": "ab".repeat(32), "expected_price_sats": 546,
-                    "expected_viewing_seconds": 3600, "max_wallet_debit": 546, "consent": consent
-                })))
+                .handle_content_rental_purchase(Some(request))
                 .await
                 .unwrap_err();
             assert!(
@@ -599,11 +646,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let params = json!({
-            "seller_did": binding.seller_did, "content_id": binding.content_id,
-            "expected_sha256": "ab".repeat(32), "expected_price_sats": 546,
-            "expected_viewing_seconds": 3600, "max_wallet_debit": 546
-        });
+        let params = signed_rental_params(&binding);
         let pending = handler.handle_content_rental_purchase(Some(params.clone()));
         tokio::pin!(pending);
         assert!(

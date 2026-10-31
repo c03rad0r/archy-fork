@@ -39,6 +39,7 @@ disagree, the code wins and the doc is a bug.
 - [App secrets](secrets.md) — declaring, generating and injecting per-install credentials
 - [Registry-Distributed Manifests](registry-manifest-design.md) — how manifests reach nodes via the signed catalog
 - [Decentralized Marketplace Protocol](marketplace-protocol.md) — publishing apps via an external registry
+- [Open AI compute market over FIPS (proposal)](fips-compute-market-proposal.md) — selling local, LAN and resold AI over FIPS; discovery, settlement, jobs, roadmap
 - [Bitcoin RPC Relay](bitcoin-rpc-relay.md) — letting an external wallet reach the node's Bitcoin RPC
 - [Companion Pairing QR](companion-pairing-qr.md) — the pairing handoff contract
 - [TV input inside iframe apps](tv-input-iframe-apps.md) — keyboard/gamepad routing into embedded apps

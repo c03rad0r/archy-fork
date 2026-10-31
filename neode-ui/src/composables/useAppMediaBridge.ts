@@ -1,5 +1,5 @@
 import { onBeforeUnmount, watch, type Ref } from 'vue'
-import { appHasMediaBridge } from '@/views/discover/curatedApps'
+import { appHasMediaBridge, appMediaAdmissionIsRetained } from '@/views/discover/curatedApps'
 import { useAudioPlayer, type ExternalAudioState } from './useAudioPlayer'
 import { useAppStore } from '@/stores/app'
 import { useAppLauncherStore } from '@/stores/appLauncher'
@@ -12,12 +12,14 @@ export function useAppMediaBridge(appId: Ref<string>, url: Ref<string>, frame: R
   let everAdmitted = false
   const installedVersion = () => app.data?.['package-data']?.[appId.value]?.manifest?.version
   let admitted: { source: Window; origin: string; appId: string; version: string } | null = null
-  const session = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('')
-  const id = `${appId.value}:${session}`
+  // Player ownership lasts for this bridge; the wire nonce belongs to one admission.
+  const id = `${appId.value}:${Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('')}`
+  let session = ''
   const origin = () => { try { return new URL(url.value, window.location.origin).origin } catch { return '' } }
   function matchesAdmission() {
     return admitted !== null && admitted.source === frame.value?.contentWindow && admitted.origin === origin()
       && admitted.appId === appId.value && admitted.version === installedVersion()
+      && appMediaAdmissionIsRetained(admitted.appId, admitted.version)
   }
   function release() {
     // Catalog expiry/removal cannot revoke our ability to stop an already
@@ -35,6 +37,7 @@ export function useAppMediaBridge(appId: Ref<string>, url: Ref<string>, frame: R
     if (!admitted) {
       const version = installedVersion(), source = frame.value?.contentWindow
       if (!version || !source || !origin() || !appHasMediaBridge(appId.value, version)) return
+      session = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('')
       admitted = {source,origin:origin(),appId:appId.value,version}
       everAdmitted = true
       // Installed state can arrive after iframe load. Retention belongs to this
@@ -70,7 +73,10 @@ export function useAppMediaBridge(appId: Ref<string>, url: Ref<string>, frame: R
     player.updateExternal(controller, state, visible.value)
   }
   watch(visible, shown => player.setExternalVisible(id, shown))
-  watch([appId, url, frame, installedVersion], () => {
+  watch([appId, url, frame, installedVersion, () => {
+    const version = installedVersion()
+    return Boolean(version && appMediaAdmissionIsRetained(appId.value, version))
+  }], () => {
     if (admitted && !matchesAdmission()) release()
     else if (!everAdmitted && installedVersion()) connect()
   }, {flush:'sync'})

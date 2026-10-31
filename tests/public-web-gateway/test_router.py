@@ -50,4 +50,21 @@ class RouterTests(unittest.TestCase):
         self.config['certificate_mode'] = 'insecure'
         with self.assertRaises(ValueError): router.render(self.config)
 
+    def test_renderer_pins_websocket_client_ip_and_management_constants(self):
+        caddy, _, _ = router.render(self.config)
+        self.assertIn(router.WEBSOCKET_PROXY_HEADERS, caddy)
+        self.assertIn(router.CLIENT_IP_POLICY, caddy)
+        self.assertEqual(router.ROUTE_ACL['website_ports'], (32000, 32032))
+        self.assertEqual(router.ROUTE_ACL['app_ports'], (1024, 65536))
+        self.assertIn('127.0.0.0/8', router.ROUTE_ACL['deny_ipv4'])
+        self.assertIn('::1/128', router.ROUTE_ACL['deny_ipv6'])
+        self.assertIn('header_up -X-Forwarded-For', router.CLIENT_IP_POLICY)
+        self.assertIn('header_up -X-Real-IP', router.CLIENT_IP_POLICY)
+
+    def test_refuses_ipv4_and_ipv6_management_targets(self):
+        for address in ('127.0.0.1', '169.254.1.1', '::1', 'fe80::1', '2001:db8::1'):
+            self.config['routes'][0]['fips_address'] = address
+            with self.subTest(address=address), self.assertRaises(ValueError):
+                router.render(self.config)
+
 if __name__ == '__main__': unittest.main()

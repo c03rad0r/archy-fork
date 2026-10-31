@@ -71,6 +71,80 @@ pub(crate) trait Runtime: Sync {
     fn healthy(&self, id: &str) -> impl Future<Output = Result<bool>> + Send;
 }
 
+fn open_lifecycle_file(data: &Path) -> Result<(std::fs::File, PathBuf)> {
+    let root = data.join("update-transactions");
+    match std::fs::DirBuilder::new().mode(0o700).create(&root) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e.into()),
+    }
+    anyhow::ensure!(
+        !std::fs::symlink_metadata(&root)?.file_type().is_symlink(),
+        "Update journal directory is a symlink"
+    );
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(root.join("lock"))?;
+    Ok((file, root))
+}
+
+/// Cooperative read lease: allows simultaneous source readers but excludes
+/// lifecycle writers, including supervised updates in another process. It does
+/// not grant journal mutation methods and cannot constrain host administrators.
+pub(crate) fn read_lease(data: &Path) -> Result<std::fs::File> {
+    let (file, _) = open_lifecycle_file(data)?;
+    anyhow::ensure!(
+        unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } == 0,
+        "An app lifecycle operation is active; retry when it completes"
+    );
+    Ok(file)
+}
+
+const BUSY: &str = "An app lifecycle operation is active; retry when it completes";
+/// How long start/stop/restart wait for the lock while holding the RPC open
+/// before handing the wait to their background task.
+/// Must stay well under the UI's 15s RPC timeout.
+pub(crate) const USER_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+/// Install, update and uninstall take the lock inside their background task,
+/// after the RPC has already answered, so they can outwait a long holder: the
+/// first reconcile pass after a restart, or a health-monitor restart (≤120s).
+pub(crate) const BACKGROUND_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// User commands currently waiting for each data dir's lifecycle lock. The
+/// reconcile pass holds the lock for its whole walk (tens of seconds on a
+/// small node), so it checks this between apps and yields early.
+static WAITING: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+struct Waiting(PathBuf);
+impl Waiting {
+    fn register(data: &Path) -> Self {
+        WAITING.lock().unwrap().push(data.to_path_buf());
+        Self(data.to_path_buf())
+    }
+}
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        let mut waiting = WAITING.lock().unwrap();
+        if let Some(i) = waiting.iter().position(|d| *d == self.0) {
+            waiting.swap_remove(i);
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn register_waiting_for_test(data: &Path) -> impl Drop {
+    Waiting::register(data)
+}
+
+/// Whether a user command is waiting for `data`'s lifecycle lock.
+pub(crate) fn command_waiting(data: &Path) -> bool {
+    WAITING.lock().unwrap().iter().any(|d| d == data)
+}
+
 pub(crate) struct Guard {
     _file: std::fs::File,
     root: PathBuf,
@@ -83,28 +157,47 @@ impl Guard {
         &self.root
     }
     pub(crate) fn acquire(data: &Path) -> Result<Self> {
-        let root = data.join("update-transactions");
-        match std::fs::DirBuilder::new().mode(0o700).create(&root) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e.into()),
+        Self::try_acquire(data)?.ok_or_else(|| anyhow::anyhow!(BUSY))
+    }
+    /// For user-initiated commands: background passes (reconcile, health
+    /// recovery) hold the lock briefly and often, so wait out a short hold
+    /// instead of refusing the click outright.
+    pub(crate) async fn acquire_waiting(data: &Path, wait: std::time::Duration) -> Result<Self> {
+        Self::acquire_within(data, wait)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!(BUSY))
+    }
+    /// Like `acquire_waiting`, but `Ok(None)` when the wait runs out.
+    pub(crate) async fn acquire_within(
+        data: &Path,
+        wait: std::time::Duration,
+    ) -> Result<Option<Self>> {
+        if let Some(guard) = Self::try_acquire(data)? {
+            return Ok(Some(guard));
         }
-        anyhow::ensure!(
-            !std::fs::symlink_metadata(&root)?.file_type().is_symlink(),
-            "Update journal directory is a symlink"
-        );
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(root.join("lock"))?;
-        anyhow::ensure!(
-            unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0,
-            "An app lifecycle operation is active; retry when it completes"
-        );
-        Ok(Self { _file: file, root })
+        // Registered while we wait, so a reconcile pass can yield to us.
+        let _waiting = Waiting::register(data);
+        let deadline = tokio::time::Instant::now() + wait;
+        loop {
+            if let Some(guard) = Self::try_acquire(data)? {
+                return Ok(Some(guard));
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Ok(None);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+    }
+    fn try_acquire(data: &Path) -> Result<Option<Self>> {
+        let (file, root) = open_lifecycle_file(data)?;
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            let err = std::io::Error::last_os_error();
+            if err.kind() == std::io::ErrorKind::WouldBlock {
+                return Ok(None);
+            }
+            return Err(err.into());
+        }
+        Ok(Some(Self { _file: file, root }))
     }
     fn path(&self, operation: &str) -> Result<PathBuf> {
         anyhow::ensure!(
@@ -847,6 +940,21 @@ mod tests {
         atomic::{AtomicBool, AtomicUsize, Ordering},
         Mutex,
     };
+    #[test]
+    fn source_read_leases_share_admission_but_exclude_lifecycle_writers() {
+        let root = tempfile::tempdir().unwrap();
+        let first = read_lease(root.path()).unwrap();
+        let second = read_lease(root.path()).unwrap();
+        assert!(Guard::acquire(root.path()).is_err());
+        drop(first);
+        assert!(Guard::acquire(root.path()).is_err());
+        drop(second);
+        let writer = Guard::acquire(root.path()).unwrap();
+        assert!(read_lease(root.path()).is_err());
+        drop(writer);
+        assert!(read_lease(root.path()).is_ok());
+    }
+
     fn launch_fixture(id: &str) -> (serde_json::Value, serde_json::Value) {
         let row = serde_json::json!({"Id":id,"Config":{"Hostname":&id[..12],"Env":[format!("HOSTNAME={}",&id[..12]),"A=one","B=two=three"]}});
         let config = serde_json::json!({"env":row["Config"]["Env"],"mounts":[{"Source":"/original","Destination":"/data","RW":true}],"command":["node","dist/main"],"entrypoint":["entry.sh"],"user":"1000","network":"indeehub"});
@@ -1211,6 +1319,55 @@ mod tests {
         assert!(Guard::acquire(root.path()).is_err());
         drop(guard);
         assert!(Guard::acquire(root.path()).is_ok());
+    }
+
+    #[tokio::test]
+    async fn user_commands_wait_out_a_short_background_hold() {
+        let root = tempfile::tempdir().unwrap();
+        let held = Guard::acquire(root.path()).unwrap();
+        let release = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            drop(held);
+        });
+        Guard::acquire_waiting(root.path(), std::time::Duration::from_secs(5))
+            .await
+            .unwrap();
+        release.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn waiting_command_is_visible_only_while_it_waits() {
+        let root = tempfile::tempdir().unwrap();
+        let held = Guard::acquire(root.path()).unwrap();
+        assert!(!command_waiting(root.path()));
+        let data = root.path().to_path_buf();
+        let waiter = tokio::spawn(async move {
+            Guard::acquire_waiting(&data, std::time::Duration::from_secs(5))
+                .await
+                .map(drop)
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !command_waiting(root.path()) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "waiter never registered"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        drop(held);
+        waiter.await.unwrap().unwrap();
+        assert!(!command_waiting(root.path()));
+    }
+
+    #[tokio::test]
+    async fn user_commands_give_up_when_the_hold_outlasts_the_wait() {
+        let root = tempfile::tempdir().unwrap();
+        let _held = Guard::acquire(root.path()).unwrap();
+        let err = Guard::acquire_waiting(root.path(), std::time::Duration::from_millis(300))
+            .await
+            .err()
+            .unwrap();
+        assert!(err.to_string().contains("lifecycle operation is active"));
     }
 }
 

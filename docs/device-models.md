@@ -65,10 +65,27 @@ Buy router / Buy phone replaces the model with a horizontal product carousel,
 preserving the outer container's height. Discovery queries enabled relays from
 `nostr.list-relays` for NIP-99 kind-30402 events. Phone discovery uses the `pixel`
 keyword. Development builds show clearly
-labeled sample listings when no matching live listings are found. Checkout and
-the product View/Buy actions remain unimplemented.
+labeled sample listings when no matching live listings are found. Production
+never substitutes these samples. Offers must pass bounded kind-30402 event/hash/
+Schnorr-signature validation. Inventory follows addressable-event replacement
+(timestamp, then lowest event ID), including sold/inactive, expired and
+nonmatching replacements so old active offers do not reappear within a search.
+Signed kind-5 event/address deletion requests are applied only to the signing
+author's own offers; a later addressable version can follow an earlier address
+deletion. The bounded relay snapshot cannot establish complete relay history.
 
-Browser scenarios and reports stay outside this repository, under
+View opens source details, seller public key, event ID and a NIP-19 addressable
+`nostr:` link for an installed Nostr app. Signed claims are explicitly not seller
+identity, availability or hardware-support endorsements. Checkout/Buy remains
+disabled: discovery does not authorize purchases. Refresh failures clear stale
+inventory; category switches and closing cancel old work. The details use the
+shared focus-trapping modal with Escape/focus restoration.
+
+Local synthetic signed-event regression and actual production-component browser
+fixtures are maintained at `tests/apps/hardware-discovery/`. Their receipts do
+not establish live-relay, external-handler, installed-node or physical acceptance.
+
+Historical 3D-device browser scenarios and reports remain outside this repository, under
 `/home/yaya/.local/share/browser-check/projects/archy-devices/`.
 
 ## Validation (2026-10-09)

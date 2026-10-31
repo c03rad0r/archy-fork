@@ -23,10 +23,26 @@ COUNT_FILE="$DATA_DIR/ota-crash-guard.count"
 BACKUP="$DATA_DIR/update-backup/archipelago"
 BINARY=/usr/local/bin/archipelago
 MAX_ATTEMPTS=5
+D09_CLIENT=/usr/libexec/archipelago-d09ctl
 
 log() {
     echo "$*" | systemd-cat -t ota-crash-guard -p warning 2>/dev/null || true
 }
+
+d09_status="$($D09_CLIENT inspect 2>/dev/null)" || {
+    log "D09 inspection unavailable; preserving payloads for external recovery"
+    exit 0
+}
+d09_state="$(printf '%s' "$d09_status" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("state", "UNKNOWN"))' 2>/dev/null)" || d09_state=UNKNOWN
+case "$d09_state" in
+    NO_D09_TRANSACTION) ;;
+    *)
+        # The external owner observes startup failure independently. This guard
+        # never waits on the lifecycle lock or stops its own invocation.
+        log "D09 $d09_state: external owner retains payload/activation authority"
+        exit 0
+        ;;
+esac
 
 # No pending OTA verification -> nothing to guard; clear any stale counter.
 if [ ! -f "$MARKER" ]; then

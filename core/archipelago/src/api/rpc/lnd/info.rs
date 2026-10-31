@@ -206,7 +206,7 @@ impl RpcHandler {
     /// Return LND connection info: base64url-encoded TLS cert and admin macaroon
     /// for building lndconnect:// URIs in the frontend.
     pub(crate) async fn handle_lnd_connect_info(&self) -> Result<serde_json::Value> {
-        let cert_path = "/var/lib/archipelago/lnd/tls.cert";
+        let cert_path = self.config.runtime_data_dir().join("lnd/tls.cert");
 
         // Read and encode TLS cert (PEM -> DER -> base64url)
         let cert_pem = tokio::fs::read_to_string(cert_path)

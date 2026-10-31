@@ -1,0 +1,13 @@
+{
+  "schema": "archipelago.qortal.empty-cache-overlay.v1",
+  "qortal_version": "6.1.9",
+  "upstream_tag": "v6.1.9",
+  "upstream_commit": "108bf191d42d710ec617f535af30cfd82fc03c87",
+  "original_jar_sha256": "a5fbe763645a53995565c9cb93491e024384431ee29eee38a4146b6a13ed2e87",
+  "target_entry": "org/qortal/controller/arbitrary/ArbitraryDataCacheManager.class",
+  "replacement_class_sha256": "5fea2e7a6b61ec840fcc252e89032df26bdb84601e819932794e033d68d21c54",
+  "source_patch_sha256": "7fccb0afc2113abe19af0e1fa2e70cb7a61fbd8c410ad372e4e9d28ef31ae0c8",
+  "behavior_review_status": "accepted",
+  "upstream_provenance_status": "pending",
+  "provenance_receipt_sha256": null
+}

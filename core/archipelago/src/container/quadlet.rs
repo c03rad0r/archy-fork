@@ -192,6 +192,26 @@ pub struct QuadletUnit {
 }
 
 impl QuadletUnit {
+    /// Passive reconciliation must not turn newly supported resource syntax into
+    /// an implicit application update. Adopt omissions in an installed recipe;
+    /// explicit install/update rendering deliberately does not call this method.
+    pub fn adopt_legacy_resource_omissions(&mut self, installed: &str) {
+        let args = directive_values(installed, "PodmanArgs=");
+        if !args
+            .iter()
+            .any(|arg| arg.trim_start_matches('"').starts_with("--memory="))
+        {
+            self.memory_mb = None;
+        }
+        if !args
+            .iter()
+            .any(|arg| arg.trim_start_matches('"').starts_with("--tmpfs="))
+        {
+            self.extra_podman_args
+                .retain(|arg| !arg.trim_start_matches('"').starts_with("--tmpfs="));
+        }
+    }
+
     /// File name on disk: `<name>.container`. Quadlet translates this
     /// into a `<name>.service` unit at daemon-reload time.
     pub fn unit_filename(&self) -> String {
@@ -520,7 +540,32 @@ impl QuadletUnit {
             cap_drop_all: true,
             cap_add: app.security.capabilities.clone(),
             bind_mounts,
-            extra_podman_args: vec![],
+            // Keep explicit scratch mounts separate from bind volumes. Pass each
+            // as ONE argv element (including any spaces/specifiers in targets).
+            // Normalize comma-separated options just like the libpod renderer;
+            // an absent/empty option list keeps Podman's defaults.
+            extra_podman_args: app
+                .volumes
+                .iter()
+                .filter(|v| v.volume_type == "tmpfs")
+                .map(|v| {
+                    let options = v
+                        .tmpfs_options
+                        .as_deref()
+                        .unwrap_or("")
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    let mount = if options.is_empty() {
+                        v.target.clone()
+                    } else {
+                        format!("{}:{options}", v.target)
+                    };
+                    shell_join(&[format!("--tmpfs={mount}")])
+                })
+                .collect(),
             depends_on: vec![],
             health: app.health_check.as_ref().and_then(translate_health_check),
             ports: app
@@ -703,10 +748,16 @@ fn health_timeout_seconds(raw: &str) -> u64 {
 }
 
 /// Parse the manifest's memory_limit string into MiB. Recognises the
-/// forms our manifests actually use: "<n>", "<n>m"/"<n>M", "<n>g"/"<n>G".
-/// Returns None for anything else; the caller treats None as unlimited.
+/// forms our manifests actually use: "<n>", "<n>m"/"<n>M", "<n>g"/"<n>G",
+/// and the IEC "<n>Mi"/"<n>Gi" most manifests are written in (the same
+/// forms podman_client's parser accepts). Returns None for anything else;
+/// the caller treats None as unlimited.
 fn parse_memory_mib(raw: &str) -> Option<u32> {
     let trimmed = raw.trim();
+    let trimmed = trimmed
+        .strip_suffix('i')
+        .filter(|s| s.ends_with(['g', 'G', 'm', 'M', 'k', 'K']))
+        .unwrap_or(trimmed);
     if trimmed.is_empty() {
         return None;
     }
@@ -733,10 +784,18 @@ pub async fn unit_exists(name: &str) -> bool {
         .unwrap_or(false)
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static TEST_UNIT_DIR: PathBuf;
+}
+
 /// Resolve the per-user quadlet dir under $HOME. Created if missing.
 pub async fn unit_dir() -> Result<PathBuf> {
     #[cfg(test)]
     {
+        if let Ok(dir) = TEST_UNIT_DIR.try_with(Clone::clone) {
+            return Ok(dir);
+        }
         static TEST_UNITS: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
         return Ok(TEST_UNITS
             .get_or_init(|| tempfile::tempdir().unwrap().keep())
@@ -1117,6 +1176,26 @@ pub fn network_aliases_changed(old_body: &str, new_body: &str) -> bool {
     old_network != new_network || old_aliases != new_aliases
 }
 
+/// These renderer changes affect the running container, not just metadata.
+/// Route them through the orchestrator's backup/restart-obligation path so a
+/// newly enforced limit or mount is not silently deferred to the next boot.
+/// Preserve order: nested tmpfs destinations can depend on mount ordering.
+/// A space-containing target is serialized as one double-quoted argv item.
+pub fn resource_limits_and_tmpfs_changed(old_body: &str, new_body: &str) -> bool {
+    fn relevant(body: &str) -> Vec<String> {
+        directive_values(body, "PodmanArgs=")
+            .into_iter()
+            .filter(|arg| {
+                let arg = arg.trim_start_matches('"');
+                arg.starts_with("--memory=")
+                    || arg.starts_with("--cpus=")
+                    || arg.starts_with("--tmpfs=")
+            })
+            .collect()
+    }
+    relevant(old_body) != relevant(new_body)
+}
+
 pub fn exec_changed(old_body: &str, new_body: &str) -> bool {
     // Entrypoint= and Exec= together define what the container runs, so a drift
     // in either must recreate the container (e.g. when this renderer first
@@ -1491,6 +1570,18 @@ app:
         assert_eq!(parse_memory_mib("garbage"), None);
         assert_eq!(parse_memory_mib(""), None);
         assert_eq!(parse_memory_mib(" 256m "), Some(256));
+    }
+
+    #[test]
+    fn parse_memory_mib_accepts_iec_suffixes() {
+        // Most manifests write limits as "4Gi" / "512Mi"; these used to be
+        // dropped, leaving the quadlet with no memory cap at all.
+        assert_eq!(parse_memory_mib("4Gi"), Some(4096));
+        assert_eq!(parse_memory_mib("512Mi"), Some(512));
+        assert_eq!(parse_memory_mib("2gi"), Some(2048));
+        assert_eq!(parse_memory_mib("512Ki"), None);
+        assert_eq!(parse_memory_mib("Gi"), None);
+        assert_eq!(parse_memory_mib("4i"), None);
     }
 
     #[test]
@@ -1878,7 +1969,7 @@ app:
     }
 
     #[test]
-    fn from_manifest_skips_tmpfs_volumes() {
+    fn from_manifest_preserves_tmpfs_separately_from_bind_volumes() {
         let yaml = r#"
 app:
   id: x
@@ -1897,11 +1988,314 @@ app:
 "#;
         let m = AppManifest::parse(yaml).unwrap();
         let u = QuadletUnit::from_manifest(&m, "x");
-        // tmpfs entry is dropped from bind_mounts; bind entry survives.
+        // tmpfs is not a bind mount, but must survive into Podman's argv.
+        assert!(u.render().contains("PodmanArgs=--tmpfs=/tmp:rw,size=64m\n"));
         assert_eq!(u.bind_mounts.len(), 1);
         assert_eq!(
             u.bind_mounts[0].host,
             PathBuf::from("/var/lib/archipelago/x")
+        );
+    }
+
+    #[test]
+    fn resource_limits_and_tmpfs_changes_require_guarded_runtime_migration() {
+        let before = "[Container]\nImage=localhost/test:latest\n";
+        for args in [
+            "PodmanArgs=--memory=256m\n",
+            "PodmanArgs=--cpus=2\n",
+            "PodmanArgs=--tmpfs=/tmp:rw,size=32m\n",
+            "PodmanArgs=\"--tmpfs=/scratch space:rw,size=32m\"\n",
+        ] {
+            let after = format!("{before}{args}");
+            assert!(resource_limits_and_tmpfs_changed(before, &after));
+            assert!(resource_limits_and_tmpfs_changed(&after, before));
+            assert!(!resource_limits_and_tmpfs_changed(&after, &after));
+        }
+        assert!(resource_limits_and_tmpfs_changed(
+            "PodmanArgs=--cpus=2\n",
+            "PodmanArgs=--cpus=4\n"
+        ));
+        assert!(resource_limits_and_tmpfs_changed(
+            "PodmanArgs=--memory=256m\nPodmanArgs=--tmpfs=/tmp:rw,size=32m\n",
+            "PodmanArgs=--memory=512m\nPodmanArgs=--tmpfs=/tmp:rw,size=16m\n",
+        ));
+        assert!(!resource_limits_and_tmpfs_changed(
+            before,
+            &format!("{before}StopTimeout=600\nDescription=metadata\n")
+        ));
+    }
+
+    #[tokio::test]
+    async fn installed_legacy_resources_preserve_unit_bytes_and_restart_tracking() {
+        use sha2::{Digest, Sha256};
+        for (name, memory) in [("bitcoin-knots", "8Gi"), ("lnd", "1Gi"), ("gitea", "256Mi")] {
+            let manifest = AppManifest::parse(&format!(
+                "app:\n  id: {name}\n  name: Existing\n  version: 1.0.0\n  container:\n    image: localhost/pinned@sha256:{}\n  resources:\n    memory_limit: {memory}\n  volumes:\n    - type: tmpfs\n      target: /tmp\n      tmpfs_options: rw,size=16m\n", "a".repeat(64)
+            )).unwrap();
+            let requested = QuadletUnit::from_manifest(&manifest, name);
+            assert!(requested.memory_mb.is_some());
+            let mut legacy = requested.clone();
+            legacy.memory_mb = None;
+            legacy
+                .extra_podman_args
+                .retain(|arg| !arg.starts_with("--tmpfs="));
+            let dir = tempfile::tempdir().unwrap();
+            write_if_changed(&legacy, dir.path()).await.unwrap();
+            let path = dir.path().join(legacy.unit_filename());
+            let before = fs::read(&path).await.unwrap();
+            // Repeated manager startups must retain the original recipe bytes.
+            for _ in 0..3 {
+                let mut passive = requested.clone();
+                passive.adopt_legacy_resource_omissions(std::str::from_utf8(&before).unwrap());
+                assert!(!resource_limits_and_tmpfs_changed(
+                    std::str::from_utf8(&before).unwrap(),
+                    &passive.render()
+                ));
+                assert!(!write_if_changed(&passive, dir.path()).await.unwrap());
+                assert!(!RestartObligation::prepare(&path, false)
+                    .await
+                    .unwrap()
+                    .is_pending());
+                assert_eq!(
+                    Sha256::digest(&before),
+                    Sha256::digest(fs::read(&path).await.unwrap())
+                );
+            }
+            // An explicit update still applies both supported resource fields.
+            assert!(write_if_changed(&requested, dir.path()).await.unwrap());
+            assert!(resource_limits_and_tmpfs_changed(
+                std::str::from_utf8(&before).unwrap(),
+                &requested.render()
+            ));
+            let mut subsequent = requested.clone();
+            subsequent.memory_mb = Some(16384);
+            subsequent.adopt_legacy_resource_omissions(&requested.render());
+            assert_eq!(subsequent.memory_mb, Some(16384));
+            assert!(resource_limits_and_tmpfs_changed(
+                &requested.render(),
+                &subsequent.render()
+            ));
+            let mut repair = legacy.clone();
+            repair
+                .ports
+                .push((8080, 80, "tcp".into(), "127.0.0.1".into()));
+            repair.adopt_legacy_resource_omissions(&legacy.render());
+            assert!(publish_ports_changed(&legacy.render(), &repair.render()));
+        }
+    }
+
+    #[test]
+    fn installed_legacy_quadlet_actual_service_generation() {
+        let generator = Path::new("/usr/lib/systemd/system-generators/podman-system-generator");
+        assert!(
+            generator.exists(),
+            "installed-like qualification requires the actual Quadlet generator"
+        );
+        let manifest = AppManifest::parse(
+            r#"
+app:
+  id: legacy-reconcile-fixture
+  name: Installed legacy fixture
+  version: 1.0.0
+  container:
+    image: localhost/reconcile-sleeper:1
+    network: none
+    entrypoint: ["/usr/bin/sleep"]
+    custom_args: ["infinity"]
+  resources:
+    memory_limit: 128Mi
+  volumes:
+    - type: tmpfs
+      target: /scratch
+      tmpfs_options: rw,size=16m
+"#,
+        )
+        .unwrap();
+        let mut requested = QuadletUnit::from_manifest(&manifest, "legacy-reconcile-fixture");
+        // The disposable fixture has no network namespace peers to alias.
+        requested.network_aliases.clear();
+        let mut legacy = requested.clone();
+        legacy.memory_mb = None;
+        legacy
+            .extra_podman_args
+            .retain(|arg| !arg.starts_with("--tmpfs="));
+        let mut adopted = requested.clone();
+        adopted.adopt_legacy_resource_omissions(&legacy.render());
+        assert_eq!(legacy.render(), adopted.render());
+        let mut resource_changed = requested.clone();
+        resource_changed.memory_mb = Some(192);
+        resource_changed.adopt_legacy_resource_omissions(&requested.render());
+        let dir = tempdir().unwrap();
+        let generate = |unit: &QuadletUnit| {
+            std::fs::write(dir.path().join(unit.unit_filename()), unit.render()).unwrap();
+            let output = std::process::Command::new(generator)
+                .args(["--user", "--dryrun"])
+                .env("QUADLET_UNIT_DIRS", dir.path())
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8(output.stdout).unwrap()
+        };
+        let old_service = generate(&legacy);
+        let adopted_service = generate(&adopted);
+        // Quadlet's Go implementation iterates some option maps in random
+        // order. Compare the service directives exactly and the known fixture
+        // argv semantically, excluding diagnostic stderr (which contains PID).
+        let canonical = |service: &str| {
+            let mut lines = Vec::new();
+            for line in service.lines() {
+                if let Some(exec) = line.strip_prefix("ExecStart=") {
+                    assert!(exec.contains("--entrypoint /usr/bin/sleep"));
+                    assert!(exec.contains("--pull never"));
+                    assert!(exec.ends_with("localhost/reconcile-sleeper:1 infinity"));
+                    let mut tokens: Vec<_> = exec.split_whitespace().collect();
+                    tokens.sort();
+                    lines.push(tokens.join(" "));
+                } else {
+                    lines.push(line.to_string());
+                }
+            }
+            assert!(service.contains("ExecStart="));
+            lines
+        };
+        assert_eq!(canonical(&old_service), canonical(&adopted_service));
+        assert!(!old_service.contains("--memory="));
+        assert!(!old_service.contains("--tmpfs="));
+        let updated_service = generate(&requested);
+        assert!(updated_service.contains("--memory=128m"));
+        assert!(updated_service.contains("--tmpfs=/scratch:rw,size=16m"));
+        assert!(updated_service.contains("/usr/bin/sleep"));
+        assert!(updated_service.contains(" infinity"));
+        assert!(generate(&resource_changed).contains("--memory=192m"));
+        // The disposable runtime consumes these exact Rust-rendered recipes;
+        // no hand-written approximation is used for its lifecycle qualification.
+        println!(
+            "QUADLET_RUNTIME_FIXTURE:{}",
+            serde_json::json!({
+                "legacy": legacy.render(), "adopted": adopted.render(),
+                "requested": requested.render(), "resource_changed": resource_changed.render(),
+            })
+        );
+    }
+
+    #[test]
+    fn tmpfs_preserves_defaults_multiple_mounts_and_readonly_policy() {
+        let mut m = AppManifest::parse(
+            r#"
+app:
+  id: scratch-test
+  name: Scratch
+  version: 1.0.0
+  container:
+    image: localhost/test:latest
+  volumes:
+    - type: tmpfs
+      target: /tmp
+    - type: tmpfs
+      target: /run/scratch
+      tmpfs_options: ' rw, noexec, nosuid, size=32m, mode=1777 '
+    - type: tmpfs
+      target: /empty-options
+      tmpfs_options: ' , '
+"#,
+        )
+        .unwrap();
+        for readonly in [false, true] {
+            m.app.security.readonly_root = readonly;
+            let u = QuadletUnit::from_manifest(&m, "scratch-test");
+            let body = u.render();
+            assert!(u.bind_mounts.is_empty());
+            assert_eq!(u.extra_podman_args.len(), 3);
+            assert!(body.contains("PodmanArgs=--tmpfs=/tmp\n"));
+            assert!(body
+                .contains("PodmanArgs=--tmpfs=/run/scratch:rw,noexec,nosuid,size=32m,mode=1777\n"));
+            assert!(body.contains("PodmanArgs=--tmpfs=/empty-options\n"));
+            assert_eq!(body.contains("ReadOnly=true"), readonly);
+            assert_eq!(body, u.render());
+        }
+    }
+
+    #[test]
+    fn tmpfs_argv_quotes_spaces_and_literal_systemd_expansions() {
+        let m = AppManifest::parse(
+            r#"
+app:
+  id: scratch-test
+  name: Scratch
+  version: 1.0.0
+  container:
+    image: localhost/test:latest
+  volumes:
+    - type: tmpfs
+      target: '/scratch %s $PATH --privileged'
+      tmpfs_options: rw,size=16m
+"#,
+        )
+        .unwrap();
+        let body = QuadletUnit::from_manifest(&m, "scratch-test").render();
+        assert!(
+            body.contains("PodmanArgs=\"--tmpfs=/scratch %%s $$PATH --privileged:rw,size=16m\"\n")
+        );
+    }
+
+    #[test]
+    fn actual_quadlet_generator_preserves_tmpfs_when_available() {
+        let generator = Path::new("/usr/lib/systemd/system-generators/podman-system-generator");
+        if !generator.exists() {
+            eprintln!("Quadlet generator unavailable; runtime translation NOT_RUN");
+            return;
+        }
+        let m = AppManifest::parse(
+            r#"
+app:
+  id: scratch-test
+  name: Scratch
+  version: 1.0.0
+  container:
+    image: localhost/test:latest
+  security:
+    readonly_root: true
+  resources:
+    memory_limit: 256Mi
+  volumes:
+    - type: tmpfs
+      target: /tmp
+      tmpfs_options: rw,noexec,nosuid,size=32m,mode=1777
+"#,
+        )
+        .unwrap();
+        let unit = QuadletUnit::from_manifest(&m, "scratch-test");
+        let dir = tempdir().unwrap();
+        std::fs::write(dir.path().join(unit.unit_filename()), unit.render()).unwrap();
+        let output = std::process::Command::new(generator)
+            .args(["--user", "--dryrun"])
+            .env("QUADLET_UNIT_DIRS", dir.path())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let generated = String::from_utf8_lossy(&output.stdout).to_string()
+            + &String::from_utf8_lossy(&output.stderr);
+        let start = generated
+            .lines()
+            .find(|l| l.starts_with("ExecStart="))
+            .unwrap();
+        assert!(
+            start.contains("--tmpfs=/tmp:rw,noexec,nosuid,size=32m,mode=1777"),
+            "{start}"
+        );
+        assert!(start.contains("--memory=256m"), "{start}");
+        assert!(start.contains("--read-only"), "{start}");
+        assert!(
+            !start.contains("--volume"),
+            "scratch must not bind host data: {start}"
         );
     }
 

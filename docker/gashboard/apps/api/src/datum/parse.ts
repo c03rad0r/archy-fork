@@ -1,5 +1,6 @@
 import { parse, type HTMLElement } from "node-html-parser";
 import { MINER_PROFILES } from "./profiles.js";
+import { minerDisplayName } from "./display-name.js";
 import type { MinerProfile, MinerStat } from "./types.js";
 
 const UNKNOWN_PROFILE: MinerProfile = {
@@ -121,7 +122,7 @@ export function parseClientsHtml(html: string): MinerStat[] {
     out.push({
       authUsername,
       remoteHost,
-      nickname: authUsername.split(".").slice(1).join(".") || authUsername || remoteHost || "Unknown miner",
+      nickname: minerDisplayName({ userAgent }),
       model: profile.model,
       location: "unassigned",
       expectedHashrateThs: profile.expectedHashrateThs,

@@ -1,6 +1,6 @@
 //! Local browser playback. Only opaque local handles cross the browser boundary.
 use super::{build_response, ApiHandler};
-use crate::{content_purchase::Journal, content_server::ByteRange, identity::NodeIdentity};
+use crate::{content_server::ByteRange, identity::NodeIdentity};
 use anyhow::{Context, Result};
 use hyper::{Body, HeaderMap, Method, Response, StatusCode};
 use std::{
@@ -232,35 +232,24 @@ impl ApiHandler {
             .rpc_handler
             .playback_handles()
             .lookup(handle, &token, &context)?;
-        let capability = {
-            let journal = Journal::open(&self.config.data_dir).await?;
-            let record = journal
-                .buyer(&binding.contract.id)
-                .await?
-                .context("Original purchase is missing")?;
-            anyhow::ensure!(
-                record.contract == binding.contract,
-                "Original purchase changed"
-            );
-            record
-                .receipt()
-                .context("Original purchase is not settled")?
-                .capability
-                .clone()
-        };
+        let capability = binding
+            .purchase
+            .resolve(&self.config.data_dir)
+            .await?
+            .capability;
         let peer = crate::federation::load_unique_payment_peer(
             &self.config.data_dir,
             &binding.seller_onion,
         )
         .await?;
         anyhow::ensure!(
-            peer.did == binding.contract.seller_did,
+            peer.did == binding.purchase.seller_did,
             "Purchased seller identity changed"
         );
         let mesh = peer
             .fips_npub
             .context("Seller mesh binding is unavailable")?;
-        let total = binding.contract.content_size;
+        let total = binding.purchase.content_size;
         let bounds = match requested_bounds(headers, total) {
             Ok(bounds) => bounds,
             Err(_) => {
@@ -272,7 +261,7 @@ impl ApiHandler {
         };
         let remote_path = format!(
             "/content/{}/rental/{}",
-            binding.contract.content_id, binding.contract.id
+            binding.purchase.content_id, binding.purchase.id
         );
         let mut request =
             crate::fips::dial::PeerRequest::new(Some(&mesh), &binding.seller_onion, &remote_path)

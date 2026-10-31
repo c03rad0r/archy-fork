@@ -52,7 +52,8 @@
       </div>
     </div>
 
-      <FileActionsMenu class="cloud-card-menu" :name="item.name" :download-href="item.isDir ? undefined : downloadHref"
+      <FileActionsMenu ref="actions" :key="item.path" class="cloud-card-menu" :name="item.name"
+        :download="item.isDir ? undefined : signal => cloudStore.downloadFile(item.path, signal)"
         can-share :can-delete="!item.isDir"
         @share="emit('share', item.path, item.name, item.isDir)" @delete="emit('delete', item.path)" />
   </div>
@@ -79,6 +80,7 @@ const emit = defineEmits<{
 
 const cloudStore = useCloudStore()
 const imgFailed = ref(false)
+const actions = ref<InstanceType<typeof FileActionsMenu> | null>(null)
 
 const ext = computed(() => props.item.extension)
 const isDir = computed(() => props.item.isDir)
@@ -88,8 +90,6 @@ const thumbnailUrl = computed(() => {
   if (!isImage.value || imgFailed.value) return null
   return cloudStore.downloadUrl(props.item.path)
 })
-
-const downloadHref = computed(() => cloudStore.downloadUrl(props.item.path))
 
 function handleClick() {
   if (props.item.isDir) {
@@ -101,7 +101,7 @@ function handleClick() {
     emit('preview', props.item.path)
   } else {
     // Non-media files open by downloading — a click should always act on the file.
-    window.location.href = downloadHref.value
+    void actions.value?.requestDownload()
   }
 }
 </script>

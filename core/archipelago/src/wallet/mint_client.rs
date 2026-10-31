@@ -239,6 +239,21 @@ impl std::fmt::Display for AlreadyRedeemed {
 }
 impl std::error::Error for AlreadyRedeemed {}
 
+#[cfg(test)]
+pub(crate) mod tests_support {
+    /// The typed "already spent" error, for tests outside the wallet.
+    pub(crate) fn already_redeemed() -> impl std::fmt::Display + std::fmt::Debug + Send + Sync {
+        super::AlreadyRedeemed
+    }
+}
+
+/// Whether a receive failed because the mint says the proofs are already
+/// spent: terminal, unlike an unreachable mint, which is worth retrying.
+pub fn is_already_redeemed(error: &anyhow::Error) -> bool {
+    // `anyhow::Error::is` sees through `.context()` layers; `chain()` does not.
+    error.is::<AlreadyRedeemed>()
+}
+
 fn describe_mint_error_code(code: i64) -> Option<&'static str> {
     Some(match code {
         10001 => "The mint rejected these coins as invalid.",

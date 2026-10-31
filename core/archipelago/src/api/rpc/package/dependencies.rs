@@ -797,6 +797,12 @@ pub(super) fn startup_order(package_id: &str) -> &'static [&'static str] {
         }
         "netbird" => &["netbird-server", "netbird-dashboard", "netbird"],
         "pine" => &["pine-whisper", "pine-piper", "pine-openwakeword", "pine"],
+        "podsteadr" => &[
+            "podsteadr-blossom",
+            "podsteadr-mediamtx",
+            "podsteadr-player",
+            "podsteadr-app",
+        ],
         "penpot" | "penpot-frontend" => &[
             "penpot-postgres",
             "penpot-valkey",

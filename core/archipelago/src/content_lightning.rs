@@ -1,5 +1,16 @@
 //! Durable external-invoice operations. Browser storage is supplemental only.
 //! An ambiguous AddInvoice is never replayed: lookup the saved hash instead.
+pub(crate) const OPERATION_ROUTE: &str = "/content/lightning/v1/operation";
+
+#[path = "content_published_evidence.rs"]
+pub(crate) mod published_evidence;
+#[path = "content_published_preparation.rs"]
+pub(crate) mod published_preparation;
+#[path = "content_published_reservation.rs"]
+pub(crate) mod published_reservation;
+#[path = "content_rental_checkout.rs"]
+pub(crate) mod checkout;
+
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -17,7 +28,15 @@ pub(crate) struct Binding {
     pub seller_did: String,
     pub content_id: String,
     pub price_sats: u64,
+    // Absent for existing permanent-file operations: preserve their wire/journal
+    // shape. Presence binds terms; it does not prove payment or authorize media.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rental: Option<RegisteredRentalTerms>,
 }
+
+// Shared terms are not settlement authority. Registered rentals remain refused
+// by the HTTP handlers until settlement-to-entitlement adapters are qualified.
+use crate::registered_rental_terms::RegisteredRentalTerms;
 impl Binding {
     pub(crate) fn validate(&self) -> Result<()> {
         anyhow::ensure!(
@@ -39,6 +58,17 @@ impl Binding {
             self.price_sats > 0 && self.price_sats <= i64::MAX as u64,
             "Invalid invoice price"
         );
+        if let Some(rental) = &self.rental {
+            let registration_id = self
+                .content_id
+                .strip_prefix("registered_")
+                .context("Timed terms require registered media")?;
+            anyhow::ensure!(
+                uuid::Uuid::parse_str(registration_id)?.to_string() == registration_id,
+                "Invalid registered media identifier"
+            );
+            rental.validate()?;
+        }
         Ok(())
     }
 }
@@ -86,6 +116,63 @@ pub(crate) struct SellerRecord {
     pub phase: Phase,
     pub source: Option<RetainedFile>,
     pub bolt11: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rental_capability: Option<String>,
+}
+/// Native-only authority material, never part of the permanent-file Status or
+/// customer diagnostics. Callers must authenticate the bound buyer and verify
+/// registered terms before using it for a protected rental route.
+/// Deliberately no Debug/Serialize: the private bearer capability is not a log
+/// field or a public payment receipt, and this value does not start a clock.
+pub(crate) struct SettledRentalAuthority {
+    pub binding: Binding,
+    pub payment_hash: String,
+    pub capability: String,
+}
+// Separate private record: never included in public invoice status or buyer
+// diagnostics. The rental-buyer prefix cannot be mistaken for buyer-* scans.
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BuyerRentalAuthority {
+    binding: Binding,
+    payment_hash: String,
+    capability: String,
+}
+impl BuyerRentalAuthority {
+    fn validate(&self, buyer: &BuyerRecord) -> Result<()> {
+        self.binding.validate()?;
+        let settled = buyer
+            .last
+            .as_ref()
+            .context("Original invoice status missing")?;
+        let canonical_secret = |value: &str| {
+            value.len() == 64
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        };
+        anyhow::ensure!(
+            self.binding == buyer.binding
+                && self.binding.rental.is_some()
+                && !buyer.native_retired
+                && settled.binding == self.binding
+                && settled.state == Phase::Settled
+                && !settled.can_switch_method
+                && settled.source.is_none()
+                && settled.payment_hash == self.payment_hash
+                && canonical_secret(&self.payment_hash)
+                && canonical_secret(&self.capability),
+            "Original settled rental authority changed"
+        );
+        Ok(())
+    }
+    fn into_authority(self) -> SettledRentalAuthority {
+        SettledRentalAuthority {
+            binding: self.binding,
+            payment_hash: self.payment_hash,
+            capability: self.capability,
+        }
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -133,6 +220,91 @@ struct Envelope {
     payload: String,
     checksum: String,
 }
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct BuyerRentalNetwork {
+    version: u8,
+    committed: bool,
+    binding: Binding,
+    seller_onion: String,
+    network: String,
+    // Absence is legacy recovery-only history, NEVER permission to create.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    creation: Option<BuyerCreationDispatch>,
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct BuyerCreationDispatch {
+    dispatched: bool,
+    prepared_payment_hash: Option<String>,
+}
+
+pub(crate) enum BuyerCreationHistory {
+    Undispatched,
+    Dispatched(String),
+    LegacyRecoveryOnly,
+}
+
+impl BuyerCreationDispatch {
+    fn valid(&self) -> bool {
+        match (self.dispatched, self.prepared_payment_hash.as_deref()) {
+            (false, None) => true,
+            (true, Some(hash)) => {
+                hash.len() == 64 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            }
+            _ => false,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct SellerRentalNetwork {
+    version: u8,
+    committed: bool,
+    binding: Binding,
+    network: String,
+}
+
+pub(crate) fn native_rental_network(info: &serde_json::Value) -> Result<&str> {
+    let chains = info["chains"]
+        .as_array()
+        .context("Native chain unavailable")?;
+    anyhow::ensure!(
+        chains.len() == 1 && chains[0]["chain"] == "bitcoin",
+        "Ambiguous native chain"
+    );
+    let network = chains[0]["network"]
+        .as_str()
+        .context("Native network unavailable")?;
+    rental_currency(network)?;
+    Ok(network)
+}
+
+pub(crate) fn rental_network_name(currency: &lightning_invoice::Currency) -> &'static str {
+    use lightning_invoice::Currency;
+    match currency {
+        Currency::Bitcoin => "mainnet",
+        Currency::BitcoinTestnet => "testnet",
+        Currency::Regtest => "regtest",
+        Currency::Signet => "signet",
+        Currency::Simnet => "simnet",
+    }
+}
+
+fn rental_currency(network: &str) -> Result<lightning_invoice::Currency> {
+    use lightning_invoice::Currency;
+    Ok(match network {
+        "mainnet" => Currency::Bitcoin,
+        "testnet" => Currency::BitcoinTestnet,
+        "regtest" => Currency::Regtest,
+        "signet" => Currency::Signet,
+        "simnet" => Currency::Simnet,
+        _ => anyhow::bail!("Unsupported original invoice network"),
+    })
+}
+
 pub(crate) struct Journal {
     directory: PathBuf,
     _lock: fs::File,
@@ -181,7 +353,19 @@ impl Journal {
     }
     fn path(&self, role: &str, id: &str) -> Result<PathBuf> {
         anyhow::ensure!(
-            matches!(role, "buyer" | "seller") && uuid::Uuid::parse_str(id)?.to_string() == id,
+            matches!(
+                role,
+                "buyer"
+                    | "seller"
+                    | "rental-buyer"
+                    | "rental-network"
+                    | "rental-seller-network"
+                    | "published-preparation"
+                    | "published-reservation"
+                    | "checkout-buyer"
+                    | "checkout-payee"
+                    | "published-dispatch"
+            ) && uuid::Uuid::parse_str(id)?.to_string() == id,
             "Invalid invoice journal key"
         );
         Ok(self.directory.join(format!("{role}-{id}.json")))
@@ -247,6 +431,17 @@ impl Journal {
                 secret.len() == 32 && hex::encode(Sha256::digest(secret)) == v.payment_hash,
                 "Invoice preimage binding damaged"
             );
+            if let Some(capability) = &v.rental_capability {
+                anyhow::ensure!(
+                    v.phase == Phase::Settled
+                        && v.binding.rental.is_some()
+                        && capability.len() == 64
+                        && capability
+                            .bytes()
+                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+                    "Retained rental capability is invalid"
+                );
+            }
         }
         Ok(record)
     }
@@ -275,9 +470,71 @@ impl Journal {
             phase: Phase::Prepared,
             source,
             bolt11: None,
+            rental_capability: None,
         };
         self.save_seller(&record)?;
         Ok(record)
+    }
+    /// Allocate once under the journal lock, only for an already settled timed
+    /// operation. A lost reply/reopen returns the committed original capability.
+    /// Existing HTTP handlers still reject registered rental payment requests.
+    pub fn rental_authority(&self, binding: &Binding) -> Result<SettledRentalAuthority> {
+        let mut record = self
+            .seller(binding)?
+            .context("Original rental invoice is missing")?;
+        anyhow::ensure!(
+            record.phase == Phase::Settled && record.binding.rental.is_some(),
+            "Original timed rental invoice is not settled"
+        );
+        if record.rental_capability.is_none() {
+            use rand::RngCore;
+            let mut secret = [0u8; 32];
+            rand::rngs::OsRng.fill_bytes(&mut secret);
+            record.rental_capability = Some(hex::encode(secret));
+            self.save_seller(&record)?;
+        }
+        Ok(SettledRentalAuthority {
+            binding: record.binding,
+            payment_hash: record.payment_hash,
+            capability: record
+                .rental_capability
+                .context("Original rental capability is missing")?,
+        })
+    }
+    /// Read-only protected-delivery lookup. Never allocate a missing capability
+    /// in response to an untrusted media request; callers authenticate all
+    /// principals and compare the presented capability before serving anything.
+    pub fn retained_rental_authority(
+        &self,
+        id: &str,
+        buyer: &str,
+        seller: &str,
+        content: &str,
+    ) -> Result<Option<SettledRentalAuthority>> {
+        let Some(stored) = self.read::<SellerRecord>("seller", id)? else {
+            return Ok(None);
+        };
+        anyhow::ensure!(
+            stored.binding.id == id
+                && stored.binding.buyer_did == buyer
+                && stored.binding.seller_did == seller
+                && stored.binding.content_id == content,
+            "Original invoice operation changed"
+        );
+        let record = self
+            .seller(&stored.binding)?
+            .context("Original invoice disappeared")?;
+        anyhow::ensure!(
+            record.phase == Phase::Settled && record.binding.rental.is_some(),
+            "Original timed rental invoice is not settled"
+        );
+        Ok(Some(SettledRentalAuthority {
+            binding: record.binding,
+            payment_hash: record.payment_hash,
+            capability: record
+                .rental_capability
+                .context("Original rental capability was not issued")?,
+        }))
     }
     pub fn save_seller(&self, record: &SellerRecord) -> Result<()> {
         self.write("seller", &record.binding.id, record)
@@ -289,6 +546,329 @@ impl Journal {
             anyhow::ensure!(v.binding.id == id, "Invoice operation changed");
         }
         Ok(record)
+    }
+    /// Input must come from the buyer's authenticated local LND getinfo call,
+    /// never an app request, returned invoice or ecash setting. This adapter is
+    /// not external-wallet network policy or permission to dispatch a payment.
+    pub fn prepare_buyer_rental_native_network(
+        &self,
+        prepared: &BuyerRecord,
+        native_info: &serde_json::Value,
+    ) -> Result<()> {
+        let binding = &prepared.binding;
+        binding.validate()?;
+        anyhow::ensure!(
+            binding.rental.is_some()
+                && !prepared.external_exposure
+                && !prepared.native_dispatched
+                && !prepared.native_retired
+                && prepared.native_replacement.is_none()
+                && prepared.native_result.is_none()
+                && prepared.last.is_none(),
+            "Expected pristine timed buyer intent"
+        );
+        let network = native_rental_network(native_info)?;
+        let buyer = self.buyer(&binding.id)?;
+        let mut expected = BuyerRentalNetwork {
+            version: 3,
+            committed: false,
+            binding: binding.clone(),
+            seller_onion: prepared.seller_onion.clone(),
+            network: network.into(),
+            creation: Some(BuyerCreationDispatch {
+                dispatched: false,
+                prepared_payment_hash: None,
+            }),
+        };
+        if let Some(saved) = self.read::<BuyerRentalNetwork>("rental-network", &binding.id)? {
+            anyhow::ensure!(
+                !saved.committed || buyer.is_some(),
+                "Committed buyer missing; do not reconstruct its dispatch history"
+            );
+            expected.committed = saved.committed;
+            if saved.committed {
+                expected.creation = saved.creation.clone();
+            }
+            // No v2 -> v3 inference or reset of a committed dispatch marker.
+            anyhow::ensure!(saved == expected, "Original invoice network cannot change");
+            anyhow::ensure!(
+                saved
+                    .creation
+                    .as_ref()
+                    .is_some_and(BuyerCreationDispatch::valid),
+                "Original creation history unavailable"
+            );
+            if saved.committed {
+                let buyer = buyer
+                    .context("Committed buyer missing; do not reconstruct its dispatch history")?;
+                anyhow::ensure!(
+                    buyer.binding == *binding
+                        && buyer.seller_onion == prepared.seller_onion
+                        && !buyer.native_retired,
+                    "Original timed buyer changed"
+                );
+                return Ok(());
+            }
+            if let Some(buyer) = buyer {
+                anyhow::ensure!(
+                    serde_json::to_vec(&buyer)? == serde_json::to_vec(prepared)?,
+                    "Uncommitted buyer history changed"
+                );
+            }
+        } else {
+            // An existing unpinned buyer might already have dispatched invoice
+            // creation and lost its reply. No last-status does NOT prove safety.
+            anyhow::ensure!(
+                buyer.is_none(),
+                "Cannot infer network for an existing unpinned buyer"
+            );
+            self.write("rental-network", &binding.id, &expected)?;
+        }
+        // Only an explicitly uncommitted pin can repair interrupted preparation.
+        // A lost committed record must never reset exposure/dispatch history.
+        self.save_buyer(prepared)?;
+        expected.committed = true;
+        self.write("rental-network", &binding.id, &expected)
+    }
+
+    /// Authenticated ready-registration validation must precede this primitive.
+    /// Pin the requested/native network before generating the original preimage;
+    /// never backfill an existing seller whose earlier dispatch may be unknown.
+    pub fn prepare_seller_rental_network(
+        &self,
+        binding: &Binding,
+        requested_network: &str,
+        native_info: &serde_json::Value,
+    ) -> Result<SellerRecord> {
+        crate::lightning_rental_protocol::recovery_path(binding)?;
+        let network = native_rental_network(native_info)?;
+        anyhow::ensure!(
+            network == requested_network,
+            "Requested invoice network is not offered"
+        );
+        let mut expected = SellerRentalNetwork {
+            version: 1,
+            committed: false,
+            binding: binding.clone(),
+            network: network.into(),
+        };
+        if let Some(saved) =
+            self.read::<SellerRentalNetwork>("rental-seller-network", &binding.id)?
+        {
+            expected.committed = saved.committed;
+            anyhow::ensure!(saved == expected, "Original seller network cannot change");
+            if saved.committed {
+                return self
+                    .seller(binding)?
+                    .context("Committed seller missing; no replacement preimage allowed");
+            }
+            if let Some(seller) = self.seller(binding)? {
+                anyhow::ensure!(
+                    seller.phase == Phase::Prepared
+                        && seller.bolt11.is_none()
+                        && seller.source.is_none()
+                        && seller.rental_capability.is_none(),
+                    "Uncommitted seller history changed"
+                );
+            }
+        } else {
+            anyhow::ensure!(
+                self.seller(binding)?.is_none(),
+                "Existing unpinned seller requires original recovery"
+            );
+            self.write("rental-seller-network", &binding.id, &expected)?;
+        }
+        let seller = self.prepare_seller(binding.clone())?;
+        expected.committed = true;
+        self.write("rental-seller-network", &binding.id, &expected)?;
+        Ok(seller)
+    }
+
+    pub fn seller_rental_currency(
+        &self,
+        binding: &Binding,
+    ) -> Result<Option<lightning_invoice::Currency>> {
+        binding.validate()?;
+        let seller = self.seller(binding)?.context("Original seller missing")?;
+        anyhow::ensure!(
+            binding.rental.is_some() && seller.source.is_none(),
+            "Not a timed seller"
+        );
+        let Some(saved) = self.read::<SellerRentalNetwork>("rental-seller-network", &binding.id)?
+        else {
+            return Ok(None);
+        };
+        anyhow::ensure!(
+            saved.version == 1 && saved.committed && saved.binding == *binding,
+            "Original seller network binding changed or uncommitted"
+        );
+        Ok(Some(rental_currency(&saved.network)?))
+    }
+
+    /// Offline read of the original pin; old/missing records stay unqualified.
+    pub fn buyer_rental_currency(
+        &self,
+        binding: &Binding,
+    ) -> Result<Option<lightning_invoice::Currency>> {
+        binding.validate()?;
+        let buyer = self
+            .buyer(&binding.id)?
+            .context("Original invoice buyer missing")?;
+        anyhow::ensure!(
+            buyer.binding == *binding && binding.rental.is_some() && !buyer.native_retired,
+            "Original timed buyer changed"
+        );
+        let Some(saved) = self.read::<BuyerRentalNetwork>("rental-network", &binding.id)? else {
+            return Ok(None);
+        };
+        anyhow::ensure!(
+            ((saved.version == 2 && saved.creation.is_none())
+                || (saved.version == 3
+                    && saved
+                        .creation
+                        .as_ref()
+                        .is_some_and(BuyerCreationDispatch::valid)))
+                && saved.committed
+                && saved.binding == *binding
+                && saved.seller_onion == buyer.seller_onion,
+            "Original network binding changed"
+        );
+        if let Some(creation) = saved.creation.as_ref().filter(|entry| entry.dispatched) {
+            if let Some(status) = &buyer.last {
+                anyhow::ensure!(
+                    status.binding == *binding
+                        && creation.prepared_payment_hash.as_ref() == Some(&status.payment_hash),
+                    "Committed original creation payment hash changed"
+                );
+            }
+        }
+        Ok(Some(rental_currency(&saved.network)?))
+    }
+
+    pub(crate) fn buyer_rental_creation_history(
+        &self,
+        binding: &Binding,
+    ) -> Result<BuyerCreationHistory> {
+        self.buyer_rental_currency(binding)?
+            .context("Original trusted rental network missing")?;
+        let saved = self
+            .read::<BuyerRentalNetwork>("rental-network", &binding.id)?
+            .context("Original trusted rental network missing")?;
+        match (saved.version, saved.creation) {
+            (2, None) => Ok(BuyerCreationHistory::LegacyRecoveryOnly),
+            (3, Some(entry)) if !entry.dispatched => Ok(BuyerCreationHistory::Undispatched),
+            (3, Some(entry)) => Ok(BuyerCreationHistory::Dispatched(
+                entry
+                    .prepared_payment_hash
+                    .context("Original creation hash missing")?,
+            )),
+            _ => anyhow::bail!("Original creation history unavailable"),
+        }
+    }
+
+    /// Persist producer-creation dispatch BEFORE the peer await. This is not
+    /// native payer consent, invoice creation, external exposure or lease Start.
+    /// Caller holds the existing buyer/seller/content admission lock and must
+    /// release/reopen/revalidate the journal around subsequent peer IO.
+    pub fn admit_buyer_rental_creation(&self, binding: &Binding) -> Result<String> {
+        self.buyer_rental_currency(binding)?
+            .context("Original trusted rental network missing")?;
+        let buyer = self
+            .buyer(&binding.id)?
+            .context("Original invoice buyer missing")?;
+        anyhow::ensure!(
+            !buyer.external_exposure
+                && !buyer.native_dispatched
+                && !buyer.native_retired
+                && buyer.native_replacement.is_none()
+                && buyer.native_result.is_none(),
+            "Recover the original payment instead of creating an invoice"
+        );
+        let status = buyer
+            .last
+            .as_ref()
+            .context("Original prepared invoice missing")?;
+        anyhow::ensure!(
+            status.binding == *binding
+                && status.state == Phase::Prepared
+                && status.bolt11.is_none()
+                && status.source.is_none()
+                && !status.can_switch_method,
+            "Only the original prepared invoice can be admitted"
+        );
+        let next = BuyerCreationDispatch {
+            dispatched: true,
+            prepared_payment_hash: Some(status.payment_hash.clone()),
+        };
+        anyhow::ensure!(next.valid(), "Invalid original prepared payment hash");
+        let mut saved = self
+            .read::<BuyerRentalNetwork>("rental-network", &binding.id)?
+            .context("Original trusted rental network missing")?;
+        anyhow::ensure!(
+            saved.version == 3 && saved.committed,
+            "Original creation history unavailable"
+        );
+        let original = saved
+            .creation
+            .as_ref()
+            .context("Original creation history unavailable")?;
+        anyhow::ensure!(original.valid(), "Invalid original creation history");
+        if original.dispatched {
+            anyhow::ensure!(*original == next, "Original creation payment hash changed");
+        } else {
+            saved.creation = Some(next);
+            self.write("rental-network", &binding.id, &saved)?;
+        }
+        Ok(status.payment_hash.clone())
+    }
+
+    /// Called only after receiving the grant over the original authenticated
+    /// seller transport. Browser input and a public invoice Status are not
+    /// capability authority. Persistence precedes exposing any playback handle.
+    pub fn retain_buyer_rental_authority(
+        &self,
+        binding: &Binding,
+        authenticated_seller: &str,
+        payment_hash: &str,
+        capability: &str,
+    ) -> Result<()> {
+        anyhow::ensure!(
+            binding.seller_did == authenticated_seller,
+            "Rental authority seller changed"
+        );
+        let buyer = self
+            .buyer(&binding.id)?
+            .context("Original invoice buyer missing")?;
+        let authority = BuyerRentalAuthority {
+            binding: binding.clone(),
+            payment_hash: payment_hash.to_owned(),
+            capability: capability.to_owned(),
+        };
+        authority.validate(&buyer)?;
+        if let Some(saved) = self.read::<BuyerRentalAuthority>("rental-buyer", &binding.id)? {
+            saved.validate(&buyer)?;
+            anyhow::ensure!(
+                saved == authority,
+                "Original rental authority cannot be replaced"
+            );
+            return Ok(());
+        }
+        self.write("rental-buyer", &binding.id, &authority)
+    }
+    /// Read-only recovery; never fabricate or request a replacement capability.
+    pub fn buyer_rental_authority(
+        &self,
+        binding: &Binding,
+    ) -> Result<Option<SettledRentalAuthority>> {
+        let buyer = self
+            .buyer(&binding.id)?
+            .context("Original invoice buyer missing")?;
+        anyhow::ensure!(&buyer.binding == binding, "Original invoice buyer changed");
+        let Some(saved) = self.read::<BuyerRentalAuthority>("rental-buyer", &binding.id)? else {
+            return Ok(None);
+        };
+        saved.validate(&buyer)?;
+        Ok(Some(saved.into_authority()))
     }
     pub fn buyer_for(
         &self,
@@ -429,6 +1009,17 @@ impl Journal {
                         || record.native_result.as_deref() == Some("succeeded")),
                 "Invoice buyer binding changed"
             );
+            if old.binding.rental.is_some() {
+                if let Some(original) = &old.last {
+                    anyhow::ensure!(
+                        record
+                            .last
+                            .as_ref()
+                            .is_some_and(|s| s.payment_hash == original.payment_hash),
+                        "Original rental invoice hash changed"
+                    );
+                }
+            }
             if old.last.as_ref().is_some_and(|s| s.state == Phase::Settled) {
                 anyhow::ensure!(
                     record
@@ -450,6 +1041,11 @@ impl Journal {
                     && status.can_switch_method == (status.state == Phase::CanceledUnpaid),
                 "Invoice status binding changed"
             );
+        }
+        if let Some(authority) =
+            self.read::<BuyerRentalAuthority>("rental-buyer", &record.binding.id)?
+        {
+            authority.validate(record)?;
         }
         self.write("buyer", &record.binding.id, record)
     }
@@ -503,6 +1099,30 @@ impl SellerRecord {
         Ok(())
     }
 }
+/// Read-only provider recovery never prepares, adds or cancels an invoice.
+/// Prepared intent is not evidence of dispatch, and terminal history needs no
+/// available provider. Caller retains this journal's exclusive lock.
+pub(crate) async fn recover_invoice<N: InvoiceNode>(
+    journal: &Journal,
+    binding: &Binding,
+    node: &N,
+) -> Result<Status> {
+    let mut record = journal
+        .seller(binding)?
+        .context("Unknown invoice operation")?;
+    if matches!(
+        record.phase,
+        Phase::Prepared | Phase::Settled | Phase::CanceledUnpaid
+    ) {
+        return Ok(record.status());
+    }
+    if let Some(invoice) = node.lookup(&record.payment_hash).await? {
+        record.observe(invoice)?;
+        journal.save_seller(&record)?;
+    }
+    Ok(record.status())
+}
+
 /// Journal lock is retained through network calls. Persist dispatch BEFORE await.
 /// Cancellation of this future leaves a recoverable record, never permission to
 /// issue another invoice. A prepared operation can be canceled before dispatch.
@@ -511,6 +1131,20 @@ pub(crate) async fn drive<N: InvoiceNode>(
     binding: &Binding,
     node: &N,
     cancel: bool,
+) -> Result<Status> {
+    drive_with_creation_check(journal, binding, node, cancel, || Ok(())).await
+}
+
+/// Registered creation callers recheck their original signed ready/withdrawal
+/// admission AFTER asynchronous provider preflight, before durable dispatch.
+/// The shared operation lock must cover both this callback and publication
+/// writers. Recovery and cancellation never invoke the creation callback.
+pub(crate) async fn drive_with_creation_check<N: InvoiceNode, F: FnOnce() -> Result<()>>(
+    journal: &Journal,
+    binding: &Binding,
+    node: &N,
+    cancel: bool,
+    check_creation: F,
 ) -> Result<Status> {
     let mut record = journal
         .seller(binding)?
@@ -528,7 +1162,12 @@ pub(crate) async fn drive<N: InvoiceNode>(
         journal.save_seller(&record)?;
     }
     if record.phase == Phase::Prepared {
+        anyhow::ensure!(
+            !journal.has_published_preparation(binding)?,
+            "Publication-bound dispatch requires a live v2 creation token"
+        );
         node.prepare_creation().await?;
+        check_creation()?;
         record.phase = Phase::Dispatched;
         journal.save_seller(&record)?;
         // Exactly one AddInvoice attempt. A failed response may still have created
@@ -688,7 +1327,342 @@ mod tests {
             seller_did: crate::identity::did_key_from_pubkey_hex(&hex::encode([8; 32])).unwrap(),
             content_id: "file".into(),
             price_sats: 8,
+            rental: None,
         }
+    }
+    fn rental_binding() -> Binding {
+        Binding {
+            content_id: format!("registered_{}", uuid::Uuid::new_v4()),
+            rental: Some(RegisteredRentalTerms {
+                version: 1,
+                content_sha256: "b".repeat(64),
+                content_size: 123,
+                terms_sha256: "c".repeat(64),
+                viewing_seconds: 172_800,
+            }),
+            ..binding()
+        }
+    }
+    #[tokio::test]
+    async fn creation_commit_check_runs_after_preflight_and_never_replays_dispatched_add() {
+        struct BoundaryNode<'a> {
+            node: &'a Node,
+            prepared: &'a std::sync::atomic::AtomicBool,
+        }
+        impl InvoiceNode for BoundaryNode<'_> {
+            async fn prepare_creation(&self) -> Result<()> {
+                self.node.prepare_creation().await?;
+                self.prepared.store(true, Ordering::SeqCst);
+                Ok(())
+            }
+            async fn lookup(&self, hash: &str) -> Result<Option<Invoice>> {
+                self.node.lookup(hash).await
+            }
+            async fn add(&self, binding: &Binding, preimage: &str) -> Result<()> {
+                self.node.add(binding, preimage).await
+            }
+            async fn cancel(&self, hash: &str) -> Result<()> {
+                self.node.cancel(hash).await
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let b = rental_binding();
+        let journal = Journal::open(root.path()).await.unwrap();
+        journal.prepare_seller(b.clone()).unwrap();
+        let node = Node::new();
+        let prepared = std::sync::atomic::AtomicBool::new(false);
+        let boundary = BoundaryNode {
+            node: &node,
+            prepared: &prepared,
+        };
+        let result = drive_with_creation_check(&journal, &b, &boundary, false, || {
+            assert!(prepared.load(Ordering::SeqCst));
+            anyhow::bail!("withdrawn during asynchronous preflight")
+        })
+        .await;
+        assert!(result.is_err());
+        assert_eq!(journal.seller(&b).unwrap().unwrap().phase, Phase::Prepared);
+        assert_eq!(node.adds.load(Ordering::SeqCst), 0);
+        drive_with_creation_check(&journal, &b, &boundary, false, || Ok(()))
+            .await
+            .unwrap();
+        assert_eq!(node.adds.load(Ordering::SeqCst), 1);
+        drive_with_creation_check(&journal, &b, &boundary, false, || {
+            panic!("recovery must not re-admit creation")
+        })
+        .await
+        .unwrap();
+        assert_eq!(node.adds.load(Ordering::SeqCst), 1);
+    }
+
+    struct LookupOnly<'a> {
+        node: &'a Node,
+        calls: AtomicUsize,
+    }
+    impl InvoiceNode for LookupOnly<'_> {
+        async fn prepare_creation(&self) -> Result<()> {
+            panic!("recovery prepared creation")
+        }
+        async fn add(&self, _: &Binding, _: &str) -> Result<()> {
+            panic!("recovery added invoice")
+        }
+        async fn cancel(&self, _: &str) -> Result<()> {
+            panic!("recovery canceled invoice")
+        }
+        async fn lookup(&self, hash: &str) -> Result<Option<Invoice>> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.node.lookup(hash).await
+        }
+    }
+    #[tokio::test]
+    async fn read_only_recovery_never_dispatches_prepared_or_reissues_original() {
+        let root = tempfile::tempdir().unwrap();
+        let journal = Journal::open(root.path()).await.unwrap();
+        let binding = rental_binding();
+        let node = Node::new();
+        let lookup = LookupOnly {
+            node: &node,
+            calls: AtomicUsize::new(0),
+        };
+        journal.prepare_seller(binding.clone()).unwrap();
+        assert_eq!(
+            recover_invoice(&journal, &binding, &lookup)
+                .await
+                .unwrap()
+                .state,
+            Phase::Prepared
+        );
+        assert_eq!(lookup.calls.load(Ordering::SeqCst), 0);
+        drive(&journal, &binding, &node, false).await.unwrap();
+        assert_eq!(node.adds.load(Ordering::SeqCst), 1);
+        let mut cancel_requested = journal.seller(&binding).unwrap().unwrap();
+        cancel_requested.phase = Phase::CancelRequested;
+        journal.save_seller(&cancel_requested).unwrap();
+        assert_eq!(
+            recover_invoice(&journal, &binding, &lookup)
+                .await
+                .unwrap()
+                .state,
+            Phase::CancelRequested
+        );
+        {
+            let mut invoice = node.invoice.lock().unwrap();
+            let invoice = invoice.as_mut().unwrap();
+            invoice.state = "SETTLED".into();
+            invoice.paid_sats = Some(8);
+            invoice.paid_msats = Some(8000);
+        }
+        assert_eq!(
+            recover_invoice(&journal, &binding, &lookup)
+                .await
+                .unwrap()
+                .state,
+            Phase::Settled
+        );
+        let calls = lookup.calls.load(Ordering::SeqCst);
+        assert_eq!(
+            recover_invoice(&journal, &binding, &lookup)
+                .await
+                .unwrap()
+                .state,
+            Phase::Settled
+        );
+        assert_eq!(lookup.calls.load(Ordering::SeqCst), calls);
+        assert_eq!(node.adds.load(Ordering::SeqCst), 1);
+        assert!(recover_invoice(&journal, &rental_binding(), &lookup)
+            .await
+            .is_err());
+        assert_eq!(lookup.calls.load(Ordering::SeqCst), calls);
+    }
+
+    #[test]
+    fn legacy_binding_keeps_exact_wire_shape_and_timed_terms_roundtrip() {
+        let original = binding();
+        let wire = serde_json::to_value(&original).unwrap();
+        assert!(wire.get("rental").is_none());
+        assert_eq!(wire.as_object().unwrap().len(), 5);
+        assert_eq!(serde_json::from_value::<Binding>(wire).unwrap(), original);
+        let timed = rental_binding();
+        timed.validate().unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Binding>(&serde_json::to_vec(&timed).unwrap()).unwrap(),
+            timed
+        );
+    }
+    #[test]
+    fn timed_binding_rejects_invalid_terms_and_permanent_file_namespace() {
+        let original = rental_binding();
+        let mut changed = original.clone();
+        for content_id in ["file", "registered_", "registered_invalid"] {
+            changed.content_id = content_id.into();
+            assert!(changed.validate().is_err());
+        }
+        for duration in [0, 31_536_001, u64::MAX] {
+            let mut changed = original.clone();
+            changed.rental.as_mut().unwrap().viewing_seconds = duration;
+            assert!(changed.validate().is_err());
+        }
+        let terms = original.rental.unwrap();
+        assert!(RegisteredRentalTerms {
+            version: 2,
+            ..terms.clone()
+        }
+        .validate()
+        .is_err());
+        assert!(RegisteredRentalTerms {
+            content_size: 0,
+            ..terms.clone()
+        }
+        .validate()
+        .is_err());
+        for hash in ["b".repeat(63), "B".repeat(64), "z".repeat(64)] {
+            assert!(RegisteredRentalTerms {
+                content_sha256: hash.clone(),
+                ..terms.clone()
+            }
+            .validate()
+            .is_err());
+            assert!(RegisteredRentalTerms {
+                terms_sha256: hash,
+                ..terms.clone()
+            }
+            .validate()
+            .is_err());
+        }
+    }
+    #[tokio::test]
+    async fn retained_invoice_rejects_changed_or_removed_rental_terms() {
+        let root = tempfile::tempdir().unwrap();
+        let original = rental_binding();
+        let journal = Journal::open(root.path()).await.unwrap();
+        let saved = journal.prepare_seller(original.clone()).unwrap();
+        drop(journal);
+        let journal = Journal::open(root.path()).await.unwrap();
+        assert_eq!(
+            journal
+                .prepare_seller(original.clone())
+                .unwrap()
+                .payment_hash,
+            saved.payment_hash
+        );
+        let mut changed = original.clone();
+        changed.rental.as_mut().unwrap().viewing_seconds += 1;
+        assert!(journal.prepare_seller(changed).is_err());
+        let mut changed = original.clone();
+        changed.rental = None;
+        assert!(journal.prepare_seller(changed).is_err());
+        assert_eq!(
+            journal.prepare_seller(original).unwrap().payment_hash,
+            saved.payment_hash
+        );
+    }
+    #[tokio::test]
+    async fn timed_settlement_capability_survives_reply_loss_without_new_invoice() {
+        let root = tempfile::tempdir().unwrap();
+        let binding = rental_binding();
+        let mut node = Node::new();
+        node.settle_on_cancel = true;
+        let journal = Journal::open(root.path()).await.unwrap();
+        let prepared = journal.prepare_seller(binding.clone()).unwrap();
+        let legacy_wire = serde_json::to_value(&prepared).unwrap();
+        assert!(legacy_wire.get("rental_capability").is_none());
+        let restored: SellerRecord = serde_json::from_value(legacy_wire).unwrap();
+        assert!(restored.rental_capability.is_none());
+        assert!(journal.rental_authority(&binding).is_err());
+        drive(&journal, &binding, &node, false).await.unwrap();
+        assert!(journal.rental_authority(&binding).is_err());
+        let settled = drive(&journal, &binding, &node, true).await.unwrap();
+        assert_eq!(settled.state, Phase::Settled);
+        assert!(journal
+            .retained_rental_authority(
+                &binding.id,
+                &binding.buyer_did,
+                &binding.seller_did,
+                &binding.content_id
+            )
+            .is_err());
+        assert!(journal
+            .seller(&binding)
+            .unwrap()
+            .unwrap()
+            .rental_capability
+            .is_none());
+        let original = journal.rental_authority(&binding).unwrap();
+        assert_eq!(original.binding, binding);
+        assert_eq!(original.payment_hash, settled.payment_hash);
+        assert_eq!(original.capability.len(), 64);
+        assert!(serde_json::to_value(&settled)
+            .unwrap()
+            .get("rental_capability")
+            .is_none());
+        *node.invoice.lock().unwrap() = None;
+        drop(journal);
+        let journal = Journal::open(root.path()).await.unwrap();
+        let recovered = journal.rental_authority(&binding).unwrap();
+        assert_eq!(recovered.capability, original.capability);
+        assert_eq!(recovered.payment_hash, original.payment_hash);
+        let retained = journal
+            .retained_rental_authority(
+                &binding.id,
+                &binding.buyer_did,
+                &binding.seller_did,
+                &binding.content_id,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(retained.capability, original.capability);
+        assert!(journal
+            .retained_rental_authority(
+                &uuid::Uuid::new_v4().to_string(),
+                &binding.buyer_did,
+                &binding.seller_did,
+                &binding.content_id
+            )
+            .unwrap()
+            .is_none());
+        assert_eq!(node.adds.load(Ordering::SeqCst), 1);
+    }
+    #[tokio::test]
+    async fn unsettled_or_permanent_operations_cannot_issue_rental_capabilities() {
+        let root = tempfile::tempdir().unwrap();
+        let journal = Journal::open(root.path()).await.unwrap();
+        for phase in [
+            Phase::Prepared,
+            Phase::Dispatched,
+            Phase::Issued,
+            Phase::CancelRequested,
+            Phase::CanceledUnpaid,
+        ] {
+            let binding = rental_binding();
+            let mut record = journal.prepare_seller(binding.clone()).unwrap();
+            record.phase = phase;
+            journal.save_seller(&record).unwrap();
+            assert!(journal.rental_authority(&binding).is_err());
+            assert!(journal
+                .seller(&binding)
+                .unwrap()
+                .unwrap()
+                .rental_capability
+                .is_none());
+        }
+        let binding = binding();
+        let mut record = journal.prepare_seller(binding.clone()).unwrap();
+        record.phase = Phase::Settled;
+        journal.save_seller(&record).unwrap();
+        assert!(journal.rental_authority(&binding).is_err());
+    }
+    #[tokio::test]
+    async fn damaged_retained_capability_is_not_silently_replaced() {
+        let root = tempfile::tempdir().unwrap();
+        let binding = rental_binding();
+        let journal = Journal::open(root.path()).await.unwrap();
+        let mut record = journal.prepare_seller(binding.clone()).unwrap();
+        record.phase = Phase::Settled;
+        record.rental_capability = Some("damaged".into());
+        journal.save_seller(&record).unwrap();
+        assert!(journal.rental_authority(&binding).is_err());
+        let retained: SellerRecord = journal.read("seller", &binding.id).unwrap().unwrap();
+        assert_eq!(retained.rental_capability.as_deref(), Some("damaged"));
     }
     #[tokio::test]
     async fn lost_add_reply_and_process_restart_recover_original_invoice_once() {
@@ -1017,6 +1991,180 @@ mod tests {
             }
         }
     }
+    fn pristine_creation_buyer(b: &Binding) -> BuyerRecord {
+        BuyerRecord {
+            binding: b.clone(),
+            seller_onion: "original.onion".into(),
+            external_exposure: false,
+            native_retired: false,
+            native_replacement: None,
+            native_dispatched: false,
+            native_result: None,
+            last: None,
+        }
+    }
+
+    fn retain_prepared_creation_status(journal: &Journal, buyer: &mut BuyerRecord) {
+        buyer.last = Some(Status {
+            binding: buyer.binding.clone(),
+            payment_hash: "ab".repeat(32),
+            bolt11: None,
+            state: Phase::Prepared,
+            can_switch_method: false,
+            source: None,
+        });
+        journal.save_buyer(buyer).unwrap();
+    }
+
+    #[tokio::test]
+    async fn creation_dispatch_is_durable_separate_and_never_reset_by_preparation() {
+        let root = tempfile::tempdir().unwrap();
+        let b = rental_binding();
+        let pristine = pristine_creation_buyer(&b);
+        let info = serde_json::json!({"chains":[{"chain":"bitcoin","network":"regtest"}]});
+        let journal = Journal::open(root.path()).await.unwrap();
+        journal
+            .prepare_buyer_rental_native_network(&pristine, &info)
+            .unwrap();
+        assert!(journal.admit_buyer_rental_creation(&b).is_err());
+        let mut buyer = pristine.clone();
+        retain_prepared_creation_status(&journal, &mut buyer);
+        assert_eq!(
+            journal.admit_buyer_rental_creation(&b).unwrap(),
+            "ab".repeat(32)
+        );
+        drop(journal);
+        let journal = Journal::open(root.path()).await.unwrap();
+        journal
+            .prepare_buyer_rental_native_network(&pristine, &info)
+            .unwrap();
+        let pin = journal
+            .read::<BuyerRentalNetwork>("rental-network", &b.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(pin.version, 3);
+        assert!(pin.creation.unwrap().dispatched);
+        assert_eq!(
+            journal.admit_buyer_rental_creation(&b).unwrap(),
+            "ab".repeat(32)
+        );
+        let buyer = journal.buyer(&b.id).unwrap().unwrap();
+        assert!(!buyer.native_dispatched && !buyer.external_exposure);
+        assert!(buyer.native_result.is_none());
+        assert!(journal.buyer_rental_authority(&b).unwrap().is_none());
+        assert_eq!(buyer.last.unwrap().state, Phase::Prepared);
+    }
+
+    #[tokio::test]
+    async fn legacy_network_remains_recovery_only_without_creation_history_upgrade() {
+        let root = tempfile::tempdir().unwrap();
+        let b = rental_binding();
+        let pristine = pristine_creation_buyer(&b);
+        let info = serde_json::json!({"chains":[{"chain":"bitcoin","network":"regtest"}]});
+        let journal = Journal::open(root.path()).await.unwrap();
+        journal
+            .prepare_buyer_rental_native_network(&pristine, &info)
+            .unwrap();
+        let mut buyer = pristine.clone();
+        retain_prepared_creation_status(&journal, &mut buyer);
+        let mut legacy = journal
+            .read::<BuyerRentalNetwork>("rental-network", &b.id)
+            .unwrap()
+            .unwrap();
+        legacy.version = 2;
+        legacy.creation = None;
+        journal.write("rental-network", &b.id, &legacy).unwrap();
+        assert_eq!(
+            journal.buyer_rental_currency(&b).unwrap(),
+            Some(lightning_invoice::Currency::Regtest)
+        );
+        assert!(journal
+            .admit_buyer_rental_creation(&b)
+            .unwrap_err()
+            .to_string()
+            .contains("creation history unavailable"));
+        assert!(journal
+            .prepare_buyer_rental_native_network(&pristine, &info)
+            .is_err());
+        assert_eq!(
+            journal
+                .read::<BuyerRentalNetwork>("rental-network", &b.id)
+                .unwrap()
+                .unwrap()
+                .version,
+            2
+        );
+    }
+
+    #[tokio::test]
+    async fn creation_dispatch_refuses_missing_committed_and_changed_hash_history() {
+        let root = tempfile::tempdir().unwrap();
+        let b = rental_binding();
+        let mut buyer = pristine_creation_buyer(&b);
+        let info = serde_json::json!({"chains":[{"chain":"bitcoin","network":"regtest"}]});
+        let journal = Journal::open(root.path()).await.unwrap();
+        journal
+            .prepare_buyer_rental_native_network(&buyer, &info)
+            .unwrap();
+        retain_prepared_creation_status(&journal, &mut buyer);
+        journal.admit_buyer_rental_creation(&b).unwrap();
+        let original_hash = buyer.last.as_ref().unwrap().payment_hash.clone();
+        buyer.last.as_mut().unwrap().payment_hash = "cd".repeat(32);
+        // Model checksum-valid but inconsistent retained records, not normal save.
+        journal.write("buyer", &b.id, &buyer).unwrap();
+        assert_eq!(
+            journal.buyer_rental_currency(&b).unwrap_err().to_string(),
+            "Committed original creation payment hash changed"
+        );
+        assert!(journal
+            .admit_buyer_rental_creation(&b)
+            .unwrap_err()
+            .to_string()
+            .contains("payment hash changed"));
+        let mut pin = journal
+            .read::<BuyerRentalNetwork>("rental-network", &b.id)
+            .unwrap()
+            .unwrap();
+        let creation = pin.creation.as_ref().unwrap();
+        assert!(creation.dispatched);
+        assert_eq!(
+            creation.prepared_payment_hash.as_deref(),
+            Some(original_hash.as_str())
+        );
+        let unchanged = journal.buyer(&b.id).unwrap().unwrap();
+        assert_eq!(
+            unchanged.last.as_ref().unwrap().payment_hash,
+            "cd".repeat(32)
+        );
+        assert!(!unchanged.native_dispatched && !unchanged.external_exposure);
+        assert!(unchanged.native_result.is_none() && unchanged.native_replacement.is_none());
+        pin.creation = None;
+        journal.write("rental-network", &b.id, &pin).unwrap();
+        assert!(journal.admit_buyer_rental_creation(&b).is_err());
+    }
+
+    #[tokio::test]
+    async fn creation_admission_cannot_replace_native_payer_dispatch() {
+        let root = tempfile::tempdir().unwrap();
+        let b = rental_binding();
+        let mut buyer = pristine_creation_buyer(&b);
+        let info = serde_json::json!({"chains":[{"chain":"bitcoin","network":"regtest"}]});
+        let journal = Journal::open(root.path()).await.unwrap();
+        journal
+            .prepare_buyer_rental_native_network(&buyer, &info)
+            .unwrap();
+        retain_prepared_creation_status(&journal, &mut buyer);
+        buyer.native_dispatched = true;
+        journal.save_buyer(&buyer).unwrap();
+        assert!(journal.admit_buyer_rental_creation(&b).is_err());
+        let pin = journal
+            .read::<BuyerRentalNetwork>("rental-network", &b.id)
+            .unwrap()
+            .unwrap();
+        assert!(!pin.creation.unwrap().dispatched);
+        assert!(journal.buyer(&b.id).unwrap().unwrap().native_dispatched);
+    }
+
     fn prepared_native_buyer(journal: &Journal, b: &Binding) -> BuyerRecord {
         let mut seller = journal
             .prepare_seller_source(
@@ -1044,6 +2192,135 @@ mod tests {
         };
         journal.save_buyer(&record).unwrap();
         record
+    }
+    fn settled_rental_buyer(journal: &Journal, b: &Binding) -> BuyerRecord {
+        let mut buyer = prepared_native_buyer(journal, b);
+        let status = buyer.last.as_mut().unwrap();
+        status.state = Phase::Settled;
+        status.source = None;
+        journal.save_buyer(&buyer).unwrap();
+        buyer
+    }
+    #[tokio::test]
+    async fn buyer_rental_authority_recovers_without_exposing_or_replacing_secret() {
+        let root = tempfile::tempdir().unwrap();
+        let b = rental_binding();
+        let journal = Journal::open(root.path()).await.unwrap();
+        let buyer = settled_rental_buyer(&journal, &b);
+        let hash = buyer.last.as_ref().unwrap().payment_hash.clone();
+        let cap = "ef".repeat(32);
+        assert!(journal.buyer_rental_authority(&b).unwrap().is_none());
+        journal
+            .retain_buyer_rental_authority(&b, &b.seller_did, &hash, &cap)
+            .unwrap();
+        journal
+            .retain_buyer_rental_authority(&b, &b.seller_did, &hash, &cap)
+            .unwrap();
+        assert!(journal
+            .retain_buyer_rental_authority(&b, &b.seller_did, &hash, &"ab".repeat(32))
+            .is_err());
+        assert!(!serde_json::to_string(&journal.buyer(&b.id).unwrap())
+            .unwrap()
+            .contains(&cap));
+        assert!(!format!("{buyer:?}").contains(&cap));
+        assert!(journal
+            .buyer_for(&b.buyer_did, &b.seller_did, &b.content_id)
+            .unwrap()
+            .is_some());
+        drop(journal);
+        let journal = Journal::open(root.path()).await.unwrap();
+        let saved = journal.buyer_rental_authority(&b).unwrap().unwrap();
+        assert_eq!(saved.binding, b);
+        assert_eq!(saved.payment_hash, hash);
+        assert_eq!(saved.capability, cap);
+        let mut changed = buyer.clone();
+        changed.last.as_mut().unwrap().payment_hash = "cd".repeat(32);
+        assert!(journal.save_buyer(&changed).is_err());
+        changed.last = None;
+        assert!(journal.save_buyer(&changed).is_err());
+        let mut foreign = b.clone();
+        foreign.buyer_did = b.seller_did.clone();
+        assert!(journal.buyer_rental_authority(&foreign).is_err());
+        assert_eq!(
+            journal
+                .buyer_rental_authority(&b)
+                .unwrap()
+                .unwrap()
+                .capability,
+            cap
+        );
+    }
+    #[tokio::test]
+    async fn buyer_rental_authority_refuses_unsettled_foreign_and_permanent_grants() {
+        let root = tempfile::tempdir().unwrap();
+        let journal = Journal::open(root.path()).await.unwrap();
+        let b = rental_binding();
+        let buyer = prepared_native_buyer(&journal, &b);
+        let hash = buyer.last.as_ref().unwrap().payment_hash.clone();
+        let cap = "ef".repeat(32);
+        assert!(journal
+            .retain_buyer_rental_authority(&b, &b.seller_did, &hash, &cap)
+            .is_err());
+        let mut changed_hash = buyer.clone();
+        changed_hash.last.as_mut().unwrap().payment_hash = "cd".repeat(32);
+        assert!(journal.save_buyer(&changed_hash).is_err());
+        let mut buyer = buyer;
+        buyer.last.as_mut().unwrap().state = Phase::Settled;
+        buyer.last.as_mut().unwrap().source = None;
+        journal.save_buyer(&buyer).unwrap();
+        assert!(journal
+            .retain_buyer_rental_authority(&b, &b.buyer_did, &hash, &cap)
+            .is_err());
+        assert!(journal
+            .retain_buyer_rental_authority(&b, &b.seller_did, &"ab".repeat(32), &cap)
+            .is_err());
+        assert!(journal
+            .retain_buyer_rental_authority(&b, &b.seller_did, &hash, "invalid")
+            .is_err());
+        let mut changed = b.clone();
+        changed.rental.as_mut().unwrap().viewing_seconds += 1;
+        assert!(journal
+            .retain_buyer_rental_authority(&changed, &b.seller_did, &hash, &cap)
+            .is_err());
+        assert!(journal.buyer_rental_authority(&b).unwrap().is_none());
+        let permanent = binding();
+        let buyer = settled_rental_buyer(&journal, &permanent);
+        assert!(journal
+            .retain_buyer_rental_authority(
+                &permanent,
+                &permanent.seller_did,
+                &buyer.last.unwrap().payment_hash,
+                &cap
+            )
+            .is_err());
+    }
+    #[tokio::test]
+    async fn corrupted_buyer_rental_authority_is_not_repaired_by_replacement() {
+        let root = tempfile::tempdir().unwrap();
+        let journal = Journal::open(root.path()).await.unwrap();
+        let b = rental_binding();
+        let buyer = settled_rental_buyer(&journal, &b);
+        let hash = buyer.last.as_ref().unwrap().payment_hash.clone();
+        let cap = "ef".repeat(32);
+        journal
+            .retain_buyer_rental_authority(&b, &b.seller_did, &hash, &cap)
+            .unwrap();
+        let mut saved: BuyerRentalAuthority = journal.read("rental-buyer", &b.id).unwrap().unwrap();
+        saved.capability = "damaged".into();
+        journal.write("rental-buyer", &b.id, &saved).unwrap();
+        assert!(journal.buyer_rental_authority(&b).is_err());
+        assert!(journal
+            .retain_buyer_rental_authority(&b, &b.seller_did, &hash, &cap)
+            .is_err());
+        assert!(journal.save_buyer(&buyer).is_err());
+        assert_eq!(
+            journal
+                .read::<BuyerRentalAuthority>("rental-buyer", &b.id)
+                .unwrap()
+                .unwrap()
+                .capability,
+            "damaged"
+        );
     }
     #[tokio::test]
     async fn native_preflight_failure_can_retry_original_operation_before_single_dispatch() {

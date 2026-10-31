@@ -2,7 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const rpc = vi.hoisted(() => ({ call: vi.fn() }))
 vi.mock('@/api/rpc-client', () => ({ rpcClient: rpc }))
 import { supportsRentalPlaybackOrigin, useRentalPurchaseBridge } from '../useRentalPurchaseBridge'
-const offer = { title: 'Film', terms: { nodeDid: 'did:key:fixture', contentId: 'registered_fixture', sha256: 'a'.repeat(64), priceSats: 8, viewingSeconds: 3600 } }
+import { finalizeEvent } from 'nostr-tools'
+const terms = { nodeDid: 'did:key:fixture', contentId: 'registered_fixture', sha256: 'a'.repeat(64), priceSats: 8, viewingSeconds: 3600, paymentMethods: ['cashu', 'lightning'] }
+const signedEvent = finalizeEvent({kind:34235,created_at:1000,content:'',tags:[['d','fixture'],['title','Film'],['protocol','archipelago-rental-v1'],['t','archipelago-rental-v1'],['rental',JSON.stringify(terms)]]},new Uint8Array(32).fill(7))
+const offer = { title: 'Film', terms, signedEvent, eventId: signedEvent.id, producer: signedEvent.pubkey }
 const installed = { appId: 'indeedhub', appOrigins: ['https://node.test:7778'] }
 const quote = { state: 'confirmation_required', network: 'mainnet', mint_url: 'https://original-mint.example.test', operation_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', envelope_sha256: 'b'.repeat(64), wallet_debit_sats: 10, gross_token_sats: 9, seller_net_sats: 8, expires_at: 2000, seller_onion: 'fixture.onion' }
 function fixture(consentBusy: () => boolean = () => false) {
@@ -11,9 +14,109 @@ function fixture(consentBusy: () => boolean = () => false) {
  const send = (origin = 'https://node.test:7778', source: unknown = child) => bridge.handle({ data: { type: 'archipelago-rental-request', playbackProtocol: 2, id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', offer }, origin, source } as MessageEvent)
  return { bridge, child, send }
 }
-afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers() })
-beforeEach(() => { vi.stubGlobal('location', new URL('https://node.test')); vi.clearAllMocks(); rpc.call.mockImplementation(async ({ method }) => method === 'media.registration.context' ? installed : method === 'content.rental-purchase' ? quote : { handle: 'd'.repeat(64), expires_at: null }) })
+afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); vi.restoreAllMocks() })
+beforeEach(() => { HTMLDialogElement.prototype.showModal = vi.fn() })
+beforeEach(() => { vi.stubGlobal('location', new URL('https://node.test')); vi.clearAllMocks(); rpc.call.mockImplementation(async ({ method }) => method === 'media.registration.context' ? installed : method === 'content.native-rental-checkout' ? quote : { handle: 'd'.repeat(64), expires_at: null }) })
 describe('native rental confirmation', () => {
+ it.each(['active','expired','recovery','owner'])('inspects %s without opening consent or requesting a quote',async state=>{
+  const f=fixture()
+  rpc.call.mockImplementation(async({method})=>method==='media.registration.context'?installed:{state,operation_id:quote.operation_id,started_at:1000,expires_at:4600,capability:'must-not-leak'})
+  await f.bridge.handle({data:{type:'archipelago-rental-request',playbackProtocol:2,id:'cccccccc-cccc-4ccc-8ccc-cccccccccccc',action:'inspect',offer},origin:'https://node.test:7778',source:f.child} as unknown as MessageEvent)
+  expect(rpc.call.mock.calls.map(([v])=>v.method)).toEqual(['media.registration.context','content.native-rental-inspect'])
+  expect(f.bridge.request.value).toBeNull();expect(f.bridge.quote.value).toBeNull()
+  expect(f.child.postMessage.mock.lastCall![0].result.state).toBe(state)
+  expect(JSON.stringify(f.child.postMessage.mock.calls)).not.toContain('must-not-leak')
+ })
+ it('rejects unconfirmed expiry and changed signed terms before any checkout',async()=>{
+  const f=fixture()
+  rpc.call.mockImplementation(async({method})=>method==='media.registration.context'?installed:{state:'expired',operation_id:quote.operation_id,started_at:null,expires_at:4600})
+  const message:any={data:{type:'archipelago-rental-request',playbackProtocol:2,id:'cccccccc-cccc-4ccc-8ccc-cccccccccccc',action:'inspect',offer},origin:'https://node.test:7778',source:f.child}
+  await f.bridge.handle(message);expect(f.child.postMessage.mock.lastCall![0].error).toContain('could not be verified')
+  rpc.call.mockClear();message.data.offer={...offer,terms:{...terms,priceSats:15}}
+  await f.bridge.handle(message);expect(rpc.call).not.toHaveBeenCalled()
+ })
+ it('single signed Cashu rail quotes immediately but dispatches consent only once on explicit approval', async () => {
+   const f = fixture()
+   const singleTerms = {...terms, paymentMethods:['cashu']}
+   const event = finalizeEvent({kind:34235,created_at:1000,content:'',tags:[['d','fixture'],['title','Film'],['protocol','archipelago-rental-v1'],['t','archipelago-rental-v1'],['rental',JSON.stringify(singleTerms)]]},new Uint8Array(32).fill(7))
+   await f.bridge.handle({data:{type:'archipelago-rental-request',playbackProtocol:2,id:'cccccccc-cccc-4ccc-8ccc-cccccccccccc',offer:{...offer,terms:singleTerms,signedEvent:event,eventId:event.id}},origin:'https://node.test:7778',source:f.child} as unknown as MessageEvent)
+   expect(f.bridge.phase.value).toBe('confirm')
+   expect(rpc.call.mock.calls.filter(([v])=>v.method==='content.native-rental-checkout')).toHaveLength(1)
+   expect(rpc.call.mock.calls.find(([v])=>v.method==='content.native-rental-checkout')![0].params.consent).toBeUndefined()
+   await Promise.all([f.bridge.approve(), f.bridge.approve()])
+   expect(rpc.call.mock.calls.filter(([v])=>v.params?.consent)).toHaveLength(1)
+ })
+ it('rejects hidden hosts before quoting', async () => {
+   vi.spyOn(document, 'visibilityState', 'get').mockReturnValueOnce('hidden')
+   const f=fixture(); await f.send()
+   expect(f.bridge.request.value).toBeNull()
+   expect(f.child.postMessage.mock.lastCall![0].error).toContain('hidden')
+   expect(rpc.call.mock.calls.some(([v])=>v.method==='content.native-rental-checkout')).toBe(false)
+ })
+ it('rejects hosts without a trusted top-layer dialog', async () => {
+   HTMLDialogElement.prototype.showModal = undefined as any
+   const f=fixture();await f.send()
+   expect(f.child.postMessage.mock.lastCall![0].error).toContain('supported node dashboard')
+   expect(rpc.call.mock.calls.some(([v])=>v.method==='content.native-rental-checkout')).toBe(false)
+ })
+ it('requires a Lightning fee budget before quoting and confirms its maximum debit', async () => {
+   const f=fixture();await f.send();f.bridge.selectMethod('lightning')
+   await f.bridge.review()
+   expect(rpc.call.mock.calls.some(([v])=>v.method==='content.native-rental-checkout')).toBe(false)
+   f.bridge.setFeeLimit('2')
+   rpc.call.mockImplementation(async({method})=>method==='media.registration.context'?installed:{...quote,rail:'lightning',network:'mainnet',payee:'02'+'a'.repeat(64),fee_limit_sats:2})
+   await f.bridge.review();expect(f.bridge.phase.value).toBe('confirm')
+   const options=rpc.call.mock.calls.find(([v])=>v.method==='content.native-rental-checkout')![0]
+   expect(options.params.fee_limit_sats).toBe(2);expect(options.params.consent).toBeUndefined()
+   expect(f.bridge.quote.value?.wallet_debit_sats).toBe(10)
+ })
+ it.each([{seller_net_sats:9},{gross_token_sats:7},{wallet_debit_sats:8},{network:'regtest'},{operation_id:'foreign'},{expires_at:0}])('rejects mismatched or malformed native quote %j', async change => {
+   const f=fixture(); await f.send()
+   rpc.call.mockImplementation(async ({method})=>method==='media.registration.context'?installed:{...quote,...change})
+   await f.bridge.review(); expect(f.bridge.quote.value).toBeNull()
+   const calls=rpc.call.mock.calls.length; await f.bridge.approve(); expect(rpc.call).toHaveBeenCalledTimes(calls)
+ })
+ it.each(['producer wallet offline', 'provider endpoint misconfigured', 'seller mint unavailable'])(
+  'normalizes native purchase diagnostics without replacing the original quote: %s', async diagnostic => {
+   const f = fixture(); await f.send(); await f.bridge.review()
+   rpc.call.mockImplementation(async ({ method }) => {
+    if (method === 'media.registration.context') return installed
+    throw new Error(diagnostic)
+   })
+   await f.bridge.approve()
+   expect(f.bridge.error.value).toBe('The purchase outcome could not be confirmed. Recover the original attempt; do not switch methods or assume payment failed.')
+   expect(f.bridge.quote.value?.operation_id).toBe(quote.operation_id)
+   expect(f.bridge.phase.value).toBe('review')
+   expect(JSON.stringify(f.child.postMessage.mock.calls)).not.toContain(diagnostic)
+   const count = rpc.call.mock.calls.length; await f.bridge.approve()
+   expect(rpc.call).toHaveBeenCalledTimes(count)
+  },
+ )
+ it.each(['status', 'prepare', 'start'])('does not forward backend diagnostics for playback %s', async action => {
+  const f = fixture()
+  rpc.call.mockImplementation(async ({ method }) => {
+   if (method === 'media.registration.context') return installed
+   throw new Error('private seller backend configuration')
+  })
+  await f.bridge.handle({ data: { type: 'archipelago-rental-request', playbackProtocol: 2,
+   id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', action, handle: 'd'.repeat(64),
+   ready_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' }, origin: 'https://node.test:7778', source: f.child } as unknown as MessageEvent)
+  expect(f.child.postMessage.mock.lastCall![0].error).toContain('Playback could not be verified')
+  expect(JSON.stringify(f.child.postMessage.mock.calls)).not.toContain('private seller')
+  expect(f.child.postMessage.mock.lastCall![0].result).toBeUndefined()
+ })
+ it('keeps ambiguous cancellation and its quote while hiding provider diagnostics', async () => {
+  const f = fixture(); await f.send(); await f.bridge.review()
+  rpc.call.mockImplementation(async ({ method }) => {
+   if (method === 'media.registration.context') return installed
+   throw new Error('private seller provider error')
+  })
+  await f.bridge.cancelUnpaid()
+  expect(f.bridge.error.value).toContain('Cancellation has not been confirmed')
+  expect(f.bridge.error.value).not.toContain('private seller')
+  expect(f.bridge.quote.value?.operation_id).toBe(quote.operation_id)
+ })
+
  it('cannot approve a quote without its saved network and mint', async()=>{
   const f=fixture();await f.send()
   rpc.call.mockImplementation(async({method})=>method==='media.registration.context'?installed:{...quote,mint_url:undefined})
@@ -25,19 +128,21 @@ describe('native rental confirmation', () => {
  it('requires review then confirmation of the exact debit', async () => {
   const f=fixture(); await f.send(); await f.bridge.approve(); expect(rpc.call).toHaveBeenCalledTimes(1)
   await f.bridge.review(); expect(f.bridge.phase.value).toBe('confirm')
-  expect(rpc.call.mock.calls.find(([v]) => v.method==='content.rental-purchase')![0].params.consent).toBeUndefined()
-  rpc.call.mockImplementation(async ({method})=>method==='media.registration.context'?installed:method==='content.rental-purchase'?{state:'entitled',operation_id:quote.operation_id}:{handle:'d'.repeat(64),expires_at:null})
+   expect(rpc.call.mock.calls.find(([v]) => v.method==='content.native-rental-checkout')![0].params.consent).toBeUndefined()
+   rpc.call.mockImplementation(async ({method})=>method==='media.registration.context'?installed:method==='content.native-rental-checkout'?{state:'entitled',operation_id:quote.operation_id}:{handle:'d'.repeat(64),expires_at:null})
   await f.bridge.approve()
-  const calls=rpc.call.mock.calls.filter(([v])=>v.method==='content.rental-purchase')
+   const calls=rpc.call.mock.calls.filter(([v])=>v.method==='content.native-rental-checkout')
+   expect(calls[0]![0].params.publication).toEqual(signedEvent)
   expect(calls[1]![0].params.consent).toEqual({operation_id:quote.operation_id,envelope_sha256:quote.envelope_sha256,wallet_debit_sats:10})
   expect(calls[1]![0].params.max_wallet_debit).toBe(10); expect(f.bridge.request.value).toBeNull()
   expect(f.child.postMessage.mock.lastCall![0].result).toEqual({playbackProtocol:2,handle:'d'.repeat(64),expires_at:null,operation_id:quote.operation_id}); expect(rpc.call.mock.calls.some(([v])=>v.method==='content.playback-start')).toBe(false)
  })
- it('forwards an explicit expired-period renewal without changing its reviewed terms', async () => {
-  const f=fixture()
+  it('forwards an explicit expired-period renewal without changing its reviewed terms', async () => {
+   const f=fixture()
+   rpc.call.mockImplementation(async ({method}) => method === 'media.registration.context' ? installed : method === 'content.native-rental-inspect' ? {state:'expired'} : quote)
   await f.bridge.handle({data:{type:'archipelago-rental-request',playbackProtocol:2,id:'cccccccc-cccc-4ccc-8ccc-cccccccccccc',offer,renewExpired:true},origin:'https://node.test:7778',source:f.child} as unknown as MessageEvent)
   await f.bridge.review()
-  const call=rpc.call.mock.calls.find(([v])=>v.method==='content.rental-purchase')![0]
+   const call=rpc.call.mock.calls.find(([v])=>v.method==='content.native-rental-checkout')![0]
   expect(call.params.renew_expired).toBe(true)
   expect(call.params.consent).toBeUndefined()
   expect(call.params).toMatchObject({content_id:offer.terms.contentId,expected_price_sats:offer.terms.priceSats,expected_viewing_seconds:offer.terms.viewingSeconds})
@@ -46,7 +151,7 @@ describe('native rental confirmation', () => {
   const f=fixture(); await f.send(); let release!:(value:unknown)=>void
   rpc.call.mockImplementationOnce(()=>new Promise(resolve=>{release=resolve}))
   const work=f.bridge.review();f.bridge.cancel();release(installed);await work
-  expect(rpc.call.mock.calls.some(([v])=>v.method==='content.rental-purchase')).toBe(false)
+   expect(rpc.call.mock.calls.some(([v])=>v.method==='content.native-rental-checkout')).toBe(false)
  })
  it('does not assign a delayed payment result to a replacement request', async()=>{
   const f=fixture();await f.send();await f.bridge.review();let release!:(value:unknown)=>void
@@ -60,7 +165,7 @@ describe('native rental confirmation', () => {
   const f=fixture();await f.send();await f.bridge.review()
   rpc.call.mockImplementation(async({method})=>{if(method==='media.registration.context')return installed;throw Error('Response lost')})
   await f.bridge.approve();expect(f.bridge.phase.value).toBe('review');await f.bridge.review()
-  expect(rpc.call.mock.calls.filter(([v])=>v.method==='content.rental-purchase').slice(-1)[0]![0].params.consent).toBeUndefined()
+   expect(rpc.call.mock.calls.filter(([v])=>v.method==='content.native-rental-checkout').slice(-1)[0]![0].params.consent).toBeUndefined()
  })
  it('clears an unpaid quote only after acknowledged cancellation', async()=>{
   const f=fixture();await f.send();await f.bridge.review()
@@ -103,7 +208,7 @@ describe('native rental confirmation', () => {
   await bridge.handle({data:{type:'archipelago-rental-request',playbackProtocol:2,id:'cccccccc-cccc-4ccc-8ccc-cccccccccccc',offer},origin:'https://node.test:7778',source:child} as unknown as MessageEvent)
   let release!:(value:unknown)=>void;rpc.call.mockImplementationOnce(()=>new Promise(resolve=>{release=resolve}))
   const work=bridge.review();active=false;bridge.cancel();release(installed);await work
-  expect(rpc.call.mock.calls.some(([v])=>v.method==='content.rental-purchase')).toBe(false)
+   expect(rpc.call.mock.calls.some(([v])=>v.method==='content.native-rental-checkout')).toBe(false)
  })
 
  it('rejects cross-site rental before preparation or spending',async()=>{
@@ -132,13 +237,13 @@ describe('protocol 2 preparation and explicit Start',()=>{
   const work=f.bridge.review();await vi.advanceTimersByTimeAsync(0)
   expect(f.bridge.phase.value).toBe('preparing');expect(f.bridge.progress.value).toContain('25%')
   f.bridge.cancel();await work;await vi.advanceTimersByTimeAsync(10000)
-  const payments=rpc.call.mock.calls.filter(([v])=>v.method==='content.rental-purchase');expect(payments).toHaveLength(1);expect(payments[0]![0].params.consent).toBeUndefined()
+   const payments=rpc.call.mock.calls.filter(([v])=>v.method==='content.native-rental-checkout');expect(payments).toHaveLength(1);expect(payments[0]![0].params.consent).toBeUndefined()
  })
  it('preparation reaches confirmation without automatically accepting it',async()=>{
   vi.useFakeTimers();const f=fixture();await f.send();let polls=0
   rpc.call.mockImplementation(async({method})=>method==='media.registration.context'?installed:++polls===1?{state:'preparing',completed_bytes:0,total_bytes:16}:quote)
   const work=f.bridge.review();await vi.advanceTimersByTimeAsync(2000);await work
-  expect(f.bridge.phase.value).toBe('confirm');expect(rpc.call.mock.calls.filter(([v])=>v.method==='content.rental-purchase').every(([v])=>v.params.consent===undefined)).toBe(true)
+   expect(f.bridge.phase.value).toBe('confirm');expect(rpc.call.mock.calls.filter(([v])=>v.method==='content.native-rental-checkout').every(([v])=>v.params.consent===undefined)).toBe(true)
  })
  it('only a distinct Start action returns the local playback URL',async()=>{
   const f=fixture();const ready='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'

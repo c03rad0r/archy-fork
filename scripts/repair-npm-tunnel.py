@@ -66,6 +66,19 @@ def plan(drop, rules):
                          f'PublishPort={destination}:18081:80/tcp'), new_rules, destination)
 
 
+def normalized_rules(text):
+    # nft's list output omits comments and renders counters/priority names.
+    text = re.sub(r'#[^\n]*', '', text)
+    text = re.sub(r'counter packets \d+ bytes \d+', 'counter', text)
+    return text.replace('priority filter - 10', 'priority -10').split()
+
+
+def verify_effective_rules(expected):
+    active = command('sudo', '-n', 'nft', 'list', 'table', 'inet', 'web_tunnel')
+    if normalized_rules(active) != normalized_rules(expected):
+        raise RuntimeError('effective tunnel rules differ from requested configuration')
+
+
 def atomic_user(path, content):
     with tempfile.NamedTemporaryFile(mode='w', dir=path.parent, delete=False) as f:
         tmp = Path(f.name)
@@ -97,6 +110,7 @@ def main():
         atomic_user(drop, saved['drop'])
         root_write(rules_path, saved['rules'])
         command('sudo', '-n', 'nft', '-f', '-', input='delete table inet web_tunnel\n'+saved['rules'])
+        verify_effective_rules(saved['rules'])
         command('systemctl', '--user', 'daemon-reload')
         # Do not restart the colliding old configuration before reapplying.
         recovered_active = saved.get('was_active')
@@ -136,14 +150,22 @@ def main():
         atomic_user(drop, new_drop)
         root_write(rules_path, new_rules)
         command('sudo', '-n', 'nft', '-f', '-', input=transaction)
+        verify_effective_rules(new_rules)
         command('systemctl', '--user', 'daemon-reload')
         if was_active in ('active', 'activating', 'reloading', 'failed'):
             command('systemctl', '--user', 'restart', 'nginx-proxy-manager.service')
+        # Service startup may change routing. Keep recovery intent until the
+        # post-start effective table has also been observed.
+        verify_effective_rules(new_rules)
         journal.unlink()
     except Exception:
+        # A restart may have succeeded before a later readback failed. Do not
+        # restore the old firewall under a still-running replacement service.
+        command('systemctl', '--user', 'stop', 'nginx-proxy-manager.service')
         atomic_user(drop, old_drop)
         root_write(rules_path, old_rules)
         command('sudo', '-n', 'nft', '-f', '-', input='delete table inet web_tunnel\n'+old_rules)
+        verify_effective_rules(old_rules)
         command('systemctl', '--user', 'daemon-reload')
         # Keep the journal if rollback fails so the next startup retries it.
         journal.unlink()

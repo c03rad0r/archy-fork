@@ -25,6 +25,8 @@ fn canonical_package_id(name: &str) -> &str {
         "immich-redis" => "immich_redis",
         "mempool-web" | "mempool-frontend" => "mempool",
         "btcpay" | "btcpayserver" => "btcpay-server",
+        // Not "podsteadr": see container_name in apps/podsteadr/manifest.yml.
+        "podsteadr-app" => "podsteadr",
         name => name,
     }
 }
@@ -81,6 +83,8 @@ impl DockerPackageScanner {
             "pine-whisper",
             "pine-piper",
             "pine-openwakeword",
+            "podsteadr-blossom",
+            "podsteadr-mediamtx",
             "buildx_buildkit_default",
         ];
 
@@ -157,7 +161,7 @@ impl DockerPackageScanner {
             }
 
             // Get metadata for this app
-            let metadata = get_app_metadata(&app_id);
+            let metadata = get_app_metadata(data_dir, &app_id);
             // Manifest-owned metadata (icon) wins over the static table: the
             // manifest is what the catalog signed and what the App Store shows,
             // so it is also what an installed tile must render.
@@ -286,6 +290,7 @@ impl DockerPackageScanner {
                             InterfaceAddress {
                                 tor_address: tor,
                                 lan_address,
+                                lan_port_auth: None,
                             },
                         );
                         addresses
@@ -351,6 +356,23 @@ impl DockerPackageScanner {
         }
         // HTTP on loopback can precede the LAN/Tor listener after install.
         let port_map = crate::appgate::identity::build_port_map();
+        // Report each launch port's declared auth, so the dashboard can choose
+        // https for a gate-fronted app the signed catalogue does not list.
+        for (id, pkg) in packages.iter_mut() {
+            let Some(main) = pkg
+                .installed
+                .as_mut()
+                .and_then(|i| i.interface_addresses.get_mut("main"))
+            else {
+                continue;
+            };
+            main.lan_port_auth = main
+                .lan_address
+                .as_deref()
+                .and_then(launch_url_port)
+                .and_then(|port| port_map.declared_auth(id, port))
+                .map(str::to_string);
+        }
         let gated: Vec<_> = packages
             .iter()
             .filter_map(|(id, pkg)| {
@@ -584,6 +606,7 @@ mod lifecycle_regression_tests {
                 InterfaceAddress {
                     lan_address: Some("https://localhost:7443/old?gate=retained#position".into()),
                     tor_address: "existing.onion".into(),
+                    lan_port_auth: None,
                 },
             )]),
             status: ServiceStatus::Stopped,
@@ -667,6 +690,30 @@ mod lifecycle_regression_tests {
         }
         assert_eq!(canonical_package_id("immich-redis"), "immich_redis");
         assert_eq!(canonical_package_id("immich-server"), "immich");
+    }
+
+    #[test]
+    fn podsteadr_app_container_is_the_podsteadr_package() {
+        assert_eq!(canonical_package_id("podsteadr-app"), "podsteadr");
+        let installed = ["podsteadr".to_owned()].into_iter().collect();
+        let mut containers = vec![ContainerStatus {
+            id: "abc".to_string(),
+            name: "podsteadr-app".to_string(),
+            state: ContainerState::Running,
+            health: None,
+            exit_code: None,
+            started_at: None,
+            image: String::new(),
+            created: String::new(),
+            ports: Vec::new(),
+            lan_address: None,
+        }];
+        restore_absent_installed(&mut containers, &installed, &Default::default());
+        assert_eq!(
+            containers.len(),
+            1,
+            "no absent placeholder beside the running container"
+        );
     }
 
     #[test]
@@ -996,7 +1043,7 @@ fn manifest_launch_path(address: &str, path: &str) -> Option<String> {
     Some(updated.into())
 }
 
-fn get_app_metadata(app_id: &str) -> AppMetadata {
+fn get_app_metadata(data_dir: &std::path::Path, app_id: &str) -> AppMetadata {
     let mut meta = match app_id {
         "bitcoin-core" => AppMetadata {
             title: "Bitcoin Core".to_string(),
@@ -1244,13 +1291,13 @@ fn get_app_metadata(app_id: &str) -> AppMetadata {
             tier: "",
         },
     };
-    apply_dynamic_metadata(app_id, &mut meta);
+    apply_dynamic_metadata(data_dir, app_id, &mut meta);
     meta.tier = get_app_tier(app_id);
     meta
 }
 
-fn apply_dynamic_metadata(app_id: &str, meta: &mut AppMetadata) {
-    let config_path = format!("/var/lib/archipelago/app-configs/{}.json", app_id);
+fn apply_dynamic_metadata(data_dir: &std::path::Path, app_id: &str, meta: &mut AppMetadata) {
+    let config_path = data_dir.join("app-configs").join(format!("{}.json", app_id));
     let Ok(data) = std::fs::read_to_string(config_path) else {
         return;
     };

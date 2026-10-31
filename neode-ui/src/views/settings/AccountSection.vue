@@ -5,6 +5,7 @@ import { useAppStore } from '@/stores/app'
 import AccountInfoSection from '@/views/settings/AccountInfoSection.vue'
 import ChangePasswordSection from '@/views/settings/ChangePasswordSection.vue'
 import TwoFactorSection from '@/views/settings/TwoFactorSection.vue'
+import LoginSignersSection from '@/views/settings/LoginSignersSection.vue'
 import SessionTimeoutSection from '@/views/settings/SessionTimeoutSection.vue'
 
 const router = useRouter()
@@ -25,6 +26,7 @@ async function handleLogout() {
     <AccountInfoSection />
     <ChangePasswordSection />
     <TwoFactorSection />
+    <LoginSignersSection />
     <SessionTimeoutSection />
 
     <!-- Logout Button -->

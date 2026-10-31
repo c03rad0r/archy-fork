@@ -1,4 +1,5 @@
 import { ref, computed } from 'vue'
+import { UploadCancelled } from '@/api/resumable-upload'
 import { defineStore } from 'pinia'
 import { fileBrowserClient, type FileBrowserItem } from '@/api/filebrowser-client'
 
@@ -8,7 +9,7 @@ export const useCloudStore = defineStore('cloud', () => {
   const loading = ref(false)
   const error = ref<string | null>(null)
   const authenticated = ref(false)
-  const upload = ref<{ active: boolean; paused: boolean; filename: string; destination: string; originRoute: string; sent: number; total: number; completed: number; count: number; error: string | null; cancelled: boolean } | null>(null)
+  const upload = ref<{ active: boolean; paused: boolean; filename: string; destination: string; originRoute: string; sent: number; total: number; completed: number; count: number; error: string | null; cancelled: boolean; saveUncertain: boolean } | null>(null)
   let uploadController: AbortController | null = null
   function cancelUpload() { uploadController?.abort() }
   function dismissUpload() { if (!upload.value?.active) upload.value = null }
@@ -17,7 +18,7 @@ export const useCloudStore = defineStore('cloud', () => {
     const destination = currentPath.value
     const controller = new AbortController()
     uploadController = controller
-    const task = { active: true, paused: false, filename: files[0]!.name, destination, originRoute, sent: 0, total: files.reduce((n, f) => n + f.size, 0), completed: 0, count: files.length, error: null as string | null, cancelled: false }
+    const task = { active: true, paused: false, filename: files[0]!.name, destination, originRoute, sent: 0, total: files.reduce((n, f) => n + f.size, 0), completed: 0, count: files.length, error: null as string | null, cancelled: false, saveUncertain: false }
     upload.value = task
     let completedBytes = 0
     try {
@@ -33,6 +34,10 @@ export const useCloudStore = defineStore('cloud', () => {
       }
     } catch (error) {
       upload.value.cancelled = controller.signal.aborted
+      if (error instanceof UploadCancelled) {
+        if (error.saveOutcome === 'confirmed') upload.value.completed++
+        upload.value.saveUncertain = error.saveOutcome === 'uncertain'
+      }
       if (!upload.value.cancelled) upload.value.error = error instanceof Error ? error.message : 'Upload failed'
     } finally {
       upload.value.active = false
@@ -153,8 +158,8 @@ export const useCloudStore = defineStore('cloud', () => {
     return fileBrowserClient.streamUrl(path)
   }
 
-  async function downloadFile(path: string): Promise<void> {
-    return fileBrowserClient.downloadFile(path)
+  async function downloadFile(path: string, signal?: AbortSignal): Promise<void> {
+    return fileBrowserClient.downloadFile(path, signal)
   }
 
   function reset(): void {

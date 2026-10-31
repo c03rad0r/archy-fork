@@ -1,0 +1,34 @@
+# Upstream podsteadr mediamtx/mediamtx.yml, eb20e88f582e1ddb0f32e8acf90cd9e77ec63b8f.
+# Only authHTTPAddress changes: all services share a private network-none namespace.
+logLevel: info
+api: yes
+apiAddress: :9997
+authMethod: http
+authHTTPAddress: http://127.0.0.1:8095/api/mediamtx/auth
+authHTTPExclude:
+  - action: api
+  - action: metrics
+  - action: pprof
+rtsp: no
+srt: no
+moq: no
+rtmp: yes
+rtmpAddress: :1935
+hls: yes
+hlsAddress: :8888
+hlsVariant: mpegts
+hlsAlwaysRemux: yes
+hlsAllowOrigins: ["*"]
+webrtc: yes
+webrtcAddress: :8889
+webrtcLocalUDPAddress: :8189
+webrtcAllowOrigins: ["*"]
+pathDefaults:
+  record: yes
+  recordPath: /recordings/%path/%Y-%m-%d_%H-%M-%S-%f
+  recordFormat: fmp4
+  recordPartDuration: 1s
+  recordSegmentDuration: 1h
+  recordDeleteAfter: 168h
+paths:
+  "~^live/[A-Za-z0-9]+$": {}

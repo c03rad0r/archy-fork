@@ -802,6 +802,7 @@ export function useAI() {
 
     // If client-side search succeeded, don't ask the proxy to search again
     const proxyWebSearch = chatStore.webSearchEnabled && !clientSearchSucceeded
+    let turnFailed = false
 
     const history: ChatMessage[] = sanitizeHistory(
       chatStore.messages
@@ -811,6 +812,7 @@ export function useAI() {
 
     const onToken = (text: string) => chatStore.appendToLastMessage(cid, text)
     const onError = (err: string) => {
+      turnFailed = true
       console.error(`[AIUI ${provider}]`, err)
       chatStore.appendToLastMessage(cid, `⚠ ${err}`)
       if (provider !== 'mock' && looksLikeMissingApiKey(err)) needsApiKey.value = true
@@ -836,6 +838,7 @@ export function useAI() {
       }
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return
+      turnFailed = true
       const msg = err instanceof Error ? err.message : String(err)
       console.error(`[AIUI] Connection error:`, err)
       chatStore.appendToLastMessage(cid, `\n\n⚠ Connection error: ${msg}`)
@@ -845,8 +848,9 @@ export function useAI() {
       chatStore.isStreaming = false
     }
 
-    // Auto-title: generate a short title after first exchange
-    generateAutoTitle(cid)
+    // Handled errors also resolve: do not start a title request after failure
+    // or cancellation. This is not a provider acceptance/settlement signal.
+    if (!turnFailed && !signal.aborted) generateAutoTitle(cid)
   }
 
   /**

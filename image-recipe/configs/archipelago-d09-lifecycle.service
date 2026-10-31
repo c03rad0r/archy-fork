@@ -1,0 +1,25 @@
+[Unit]
+Description=Archipelago D09 external lifecycle owner
+Before=archipelago.service
+
+[Service]
+Type=simple
+User=root
+Group=root
+ExecStart=/usr/libexec/archipelago-d09-owner
+RuntimeDirectory=archipelago-d09
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/run/archipelago-d09 /var/lib/archipelago-d09 /etc/systemd/system/archipelago.service.d
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER CAP_SYS_PTRACE
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target

@@ -119,6 +119,7 @@ internal class CloudVideoPip(private val activity: MainActivity?, private val fu
                 "arm" -> {
                     check(supported()) { "Picture-in-picture is unavailable on this device." }
                     check(!entered) { "A video is already in picture-in-picture." }
+                    check(session == null) { "A video session is already armed." }
                     val width = request.optInt("width", 0); val height = request.optInt("height", 0)
                     check(width in 1..16384 && height in 1..16384) { "Video dimensions are not ready." }
                     ratio = Rational(((width.toDouble() / height).coerceIn(1.0 / 2.39, 2.39) * 10000).toInt(), 10000)

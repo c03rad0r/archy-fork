@@ -42,7 +42,31 @@ describe('useNostrBridge consent presentation', () => {
     await vi.advanceTimersByTimeAsync(325)
     expect(bridge.showConsent.value).toBe(false)
   })
+
+  it('accepts only the exact opaque same-origin frame and replies with wildcard target', async () => {
+    const source = { postMessage: vi.fn() } as unknown as Window
+    const other = { postMessage: vi.fn() } as unknown as Window
+    const bridge = useNostrBridge(
+      () => ({ id: 'identity-a', name: 'Alice', nostr_pubkey: 'pubkey-a' } as never),
+      {
+        appId: () => 'archipelago-source', appName: () => 'GitWorkshop',
+        appUrl: () => `${window.location.origin}/app/archipelago-source/`, frameWindow: () => source,
+      },
+    )
+    const data = { type: 'nostr-request', id: 'opaque-1', method: 'getPublicKey', params: {} }
+    await bridge.handleNostrRequest({ data, source: other, origin: 'null' } as MessageEvent)
+    expect(other.postMessage).not.toHaveBeenCalled()
+    const handling = bridge.handleNostrRequest({ data, source, origin: 'null' } as MessageEvent)
+    await Promise.resolve()
+    bridge.approveConsent(false)
+    await handling
+    expect(source.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'nostr-response', id: 'opaque-1', result: 'pubkey-a' }),
+      '*',
+    )
+  })
 })
+
 
 describe('useNostrBridge concurrent requests', () => {
   beforeEach(() => {

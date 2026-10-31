@@ -9,7 +9,9 @@ const fixture = vi.hoisted(() => ({
 vi.mock('@/stores/app', () => ({useAppStore:()=>({data:{'package-data':{'node-demo-v4v':{manifest:{get version(){return fixture.versionState ? fixture.versionState.value : fixture.version}}}}}})}))
 vi.mock('../useAudioPlayer', () => ({ useAudioPlayer: () => fixture.player }))
 vi.mock('@/stores/appLauncher', () => ({ useAppLauncherStore: () => fixture.launcher }))
-vi.mock('@/views/discover/curatedApps', () => ({ appHasMediaBridge: () => fixture.allowed }))
+// This unit fixture simulates passive expiry only; mounted lifecycle tests use
+// the real resolver to cover affirmative denial/revocation.
+vi.mock('@/views/discover/curatedApps', () => ({ appHasMediaBridge: () => fixture.allowed, appMediaAdmissionIsRetained: () => true }))
 import { useAppMediaBridge } from '../useAppMediaBridge'
 
 describe('app media session boundary', () => {

@@ -13,7 +13,7 @@
                 <option value="">Select session</option>
                 <option v-for="session in sessions" :key="session.id" :value="session.id">{{ session.name }} · {{ session.state }}</option>
               </select>
-              <button class="terminal-icon-button" type="button" @click="createSession">New</button>
+              <button class="terminal-icon-button" type="button" :disabled="creating" @click="createSession">New</button>
               <button class="terminal-icon-button" type="button" aria-label="Refresh" title="Refresh" @click="refreshTerminal"><svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" /></svg></button>
               <button class="terminal-icon-button" type="button" :aria-label="minimized ? 'Restore terminal' : 'Minimize terminal'" @click="minimized = !minimized"><svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" :d="minimized ? 'M5 12h14' : 'M6 12h12'" /></svg></button>
               <button class="terminal-icon-button" type="button" :aria-label="fullscreen ? 'Windowed' : 'Fullscreen'" @click="toggleFullscreen"><svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" :d="fullscreen ? 'M8 3v5H3m18 0h-5V3M3 16h5v5m8 0v-5h5' : 'M8 3H3v5m13-5h5v5M3 16v5h5m8 0h5v-5'" /></svg></button>
@@ -22,7 +22,7 @@
           </header>
           <div v-show="!minimized" class="terminal-body">
             <div v-if="error" class="terminal-empty terminal-error"><strong>Terminal unavailable</strong><span>{{ error }}</span><button class="terminal-button" type="button" @click="loadSessions">Retry</button></div>
-            <div v-else-if="!sessions.length" class="terminal-empty"><strong>Create your first developer session</strong><span>Sessions stay running when this window closes and can be resumed later.</span><button class="terminal-button terminal-primary" type="button" @click="createSession">Start session</button></div>
+            <div v-else-if="!sessions.length" class="terminal-empty"><strong>Create your first developer session</strong><span>Sessions stay running when this window closes and can be resumed later.</span><button class="terminal-button terminal-primary" type="button" :disabled="creating" @click="createSession">Start session</button></div>
             <div v-else-if="!selectedId" class="terminal-empty"><strong>Choose a session</strong><span>Resume an existing workspace or start a new one.</span></div>
             <div v-else ref="terminalRef" class="terminal-output" tabindex="0" aria-label="Archipelago terminal session" @pointerdown.stop="focusInput" @click.stop="focusInput" @keydown.stop @keyup.stop @keypress.stop></div>
           </div>
@@ -54,6 +54,7 @@ const sessions = ref<Session[]>([])
 const selectedId = ref('')
 const error = ref('')
 const connected = ref(false)
+const creating = ref(false)
 const terminalRef = ref<HTMLElement | null>(null)
 let terminal: Terminal | null = null
 let fitAddon: FitAddon | null = null
@@ -61,6 +62,10 @@ let resizeObserver: ResizeObserver | null = null
 let socket: WebSocket | null = null
 let renderedSession = ''
 let connectionGeneration = 0
+let lifecycleGeneration = 0
+let sessionListRequest = 0
+let reconnectTimer: number | undefined
+let retryAttempts = 0
 
 const activeSession = computed(() => sessions.value.find(session => session.id === selectedId.value))
 const panelStyle = computed(() => ({ transform: `translate(${position.value.x}px, ${position.value.y}px)` }))
@@ -74,17 +79,29 @@ function compactSnapshot(data: string) {
 }
 
 async function loadSessions() {
+  const request = ++sessionListRequest
+  const lifecycle = lifecycleGeneration
+  const current = () => request === sessionListRequest && lifecycle === lifecycleGeneration && cliStore.isOpen
   error.value = ''
   try {
     const response = await fetch('/api/terminal/sessions', { credentials: 'include' })
     if (!response.ok) throw new Error(response.status === 401 ? 'Sign in to use the developer terminal.' : `Session service returned ${response.status}.`)
-    sessions.value = await response.json()
-    if (!selectedId.value && sessions.value[0]) selectedId.value = sessions.value[0].id
+    const listed = await response.json()
+    if (!current()) return
+    if (!Array.isArray(listed)) throw new Error('Session service returned an invalid session list.')
+    sessions.value = listed
+    if (!sessions.value.some(session => session.id === selectedId.value)) selectedId.value = sessions.value[0]?.id ?? ''
     if (selectedId.value) connectSelected()
-  } catch (cause) { error.value = cause instanceof Error ? cause.message : 'Could not load terminal sessions.' }
+    else disconnect()
+  } catch (cause) { if (current()) error.value = cause instanceof Error ? cause.message : 'Could not load terminal sessions.' }
 }
 
 async function createSession() {
+  if (creating.value || !cliStore.isOpen) return
+  creating.value = true
+  const lifecycle = lifecycleGeneration
+  const selection = selectedId.value
+  sessionListRequest++ // A list begun before this create cannot overwrite its result.
   error.value = ''
   try {
     const response = await fetch('/api/terminal/sessions', { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Archipelago work' }) })
@@ -93,10 +110,18 @@ async function createSession() {
       throw new Error(payload?.error || `Could not create a developer session (${response.status}).`)
     }
     const session = await response.json()
-    sessions.value = [session, ...sessions.value]
-    selectedId.value = session.id
-    connectSelected()
-  } catch (cause) { error.value = cause instanceof Error ? cause.message : 'Could not create terminal session.' }
+    // The POST may have completed on the server after closing. Do not repeat it
+    // or attach offscreen; the next ordinary list will recover that session.
+    if (lifecycle !== lifecycleGeneration || !cliStore.isOpen) return
+    sessions.value = [session, ...sessions.value.filter(item => item.id !== session.id)]
+    if (selection === selectedId.value) {
+      selectedId.value = session.id
+      connectSelected()
+    }
+  } catch (cause) {
+    if (lifecycle === lifecycleGeneration && cliStore.isOpen)
+      error.value = cause instanceof Error ? cause.message : 'Could not create terminal session. Refresh sessions before trying again.'
+  } finally { creating.value = false }
 }
 
 function closeTerminal() { disconnect(); cliStore.close() }
@@ -115,28 +140,56 @@ async function toggleFullscreen() {
   if (document.fullscreenElement === panelRef.value) { await document.exitFullscreen?.(); fullscreen.value = false; return }
   try { await panelRef.value.requestFullscreen?.(); fullscreen.value = true } catch { fullscreen.value = false }
 }
-function disconnect() { socket?.close(); socket = null; connected.value = false }
-function connectSelected() {
+function disconnect() {
+  connectionGeneration++
+  if (reconnectTimer !== undefined) window.clearTimeout(reconnectTimer)
+  reconnectTimer = undefined
+  const previous = socket
+  socket = null
+  connected.value = false
+  previous?.close()
+}
+function connectSelected() { retryAttempts = 0; openSelectedConnection() }
+function openSelectedConnection() {
   disconnect()
-  if (!selectedId.value) return
+  if (!selectedId.value || !cliStore.isOpen) return
   if (renderedSession !== selectedId.value) {
     terminal?.reset()
     renderedSession = selectedId.value
   }
   const generation = ++connectionGeneration
-  const connection = new WebSocket(wsUrl(selectedId.value))
+  const sessionId = selectedId.value
+  let connection: WebSocket
+  try { connection = new WebSocket(wsUrl(sessionId)) }
+  catch { error.value = 'Could not connect to the terminal. Refresh sessions to retry.'; return }
   socket = connection
   connection.onopen = () => { if (generation !== connectionGeneration) return; connected.value = true; resizeTerminal() }
-  connection.onclose = () => { if (generation === connectionGeneration) connected.value = false }
+  connection.onclose = event => {
+    if (generation !== connectionGeneration || !cliStore.isOpen) return
+    connected.value = false
+    if ([1008, 4401, 4403].includes(event.code)) {
+      error.value = 'Terminal access was refused. Sign in and refresh sessions to retry.'
+      return
+    }
+    if (retryAttempts >= 5) {
+      error.value = 'Terminal connection lost. Refresh sessions to reconnect; your server session is preserved.'
+      return
+    }
+    const delay = Math.min(1000 * 2 ** retryAttempts++, 15000)
+    reconnectTimer = window.setTimeout(() => {
+      if (generation === connectionGeneration && cliStore.isOpen && selectedId.value === sessionId) openSelectedConnection()
+    }, delay)
+  }
   connection.onerror = () => { if (generation === connectionGeneration) connected.value = false }
   connection.onmessage = event => {
     if (generation !== connectionGeneration) return
     try {
       const message = JSON.parse(event.data)
-      if (message.type === 'output') {
-        // The daemon sends a complete visible-pane snapshot, not a byte
-        // stream. Replace the pane so every prompt does not duplicate the
-        // previous screen into xterm scrollback.
+      if (message.type === 'output' && typeof message.data === 'string') {
+        retryAttempts = 0
+        // The daemon sends bounded history plus the visible pane, not a byte
+        // stream. Replace the buffer so repeated snapshots/reconnects preserve
+        // that history without duplicating it.
         terminal?.reset()
         terminal?.write(compactSnapshot(message.data), () => terminal?.scrollToBottom())
       }
@@ -151,11 +204,18 @@ function resizeTerminal() {
 
 function send(data: string) { if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'input', data })) }
 function focusInput() { nextTick(() => terminal?.focus()) }
-watch(() => cliStore.isOpen, open => { if (open) loadSessions(); else disconnect() })
-watch(terminalRef, element => {
-  if (!element || !terminal || element.querySelector('.xterm')) return
-  terminal.open(element)
+watch(() => cliStore.isOpen, open => { lifecycleGeneration++; if (open) loadSessions(); else disconnect() })
+watch(terminalRef, (element, previous) => {
+  if (previous) resizeObserver?.unobserve(previous)
+  if (!element || !terminal) return
+  if (!element.querySelector('.xterm')) {
+    // xterm.open initializes once. Closing the popup removes its DOM container,
+    // not the retained terminal; move its existing renderer on the next open.
+    if (terminal.element) element.appendChild(terminal.element)
+    else terminal.open(element)
+  }
   fitAddon?.fit()
+  terminal.refresh(0, terminal.rows - 1)
   resizeObserver?.observe(element)
 })
 onMounted(() => {
@@ -186,6 +246,8 @@ function blurTerminalWhenOutside(event: PointerEvent) {
 }
 onMounted(() => window.addEventListener('pointerdown', blurTerminalWhenOutside, true))
 onBeforeUnmount(() => {
+  lifecycleGeneration++
+  sessionListRequest++
   window.removeEventListener('mousemove', onDrag)
   window.removeEventListener('mouseup', stopDrag)
   window.removeEventListener('pointerdown', blurTerminalWhenOutside, true)
@@ -219,5 +281,5 @@ onBeforeUnmount(() => {
 .terminal-icon-button:hover, .terminal-button:hover, .terminal-select:hover { background: rgba(255,255,255,.13); }
 .terminal-primary { background: #f7931a; border-color: #f7931a; color: #17100a; font-weight: 700; }
 .terminal-empty { display: flex; flex: 1 1 100%; width: 100%; flex-direction: column; align-items: center; justify-content: center; gap: 10px; height: 100%; min-height: 300px; padding: 32px; text-align: center; color: rgba(255,255,255,.55); } .terminal-empty strong { color: white; font-size: 16px; } .terminal-error strong { color: #ffaaa6; }
-@media (max-width: 640px) { .terminal-panel { width: calc(100vw - 1rem); height: calc(100vh - 1rem); max-width: calc(100vw - 1rem); max-height: calc(100vh - 1rem); } .terminal-header { align-items: flex-start; flex-direction: column; } .terminal-actions { width: 100%; flex-wrap: wrap; } .terminal-select { flex: 1; min-width: 0; } .terminal-status { display: none; } }
+@media (max-width: 640px) { .terminal-panel { min-width: 0; width: calc(100vw - 2rem); height: calc(100vh - 2rem); max-width: calc(100vw - 2rem); max-height: calc(100vh - 2rem); } .terminal-panel.minimized { min-width: 0; } .terminal-header { align-items: flex-start; flex-direction: column; } .terminal-actions { width: 100%; flex-wrap: wrap; } .terminal-select { flex: 1; min-width: 0; } .terminal-status { display: none; } }
 </style>

@@ -30,10 +30,12 @@
 
       <AppSessionFrame
         ref="frameRef"
+        :visible="!interactiveBlocked && !auth.sessionClosed"
         :app-url="appUrl"
         :app-id="appId"
         :app-title="appTitle"
         :app-icon="appIcon"
+        :iframe-permissions="iframePermissions"
         :loading="loading"
         :iframe-blocked="iframeBlocked"
         :must-open-new-tab="mustOpenNewTab"
@@ -91,7 +93,7 @@
 
       <!-- Host-owned signer stays inside the active app surface. This keeps
            the context visible and works unchanged in the companion WebView. -->
-      <RentalPurchaseConsent v-if="!nostrBridge.showConsent.value && !showIdentityPicker && !registrationBridge.request.value" :request="rentalBridge.request.value" :quote="rentalBridge.quote.value" :phase="rentalBridge.phase.value" :progress="rentalBridge.progress.value" :error="rentalBridge.error.value" @cancel-unpaid="rentalBridge.cancelUnpaid" @review="rentalBridge.review" @approve="rentalBridge.approve" @cancel="rentalBridge.cancel" />
+      <RentalPurchaseConsent v-if="!nostrBridge.showConsent.value && !showIdentityPicker && !registrationBridge.request.value" :request="rentalBridge.request.value" :quote="rentalBridge.quote.value" :phase="rentalBridge.phase.value" :progress="rentalBridge.progress.value" :error="rentalBridge.error.value" :payment-method="rentalBridge.paymentMethod.value" :fee-limit="rentalBridge.feeLimit.value" :selection-locked="rentalBridge.selectionLocked.value" @select-method="rentalBridge.selectMethod" @set-fee-limit="rentalBridge.setFeeLimit" @cancel-unpaid="rentalBridge.cancelUnpaid" @review="rentalBridge.review" @approve="rentalBridge.approve" @cancel="rentalBridge.cancel" />
       <MediaRegistrationConsent v-if="!nostrBridge.showConsent.value"
         :request="registrationBridge.request.value" :phase="registrationBridge.phase.value"
         :error="registrationBridge.error.value" @approve="registrationBridge.approve" @resolve="registrationBridge.approveResolution" @cancel="registrationBridge.cancel" />
@@ -100,6 +102,8 @@
         :app-name="nostrBridge.consentRequest.value?.appName ?? appTitle"
         :method="nostrBridge.consentRequest.value?.method ?? ''"
         :identity-label="nostrBridge.consentRequest.value?.identityLabel"
+        :origin="nostrBridge.consentRequest.value?.origin"
+        :signer-label="nostrBridge.consentRequest.value?.signerLabel"
         :event-kind="nostrBridge.consentRequest.value?.eventKind"
         :content="nostrBridge.consentRequest.value?.content"
         :phase="nostrBridge.consentPhase.value"
@@ -124,6 +128,8 @@ import { ref, computed, nextTick, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAppLauncherStore } from '@/stores/appLauncher'
 import { useAppStore } from '@/stores/app'
+import { useAuthStore } from '@/stores/auth'
+import { appIframePermissions, ensureAppLaunchPolicy, ensureNodeAppAvailable } from '@/views/discover/curatedApps'
 import { useScreensaverStore } from '@/stores/screensaver'
 import NostrIdentityPicker from '@/components/NostrIdentityPicker.vue'
 import NostrSignConsent from '@/components/NostrSignConsent.vue'
@@ -142,18 +148,22 @@ import {
 import { launchBlockedReason, resolveAppIcon } from './apps/appsConfig'
 import { PackageState } from '@/types/api'
 import { useAppMediaBridge } from '@/composables/useAppMediaBridge'
+import { useAppVideoPip } from '@/composables/useAppVideoPip'
 import { useAppIdentity } from './appSession/useAppIdentity'
 import { useNostrBridge } from './appSession/useNostrBridge'
 import { openExternalUrl, openInAppOrNewTab } from '@/utils/openExternal'
 import { useElectrsSync } from '@/composables/useElectrsSync'
 import { IS_DEMO, isDemoApp, isDemoExternal } from '@/composables/useDemoIntro'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   appIdProp?: string
   /** Deep-link path inside the app (store-driven sessions), e.g. /tx/<hash> */
   pathProp?: string
+  /** Ordinary retained-panel backgrounding; does not revoke admission. */
+  visible?: boolean
+  /** Explicit suspension revokes admission, even when already hidden. */
   suspended?: boolean
-}>()
+}>(), { visible: true })
 
 const emit = defineEmits<{
   close: []
@@ -165,6 +175,7 @@ const isInlinePanel = computed(() => !!props.appIdProp)
 const route = useRoute()
 const router = useRouter()
 const store = useAppStore()
+const auth = useAuthStore()
 const screensaverStore = useScreensaverStore()
 
 const sessionRef = ref<HTMLElement | null>(null)
@@ -194,6 +205,13 @@ const appId = computed(() => {
 const displayMode = ref<DisplayMode>(initialDisplayMode(appId.value))
 
 const packageEntry = computed(() => store.data?.['package-data']?.[appId.value] || null)
+onMounted(async () => {
+  if (appId.value.startsWith('node-demo-')) await ensureNodeAppAvailable(appId.value)
+  else await ensureAppLaunchPolicy()
+  videoPip.connect()
+})
+// Reactive verified catalog replacement and node expiry revoke optional policy.
+const iframePermissions = computed(() => props.suspended ? '' : appIframePermissions(appId.value, packageEntry.value?.manifest?.version))
 const appTitle = computed(() => packageEntry.value?.manifest?.title || resolveAppTitle(appId.value))
 const appIcon = computed(() =>
   packageEntry.value
@@ -277,9 +295,10 @@ const screensaverSuppressedApps = new Set([
 ])
 
 const appUrl = computed(() => {
-  const runtimeUrl = store.data?.['package-data']?.[appId.value]?.installed?.['interface-addresses']?.main?.['lan-address'] || undefined
+  const main = store.data?.['package-data']?.[appId.value]?.installed?.['interface-addresses']?.main
+  const runtimeUrl = main?.['lan-address'] || undefined
   const deepPath = props.pathProp ?? (route.query.path as string | undefined)
-  return canonicalAppUrl(resolveAppUrl(appId.value, deepPath, runtimeUrl))
+  return canonicalAppUrl(resolveAppUrl(appId.value, deepPath, runtimeUrl, main?.['lan-port-auth']))
 })
 
 // Readiness protects a first load. A transient background probe must not tear
@@ -299,28 +318,34 @@ function closeRouteSession() {
 // --- Identity & Nostr bridge ---
 
 const iframeRef = computed(() => frameRef.value?.iframeRef ?? null)
-const mediaBridge = useAppMediaBridge(appId, appUrl, iframeRef, computed(() => !props.suspended))
+const videoPip = useAppVideoPip(appId, appUrl, computed(() => props.suspended ? null : iframeRef.value))
+// Explicit suspension and logout revoke admission synchronously. Ordinary
+// visibility and passive expiry do not revoke same-admission audio.
+const mediaFrame = computed(() => auth.sessionClosed || props.suspended ? null : iframeRef.value)
+const mediaBridge = useAppMediaBridge(appId, appUrl, mediaFrame, computed(() => props.visible && !props.suspended))
 
+// Background retention is audio-only; hidden frames cannot own interactive work.
+const interactiveBlocked = computed(() => props.suspended || !props.visible)
 const registrationBridge = useMediaRegistrationBridge({
   consentBusy: (): boolean => rentalBridge.isBusy(),
   appId: () => appId.value, appUrl: () => appUrl.value,
-  frameWindow: () => props.suspended ? null : iframeRef.value?.contentWindow ?? null,
+  frameWindow: () => interactiveBlocked.value ? null : iframeRef.value?.contentWindow ?? null,
 })
 const rentalBridge = useRentalPurchaseBridge({
   consentBusy: (): boolean => nostrBridge.showConsent.value || showIdentityPicker.value || registrationBridge.isBusy(),
   appId: () => appId.value, appUrl: () => appUrl.value,
-  frameWindow: () => props.suspended ? null : iframeRef.value?.contentWindow ?? null,
+  frameWindow: () => interactiveBlocked.value ? null : iframeRef.value?.contentWindow ?? null,
 })
 const identity = useAppIdentity(appId, iframeRef, showIdentityPicker)
 const nostrBridge = useNostrBridge(identity.getStoredIdentity, {
   appId: () => appId.value,
   appName: () => appTitle.value,
   appUrl: () => appUrl.value,
-  frameWindow: () => props.suspended ? null : iframeRef.value?.contentWindow ?? null,
+  frameWindow: () => interactiveBlocked.value ? null : iframeRef.value?.contentWindow ?? null,
 })
 
-// An actual destination change invalidates consent queued for the previous app page.
-watch(() => props.suspended, suspended => { if (suspended) { nostrBridge.cancelPending(); registrationBridge.cancel(); rentalBridge.cancel() } }, { flush: 'sync' })
+// Hide or suspension invalidates interactive work, not the retained audio admission.
+watch(interactiveBlocked, blocked => { if (blocked) { nostrBridge.cancelPending(); registrationBridge.cancel(); rentalBridge.cancel() } }, { flush: 'sync' })
 
 watch(appUrl, () => {
   loadedAppUrl.value = ''
@@ -331,8 +356,13 @@ watch(appUrl, () => {
 
 // --- Display mode ---
 
+function ownsFullscreen() {
+  const element = document.fullscreenElement
+  return Boolean(element && (element === sessionRef.value || element === iframeRef.value))
+}
+
 function setMode(mode: DisplayMode) {
-  if (displayMode.value === 'fullscreen' && document.fullscreenElement) {
+  if (displayMode.value === 'fullscreen' && ownsFullscreen()) {
     document.exitFullscreen().catch(() => {})
   }
   displayMode.value = mode
@@ -383,7 +413,7 @@ function syncInlineRect() {
 }
 
 const inlineRectStyle = computed<Record<string, string> | undefined>(() => {
-  if (props.suspended) return { display: 'none' }
+  if (!props.visible || props.suspended) return { display: 'none' }
   if (!inlinePanelMode.value) return undefined
   const r = inlineRect.value
   // Never paint the inline backdrop over the whole viewport while unmeasured.
@@ -439,6 +469,7 @@ function onLoad() {
   slowLoad.value = false
   iframeBlocked.value = false
   mediaBridge.connect()
+  videoPip.connect()
   if (loadTimeoutId) { clearTimeout(loadTimeoutId); loadTimeoutId = null }
   if (autoRetryId) { clearTimeout(autoRetryId); autoRetryId = null }
   loading.value = false
@@ -450,7 +481,7 @@ function onLoad() {
   forgetAutoTabApp(appId.value)
   // TV/keyboard: hand focus to the app so keys (incl. the gamepad bridge's
   // virtual keyboard) flow into the iframe without needing a pointer click.
-  try { if (!props.suspended) frameRef.value?.iframeRef?.focus() } catch { /* cross-origin is fine */ }
+  try { if (!interactiveBlocked.value) frameRef.value?.iframeRef?.focus() } catch { /* cross-origin is fine */ }
   // Check if iframe actually loaded content (same-origin only)
   iframeCheckId = setTimeout(() => {
     try {
@@ -466,7 +497,7 @@ function onLoad() {
       // Cross-origin -- can't check, assume OK
     }
   }, 1000)
-  identity.onIframeLoadIdentity()
+  if (!interactiveBlocked.value) identity.onIframeLoadIdentity()
 }
 
 function onError() {
@@ -536,20 +567,20 @@ function handleBackdropClick() {
 function closeSession() {
   nostrBridge.cancelPending()
   registrationBridge.cancel(); rentalBridge.cancel()
-  if (document.fullscreenElement) document.exitFullscreen().catch(() => {})
+  if (ownsFullscreen()) document.exitFullscreen().catch(() => {})
   if (isInlinePanel.value) emit('close')
   else closeRouteSession()
 }
 
 function onKeyDown(e: KeyboardEvent) {
-  if (props.suspended) return
+  if (interactiveBlocked.value) return
   if (e.key === 'Escape') {
     if (nostrBridge.showConsent.value) {
       nostrBridge.denyConsent()
       e.preventDefault()
       return
     }
-    if (document.fullscreenElement) document.exitFullscreen().catch(() => {})
+    if (ownsFullscreen()) document.exitFullscreen().catch(() => {})
     else closeSession()
     e.preventDefault()
   }
@@ -563,9 +594,17 @@ function onFullscreenChange() {
 }
 
 function onMessage(e: MessageEvent) {
+  // A retiring child's captured owner can outlive the current iframe/admission.
+  // The mediator authenticates source, origin, session, acquisition and settlement;
+  // this exception must never reopen ordinary hidden-frame interaction.
+  if (e.data?.type === 'archipelago:video-request' && e.data.action === 'release') {
+    void videoPip.handle(e)
+    return
+  }
   if (e.source !== iframeRef.value?.contentWindow) return
   mediaBridge.handle(e)
-  if (props.suspended) return
+  if (interactiveBlocked.value) return
+  void videoPip.handle(e)
   void registrationBridge.handle(e); void rentalBridge.handle(e)
   if (e.data?.type === 'nostr-request') nostrBridge.handleNostrRequest(e)
   if (e.data?.type === 'archipelago:identity:request') identity.handleIdentityRequest(e.data?.force === true)
@@ -642,7 +681,7 @@ onBeforeUnmount(() => {
   rectObserver?.disconnect()
   rectObserver = null
   screensaverStore.resume(screensaverReason.value)
-  if (document.fullscreenElement) document.exitFullscreen().catch(() => {})
+  if (ownsFullscreen()) document.exitFullscreen().catch(() => {})
 })
 </script>
 

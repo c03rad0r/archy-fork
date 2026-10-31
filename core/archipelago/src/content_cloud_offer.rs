@@ -28,6 +28,7 @@ fn visible(item: &content_server::ContentItem, buyer: &str) -> bool {
 /// Caller identities come from v2 authentication/current node identity, not body.
 pub(crate) async fn offer(
     data_dir: &Path,
+    runtime_data_dir: &Path,
     id: &str,
     content_id: &str,
     buyer: &str,
@@ -56,18 +57,7 @@ pub(crate) async fn offer(
             || content_server::method_accepted(&item.access, "cashu"),
         "This shared item does not accept Cashu"
     );
-    content_server::ensure_payment_source_available(data_dir, &item).await?;
-    let source = content_server::content_file_path(data_dir, &item);
-    let roots = [data_dir.join("content/files"), data_dir.join("filebrowser")];
-    let (root, relative): (std::path::PathBuf, std::path::PathBuf) = roots
-        .iter()
-        .find_map(|root| {
-            source
-                .strip_prefix(root)
-                .ok()
-                .map(|relative| (root.clone(), relative.to_path_buf()))
-        })
-        .context("Content has no configured source root")?;
+    let source = content_server::admit_payment_source(data_dir, runtime_data_dir, &item).await?;
     let data = data_dir.to_path_buf();
     let selected = content_id.to_owned();
     struct CancelCopy(Arc<AtomicBool>);
@@ -81,9 +71,8 @@ pub(crate) async fn offer(
     let snapshot = tokio::task::spawn_blocking(move || {
         crate::content_snapshot::prepare(
             &data,
-            &root,
             &selected,
-            &relative,
+            source,
             &crate::media_registration::Limits {
                 max_bytes: policy.max_file_bytes,
                 cancelled: &cancelled,

@@ -31,8 +31,11 @@ impl RpcHandler {
             .and_then(|v| v.as_str())
             .ok_or_else(|| anyhow::anyhow!("Missing package id"))?;
         validate_app_id(package_id)?;
-        let lifecycle_guard =
-            crate::container::update_transaction::Guard::acquire(&self.config.data_dir)?;
+        let lifecycle_guard = crate::container::update_transaction::Guard::acquire_waiting(
+            &self.config.data_dir,
+            crate::container::update_transaction::BACKGROUND_LOCK_WAIT,
+        )
+        .await?;
         lifecycle_guard.require_clear()?;
 
         // An Update click must not act on an hourly cache that predates the
@@ -365,7 +368,8 @@ impl RpcHandler {
                 plans,
                 LegacyIndeeMaintenance::new(guard)?,
             )
-            .await?;
+            .await?
+            .with_runtime_data_dir(self.config.runtime_data_dir().to_path_buf());
             let targets = adapter.reviewed_targets(&targets).await?;
             crate::container::supervised_update::execute(guard, package_id, &targets, &adapter)
                 .await
@@ -413,7 +417,8 @@ impl RpcHandler {
             load_reviewed_plans(&self.config.data_dir, package_id)?,
             LegacyIndeeMaintenance::new(guard)?,
         )
-        .await?;
+        .await?
+        .with_runtime_data_dir(self.config.runtime_data_dir().to_path_buf());
         let targets = adapter.reviewed_targets(&catalog).await?;
         for target in &targets {
             let original = adapter.capture(&target.name).await?;

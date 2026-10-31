@@ -4,6 +4,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 
 vi.mock('vue-router', () => ({
   useRouter: () => ({ push: vi.fn() }),
+  useRoute: () => ({ fullPath: '/server' }),
 }))
 
 vi.mock('@/api/rpc-client', () => ({

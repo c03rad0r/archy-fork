@@ -47,6 +47,7 @@ export const useAppStore = defineStore('app', () => {
     // Auth actions
     login: auth.login,
     completeLoginAfterTotp: auth.completeLoginAfterTotp,
+    beginSignerLogin: auth.beginSignerLogin,
     logout: auth.logout,
     checkSession: auth.checkSession,
     needsSessionValidation: auth.needsSessionValidation,

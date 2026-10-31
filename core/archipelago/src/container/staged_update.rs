@@ -102,6 +102,19 @@ pub(super) async fn save_installed(root: &Path, record: &StagedUpdate) -> Result
     save_at(root, "installed-manifests", record).await
 }
 
+/// Read the frozen accepted image BEFORE comparing any live runtime. A damaged
+/// or incomplete record is an error, not permission to fall back to a catalog.
+pub(super) async fn expected_installed_manifest(
+    root: &Path,
+    app: &str,
+) -> Result<Option<AppManifest>> {
+    let Some(record) = load_at(root, "installed-manifests", app).await? else {
+        return Ok(None);
+    };
+    anyhow::ensure!(record.ready, "Installed manifest is incomplete");
+    Ok(Some(record.manifest))
+}
+
 pub(super) async fn installed_manifest(
     root: &Path,
     app: &str,

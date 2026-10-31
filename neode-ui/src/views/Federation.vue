@@ -532,11 +532,21 @@ async function confirmPresenceSign() {
   }
 }
 
+let pendingRequestsGeneration = 0
+let pendingRequestsSettledGeneration = 0
 async function loadPendingRequests() {
+  // A pre-decision poll must not roll back a newer completed refresh. Compare
+  // settled reads so slow overlapping polls still make progress. This orders
+  // UI snapshots only; signed-event replay admission remains backend-owned.
+  const generation = ++pendingRequestsGeneration
   try {
     const result = await rpcClient.federationListPendingRequests()
+    if (disposed || generation < pendingRequestsSettledGeneration) return
+    pendingRequestsSettledGeneration = generation
     pendingRequests.value = result.requests
   } catch (e: unknown) {
+    if (disposed || generation < pendingRequestsSettledGeneration) return
+    pendingRequestsSettledGeneration = generation
     discoveryError.value = e instanceof Error ? e.message : 'Failed to load pending requests'
   }
 }

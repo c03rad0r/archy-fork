@@ -5,6 +5,10 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use serde::Deserialize;
+#[cfg(test)]
+#[path = "lightning_purchase_tests.rs"]
+mod tests;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Params {
@@ -15,13 +19,162 @@ struct Params {
     #[serde(default)]
     external_exposure: bool,
 }
+fn registered_attempt_view(record: &BuyerRecord) -> Result<serde_json::Value> {
+    record.binding.validate()?;
+    anyhow::ensure!(
+        record.binding.rental.is_some(),
+        "Original timed terms missing"
+    );
+    if let Some(status) = &record.last {
+        anyhow::ensure!(
+            status.binding == record.binding
+                && status.source.is_none()
+                && status.can_switch_method == (status.state == Phase::CanceledUnpaid)
+                && !(record.native_result.as_deref() == Some("succeeded")
+                    && status.can_switch_method),
+            "Original rental status changed"
+        );
+    }
+    let mut status = record.last.clone();
+    if !record.external_exposure {
+        if let Some(status) = status.as_mut() {
+            status.bolt11 = None;
+        }
+    }
+    Ok(serde_json::json!({"attempt": {
+        "operation_id": record.binding.id,
+        "price_sats": record.binding.price_sats,
+        "external_exposure": record.external_exposure,
+        "native_failed": !record.external_exposure && record.native_result.as_deref() == Some("failed"),
+        "native_succeeded": record.native_result.as_deref() == Some("succeeded"),
+        "status": status,
+    }}))
+}
+
 impl RpcHandler {
+    async fn lookup_registered_rental_original(
+        &self,
+        original: BuyerRecord,
+    ) -> Result<serde_json::Value> {
+        let binding = original.binding.clone();
+        let seller_onion = original.seller_onion.clone();
+        self.lookup_registered_rental_original_with_refresh(
+            original,
+            crate::lightning_rental_protocol::recover_buyer(
+                &self.config.data_dir,
+                &binding,
+                &seller_onion,
+            ),
+        )
+        .await
+    }
+
+    async fn lookup_registered_rental_original_with_refresh(
+        &self,
+        original: BuyerRecord,
+        refresh: impl std::future::Future<Output = Result<Status>>,
+    ) -> Result<serde_json::Value> {
+        let binding = original.binding.clone();
+        binding.validate()?;
+        crate::lightning_rental_protocol::recovery_path(&binding)?;
+        {
+            let _admission = crate::content_payment_admission::lock(
+                &self.config.data_dir,
+                &binding.buyer_did,
+                &binding.seller_did,
+                &binding.content_id,
+            )
+            .await?;
+            let identity = crate::identity::NodeIdentity::load_existing(
+                &self.config.data_dir.join("identity"),
+            )
+            .await?;
+            anyhow::ensure!(
+                identity.did_key()? == binding.buyer_did,
+                "Original rental buyer identity changed"
+            );
+            let journal = Journal::open(&self.config.data_dir).await?;
+            let current = journal
+                .buyer(&binding.id)?
+                .context("Original rental buyer missing")?;
+            anyhow::ensure!(
+                current.binding == binding && current.seller_onion == original.seller_onion,
+                "Original rental changed before lookup"
+            );
+            if !current.native_retired {
+                // Optional legacy cache stays readable; a present pin must validate.
+                journal.buyer_rental_currency(&binding)?;
+            }
+            if current.last.as_ref().is_some_and(|status| {
+                matches!(status.state, Phase::Settled | Phase::CanceledUnpaid)
+            }) {
+                return registered_attempt_view(&current);
+            }
+        } // Neither the admission flock nor journal survives the peer await.
+        refresh.await?;
+        let _admission = crate::content_payment_admission::lock(
+            &self.config.data_dir,
+            &binding.buyer_did,
+            &binding.seller_did,
+            &binding.content_id,
+        )
+        .await?;
+        let identity =
+            crate::identity::NodeIdentity::load_existing(&self.config.data_dir.join("identity"))
+                .await?;
+        anyhow::ensure!(
+            identity.did_key()? == binding.buyer_did,
+            "Original rental buyer identity changed"
+        );
+        let journal = Journal::open(&self.config.data_dir).await?;
+        let current = journal
+            .buyer(&binding.id)?
+            .context("Original rental buyer missing")?;
+        anyhow::ensure!(
+            current.binding == binding && current.seller_onion == original.seller_onion,
+            "Original rental changed while awaiting seller"
+        );
+        if !current.native_retired {
+            journal.buyer_rental_currency(&binding)?;
+        }
+        registered_attempt_view(&current)
+    }
+
     pub(super) async fn handle_lightning_operation(
         &self,
         params: Option<serde_json::Value>,
         action: &str,
     ) -> Result<serde_json::Value> {
         let params: Params = serde_json::from_value(params.context("Missing invoice operation")?)?;
+        // Explicit retained rental history is readable without a live peer or
+        // wallet. Lookup cannot turn preparation into invoice creation/payment.
+        if action == "lookup" {
+            if let Some(id) = &params.operation_id {
+                let buyer = crate::identity::NodeIdentity::load_existing(
+                    &self.config.data_dir.join("identity"),
+                )
+                .await?
+                .did_key()?;
+                let original = {
+                    let journal = Journal::open(&self.config.data_dir).await?;
+                    journal
+                        .buyer(id)?
+                        .filter(|record| record.binding.rental.is_some())
+                };
+                if let Some(record) = original {
+                    anyhow::ensure!(
+                        record.binding.buyer_did == buyer,
+                        "Original rental buyer identity changed"
+                    );
+                    anyhow::ensure!(
+                        record.binding.content_id == params.content_id
+                            && record.seller_onion == params.onion,
+                        "Original rental selection changed"
+                    );
+                    return self.lookup_registered_rental_original(record).await;
+                }
+            }
+        }
         let peer =
             crate::federation::load_unique_payment_peer(&self.config.data_dir, &params.onion)
                 .await?;
@@ -112,6 +265,7 @@ impl RpcHandler {
             );
             BuyerRecord {
                 binding: Binding {
+                    rental: None,
                     id: uuid::Uuid::new_v4().to_string(),
                     buyer_did: buyer.clone(),
                     seller_did: peer.did.clone(),

@@ -105,7 +105,7 @@
       </Transition>
       <Transition name="panel-slide">
       <div v-if="appLauncher.mediaAppId" v-show="appLauncher.panelAppId === appLauncher.mediaAppId" class="app-panel-container">
-        <AppSession :key="appLauncher.mediaAppId" :app-id-prop="appLauncher.mediaAppId" :suspended="appLauncher.panelAppId !== appLauncher.mediaAppId" @close="appLauncher.closePanel()" />
+        <AppSession :key="appLauncher.mediaAppId" :app-id-prop="appLauncher.mediaAppId" :visible="appLauncher.panelAppId === appLauncher.mediaAppId" @close="appLauncher.closePanel()" />
       </div>
       </Transition>
     </main>
@@ -115,6 +115,7 @@
 
     <!-- Health Notifications Toast -->
     <HealthNotifications />
+    <SignerLoginNotice />
 
     <!-- First-use companion intro overlay -->
     <CompanionIntroOverlay :defer-automatic="!!appLauncher.panelAppId || appLauncher.isOpen || route.name === 'app-session'" />
@@ -136,6 +137,7 @@ import DashboardMobileNav from '@/views/dashboard/DashboardMobileNav.vue'
 import DashboardRouterView from '@/views/dashboard/DashboardRouterView.vue'
 import ConnectionBanner from '@/views/dashboard/ConnectionBanner.vue'
 import HealthNotifications from '@/views/dashboard/HealthNotifications.vue'
+import SignerLoginNotice from '@/views/dashboard/SignerLoginNotice.vue'
 import CompanionIntroOverlay from '@/components/CompanionIntroOverlay.vue'
 import { isDetailRoute, backgroundForRoute } from '@/views/dashboard/useRouteTransitions'
 import { useIbdFinishWatcher } from '@/composables/useIbdFinishWatcher'

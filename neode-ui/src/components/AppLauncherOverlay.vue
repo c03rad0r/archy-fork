@@ -84,10 +84,11 @@
             <iframe
               ref="iframeRef"
               v-if="store.url && !iframeBlocked"
-              :key="iframeRefreshKey"
+              :key="`${store.url}:${iframeRefreshKey}`"
               :src="store.url"
               class="absolute inset-0 w-full h-full border-0 iframe-scrollbar-hide"
               title="App content"
+              allow="clipboard-write 'src'"
               @load="onIframeLoad"
               @error="onIframeError"
             />
@@ -190,6 +191,8 @@
               :app-name="store.consentRequest?.appName ?? ''"
               :method="store.consentRequest?.method ?? ''"
               :identity-label="store.consentRequest?.identityLabel"
+              :origin="store.consentRequest?.origin"
+              :signer-label="store.consentRequest?.signerLabel"
               :event-kind="store.consentRequest?.eventKind"
               :content="store.consentRequest?.content"
               :phase="store.consentPhase"
@@ -420,7 +423,8 @@ function openInNewTabAndClose() {
   store.close()
 }
 
-function onIframeLoad() {
+function onIframeLoad(event: Event) {
+  if (!store.isOpen || event.currentTarget !== iframeRef.value) return
   slowLoad.value = false
   iframeBlocked.value = false
   injectScrollbarHideIfSameOrigin()
@@ -431,11 +435,23 @@ function onIframeLoad() {
   // Clear the load timeout
   if (loadTimeoutId) { clearTimeout(loadTimeoutId); loadTimeoutId = null }
 
-  // Check iframe content after a brief delay to let the app render
-  contentCheckId = setTimeout(checkIframeContent, 2000)
+  // Only the latest load owns a content check, even on the same iframe.
+  if (contentCheckId) clearTimeout(contentCheckId)
+  const frame = iframeRef.value
+  const url = store.url
+  const refreshKey = iframeRefreshKey.value
+  const checkId = setTimeout(() => {
+    // Reject cancelled/queued work before reading a document or changing state.
+    if (contentCheckId !== checkId || !store.isOpen || iframeRef.value !== frame
+      || store.url !== url || iframeRefreshKey.value !== refreshKey) return
+    contentCheckId = null
+    if (frame) checkIframeContent(frame)
+  }, 2000)
+  contentCheckId = checkId
 }
 
-function onIframeError() {
+function onIframeError(event: Event) {
+  if (!store.isOpen || event.currentTarget !== iframeRef.value) return
   slowLoad.value = false
   isRefreshing.value = false
   clearTimers()
@@ -444,10 +460,8 @@ function onIframeError() {
 }
 
 /** Check if the iframe loaded meaningful content (same-origin only) */
-function checkIframeContent() {
+function checkIframeContent(iframe: HTMLIFrameElement) {
   try {
-    const iframe = iframeRef.value
-    if (!iframe) return
     const doc = iframe.contentDocument
     if (!doc) return // Cross-origin — can't check, assume OK
     const body = doc.body
@@ -678,8 +692,8 @@ function resolvePaymentMethod(pay: PaymentRequest): 'ecash' | 'lightning' | 'onc
 }
 
 watch(
-  () => store.isOpen,
-  (open) => {
+  [() => store.isOpen, () => store.url],
+  ([open]) => {
     if (open) {
       iframeLoading.value = true
       iframeBlocked.value = false

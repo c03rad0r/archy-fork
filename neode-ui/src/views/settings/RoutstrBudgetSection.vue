@@ -16,14 +16,15 @@ const savedTick = ref(false)
 
 const active = computed(() => allowance.value > 0)
 
-async function refresh() {
+async function refresh(expectedDraft = draft.value) {
   const res = await rpcClient.call<{ allowance_sats: number; spent_sats: number; remaining_sats: number }>({
     method: 'assistant.budget-get',
   })
   allowance.value = res.allowance_sats
   spent.value = res.spent_sats
   remaining.value = res.remaining_sats
-  draft.value = String(res.allowance_sats)
+  // A readback belongs to the submitted draft, not newer unsent edits.
+  if (draft.value === expectedDraft) draft.value = String(res.allowance_sats)
 }
 
 onMounted(async () => {
@@ -34,8 +35,18 @@ onMounted(async () => {
 })
 
 async function apply() {
-  const parsed = Number(draft.value)
-  if (!Number.isInteger(parsed) || parsed < 0) {
+  // Enter invokes this directly even while the Save button is disabled.
+  if (applying.value) return
+  const submittedDraft = draft.value
+  // Validate decimal whole-sat text before Number can round or underflow it.
+  // This is an input representation check, not an economic allowance limit.
+  if (!/^\d+$/.test(submittedDraft.trim())) {
+    error.value = 'Enter a whole number of sats (0 disables Routstr).'
+    return
+  }
+  const parsed = Number(submittedDraft)
+  // The RPC uses a JS number: retain its exact-integer transport bound.
+  if (!Number.isSafeInteger(parsed)) {
     error.value = 'Enter a whole number of sats (0 disables Routstr).'
     return
   }
@@ -43,7 +54,7 @@ async function apply() {
   error.value = ''
   try {
     await rpcClient.call({ method: 'assistant.budget-set', params: { allowance_sats: parsed } })
-    await refresh()
+    await refresh(submittedDraft)
     savedTick.value = true
     setTimeout(() => { savedTick.value = false }, 2500)
   } catch (e: unknown) {
@@ -92,9 +103,7 @@ async function apply() {
         <input
           id="routstr-allowance"
           v-model="draft"
-          type="number"
-          min="0"
-          step="1"
+          type="text"
           inputmode="numeric"
           class="w-full bg-white/5 border border-white/10 rounded-lg px-4 py-2.5 text-sm text-white font-mono placeholder-white/30 focus:outline-none focus:border-white/30 transition-colors"
           @keydown.enter="apply"

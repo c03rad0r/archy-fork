@@ -57,16 +57,19 @@ pub async fn ensure_config(
         .await
         .with_context(|| format!("creating {}", paths.data_dir.display()))?;
 
-    if paths.conf_path.exists() {
+    let existing = if paths.conf_path.exists() {
         let existing = fs::read_to_string(&paths.conf_path)
             .await
             .with_context(|| format!("reading {}", paths.conf_path.display()))?;
         if has_required_lnd_flags(&existing, rpc_pass, bitcoin_host) {
             return Ok(EnsureOutcome::Unchanged);
         }
-    }
+        Some(existing)
+    } else {
+        None
+    };
 
-    let conf = format!(
+    let defaults = format!(
         "debuglevel=info\n\
 maxpendingchannels=10\n\
 alias=Archipelago Node\n\
@@ -84,6 +87,10 @@ bitcoind.rpcpolling=true\n\
 bitcoind.estimatemode=ECONOMICAL\n"
     );
 
+    let conf = existing
+        .as_deref()
+        .map(|existing| repair_lnd_config(existing, &defaults))
+        .unwrap_or(defaults);
     write_config_atomically(paths, &conf).await?;
 
     Ok(EnsureOutcome::Written)
@@ -128,8 +135,17 @@ fn bitcoin_readiness_response(value: &serde_json::Value) -> bool {
 }
 
 pub async fn ensure_wallet_initialized() -> Result<()> {
-    let admin_macaroon = "/var/lib/archipelago/lnd/data/chain/bitcoin/mainnet/admin.macaroon";
-    let wallet_db = "/var/lib/archipelago/lnd/data/chain/bitcoin/mainnet/wallet.db";
+    ensure_wallet_initialized_at(std::path::Path::new(ARCHY_DATA_DIR), std::path::Path::new(ARCHY_DATA_DIR)).await
+}
+
+pub(crate) async fn ensure_wallet_initialized_at(manager_data_dir: &std::path::Path, runtime_data_dir: &std::path::Path) -> Result<()> {
+    let chain = runtime_data_dir.join("lnd/data/chain/bitcoin/mainnet");
+    let admin_macaroon = chain.join("admin.macaroon");
+    let admin_macaroon = admin_macaroon.to_string_lossy();
+    let admin_macaroon = admin_macaroon.as_ref();
+    let wallet_db = chain.join("wallet.db");
+    let wallet_db = wallet_db.to_string_lossy();
+    let wallet_db = wallet_db.as_ref();
     if file_exists_as_root(wallet_db).await {
         // GetInfo can wait for Bitcoin sync even though the wallet is already
         // unlocked. State RPC stays available during that normal startup phase.
@@ -148,7 +164,7 @@ pub async fn ensure_wallet_initialized() -> Result<()> {
             tracing::debug!("[lnd] waiting for Bitcoin RPC readiness before wallet unlock");
             return Ok(());
         }
-        unlock_existing_wallet_no_wipe().await?;
+        unlock_existing_wallet_no_wipe_at(manager_data_dir).await?;
         wait_for_admin_macaroon(admin_macaroon).await?;
         return Ok(());
     }
@@ -157,7 +173,7 @@ pub async fn ensure_wallet_initialized() -> Result<()> {
         tracing::debug!("[lnd] waiting for Bitcoin RPC readiness before wallet initialization");
         return Ok(());
     }
-    init_wallet_via_rest().await?;
+    init_wallet_via_rest(manager_data_dir).await?;
     wait_for_admin_macaroon(admin_macaroon).await
 }
 
@@ -202,8 +218,8 @@ async fn read_file_as_root(path: &str) -> Result<Vec<u8>> {
 
 /// Read the per-node wallet password from the secrets file, if present.
 /// Never generates one — absence means "fall back to legacy / not set yet".
-async fn read_wallet_password() -> Option<String> {
-    let bytes = fs::read(WALLET_PASSWORD_SECRET).await.ok()?;
+async fn read_wallet_password(data_dir: &std::path::Path) -> Option<String> {
+    let bytes = fs::read(data_dir.join("secrets/lnd-wallet-password")).await.ok()?;
     let pw = String::from_utf8_lossy(&bytes).trim().to_string();
     (!pw.is_empty()).then_some(pw)
 }
@@ -213,33 +229,37 @@ async fn read_wallet_password() -> Option<String> {
 /// wallet — calling it merely to unlock an existing wallet would record a
 /// password that doesn't match it.
 pub(crate) async fn ensure_wallet_password() -> Result<String> {
-    if let Some(pw) = read_wallet_password().await {
+    ensure_wallet_password_at(std::path::Path::new(ARCHY_DATA_DIR)).await
+}
+
+pub(crate) async fn ensure_wallet_password_at(data_dir: &std::path::Path) -> Result<String> {
+    if let Some(pw) = read_wallet_password(data_dir).await {
         return Ok(pw);
     }
     use rand::RngCore;
     let mut raw = [0u8; 32];
     rand::rngs::OsRng.fill_bytes(&mut raw);
     let pw = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw);
-    let path = std::path::Path::new(WALLET_PASSWORD_SECRET);
+    let path = data_dir.join("secrets/lnd-wallet-password");
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)
             .await
             .with_context(|| format!("creating {}", dir.display()))?;
     }
-    fs::write(path, &pw)
+    fs::write(&path, &pw)
         .await
         .with_context(|| format!("writing {WALLET_PASSWORD_SECRET}"))?;
     use std::os::unix::fs::PermissionsExt;
-    let _ = fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).await;
+    let _ = fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).await;
     Ok(pw)
 }
 
 /// Candidate passwords to try when unlocking an EXISTING wallet, in order: the
 /// per-node secret (current scheme) first, then the legacy constant so wallets
 /// created by older builds still open.
-async fn unlock_password_candidates() -> Vec<String> {
+async fn unlock_password_candidates(data_dir: &std::path::Path) -> Vec<String> {
     let mut v = Vec::new();
-    if let Some(pw) = read_wallet_password().await {
+    if let Some(pw) = read_wallet_password(data_dir).await {
         v.push(pw);
     }
     v.push(LEGACY_WALLET_PASSWORD.to_string());
@@ -285,11 +305,11 @@ async fn try_unlock_once(client: &reqwest::Client, password: &str) -> UnlockAtte
 /// Unlock an existing wallet. Ok(true) = unlocked; Ok(false) = every candidate
 /// password was actively rejected (unrecoverable — caller should recreate);
 /// Err = transient (LND not ready / timeout — caller should retry, NOT wipe).
-async fn unlock_existing_wallet() -> Result<bool> {
-    unlock_existing_wallet_via_rest().await
+async fn unlock_existing_wallet(data_dir: &std::path::Path) -> Result<bool> {
+    unlock_existing_wallet_via_rest(data_dir).await
 }
 
-async fn unlock_existing_wallet_via_rest() -> Result<bool> {
+async fn unlock_existing_wallet_via_rest(data_dir: &std::path::Path) -> Result<bool> {
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(std::time::Duration::from_secs(20))
@@ -297,7 +317,7 @@ async fn unlock_existing_wallet_via_rest() -> Result<bool> {
         .build()
         .context("building LND REST client")?;
 
-    let candidates = unlock_password_candidates().await;
+    let candidates = unlock_password_candidates(data_dir).await;
     // Retry only while LND's unlocker isn't ready yet. If every candidate is
     // *actively rejected* (invalid passphrase), retrying can't help — fail fast
     // with a clear message instead of hanging the boot path for 60s+ (the wallet
@@ -344,7 +364,11 @@ async fn unlock_existing_wallet_via_rest() -> Result<bool> {
 /// Unlock the existing wallet, preserving its identity and channel data when
 /// passwords are unavailable or rejected. Used by boot and credential rotation.
 pub(crate) async fn unlock_existing_wallet_no_wipe() -> Result<()> {
-    match unlock_existing_wallet().await? {
+    unlock_existing_wallet_no_wipe_at(std::path::Path::new(ARCHY_DATA_DIR)).await
+}
+
+pub(crate) async fn unlock_existing_wallet_no_wipe_at(data_dir: &std::path::Path) -> Result<()> {
+    match unlock_existing_wallet(data_dir).await? {
         true => Ok(()),
         false => anyhow::bail!(
             "LND rejected every candidate wallet password — refusing to touch the wallet. \
@@ -406,7 +430,7 @@ async fn change_wallet_password(
 /// candidate as the CURRENT password and ChangePassword it to a fresh per-node
 /// secret so all future boots auto-unlock. Ok(true) = healed/unlocked;
 /// Ok(false) = not locked, or no candidate worked (seed-recovery required).
-pub(crate) async fn migrate_locked_wallet(candidates: &[String]) -> Result<bool> {
+pub(crate) async fn migrate_locked_wallet(data_dir: &std::path::Path, candidates: &[String]) -> Result<bool> {
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(std::time::Duration::from_secs(20))
@@ -420,7 +444,7 @@ pub(crate) async fn migrate_locked_wallet(candidates: &[String]) -> Result<bool>
     }
 
     // If the per-node secret already opens it, nothing to rotate — just unlock.
-    if let Some(secret) = read_wallet_password().await {
+    if let Some(secret) = read_wallet_password(data_dir).await {
         if matches!(
             try_unlock_once(&client, &secret).await,
             UnlockAttempt::Unlocked
@@ -430,7 +454,7 @@ pub(crate) async fn migrate_locked_wallet(candidates: &[String]) -> Result<bool>
     }
 
     // The wallet's new password becomes the per-node secret (generate if absent).
-    let new_secret = ensure_wallet_password().await?;
+    let new_secret = ensure_wallet_password_at(data_dir).await?;
 
     // ChangePassword requires LOCKED; bail out if a prior step already unlocked.
     if wallet_state(&client).await.as_deref() != Some("LOCKED") {
@@ -473,7 +497,7 @@ struct InitWalletRequest {
     cipher_seed_mnemonic: Vec<String>,
 }
 
-async fn init_wallet_via_rest() -> Result<()> {
+async fn init_wallet_via_rest(data_dir: &std::path::Path) -> Result<()> {
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(std::time::Duration::from_secs(20))
@@ -487,7 +511,7 @@ async fn init_wallet_via_rest() -> Result<()> {
     {
         UnlockerResponse::Value(seed) => seed,
         UnlockerResponse::WalletAlreadyExists => {
-            unlock_existing_wallet_no_wipe().await?;
+            unlock_existing_wallet_no_wipe_at(data_dir).await?;
             return Ok(());
         }
     };
@@ -495,7 +519,7 @@ async fn init_wallet_via_rest() -> Result<()> {
         anyhow::bail!("LND genseed returned no seed words");
     }
 
-    let node_secret = ensure_wallet_password().await?;
+    let node_secret = ensure_wallet_password_at(data_dir).await?;
     let wallet_password = base64::engine::general_purpose::STANDARD.encode(&node_secret);
     let req = InitWalletRequest {
         wallet_password,
@@ -511,14 +535,14 @@ async fn init_wallet_via_rest() -> Result<()> {
     {
         UnlockerResponse::Value(_) => {
             persist_aezeed_backup(
-                std::path::Path::new(ARCHY_DATA_DIR),
+                data_dir,
                 &seed.cipher_seed_mnemonic,
                 &node_secret,
             )
             .await;
         }
         UnlockerResponse::WalletAlreadyExists => {
-            unlock_existing_wallet_no_wipe().await?;
+            unlock_existing_wallet_no_wipe_at(data_dir).await?;
         }
     }
 
@@ -547,8 +571,8 @@ pub(crate) async fn persist_aezeed_backup(
 
 /// The per-node wallet password if one has been persisted; never generates.
 /// Used by the reveal RPC to decrypt the aezeed backup.
-pub(crate) async fn wallet_password_if_exists() -> Option<String> {
-    read_wallet_password().await
+pub(crate) async fn wallet_password_if_exists(data_dir: &std::path::Path) -> Option<String> {
+    read_wallet_password(data_dir).await
 }
 
 async fn get_lnd_unlocker_json<T: for<'de> Deserialize<'de>>(
@@ -658,14 +682,7 @@ async fn write_config_atomically(paths: &EnsurePaths, conf: &str) -> Result<()> 
             Ok(())
         }
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-            let script = format!(
-                "set -eu\ncat > '{}' <<'LNDCONF'\n{}LNDCONF\n",
-                shell_quote(&paths.conf_path.to_string_lossy()),
-                conf
-            );
-            let status = host_sudo(&["sh", "-lc", &script])
-                .await
-                .context("writing lnd.conf via sudo")?;
+            let status = write_config_privileged(&paths.conf_path, conf).await?;
             if !status.success() {
                 anyhow::bail!("writing lnd.conf via sudo exited with {status}");
             }
@@ -675,8 +692,70 @@ async fn write_config_atomically(paths: &EnsurePaths, conf: &str) -> Result<()> 
     }
 }
 
+async fn write_config_privileged(
+    path: &std::path::Path,
+    conf: &str,
+) -> Result<std::process::ExitStatus> {
+    // Only a fixed program and trusted destination metadata enter argv. Config
+    // (including malformed lines) stays stdin data across the elevated boundary.
+    crate::update::host_sudo_with_input(
+        &[
+            "python3",
+            "-c",
+            include_str!("../../../../scripts/write-lnd-config.py"),
+            &path.to_string_lossy(),
+            &conf.len().to_string(),
+        ],
+        conf.as_bytes(),
+    )
+    .await
+    .context("writing lnd.conf via privileged stdin")
+}
+
 fn shell_quote(s: &str) -> String {
     s.replace('\'', "'\\''")
+}
+
+const MANAGED_LND_KEYS: [&str; 5] = [
+    "bitcoin.active",
+    "bitcoin.mainnet",
+    "bitcoin.node",
+    "bitcoind.rpchost",
+    "bitcoind.rpcpass",
+];
+
+fn lnd_config_entry(line: &str) -> Option<(&str, &str)> {
+    let line = line.trim();
+    if line.starts_with(['#', ';']) {
+        return None;
+    }
+    let (key, value) = line.split_once('=')?;
+    Some((key.trim(), value.trim()))
+}
+
+/// Repair only node-managed Bitcoin bindings. Preserve operator options,
+/// sections and comments, particularly commitment-fee policy. Missing defaults
+/// go before any section header so they cannot inherit an unrelated section.
+fn repair_lnd_config(existing: &str, defaults: &str) -> String {
+    let entries: Vec<_> = existing.lines().filter_map(lnd_config_entry).collect();
+    let defaults: Vec<_> = defaults.lines().filter_map(lnd_config_entry).collect();
+    let mut lines: Vec<String> = defaults
+        .iter()
+        .filter(|(key, _)| !entries.iter().any(|(present, _)| present == key))
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect();
+    for line in existing.lines() {
+        if let Some((key, _)) = lnd_config_entry(line) {
+            if MANAGED_LND_KEYS.contains(&key) {
+                if let Some((_, value)) = defaults.iter().find(|(name, _)| *name == key) {
+                    lines.push(format!("{key}={value}"));
+                    continue;
+                }
+            }
+        }
+        lines.push(line.to_owned());
+    }
+    lines.join("\n") + "\n"
 }
 
 fn has_required_lnd_flags(conf: &str, rpc_pass: &str, bitcoin_host: &str) -> bool {
@@ -690,7 +769,17 @@ fn has_required_lnd_flags(conf: &str, rpc_pass: &str, bitcoin_host: &str) -> boo
         rpc_pass_line.as_str(),
     ]
     .iter()
-    .all(|needle| conf.lines().any(|line| line.trim() == *needle))
+    .all(|needle| {
+        let (key, expected) = lnd_config_entry(needle).expect("managed config assignment");
+        let values: Vec<_> = conf
+            .lines()
+            .filter_map(lnd_config_entry)
+            .filter(|(name, _)| *name == key)
+            .map(|(_, value)| value)
+            .collect();
+        // A valid earlier assignment must not hide a conflicting later one.
+        !values.is_empty() && values.iter().all(|value| *value == expected)
+    })
 }
 
 /// Secret file consumed by btcpay-server's optional `BTCPAY_BTCLIGHTNING`
@@ -713,7 +802,11 @@ const BTCPAY_LND_CONNECTION_SECRET: &str = "btcpay-lnd-connection";
 /// churn) — the rotation path calls `rewrite_btcpay_lnd_connection_secret`
 /// instead, and deleting the secret file also forces regeneration.
 pub async fn ensure_btcpay_lnd_connection_secret(secrets_dir: &std::path::Path) -> Result<()> {
-    build_btcpay_lnd_connection_secret(secrets_dir, false)
+    ensure_btcpay_lnd_connection_secret_at(secrets_dir, std::path::Path::new(ARCHY_DATA_DIR)).await
+}
+
+pub(crate) async fn ensure_btcpay_lnd_connection_secret_at(secrets_dir: &std::path::Path, runtime_data_dir: &std::path::Path) -> Result<()> {
+    build_btcpay_lnd_connection_secret(secrets_dir, runtime_data_dir, false)
         .await
         .map(|_| ())
 }
@@ -743,17 +836,18 @@ pub async fn ensure_btcpay_lnd_connection_secret(secrets_dir: &std::path::Path) 
 /// names.
 ///
 /// Returns `false` when LND isn't provisioned enough to derive a value.
-pub async fn rewrite_btcpay_lnd_connection_secret(secrets_dir: &std::path::Path) -> Result<bool> {
-    build_btcpay_lnd_connection_secret(secrets_dir, true).await
+pub async fn rewrite_btcpay_lnd_connection_secret(secrets_dir: &std::path::Path, runtime_data_dir: &std::path::Path) -> Result<bool> {
+    build_btcpay_lnd_connection_secret(secrets_dir, runtime_data_dir, true).await
 }
 
 /// Shared body. `force` skips the "already pins the current cert" fast path.
 /// Returns whether a value was written.
 async fn build_btcpay_lnd_connection_secret(
     secrets_dir: &std::path::Path,
+    runtime_data_dir: &std::path::Path,
     force: bool,
 ) -> Result<bool> {
-    let cert_path = format!("{DEFAULT_DATA_DIR}/tls.cert");
+    let cert_path = runtime_data_dir.join("lnd/tls.cert");
     let pem = match fs::read_to_string(&cert_path).await {
         Ok(s) => s,
         Err(_) => return Ok(false), // LND not installed/provisioned yet
@@ -772,7 +866,8 @@ async fn build_btcpay_lnd_connection_secret(
         }
     }
 
-    let macaroon_path = format!("{DEFAULT_DATA_DIR}/data/chain/bitcoin/mainnet/admin.macaroon");
+    let macaroon_path = runtime_data_dir.join("lnd/data/chain/bitcoin/mainnet/admin.macaroon");
+    let macaroon_path = macaroon_path.to_string_lossy();
     if !file_exists_as_root(&macaroon_path).await {
         return Ok(false); // wallet not created yet; next tick retries
     }
@@ -795,6 +890,7 @@ async fn build_btcpay_lnd_connection_secret(
 /// logged, returned over RPC, or placed in an error.
 pub(crate) async fn btcpay_lnd_connection_is_current(
     secrets_dir: &std::path::Path,
+    runtime_data_dir: &std::path::Path,
 ) -> Option<bool> {
     let target = secrets_dir.join(BTCPAY_LND_CONNECTION_SECRET);
     let existing = fs::read_to_string(&target).await.ok()?;
@@ -804,7 +900,8 @@ pub(crate) async fn btcpay_lnd_connection_is_current(
         .split(';')
         .next()?
         .to_string();
-    let macaroon_path = format!("{DEFAULT_DATA_DIR}/data/chain/bitcoin/mainnet/admin.macaroon");
+    let macaroon_path = runtime_data_dir.join("lnd/data/chain/bitcoin/mainnet/admin.macaroon");
+    let macaroon_path = macaroon_path.to_string_lossy();
     let current = read_file_as_root(&macaroon_path).await.ok()?;
     Some(embedded.eq_ignore_ascii_case(&hex::encode(current)))
 }
@@ -1012,6 +1109,89 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn privileged_config_input_stays_data_and_preserves_exact_bytes() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("quoted ' $ config.conf");
+        let marker = dir.path().join("injected");
+        fs::write(&path, "previous").await.unwrap();
+        fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640))
+            .await
+            .unwrap();
+        let conf = format!("alias=operator\nLNDCONF\nprintf injected > '{}'\n$(touch '{}')\n'\"`\\\nmax-commit-fee-rate-anchors=2", marker.display(), marker.display());
+        assert!(write_config_privileged(&path, &conf)
+            .await
+            .unwrap()
+            .success());
+        assert_eq!(fs::read_to_string(&path).await.unwrap(), conf);
+        assert!(!marker.exists());
+        assert_eq!(
+            fs::metadata(&path).await.unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+        assert!(write_config_privileged(&path, &conf)
+            .await
+            .unwrap()
+            .success());
+        assert_eq!(fs::read_to_string(&path).await.unwrap(), conf);
+    }
+
+    #[tokio::test]
+    async fn privileged_config_bad_lengths_preserve_original_and_remove_temporary() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lnd.conf");
+        fs::write(&path, "previous").await.unwrap();
+        for expected in ["1", "100"] {
+            let status = crate::update::host_sudo_with_input(
+                &[
+                    "python3",
+                    "-c",
+                    include_str!("../../../../scripts/write-lnd-config.py"),
+                    &path.to_string_lossy(),
+                    expected,
+                ],
+                b"abc",
+            )
+            .await
+            .unwrap();
+            assert!(!status.success());
+            assert_eq!(fs::read_to_string(&path).await.unwrap(), "previous");
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn privileged_config_refuses_symlinks_and_new_file_is_private() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lnd.conf");
+        assert!(write_config_privileged(&path, "new\n")
+            .await
+            .unwrap()
+            .success());
+        assert_eq!(
+            fs::metadata(&path).await.unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let link = dir.path().join("link.conf");
+        symlink(&path, &link).unwrap();
+        assert!(!write_config_privileged(&link, "replacement")
+            .await
+            .unwrap()
+            .success());
+        assert_eq!(fs::read_to_string(&path).await.unwrap(), "new\n");
+        let parent_link = dir.path().join("parent-link");
+        symlink(dir.path(), &parent_link).unwrap();
+        assert!(
+            !write_config_privileged(&parent_link.join("lnd.conf"), "replacement")
+                .await
+                .unwrap()
+                .success()
+        );
+        assert_eq!(fs::read_to_string(&path).await.unwrap(), "new\n");
+    }
+
+    #[tokio::test]
     async fn ensure_config_writes_required_bitcoin_network_flags() {
         let tmp = tempfile::TempDir::new().unwrap();
         let paths = EnsurePaths {
@@ -1107,6 +1287,89 @@ mod tests {
         assert!(conf.contains("bitcoind.rpcpass=repaired"));
     }
 
+    #[tokio::test]
+    async fn ensure_config_preserves_operator_fee_cap_and_options_during_repair() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let paths = EnsurePaths {
+            data_dir: tmp.path().join("lnd"),
+            conf_path: tmp.path().join("lnd/lnd.conf"),
+        };
+        fs::create_dir_all(&paths.data_dir).await.unwrap();
+        let original = "[Application Options]\n\
+max-commit-fee-rate-anchors=2\n\
+alias=Operator chosen alias\n\
+; Preserve this operator comment\n\
+[Bitcoin]\n\
+bitcoin.active=true\n\
+bitcoin.mainnet=true\n\
+bitcoin.node=bitcoind\n\
+[Bitcoind]\n\
+bitcoind.rpchost=bitcoin-knots:8332\n\
+bitcoind.rpcpass=old-fixture-password\n";
+        fs::write(&paths.conf_path, original).await.unwrap();
+        assert_eq!(
+            ensure_config(&paths, "new-fixture-password", "bitcoin-core")
+                .await
+                .unwrap(),
+            EnsureOutcome::Written
+        );
+        let repaired = fs::read_to_string(&paths.conf_path).await.unwrap();
+        assert!(repaired.contains("max-commit-fee-rate-anchors=2"));
+        assert!(repaired.contains("alias=Operator chosen alias"));
+        assert!(repaired.contains("; Preserve this operator comment"));
+        assert!(repaired.contains("[Bitcoin]"));
+        assert!(repaired.contains("[Bitcoind]"));
+        assert!(!repaired.contains("old-fixture-password"));
+        assert!(!repaired.contains("bitcoin-knots:8332"));
+        assert_eq!(
+            ensure_config(&paths, "new-fixture-password", "bitcoin-core")
+                .await
+                .unwrap(),
+            EnsureOutcome::Unchanged
+        );
+        assert_eq!(
+            fs::read_to_string(&paths.conf_path).await.unwrap(),
+            repaired
+        );
+    }
+
+    #[test]
+    fn config_repair_preserves_policy_and_repairs_all_conflicting_bindings() {
+        let defaults = "alias=Default\nbitcoin.active=true\nbitcoin.mainnet=true\nbitcoin.node=bitcoind\nbitcoind.rpchost=bitcoin-core:8332\nbitcoind.rpcpass=new\n";
+        let existing = "# bitcoind.rpcpass=comment-only\n\
+[Application Options]\n\
+max-commit-fee-rate-anchors=3\n\
+alias=Custom\n\
+[Bitcoin]\n\
+bitcoin.active=true\n\
+bitcoin.active=false\n\
+[Bitcoind]\n\
+bitcoind.rpcpass=old\n\
+bitcoind.rpcpass=older\n";
+        assert!(!has_required_lnd_flags(existing, "new", "bitcoin-core"));
+        let repaired = repair_lnd_config(existing, defaults);
+        assert!(repaired.starts_with("bitcoin.mainnet=true\nbitcoin.node=bitcoind\n"));
+        assert!(has_required_lnd_flags(&repaired, "new", "bitcoin-core"));
+        assert!(repaired.contains("# bitcoind.rpcpass=comment-only"));
+        assert!(repaired.contains("max-commit-fee-rate-anchors=3"));
+        assert!(repaired.contains("alias=Custom"));
+        assert!(!repaired.contains("alias=Default"));
+        assert!(!repaired.contains("bitcoin.active=false"));
+        assert!(!repaired.contains("bitcoind.rpcpass=old"));
+        assert_eq!(repair_lnd_config(&repaired, defaults), repaired);
+    }
+
+    #[test]
+    fn config_validation_rejects_conflicting_duplicate_even_after_valid_binding() {
+        let valid = "bitcoin.active=true\nbitcoin.mainnet=true\nbitcoin.node=bitcoind\nbitcoind.rpchost=bitcoin-core:8332\nbitcoind.rpcpass=new\n";
+        assert!(has_required_lnd_flags(valid, "new", "bitcoin-core"));
+        assert!(!has_required_lnd_flags(
+            &(valid.to_owned() + "bitcoind.rpcpass=old\n"),
+            "new",
+            "bitcoin-core"
+        ));
+    }
+
     #[test]
     fn legacy_wallet_password_is_valid_for_lncli() {
         // Legacy fallback must still be a valid lncli passphrase (>8 chars).
@@ -1117,8 +1380,24 @@ mod tests {
     async fn unlock_candidates_always_include_legacy_fallback() {
         // With no per-node secret on disk in the test env, candidates fall back
         // to the legacy constant so old wallets still open.
-        let cands = unlock_password_candidates().await;
+        let root = tempfile::tempdir().unwrap();
+        let cands = unlock_password_candidates(root.path()).await;
         assert!(cands.iter().any(|p| p == LEGACY_WALLET_PASSWORD));
+    }
+
+    #[tokio::test]
+    async fn data_root_split_wallet_password_stays_with_manager() {
+        let manager = tempfile::tempdir().unwrap();
+        let runtime = tempfile::tempdir().unwrap();
+        fs::create_dir_all(runtime.path().join("lnd")).await.unwrap();
+        fs::write(runtime.path().join("lnd/wallet.db"), b"preserved").await.unwrap();
+        let password = ensure_wallet_password_at(manager.path()).await.unwrap();
+        assert_eq!(ensure_wallet_password_at(manager.path()).await.unwrap(), password);
+        assert_eq!(wallet_password_if_exists(manager.path()).await.as_deref(), Some(password.as_str()));
+        assert_eq!(unlock_password_candidates(manager.path()).await[0], password);
+        assert!(!runtime.path().join("secrets").exists());
+        assert!(!manager.path().join("lnd").exists());
+        assert_eq!(fs::read(runtime.path().join("lnd/wallet.db")).await.unwrap(), b"preserved");
     }
 
     #[test]

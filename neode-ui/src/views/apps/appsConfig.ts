@@ -5,7 +5,7 @@ import { computed } from 'vue'
 import { PackageState, type PackageDataEntry } from '@/types/api'
 import { matchPageScheme, resolveAppUrl } from '../appSession/appSessionConfig'
 import { GENERATED_APP_TITLES } from '../appSession/generatedAppSessionConfig'
-import { portIsGateFronted } from '../discover/curatedApps'
+import { portIsGateFronted, reportedPortAuth } from '../discover/curatedApps'
 import { isAutoTabApp } from '@/utils/autoTabApps'
 import {
   SERVICE_NAMES as SHARED_SERVICE_NAMES,
@@ -337,7 +337,7 @@ export function resolveRuntimeLaunchUrl(pkg: PackageDataEntry): string {
   // a container-published plain-HTTP port would fail over https outright.
   try {
     const port = new URL(local).port
-    if (!portIsGateFronted(pkg.manifest.id, port)) return local
+    if (!portIsGateFronted(pkg.manifest.id, port, reportedPortAuth(pkg.installed?.['interface-addresses']?.main, port))) return local
   } catch { /* keep as-is */ }
   return matchPageScheme(local)
 }

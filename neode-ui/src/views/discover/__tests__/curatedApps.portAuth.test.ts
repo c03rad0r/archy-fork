@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { __setSignedCatalogForTests, signedCatalogToApps, portAuth, portIsGateFronted, type SignedAppCatalog } from '../curatedApps'
+import { __setSignedCatalogForTests, signedCatalogToApps, portAuth, portIsGateFronted, reportedPortAuth, type SignedAppCatalog } from '../curatedApps'
 
 /** Catalog fragments mirroring the live signed catalog's port declarations
  *  (releases/app-catalog.json, 2026-09-01). */
@@ -84,5 +84,37 @@ describe('standalone headless services', () => {
       ['angor-indexer', 'angor-relay', 'mempool-api', 'strfry'].map(id => [id, { version: '1' }]),
     )))
     expect(apps.map(app => app.id)).toEqual(['angor-indexer', 'angor-relay'])
+  })
+})
+
+describe('portAuth with a daemon-reported auth', () => {
+  it('fills the gap for an app the catalog does not list', () => {
+    __setSignedCatalogForTests(FULL)
+    expect(portAuth('sideloaded', 8095)).toBeNull()
+    expect(portAuth('sideloaded', 8095, 'gated')).toBe('gated')
+    expect(portIsGateFronted('sideloaded', 8095, 'gated')).toBe(true)
+    expect(portIsGateFronted('sideloaded', 8095, 'none')).toBe(false)
+  })
+
+  it('never overrides what the catalog says', () => {
+    __setSignedCatalogForTests(FULL)
+    expect(portAuth('bitcoin-knots', 8332, 'gated')).toBe('none')
+    expect(portAuth('lnd-ui', 18083, 'none')).toBe('gated')
+  })
+})
+
+describe('reportedPortAuth', () => {
+  const addr = { 'lan-address': 'http://localhost:8095', 'lan-port-auth': 'gated' }
+
+  it('reports the auth only for the launch port', () => {
+    expect(reportedPortAuth(addr, 8095)).toBe('gated')
+    expect(reportedPortAuth(addr, '8095')).toBe('gated')
+    expect(reportedPortAuth(addr, 9999)).toBeNull()
+  })
+
+  it('is null when nothing is reported', () => {
+    expect(reportedPortAuth(undefined, 8095)).toBeNull()
+    expect(reportedPortAuth({ 'lan-address': 'http://localhost:8095' }, 8095)).toBeNull()
+    expect(reportedPortAuth({ 'lan-address': null, 'lan-port-auth': 'gated' }, 8095)).toBeNull()
   })
 })

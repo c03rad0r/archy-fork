@@ -13,7 +13,7 @@ struct Status {
     handle: String,
 }
 impl RpcHandler {
-    async fn playback_context(
+    pub(super) async fn playback_context(
         &self,
         session: &Option<String>,
     ) -> Result<(
@@ -94,40 +94,16 @@ impl RpcHandler {
     ) -> Result<serde_json::Value> {
         let (session, context) = self.playback_context(session).await?;
         let binding = self.playback_handles().lookup(handle, &session, &context)?;
-        let (capability, duration) = {
-            let journal = crate::content_purchase::Journal::open(&self.config.data_dir).await?;
-            let record = journal
-                .buyer(&binding.contract.id)
-                .await?
-                .context("Original purchase missing")?;
-            anyhow::ensure!(
-                record.contract == binding.contract,
-                "Original purchase changed"
-            );
-            let capability = record
-                .receipt()
-                .context("Original payment is not settled")?
-                .capability
-                .clone();
-            let envelope = journal
-                .protocol_envelope("buyer", &binding.contract.id)
-                .await?
-                .context("Original rental terms missing")?;
-            (
-                capability,
-                envelope
-                    .offer
-                    .viewing_seconds
-                    .context("Purchase is not a timed rental")?,
-            )
-        };
+        let resolved = binding.purchase.resolve(&self.config.data_dir).await?;
+        let capability = resolved.capability;
+        let duration = resolved.purchase.viewing_seconds;
         let peer = crate::federation::load_unique_payment_peer(
             &self.config.data_dir,
             &binding.seller_onion,
         )
         .await?;
         anyhow::ensure!(
-            peer.did == binding.contract.seller_did,
+            peer.did == binding.purchase.seller_did,
             "Purchased seller identity changed"
         );
         let mesh = peer.fips_npub.context("Seller mesh binding unavailable")?;
@@ -138,7 +114,7 @@ impl RpcHandler {
         };
         let path = format!(
             "/content/{}/rental/{}/{action}",
-            binding.contract.content_id, binding.contract.id
+            binding.purchase.content_id, binding.purchase.id
         );
         let body = serde_json::json!({"capability":capability,"ready_id":ready_id,"retry":retry});
         let (mut response, _) =
@@ -148,7 +124,7 @@ impl RpcHandler {
                 .timeout(std::time::Duration::from_secs(20))
                 .send_rental_control_json(
                     &self.config.data_dir,
-                    &binding.contract.seller_did,
+                    &binding.purchase.seller_did,
                     &body,
                 )
                 .await?;
@@ -188,12 +164,12 @@ impl RpcHandler {
                     .as_u64()
                     .context("Invalid verification progress")?;
                 anyhow::ensure!(
-                    remote["total_bytes"].as_u64() == Some(binding.contract.content_size)
-                        && completed <= binding.contract.content_size
+                    remote["total_bytes"].as_u64() == Some(binding.purchase.content_size)
+                        && completed <= binding.purchase.content_size
                         && remote["viewing_seconds"].as_u64() == Some(duration),
                     "Rental preparation terms changed"
                 );
-                serde_json::json!({"state":"preparing","completed_bytes":completed,"total_bytes":binding.contract.content_size,
+                serde_json::json!({"state":"preparing","completed_bytes":completed,"total_bytes":binding.purchase.content_size,
                     "viewing_seconds":duration,"started_at":started_at,"expires_at":expires_at})
             }
             "ready" if ready_id.is_none() => {
@@ -204,7 +180,7 @@ impl RpcHandler {
                 anyhow::ensure!(
                     parsed.to_string() == id
                         && parsed.get_version_num() == 4
-                        && remote["total_bytes"].as_u64() == Some(binding.contract.content_size)
+                        && remote["total_bytes"].as_u64() == Some(binding.purchase.content_size)
                         && remote["viewing_seconds"].as_u64() == Some(duration),
                     "Rental readiness changed"
                 );

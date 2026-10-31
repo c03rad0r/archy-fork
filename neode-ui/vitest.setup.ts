@@ -14,3 +14,18 @@ config.global.mocks = { ...(config.global.mocks ?? {}), $ver: displayVersion }
 // behavior in unit tests; media-specific suites can still replace these spies.
 HTMLMediaElement.prototype.pause = vi.fn()
 HTMLMediaElement.prototype.load = vi.fn()
+
+// jsdom has the dialog element but not its modal methods. Keep the observable
+// open/close state for mounted parent tests; real-browser tests cover top-layer
+// placement and focus behavior. Individual dialog suites can still spy on these.
+if (!HTMLDialogElement.prototype.showModal) {
+  HTMLDialogElement.prototype.showModal = function () { this.open = true }
+}
+if (!HTMLDialogElement.prototype.close) {
+  HTMLDialogElement.prototype.close = function (returnValue?: string) {
+    if (!this.open) return
+    if (returnValue !== undefined) this.returnValue = returnValue
+    this.open = false
+    this.dispatchEvent(new Event('close'))
+  }
+}

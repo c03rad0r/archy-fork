@@ -24,6 +24,43 @@ struct CancelParams {
     operation_id: String,
 }
 impl RpcHandler {
+    pub(super) async fn handle_native_rental_inspect(
+        &self, input: Option<serde_json::Value>, session: &Option<String>,
+    ) -> Result<serde_json::Value> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Inspect { publication: crate::native_rental_checkout::Publication }
+        let params: Inspect = serde_json::from_value(input.context("Missing signed rental")?)?;
+        self.playback_context(session).await?;
+        let expected = params.publication.selection("cashu")?;
+        let identity = crate::identity::NodeIdentity::load_existing(&self.config.data_dir.join("identity")).await?;
+        let buyer = identity.did_key()?;
+        if buyer == expected.seller_did { return Ok(serde_json::json!({"state":"owner"})); }
+        let original = {
+            let Some(journal) = Journal::inspect(&self.config.data_dir).await? else {
+                return Ok(serde_json::json!({"state":"none"}));
+            };
+            let records = journal.find_buyers(&buyer, &expected.seller_did, &expected.content_id).await?;
+            let live: Vec<_> = records.iter().filter(|r| !matches!(r.phase,
+                crate::content_purchase::BuyerPhase::Delivered | crate::content_purchase::BuyerPhase::Cancelled)).collect();
+            let record = if live.len() == 1 { live[0] } else if live.is_empty() && records.len() == 1 {
+                &records[0]
+            } else if records.is_empty() { return Ok(serde_json::json!({"state":"none"})); }
+            else { return Ok(serde_json::json!({"state":"recovery"})); };
+            let Some(_) = record.receipt() else {
+                return Ok(serde_json::json!({"state":"recovery","operation_id":record.contract.id}));
+            };
+            let (receipt, _) = journal.original_settled_rental(&record.contract, &params.publication).await?;
+            (record.contract.clone(), receipt.capability)
+        };
+        let onion = crate::content_purchase_transport::seller_onion_for_did(&self.config.data_dir, &expected.seller_did).await?;
+        let transport = FipsPurchaseTransport::load(self.config.data_dir.clone(), onion).await?;
+        let mut result = tokio::time::timeout(std::time::Duration::from_secs(25),
+            transport.inspect_rental_window(&original.0, &original.1, expected.viewing_seconds)).await??;
+        result["operation_id"] = original.0.id.into();
+        Ok(result)
+    }
+
     pub(super) async fn handle_content_purchase(
         &self,
         params: Option<serde_json::Value>,
@@ -142,6 +179,9 @@ impl RpcHandler {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RentalParams {
+    publication: Option<crate::native_rental_checkout::Publication>,
+    payment_method: Option<String>,
+    fee_limit_sats: Option<u64>,
     #[serde(default)]
     retry_preparation: bool,
     #[serde(default)]
@@ -154,7 +194,139 @@ struct RentalParams {
     max_wallet_debit: u64,
     consent: Option<PurchaseConsent>,
 }
+
+#[cfg(test)]
+mod native_checkout_tests {
+    use super::*;
+    #[tokio::test]
+    async fn unsigned_checkout_and_self_rental_refuse_before_peer_or_payment_journals() {
+        let root = tempfile::tempdir().unwrap();
+        let identity = crate::identity::NodeIdentity::load_or_create(&root.path().join("identity"))
+            .await
+            .unwrap();
+        let mut config = crate::config::Config::default();
+        config.data_dir = root.path().into();
+        let handler = RpcHandler::new(
+            config,
+            std::sync::Arc::new(crate::state::StateManager::new()),
+            std::sync::Arc::new(crate::monitoring::MetricsStore::new()),
+            crate::session::SessionStore::new_for_tests(root.path().join("sessions.json")),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let handler = std::sync::Arc::new(handler);
+        let params = serde_json::json!({"seller_did":identity.did_key().unwrap(),
+            "content_id":"registered_fixture", "expected_sha256":"ab".repeat(32),
+            "expected_price_sats":8,"expected_viewing_seconds":3600,"max_wallet_debit":8});
+        let missing = handler
+            .dispatch("content.native-rental-checkout", Some(params.clone()), &None)
+            .await
+            .unwrap_err();
+        assert!(missing
+            .to_string()
+            .contains("Signed rental publication required"));
+        let owner = handler
+            .dispatch("content.rental-purchase", Some(params.clone()), &None)
+            .await
+            .unwrap_err();
+        assert!(owner.to_string().contains("Owner preview required"));
+        // Actual legacy dispatch, distinct seller, and unknown consent must
+        // all refuse omission before peer lookup, wallet planning or journals.
+        let mut foreign = params;
+        foreign["seller_did"] = crate::identity::did_key_from_pubkey_hex(&"02".repeat(32)).unwrap().into();
+        for method in ["content.rental-purchase", "content.native-rental-checkout"] {
+            for consent in [serde_json::Value::Null, serde_json::json!({
+                "operation_id":uuid::Uuid::new_v4().to_string(),
+                "envelope_sha256":"ab".repeat(32),"wallet_debit_sats":8
+            })] {
+                foreign["consent"] = consent;
+                let error = handler.dispatch(method, Some(foreign.clone()), &None).await.unwrap_err();
+                assert!(error.to_string().contains("Signed rental publication required"), "{method}: {error}");
+            }
+        }
+        assert!(!root.path().join("content-purchases").exists());
+        // An original publication remains binding after restart. Its presence
+        // cannot turn an omitted-publication/unknown-consent request into a new
+        // attempt. No transport or wallet fixture is needed to pass this gate.
+        let terms = serde_json::json!({"nodeDid":foreign["seller_did"],"contentId":"registered_fixture",
+            "sha256":"ab".repeat(32),"priceSats":8,"viewingSeconds":3600,"paymentMethods":["cashu"]});
+        let tags = [("d", "project".to_owned()), ("title", "Fixture".to_owned()),
+            ("protocol", "archipelago-rental-v1".to_owned()), ("t", "archipelago-rental-v1".to_owned()),
+            ("rental", terms.to_string()), ("expiration", "2000".to_owned())]
+            .into_iter().map(|(k,v)| nostr_sdk::Tag::parse(vec![k.to_owned(),v]).unwrap());
+        let event = nostr_sdk::EventBuilder::new(nostr_sdk::Kind::Custom(34235), "fixture")
+            .tags(tags).custom_created_at(nostr_sdk::Timestamp::from(1000u64))
+            .sign_with_keys(&nostr_sdk::Keys::generate()).unwrap();
+        let publication: crate::native_rental_checkout::Publication =
+            serde_json::from_value(serde_json::to_value(event).unwrap()).unwrap();
+        let original_id = uuid::Uuid::new_v4().to_string();
+        {
+            let journal = Journal::open(root.path()).await.unwrap();
+            journal.retain_rental_publication(&original_id, &publication).await.unwrap();
+        }
+        foreign["consent"]["operation_id"] = original_id.clone().into();
+        let error = handler.dispatch("content.rental-purchase", Some(foreign.clone()), &None).await.unwrap_err();
+        assert!(error.to_string().contains("Signed rental publication required"));
+        foreign["publication"] = serde_json::to_value(&publication).unwrap();
+        foreign["publication"]["content"] = "tampered".into();
+        assert!(handler.dispatch("content.rental-purchase", Some(foreign.clone()), &None).await.is_err());
+        let journal = Journal::open(root.path()).await.unwrap();
+        journal.check_rental_publication(&original_id, &publication).await.unwrap();
+        assert!(journal.find_buyers(&identity.did_key().unwrap(), foreign["seller_did"].as_str().unwrap(), "registered_fixture").await.unwrap().is_empty());
+        assert!(!root.path().join("wallet/ecash.json").exists());
+        assert!(!root.path().join("wallet/send-operations").exists());
+    }
+}
 impl RpcHandler {
+    pub(super) async fn handle_native_rental_checkout(
+        &self,
+        input: Option<serde_json::Value>,
+    ) -> Result<serde_json::Value> {
+        let value = input.context("Missing signed rental checkout")?;
+        let params: RentalParams = serde_json::from_value(value.clone())?;
+        anyhow::ensure!(
+            params.publication.is_some(),
+            "Signed rental publication required"
+        );
+        if params.payment_method.as_deref() == Some("lightning") {
+            anyhow::ensure!(
+                !params.renew_expired,
+                "Recover the original Lightning rental; renewal is not offered"
+            );
+            let publication = params.publication.unwrap();
+            let selected = publication.selection("lightning")?;
+            anyhow::ensure!(
+                selected.seller_did == params.seller_did
+                    && selected.content_id == params.content_id
+                    && selected.sha256 == params.expected_sha256
+                    && selected.price_sats == params.expected_price_sats
+                    && selected.viewing_seconds == params.expected_viewing_seconds,
+                "Signed rental selection changed"
+            );
+            return self
+                .handle_native_lightning_checkout(
+                    publication,
+                    params
+                        .fee_limit_sats
+                        .context("Choose an explicit routing fee limit")?,
+                    params.max_wallet_debit,
+                    params.consent,
+                )
+                .await;
+        }
+        anyhow::ensure!(
+            params
+                .payment_method
+                .as_deref()
+                .is_none_or(|method| method == "cashu")
+                && params.fee_limit_sats.is_none(),
+            "Not offered"
+        );
+        self.handle_content_rental_purchase(Some(value)).await
+    }
+
     pub(super) async fn handle_content_rental_purchase(
         &self,
         input: Option<serde_json::Value>,
@@ -176,14 +348,34 @@ impl RpcHandler {
             crate::identity::NodeIdentity::load_existing(&self.config.data_dir.join("identity"))
                 .await?;
         let buyer = identity.did_key()?;
+        anyhow::ensure!(
+            buyer != params.seller_did,
+            "Owner preview required; no rental payment started"
+        );
+        let expected = caller::ExpectedRental {
+            publication: params.publication,
+            seller_did: params.seller_did,
+            content_id: params.content_id.clone(),
+            sha256: params.expected_sha256,
+            price_sats: params.expected_price_sats,
+            viewing_seconds: params.expected_viewing_seconds,
+        };
+        // This dispatched legacy RPC is also a creation entrypoint. Omitting
+        // publication must not bypass either signature or retained binding.
+        expected.publication.as_ref()
+            .context("Signed rental publication required")?
+            .verify(&expected)?;
+        // Node DID is the native principal. The app's authenticated owner API
+        // guards creator preview; a Nostr key is not an Ed25519 node key.
         let onion = crate::content_purchase_transport::seller_onion_for_did(
             &self.config.data_dir,
-            &params.seller_did,
+            &expected.seller_did,
         )
         .await?;
         let transport = FipsPurchaseTransport::load(self.config.data_dir.clone(), onion.clone())
             .await?
-            .retry_preparation(params.retry_preparation);
+            .retry_preparation(params.retry_preparation)
+            .expected_rental(expected.clone());
         // Hold the same outer admission lock as every other payment rail,
         // including quote recovery and delayed consent callbacks. Check journals
         // only after locking so an in-flight alternate rail cannot be missed.
@@ -204,13 +396,6 @@ impl RpcHandler {
             crate::container::registration_pin::installed_context(&data, &identity, &state)
         })
         .await??;
-        let expected = caller::ExpectedRental {
-            seller_did: params.seller_did,
-            content_id: params.content_id.clone(),
-            sha256: params.expected_sha256,
-            price_sats: params.expected_price_sats,
-            viewing_seconds: params.expected_viewing_seconds,
-        };
         if params.renew_expired {
             let journal = Journal::open(&self.config.data_dir).await?;
             let matching = journal
@@ -225,18 +410,13 @@ impl RpcHandler {
                 "Multiple original rentals require recovery"
             );
             if let Some(record) = settled.into_iter().next() {
-                let capability = record
-                    .receipt()
-                    .context("Original rental receipt is missing")?
-                    .capability
-                    .clone();
-                let original_duration = journal
-                    .protocol_envelope("buyer", &record.contract.id)
-                    .await?
-                    .context("Original rental terms are missing")?
-                    .offer
-                    .viewing_seconds
-                    .context("Original purchase is not a timed rental")?;
+                // Explicit renewal first reconciles only the original paid
+                // lease. Missing historical publication is never backfilled,
+                // and normal new-spend admission stays strict. Authenticated
+                // original expiry below must succeed before retiring this lease.
+                let publication = expected.publication.as_ref().context("Signed rental publication required")?;
+                let (receipt, original_duration) = journal.original_settled_rental(&record.contract, publication).await?;
+                let capability = receipt.capability;
                 let (started, expires) = transport
                     .expired_rental_window(&record.contract, &capability, original_duration)
                     .await?;

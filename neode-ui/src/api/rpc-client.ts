@@ -133,6 +133,7 @@ class RPCClient {
       const timeoutId = setTimeout(() => controller.abort(), timeout)
       const onExternalAbort = () => controller.abort()
       external?.addEventListener('abort', onExternalAbort, { once: true })
+      let applicationError = false
 
       try {
         const headers: Record<string, string> = {
@@ -219,6 +220,7 @@ class RPCClient {
         const data: RPCResponse<T> = await response.json()
 
         if (data.error) {
+          applicationError = true
           throw new Error(data.error.message || 'RPC Error')
         }
 
@@ -226,6 +228,8 @@ class RPCClient {
       } catch (error) {
         clearTimeout(timeoutId)
         external?.removeEventListener('abort', onExternalAbort)
+        // A parsed RPC refusal is final, even if its message mentions network failures.
+        if (applicationError) throw error
         if (error instanceof Error) {
           if (error.name === 'AbortError') {
             // Caller-initiated abort is final — never retried.
@@ -255,7 +259,7 @@ class RPCClient {
   }
 
   // Convenience methods
-  async login(password: string): Promise<{ requires_totp?: boolean } | null> {
+  async login(password: string): Promise<{ requires_totp?: boolean; signer?: boolean } | null> {
     return this.call({
       method: 'auth.login',
       params: {

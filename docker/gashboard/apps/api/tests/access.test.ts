@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { once } from "node:events";
+import vm from "node:vm";
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from "nostr-tools";
 import { AccessList } from "../src/access/store.js";
 
@@ -38,7 +39,8 @@ test("signed logins, owner-only invitations, immediate revocation, and provider 
   process.env.ACCESS_LIST_PATH = join(dir, "api-access.json");
   process.env.ARCHIPELAGO_PROVIDER_PATH = join(dir, "provider.js");
   process.env.LOG_LEVEL = "silent";
-  writeFileSync(process.env.ARCHIPELAGO_PROVIDER_PATH, "window.nostr = { test: true };");
+  writeFileSync(process.env.ARCHIPELAGO_PROVIDER_PATH,
+    "window.nostr = { test: true }; window.archipelagoNostr = { selectIdentity() {} };");
   const { buildApp } = await import("../src/server.js");
   const server = buildApp().listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -62,6 +64,19 @@ test("signed logins, owner-only invitations, immediate revocation, and provider 
     const ownerToken = (await ownerLogin.json()).token as string;
     assert.equal((await call("/api/access", ownerToken, "POST", { npub: "not-a-key" })).status, 400);
     assert.equal((await call("/api/access", ownerToken, "POST", { npub: viewerNpub })).status, 200);
+    // Synthetic external HTTPS reverse-proxy path: invited viewers need only
+    // their own signed event, not a node administrator session.
+    async function publicLogin(key: Uint8Array, signedOrigin = "https://miners.example") {
+      const event = finalizeEvent({ kind: 27235, created_at: Math.floor(Date.now() / 1000),
+        tags: [["u", signedOrigin + "/api/auth/login"], ["method", "POST"]], content: "" }, key);
+      return fetch(base + "/api/auth/login", { method: "POST", headers: {
+        "x-forwarded-proto": "https", "x-forwarded-host": "miners.example",
+        authorization: "Nostr " + Buffer.from(JSON.stringify(event)).toString("base64"),
+      } });
+    }
+    assert.equal((await publicLogin(viewer)).status, 200);
+    assert.equal((await publicLogin(viewer, "https://wrong.example")).status, 401);
+    assert.equal((await publicLogin(outsider)).status, 403);
     const viewerLogin = await login(viewer);
     assert.equal(viewerLogin.status, 200);
     const viewerToken = (await viewerLogin.json()).token as string;
@@ -85,7 +100,22 @@ test("signed logins, owner-only invitations, immediate revocation, and provider 
     assert.deepEqual(JSON.parse(readFileSync(process.env.ACCESS_LIST_PATH, "utf8")), []);
     const provider = await call("/nostr-provider.js");
     assert.equal(provider.headers.get("cache-control"), "no-cache, no-store");
-    assert.match(await provider.text(), /if \(!window.nostr\)/);
+    const providerSource = await provider.text();
+    assert.match(providerSource, /if \(!window.nostr\)/);
+    // Exercise the actual served wrapper with a legacy mounted host provider,
+    // not just the newer provider baked into the app image.
+    const nativeWindow: any = {};
+    vm.runInNewContext(providerSource, { window: nativeWindow });
+    assert.equal(nativeWindow.archipelagoNostr.provider, nativeWindow.nostr);
+    const originalNative = nativeWindow.nostr;
+    nativeWindow.nostr = { extension: true };
+    assert.equal(nativeWindow.archipelagoNostr.provider, originalNative);
+    assert.notEqual(nativeWindow.archipelagoNostr.provider, nativeWindow.nostr);
+    const extensionWindow: any = { nostr: { extension: true } };
+    const extension = extensionWindow.nostr;
+    vm.runInNewContext(providerSource, { window: extensionWindow });
+    assert.equal(extensionWindow.nostr, extension);
+    assert.equal(extensionWindow.archipelagoNostr, undefined);
     assert.equal((await call("/api/not-real")).status, 404);
   } finally {
     server.closeAllConnections();

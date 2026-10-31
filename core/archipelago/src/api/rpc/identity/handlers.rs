@@ -1,11 +1,16 @@
 use super::*;
 use crate::api::rpc::RpcHandler;
 use crate::identity_manager::{
-    is_node_identity, IdentityManager, IdentityProfile, IdentityPurpose,
+    is_node_identity, IdentityManager, IdentityOrigin, IdentityProfile, IdentityPurpose,
+    IdentityRecord,
 };
 use crate::network::did_dht;
+use crate::remote_signer::{
+    parse_bunker_uri, NostrConnectPairing, NostrConnectSigner, Pairings, MAX_RELAYS,
+};
 use anyhow::{Context, Result};
 use nostr_sdk::ToBech32;
+use std::sync::Arc;
 
 impl RpcHandler {
     /// List all identities with their default status.
@@ -64,6 +69,8 @@ impl RpcHandler {
                     "nostr_pubkey": nostr_pubkey,
                     "nostr_npub": nostr_npub,
                     "profile": id.profile,
+                    "origin": id.origin,
+                    "signer": id.signer,
                 })
             })
             .collect();
@@ -175,7 +182,103 @@ impl RpcHandler {
             "is_default": is_default,
             "nostr_pubkey": record.nostr_pubkey,
             "nostr_npub": record.nostr_npub,
+            "origin": record.origin,
+            "signer": record.signer,
         }))
+    }
+
+    /// Link an identity to a remote NIP-46 signer (`bunker://` URI).
+    ///
+    /// The Nostr key stays on the signer; the node stores a client key the
+    /// signer authorises once, with the URI's one-time secret. Dashboard
+    /// only: `api::rpc` refuses this method from app origins.
+    pub(in crate::api::rpc) async fn handle_identity_link_nip46(
+        &self,
+        params: Option<serde_json::Value>,
+    ) -> Result<serde_json::Value> {
+        let params = params.unwrap_or_default();
+        let bunker_uri = params
+            .get("bunker_uri")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| anyhow::anyhow!("Missing required parameter: bunker_uri"))?;
+        let (name, purpose) = link_name_and_purpose(&params)?;
+        let uri = parse_bunker_uri(bunker_uri)?;
+
+        let data_dir = self.config.data_dir.clone();
+        let identity_dir = data_dir.join("identity");
+        let node_nostr_pubkey =
+            crate::nostr_discovery::existing_nostr_pubkey(&identity_dir).await?;
+        // Run to completion even if the HTTP request is dropped: the `connect`
+        // spends the URI's one-time secret, and an abandoned link would leave
+        // the signer authorised with no identity file to show for it.
+        let record = tokio::spawn(async move {
+            let manager = IdentityManager::new(&data_dir).await?;
+            let client_keys = nostr_sdk::Keys::generate();
+            let signer = NostrConnectSigner::connect(&uri, client_keys.clone()).await?;
+            manager
+                .create_linked(
+                    name,
+                    purpose,
+                    &uri,
+                    &client_keys,
+                    &signer,
+                    node_nostr_pubkey.as_deref(),
+                )
+                .await
+        })
+        .await
+        .context("Link task failed")??;
+
+        Ok(linked_identity_json(&record))
+    }
+
+    /// Start linking an identity from a `nostrconnect://` link that the
+    /// signer scans: `{ name, purpose?, relays }` gives `{ pairing_id, uri }`.
+    /// The relays must be reachable from the signer's device. Dashboard only,
+    /// like `identity.link-nip46`.
+    pub(in crate::api::rpc) async fn handle_identity_link_nostrconnect_start(
+        &self,
+        params: Option<serde_json::Value>,
+    ) -> Result<serde_json::Value> {
+        let params = params.unwrap_or_default();
+        let (name, purpose) = link_name_and_purpose(&params)?;
+        let relays = pairing_relays(&params)?;
+
+        let identity_dir = self.config.data_dir.join("identity");
+        let node_nostr_pubkey =
+            crate::nostr_discovery::existing_nostr_pubkey(&identity_dir).await?;
+        let manager = Arc::new(IdentityManager::new(&self.config.data_dir).await?);
+        let (pairing_id, uri) = manager.start_nostrconnect_pairing(
+            &Pairings::global(),
+            Arc::new(NostrConnectPairing),
+            name,
+            purpose,
+            relays,
+            node_nostr_pubkey,
+        )?;
+        Ok(serde_json::json!({ "pairing_id": pairing_id, "uri": uri }))
+    }
+
+    /// Poll a `nostrconnect://` pairing: `{ pairing_id }` gives
+    /// `{ status: "pending" }` (within 10 s) or
+    /// `{ status: "linked", identity }`; a failed, expired or unknown pairing
+    /// is an error.
+    pub(in crate::api::rpc) async fn handle_identity_link_nostrconnect_finish(
+        &self,
+        params: Option<serde_json::Value>,
+    ) -> Result<serde_json::Value> {
+        let params = params.unwrap_or_default();
+        let pairing_id = params
+            .get("pairing_id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| anyhow::anyhow!("Missing required parameter: pairing_id"))?;
+        Ok(match Pairings::global().finish(pairing_id).await? {
+            Some(record) => serde_json::json!({
+                "status": "linked",
+                "identity": linked_identity_json(&record),
+            }),
+            None => serde_json::json!({ "status": "pending" }),
+        })
     }
 
     /// Delete an identity.
@@ -191,6 +294,11 @@ impl RpcHandler {
         validate_identity_id(id)?;
 
         let manager = IdentityManager::new(&self.config.data_dir).await?;
+        // Its login enrolment goes first, so a delete that fails part-way
+        // never leaves an enrolment behind. Password login is unaffected.
+        if self.auth_manager.remove_login_signer(id).await? {
+            tracing::info!(identity = %id, "Removed the login enrolment of a deleted identity");
+        }
         manager.delete(id).await?;
 
         Ok(serde_json::json!({ "ok": true }))
@@ -407,7 +515,8 @@ impl RpcHandler {
     /// Accepts either:
     ///   - `event_hash` (hex) + `id` — sign a pre-computed hash
     ///   - `event` (full event object) — compute NIP-01 hash, fill pubkey, sign
-    /// If `id` is omitted, uses the default identity.
+    /// If `id` is omitted, uses the default identity. Linked identities take
+    /// only `event`: their remote signer signs it and the result is verified.
     pub(in crate::api::rpc) async fn handle_identity_nostr_sign(
         &self,
         params: Option<serde_json::Value>,
@@ -437,6 +546,11 @@ impl RpcHandler {
             .clone()
             .ok_or_else(|| anyhow::anyhow!("Identity has no Nostr key"))?;
 
+        let linked = identity.origin == IdentityOrigin::Linked;
+        if linked && params.get("event_hash").is_some() {
+            anyhow::bail!("linked identities sign full events only");
+        }
+
         if let Some(event_hash) = params.get("event_hash").and_then(|v| v.as_str()) {
             // Direct hash signing
             let signature = manager.nostr_sign(&id, event_hash).await?;
@@ -450,19 +564,63 @@ impl RpcHandler {
 
         let kind = event.get("kind").and_then(|v| v.as_u64()).unwrap_or(1);
         let content = event.get("content").and_then(|v| v.as_str()).unwrap_or("");
-        let created_at = event
-            .get("created_at")
-            .and_then(|v| v.as_u64())
-            .unwrap_or_else(|| {
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs()
-            });
+        let given_created_at = event.get("created_at").and_then(|v| v.as_u64());
+        let created_at = given_created_at.unwrap_or_else(|| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs()
+        });
         let tags = event
             .get("tags")
             .cloned()
             .unwrap_or_else(|| serde_json::json!([]));
+
+        if linked {
+            let pubkey = nostr_sdk::PublicKey::from_hex(&pubkey_hex)
+                .context("Invalid Nostr key on identity")?;
+            let kind = u16::try_from(kind).map_err(|_| anyhow::anyhow!("Invalid event kind"))?;
+            let tag_list: Vec<Vec<String>> = serde_json::from_value(tags.clone())
+                .map_err(|_| anyhow::anyhow!("Invalid event tags: expected arrays of strings"))?;
+            let tag_list = tag_list
+                .into_iter()
+                .map(nostr_sdk::Tag::parse)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| anyhow::anyhow!("Invalid event tags: a tag is empty"))?;
+            // Without a created_at, the timestamp is fixed by the first
+            // attempt, so the dashboard's retries share one signer prompt.
+            let signed = match given_created_at {
+                Some(created_at) => {
+                    let unsigned = nostr_sdk::UnsignedEvent::new(
+                        pubkey,
+                        nostr_sdk::Timestamp::from(created_at),
+                        nostr_sdk::Kind::from(kind),
+                        tag_list,
+                        content,
+                    );
+                    manager.sign_linked_event(&id, unsigned).await?
+                }
+                None => {
+                    manager
+                        .sign_linked_event_now(
+                            &id,
+                            nostr_sdk::Kind::from(kind),
+                            tag_list,
+                            content.to_string(),
+                        )
+                        .await?
+                }
+            };
+            return Ok(serde_json::json!({
+                "id": signed.id.to_hex(),
+                "pubkey": pubkey_hex,
+                "created_at": signed.created_at.as_secs(),
+                "kind": kind,
+                "tags": tags,
+                "content": content,
+                "sig": signed.sig.to_string(),
+            }));
+        }
 
         // NIP-01 serialization: [0, pubkey, created_at, kind, tags, content]
         let serialized = serde_json::json!([0, pubkey_hex, created_at, kind, tags, content]);
@@ -917,5 +1075,129 @@ impl RpcHandler {
             "published": published,
             "resolvable": resolvable,
         }))
+    }
+}
+
+/// `name` (required, at most 100 characters) and `purpose` (default
+/// personal) for the link methods.
+fn link_name_and_purpose(params: &serde_json::Value) -> Result<(String, IdentityPurpose)> {
+    let name = params
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("Missing required parameter: name"))?;
+    if name.len() > 100 {
+        anyhow::bail!("Identity name must be 100 characters or fewer");
+    }
+    let purpose = match params.get("purpose").and_then(|v| v.as_str()) {
+        Some("business") => IdentityPurpose::Business,
+        Some("anonymous") => IdentityPurpose::Anonymous,
+        _ => IdentityPurpose::Personal,
+    };
+    Ok((name.to_string(), purpose))
+}
+
+/// A newly linked identity, in the shape `identity.get` uses.
+fn linked_identity_json(record: &IdentityRecord) -> serde_json::Value {
+    serde_json::json!({
+        "id": record.id,
+        "name": record.name,
+        "purpose": record.purpose,
+        "pubkey": record.pubkey_hex,
+        "did": record.did,
+        "created_at": record.created_at,
+        "nostr_pubkey": record.nostr_pubkey,
+        "nostr_npub": record.nostr_npub,
+        "profile": record.profile,
+        "origin": record.origin,
+        "signer": record.signer,
+    })
+}
+
+/// The `relays` for a `nostrconnect://` pairing: one to [`MAX_RELAYS`]
+/// `ws(s)://` URLs.
+fn pairing_relays(params: &serde_json::Value) -> Result<Vec<nostr_sdk::RelayUrl>> {
+    let relays = params
+        .get("relays")
+        .and_then(|v| v.as_array())
+        .filter(|r| !r.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("Missing required parameter: relays"))?;
+    if relays.len() > MAX_RELAYS {
+        anyhow::bail!("Invalid relays: at most {MAX_RELAYS}");
+    }
+    relays
+        .iter()
+        .map(|r| {
+            r.as_str()
+                .and_then(|r| nostr_sdk::RelayUrl::parse(r).ok())
+                .ok_or_else(|| {
+                    anyhow::anyhow!("Invalid relay {}: expected a ws:// or wss:// URL", r)
+                })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn deleting_an_identity_drops_its_login_enrolment() {
+        let handler = crate::api::rpc::tests_support::test_rpc_handler().await;
+        let (handler, dir) = (handler.0, handler.1);
+        let auth = crate::auth::AuthManager::new(dir.path().to_path_buf());
+        auth.setup_user("password123").await.unwrap();
+        let manager = IdentityManager::new(dir.path()).await.unwrap();
+        let record = manager
+            .create("Signer".to_string(), IdentityPurpose::Personal)
+            .await
+            .unwrap();
+        auth.add_login_signer(crate::auth::LoginSigner {
+            identity_id: record.id.clone(),
+            pubkey: "ab".repeat(32),
+            added_at: "2026-10-03T00:00:00Z".to_string(),
+        })
+        .await
+        .unwrap();
+
+        handler
+            .handle_identity_delete(Some(serde_json::json!({ "id": record.id })))
+            .await
+            .unwrap();
+        assert!(auth.login_signers().await.unwrap().is_empty());
+        assert!(manager.get(&record.id).await.is_err());
+        assert!(auth.verify_password("password123").await.unwrap());
+    }
+
+    #[test]
+    fn pairing_relays_are_one_to_eight_websocket_urls() {
+        let relays = |n: usize| {
+            let list: Vec<String> = (0..n)
+                .map(|i| format!("wss://relay{i}.example.com"))
+                .collect();
+            serde_json::json!({ "relays": list })
+        };
+        assert_eq!(pairing_relays(&relays(1)).unwrap().len(), 1);
+        assert_eq!(
+            pairing_relays(&relays(MAX_RELAYS)).unwrap().len(),
+            MAX_RELAYS
+        );
+        assert_eq!(
+            pairing_relays(&relays(MAX_RELAYS + 1))
+                .unwrap_err()
+                .to_string(),
+            "Invalid relays: at most 8"
+        );
+        assert_eq!(
+            pairing_relays(&relays(0)).unwrap_err().to_string(),
+            "Missing required parameter: relays"
+        );
+        assert!(
+            pairing_relays(&serde_json::json!({ "relays": ["https://relay.example.com"] }))
+                .unwrap_err()
+                .to_string()
+                .starts_with("Invalid relay")
+        );
     }
 }

@@ -17,7 +17,7 @@ use std::{
         unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     },
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Condvar, Mutex},
     time::{Duration, Instant},
 };
 
@@ -131,7 +131,7 @@ fn selected_mime(selection: &AuthorizedSelection) -> Result<&'static str> {
         _ => anyhow::bail!("Select an MP4, WebM or QuickTime video for this registration"),
     }
 }
-fn terms(receipt: &Receipt) -> Result<String> {
+pub(crate) fn terms(receipt: &Receipt) -> Result<String> {
     Ok(hash(&serde_json::to_vec(&serde_json::json!([
         "archipelago.registered-media.terms.v1",
         receipt.node_did,
@@ -649,9 +649,66 @@ pub(crate) struct RentalWindow {
     pub started_at: u64,
     pub expires_at: u64,
 }
+// Private projection built only after the durable rail-specific settlement and
+// authenticated principal/capability checks below. Never deserialize this from
+// a client request or synthesize a Cashu contract for another payment rail.
+struct SettledRental {
+    id: String,
+    buyer_did: String,
+    content_id: String,
+    content_sha256: String,
+    content_size: u64,
+    terms_sha256: String,
+    price_sats: u64,
+    viewing_seconds: Option<u64>,
+    payment_method: &'static str,
+    context_hash: String,
+}
+impl SettledRental {
+    fn from_cashu(contract: &Contract) -> Result<Self> {
+        Ok(Self {
+            id: contract.id.clone(),
+            buyer_did: contract.buyer_did.clone(),
+            content_id: contract.content_id.clone(),
+            content_sha256: contract.content_sha256.clone(),
+            content_size: contract.content_size,
+            terms_sha256: contract.terms_sha256.clone(),
+            price_sats: contract.minimum_net_sats,
+            viewing_seconds: None, // The original Cashu terms hash binds duration.
+            payment_method: "cashu",
+            context_hash: contract.context_hash()?, // Preserve existing leases exactly.
+        })
+    }
+    fn from_lightning(
+        authority: &crate::content_lightning::SettledRentalAuthority,
+    ) -> Result<Self> {
+        let binding = &authority.binding;
+        binding.validate()?;
+        let terms = binding
+            .rental
+            .as_ref()
+            .context("Original timed terms missing")?;
+        Ok(Self {
+            id: binding.id.clone(),
+            buyer_did: binding.buyer_did.clone(),
+            content_id: binding.content_id.clone(),
+            content_sha256: terms.content_sha256.clone(),
+            content_size: terms.content_size,
+            terms_sha256: terms.terms_sha256.clone(),
+            price_sats: binding.price_sats,
+            viewing_seconds: Some(terms.viewing_seconds),
+            payment_method: "lightning",
+            context_hash: hash(&serde_json::to_vec(&(
+                "archipelago-lightning-rental-v1",
+                binding,
+                &authority.payment_hash,
+            ))?),
+        })
+    }
+}
 fn verify_lease(
     lease: &Lease,
-    contract: &Contract,
+    contract: &SettledRental,
     capability: &str,
     duration: u64,
 ) -> Result<RentalWindow> {
@@ -660,7 +717,7 @@ fn verify_lease(
             && lease.purchase_id == contract.id
             && lease.buyer_did == contract.buyer_did
             && lease.content_id == contract.content_id
-            && lease.contract_hash == contract.context_hash()?
+            && lease.contract_hash == contract.context_hash
             && lease.capability_hash == hash(capability.as_bytes())
             && lease.started_at.checked_add(duration) == Some(lease.expires_at),
         "Persisted rental terms changed"
@@ -670,7 +727,7 @@ fn verify_lease(
         expires_at: lease.expires_at,
     })
 }
-fn verify_settled_terms(record: &Registered, contract: &Contract) -> Result<()> {
+fn verify_settled_terms(record: &Registered, contract: &SettledRental) -> Result<()> {
     anyhow::ensure!(
         contract.content_sha256 == record.receipt.sha256
             && contract.content_size == record.stamp.size
@@ -680,22 +737,127 @@ fn verify_settled_terms(record: &Registered, contract: &Contract) -> Result<()> 
                 .receipt
                 .payment_methods
                 .iter()
-                .any(|method| method == "cashu")
-            && contract.minimum_net_sats == record.receipt.price_sats,
+                .any(|method| method == contract.payment_method)
+            && contract.price_sats == record.receipt.price_sats
+            && contract
+                .viewing_seconds
+                .is_none_or(|duration| duration == record.receipt.viewing_seconds),
         "Settled purchase does not match registered immutable terms"
     );
     Ok(())
 }
 /// Only explicit authenticated Start invokes this commit. Losing its response
 /// cannot reset the original clock; repeated Start returns the same window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StartCommitState {
+    Pending,
+    Committing,
+    Complete,
+    Cancelled,
+    Aborted,
+}
+
+struct StartCommitGate {
+    state: Mutex<StartCommitState>,
+    settled: Condvar,
+}
+
+impl StartCommitGate {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(StartCommitState::Pending),
+            settled: Condvar::new(),
+        }
+    }
+
+    fn ensure_active(&self) -> Result<()> {
+        let state = self
+            .state
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Rental Start commit gate was poisoned"))?;
+        anyhow::ensure!(
+            !matches!(
+                *state,
+                StartCommitState::Cancelled | StartCommitState::Aborted
+            ),
+            "Rental Start was cancelled before lease commit"
+        );
+        Ok(())
+    }
+
+    /// Cancellation and the durable write are linearized by the same state
+    /// transition. If the write has already won, cancellation waits for it to
+    /// settle so a detached blocking task cannot create a lease after Drop.
+    fn cancel(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        match *state {
+            StartCommitState::Pending => *state = StartCommitState::Cancelled,
+            StartCommitState::Committing => {
+                while *state == StartCommitState::Committing {
+                    state = self.settled.wait(state).unwrap_or_else(|e| e.into_inner());
+                }
+            }
+            StartCommitState::Complete
+            | StartCommitState::Cancelled
+            | StartCommitState::Aborted => {}
+        }
+    }
+
+    fn commit<T>(&self, write: impl FnOnce() -> Result<T>) -> Result<T> {
+        {
+            let mut state = self
+                .state
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Rental Start commit gate was poisoned"))?;
+            match *state {
+                StartCommitState::Pending => *state = StartCommitState::Committing,
+                StartCommitState::Cancelled => {
+                    *state = StartCommitState::Aborted;
+                    self.settled.notify_all();
+                    anyhow::bail!("Rental Start was cancelled before lease commit");
+                }
+                _ => anyhow::bail!("Rental Start commit state is invalid"),
+            }
+        }
+        let result = write();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        *state = if result.is_ok() {
+            StartCommitState::Complete
+        } else {
+            StartCommitState::Cancelled
+        };
+        self.settled.notify_all();
+        result
+    }
+
+    #[cfg(test)]
+    fn is_cancelled(&self) -> bool {
+        matches!(
+            *self.state.lock().unwrap_or_else(|e| e.into_inner()),
+            StartCommitState::Cancelled | StartCommitState::Aborted
+        )
+    }
+
+    #[cfg(test)]
+    fn wait_for_abort(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        while *state != StartCommitState::Aborted {
+            state = self.settled.wait(state).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+}
+
 fn start_ready(
     data_dir: &Path,
     identity: &NodeIdentity,
-    contract: &Contract,
+    contract: &SettledRental,
     capability: &str,
     ready_id: &str,
     now: impl Fn() -> Result<u64>,
+    commit: &StartCommitGate,
+    before_commit: impl FnOnce(),
 ) -> Result<RentalWindow> {
+    commit.ensure_active()?;
     let record = metadata_record(data_dir, identity, &contract.content_id)?;
     verify_settled_terms(&record, contract)?;
     {
@@ -714,6 +876,7 @@ fn start_ready(
     // A bounded actual byte read before the first clock. Later chunks are
     // verified immediately before delivery, including seek/range requests.
     ready.index.read_slice(&mut file, 0, 1)?;
+    commit.ensure_active()?;
     let held = keyed(data_dir, "lease", &contract.id)?;
     let path = held.path.join(format!("lease-{}.json", contract.id));
     if let Some(lease) = read::<Lease>(&path)? {
@@ -728,12 +891,13 @@ fn start_ready(
         purchase_id: contract.id.clone(),
         buyer_did: contract.buyer_did.clone(),
         content_id: contract.content_id.clone(),
-        contract_hash: contract.context_hash()?,
+        contract_hash: contract.context_hash.clone(),
         capability_hash: hash(capability.as_bytes()),
         started_at,
         expires_at,
     };
-    persist(&held, &path, &lease)?;
+    before_commit();
+    commit.commit(|| persist(&held, &path, &lease))?;
     Ok(RentalWindow {
         started_at,
         expires_at,
@@ -755,6 +919,47 @@ pub(crate) fn registered_terms(
     Ok((record.receipt, record.terms_sha256))
 }
 
+/// Registration consistency prerequisite, NOT invoice/offer/spend authority.
+/// Call before preparing a seller journal or invoking any provider. Network,
+/// provider availability and explicit financial consent require separate checks.
+pub(crate) fn validate_lightning_invoice_registration(
+    data_dir: &Path,
+    identity: &NodeIdentity,
+    authenticated_buyer: &str,
+    binding: &crate::content_lightning::Binding,
+) -> Result<()> {
+    binding.validate()?;
+    // Match the existing delivery identifier grammar before any instrument can
+    // be prepared; the shared legacy Binding intentionally accepts other UUIDs.
+    uuid(&binding.id)?;
+    registration_id(&binding.content_id)?;
+    anyhow::ensure!(
+        binding.buyer_did == authenticated_buyer && binding.seller_did == identity.did_key()?,
+        "Invoice principal changed"
+    );
+    let expected = binding
+        .rental
+        .as_ref()
+        .context("Timed invoice terms missing")?;
+    let (receipt, terms_hash) = registered_terms(data_dir, identity, &binding.content_id)?;
+    anyhow::ensure!(
+        receipt.content_id == binding.content_id
+            && receipt.node_did == binding.seller_did
+            && receipt
+                .payment_methods
+                .iter()
+                .any(|method| method == "lightning")
+            && receipt.price_sats > 0
+            && receipt.price_sats == binding.price_sats
+            && receipt.sha256 == expected.content_sha256
+            && receipt.size_bytes == expected.content_size.to_string()
+            && terms_hash == expected.terms_sha256
+            && receipt.viewing_seconds == expected.viewing_seconds,
+        "Invoice does not match ready immutable Lightning registration"
+    );
+    Ok(())
+}
+
 /// Only authenticated peer GET/range routes may call this. The capability is
 /// checked against this node's durable seller journal; client receipts do not
 /// establish payment. A lease is persisted before any bytes can be returned.
@@ -765,19 +970,20 @@ async fn paid_contract(
     purchase_id: &str,
     authenticated_buyer: &str,
     capability: &str,
-) -> Result<Contract> {
+) -> Result<SettledRental> {
     uuid(&purchase_id)?;
     registration_id(&content_id)?;
     anyhow::ensure!(
         capability.len() == 64 && capability.bytes().all(|c| c.is_ascii_hexdigit()),
         "Invalid delivery capability"
     );
-    let contract = {
+    let cashu = {
         let journal = Journal::open(data_dir).await?;
-        let record = journal
-            .seller(&purchase_id)
-            .await?
-            .context("Seller settlement is not durable")?;
+        journal.seller(&purchase_id).await?
+    };
+    // A present Cashu record is authoritative for its UUID. Never fall through
+    // to another rail on failed settlement/ownership/capability validation.
+    if let Some(record) = cashu {
         anyhow::ensure!(
             record.contract.buyer_did == authenticated_buyer
                 && record.contract.seller_did == identity.did_key()?
@@ -792,9 +998,27 @@ async fn paid_contract(
             constant_equal(capability, &receipt.capability),
             "Delivery capability does not match this purchase"
         );
-        record.contract
+        return SettledRental::from_cashu(&record.contract);
+    }
+    let authority = {
+        let journal = crate::content_lightning::Journal::open(data_dir).await?;
+        journal
+            .retained_rental_authority(
+                purchase_id,
+                authenticated_buyer,
+                &identity.did_key()?,
+                content_id,
+            )?
+            .context("Seller settlement is not durable")?
     };
-    Ok(contract)
+    anyhow::ensure!(
+        authority.binding.buyer_did == authenticated_buyer
+            && authority.binding.seller_did == identity.did_key()?
+            && authority.binding.content_id == content_id
+            && constant_equal(capability, &authority.capability),
+        "Paid content does not belong to this authenticated purchase"
+    );
+    SettledRental::from_lightning(&authority)
 }
 pub(crate) async fn prepare_paid(
     data_dir: PathBuf,
@@ -805,7 +1029,7 @@ pub(crate) async fn prepare_paid(
     capability: String,
     retry: bool,
 ) -> Result<crate::rental_readiness::Status> {
-    paid_contract(
+    let contract = paid_contract(
         &data_dir,
         &identity,
         &content_id,
@@ -814,9 +1038,37 @@ pub(crate) async fn prepare_paid(
         &capability,
     )
     .await?;
-    tokio::task::spawn_blocking(move || prepare_registered(data_dir, identity, &content_id, retry))
-        .await?
+    tokio::task::spawn_blocking(move || {
+        let record = metadata_record(&data_dir, &identity, &content_id)?;
+        verify_settled_terms(&record, &contract)?;
+        prepare_registered(data_dir, identity, &content_id, retry)
+    })
+    .await?
 }
+/// Cashu inspection reads the atomic retained lease without creating a lock,
+/// preparing media, or changing either payment journal.
+pub(crate) async fn inspect_paid_window(
+    data_dir: &Path, identity: &NodeIdentity, content_id: &str, purchase_id: &str,
+    buyer: &str, capability: &str,
+) -> Result<Option<RentalWindow>> {
+    uuid(purchase_id)?;
+    registration_id(content_id)?;
+    let contract = {
+        let journal = Journal::inspect(data_dir).await?.context("Original seller journal missing")?;
+        let record = journal.seller(purchase_id).await?.context("Original seller receipt missing")?;
+        anyhow::ensure!(record.contract.buyer_did == buyer && record.contract.seller_did == identity.did_key()?
+            && record.contract.content_id == content_id, "Original rental owner changed");
+        let SellerPhase::ReceiptSaved(receipt) = &record.phase else { anyhow::bail!("Original rental unsettled") };
+        anyhow::ensure!(constant_equal(capability, &receipt.capability), "Original capability changed");
+        SettledRental::from_cashu(&record.contract)?
+    };
+    let record = metadata_record(data_dir, identity, content_id)?;
+    verify_settled_terms(&record, &contract)?;
+    let held = store(data_dir, false)?;
+    read::<Lease>(&held.path.join(format!("lease-{purchase_id}.json")))?
+        .map(|lease| verify_lease(&lease, &contract, capability, record.receipt.viewing_seconds)).transpose()
+}
+
 pub(crate) async fn paid_window(
     data_dir: &Path,
     identity: &NodeIdentity,
@@ -857,6 +1109,42 @@ pub(crate) async fn start_paid(
     capability: String,
     ready_id: String,
 ) -> Result<RentalWindow> {
+    start_paid_with_commit_gate(
+        data_dir,
+        identity,
+        content_id,
+        purchase_id,
+        buyer,
+        capability,
+        ready_id,
+        Arc::new(StartCommitGate::new()),
+        || {},
+    )
+    .await
+}
+
+async fn start_paid_with_commit_gate(
+    data_dir: PathBuf,
+    identity: Arc<NodeIdentity>,
+    content_id: String,
+    purchase_id: String,
+    buyer: String,
+    capability: String,
+    ready_id: String,
+    commit: Arc<StartCommitGate>,
+    before_commit: impl FnOnce() + Send + 'static,
+) -> Result<RentalWindow> {
+    struct CancelOnDrop {
+        commit: Arc<StartCommitGate>,
+        complete: bool,
+    }
+    impl Drop for CancelOnDrop {
+        fn drop(&mut self) {
+            if !self.complete {
+                self.commit.cancel();
+            }
+        }
+    }
     let contract = paid_contract(
         &data_dir,
         &identity,
@@ -866,7 +1154,12 @@ pub(crate) async fn start_paid(
         &capability,
     )
     .await?;
-    tokio::task::spawn_blocking(move || {
+    let blocking_commit = commit.clone();
+    let mut cancel_on_drop = CancelOnDrop {
+        commit,
+        complete: false,
+    };
+    let result = tokio::task::spawn_blocking(move || {
         start_ready(
             &data_dir,
             &identity,
@@ -874,9 +1167,13 @@ pub(crate) async fn start_paid(
             &capability,
             &ready_id,
             || u64::try_from(chrono::Utc::now().timestamp()).context("Invalid node clock"),
+            &blocking_commit,
+            before_commit,
         )
     })
-    .await?
+    .await?;
+    cancel_on_drop.complete = true;
+    result
 }
 pub(crate) async fn open_paid(
     data_dir: PathBuf,
@@ -905,7 +1202,7 @@ pub(crate) async fn open_paid(
 fn open_started(
     data_dir: &Path,
     identity: &NodeIdentity,
-    contract: &Contract,
+    contract: &SettledRental,
     capability: &str,
     now: impl Fn() -> Result<u64>,
 ) -> Result<OpenedMedia> {
@@ -1146,6 +1443,36 @@ mod tests {
                 expires_at: 1600,
             }
         }
+        fn lightning_binding(&self, receipt: &Receipt) -> crate::content_lightning::Binding {
+            crate::content_lightning::Binding {
+                id: uuid::Uuid::new_v4().to_string(),
+                buyer_did: crate::identity::did_key_from_pubkey_hex(&hex::encode([1; 32])).unwrap(),
+                seller_did: self.identity.did_key().unwrap(),
+                content_id: receipt.content_id.clone(),
+                price_sats: receipt.price_sats,
+                rental: Some(crate::registered_rental_terms::RegisteredRentalTerms {
+                    version: 1,
+                    content_sha256: receipt.sha256.clone(),
+                    content_size: receipt.size_bytes.parse().unwrap(),
+                    terms_sha256: terms(receipt).unwrap(),
+                    viewing_seconds: receipt.viewing_seconds,
+                }),
+            }
+        }
+        async fn settle_lightning_fixture(
+            &self,
+            binding: &crate::content_lightning::Binding,
+        ) -> String {
+            // Synthetic durable state only; does not establish real invoice
+            // settlement. The owning invoice suite separately tests its driver.
+            let journal = crate::content_lightning::Journal::open(self.root.path())
+                .await
+                .unwrap();
+            let mut record = journal.prepare_seller(binding.clone()).unwrap();
+            record.phase = crate::content_lightning::Phase::Settled;
+            journal.save_seller(&record).unwrap();
+            journal.rental_authority(binding).unwrap().capability
+        }
         async fn settle_fixture(&self, contract: &Contract) -> crate::content_purchase::Receipt {
             // Local journal state fixture only, no wallet/mint call or claimed
             // live settlement. Public open_paid must require this durable state.
@@ -1175,6 +1502,541 @@ mod tests {
             journal.record_settlement(contract, 8).await.unwrap();
             journal.issue_receipt(contract).await.unwrap()
         }
+    }
+    fn assert_preflight_has_no_financial_or_lease_state(f: &Fixture) {
+        assert!(!f.root.path().join("content-lightning").exists());
+        assert!(!f.root.path().join("content-entitlements").exists());
+        for entry in std::fs::read_dir(f.root.path().join(STORE)).unwrap() {
+            assert!(!entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("lease-"));
+        }
+    }
+    #[tokio::test]
+    async fn inspect_existing_expired_cashu_lease_preserves_journal_and_first_play() {
+        let f = Fixture::new().await;
+        let receipt = f.register(1100).unwrap();
+        let ready_id = f.ready(&receipt).await;
+        let contract = f.contract(&receipt);
+        let paid = f.settle_fixture(&contract).await;
+        assert!(inspect_paid_window(f.root.path(), &f.identity, &contract.content_id,
+            &contract.id, &contract.buyer_did, &paid.capability).await.unwrap().is_none());
+        assert!(!f.root.path().join(STORE).join(format!("lease-{}.lock", contract.id)).exists());
+        assert!(!f.root.path().join(STORE).join(format!("lease-{}.json", contract.id)).exists());
+        let settled = SettledRental::from_cashu(&contract).unwrap();
+        let window = start_ready(f.root.path(), &f.identity, &settled, &paid.capability,
+            &ready_id, || Ok(2000), &StartCommitGate::new(), || {}).unwrap();
+        let lease_path = f.root.path().join(STORE).join(format!("lease-{}.json", contract.id));
+        let seller_path = f.root.path().join("content-purchases").join(format!("seller-{}.json", contract.id));
+        let before_lease = std::fs::read(&lease_path).unwrap();
+        let before_seller = std::fs::read(&seller_path).unwrap();
+        for _ in 0..2 {
+            let inspected = inspect_paid_window(f.root.path(), &f.identity, &contract.content_id,
+                &contract.id, &contract.buyer_did, &paid.capability).await.unwrap().unwrap();
+            assert_eq!((inspected.started_at, inspected.expires_at), (window.started_at, window.expires_at));
+            assert!(inspected.expires_at < chrono::Utc::now().timestamp() as u64);
+            assert_eq!(std::fs::read(&lease_path).unwrap(), before_lease);
+            assert_eq!(std::fs::read(&seller_path).unwrap(), before_seller);
+        }
+        assert!(inspect_paid_window(f.root.path(), &f.identity, &contract.content_id,
+            &contract.id, &contract.seller_did, &paid.capability).await.is_err());
+        assert!(!f.root.path().join("wallet").exists());
+    }
+
+    #[tokio::test]
+    async fn ready_registration_pins_original_network_before_any_invoice_dispatch() {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            let mut f = Fixture::new().await;
+            f.selection.payment_methods = vec!["lightning".into()];
+            let receipt = f.register(1100).unwrap();
+            f.ready(&receipt).await;
+            let binding = f.lightning_binding(&receipt);
+            let info = serde_json::json!({"chains":[{"chain":"bitcoin","network":"mainnet"}]});
+            let buyer_root = tempfile::tempdir().unwrap();
+            let buyer = crate::content_lightning::Journal::open(buyer_root.path())
+                .await
+                .unwrap();
+            buyer
+                .prepare_buyer_rental_native_network(
+                    &crate::content_lightning::BuyerRecord {
+                        binding: binding.clone(),
+                        seller_onion: "original.onion".into(),
+                        external_exposure: false,
+                        native_retired: false,
+                        native_replacement: None,
+                        native_dispatched: false,
+                        native_result: None,
+                        last: None,
+                    },
+                    &info,
+                )
+                .unwrap();
+            let request =
+                crate::lightning_rental_protocol::preparation_request(&buyer, &binding).unwrap();
+            drop(buyer);
+            let original = serde_json::to_value(&request).unwrap();
+            assert_eq!(original["network"], "mainnet");
+            let mut wrong_price = original.clone();
+            wrong_price["binding"]["price_sats"] = (binding.price_sats + 1).into();
+            let mut wrong_network = original.clone();
+            wrong_network["network"] = "testnet".into();
+            for changed in [wrong_price, wrong_network] {
+                let changed = serde_json::from_value(changed).unwrap();
+                assert!(crate::lightning_rental_protocol::prepare_registered_seller(
+                    f.root.path(),
+                    &f.identity,
+                    &binding.buyer_did,
+                    &changed,
+                    &info
+                )
+                .await
+                .is_err());
+                assert_preflight_has_no_financial_or_lease_state(&f);
+            }
+            assert!(crate::lightning_rental_protocol::prepare_registered_seller(
+                f.root.path(),
+                &f.identity,
+                &binding.seller_did,
+                &request,
+                &info
+            )
+            .await
+            .is_err());
+            assert_preflight_has_no_financial_or_lease_state(&f);
+            let status = crate::lightning_rental_protocol::prepare_registered_seller(
+                f.root.path(),
+                &f.identity,
+                &binding.buyer_did,
+                &request,
+                &info,
+            )
+            .await
+            .unwrap();
+            assert_eq!(status.state, crate::content_lightning::Phase::Prepared);
+            assert!(status.bolt11.is_none() && status.source.is_none());
+            let repeated = crate::lightning_rental_protocol::prepare_registered_seller(
+                f.root.path(),
+                &f.identity,
+                &binding.buyer_did,
+                &request,
+                &info,
+            )
+            .await
+            .unwrap();
+            assert_eq!(repeated.payment_hash, status.payment_hash);
+            let seller = crate::content_lightning::Journal::open(f.root.path())
+                .await
+                .unwrap();
+            assert_eq!(
+                seller.seller_rental_currency(&binding).unwrap(),
+                Some(lightning_invoice::Currency::Bitcoin)
+            );
+            assert!(seller.rental_authority(&binding).is_err());
+            assert!(!f.root.path().join("content-entitlements").exists());
+            for entry in std::fs::read_dir(f.root.path().join(STORE)).unwrap() {
+                assert!(!entry
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("lease-"));
+            }
+        })
+        .await
+        .expect("bounded original registration preparation");
+    }
+
+    #[tokio::test]
+    async fn lightning_preflight_requires_ready_registration_without_starting_anything() {
+        let mut f = Fixture::new().await;
+        f.selection.payment_methods = vec!["lightning".into()];
+        let receipt = f.register(1100).unwrap();
+        let binding = f.lightning_binding(&receipt);
+        assert!(validate_lightning_invoice_registration(
+            f.root.path(),
+            &f.identity,
+            &binding.buyer_did,
+            &binding
+        )
+        .is_err());
+        assert_preflight_has_no_financial_or_lease_state(&f);
+        f.ready(&receipt).await;
+        validate_lightning_invoice_registration(
+            f.root.path(),
+            &f.identity,
+            &binding.buyer_did,
+            &binding,
+        )
+        .unwrap();
+        assert_preflight_has_no_financial_or_lease_state(&f);
+    }
+
+    #[tokio::test]
+    async fn lightning_preflight_rejects_changed_principals_and_every_immutable_term() {
+        let mut f = Fixture::new().await;
+        f.selection.payment_methods = vec!["lightning".into()];
+        let receipt = f.register(1100).unwrap();
+        f.ready(&receipt).await;
+        let binding = f.lightning_binding(&receipt);
+        let other = crate::identity::did_key_from_pubkey_hex(&hex::encode([3; 32])).unwrap();
+        assert!(validate_lightning_invoice_registration(
+            f.root.path(),
+            &f.identity,
+            &other,
+            &binding
+        )
+        .is_err());
+        let mut changes = Vec::new();
+        let mut changed = binding.clone();
+        changed.id = "00000000-0000-7000-8000-000000000001".into();
+        changes.push(changed);
+        let mut changed = binding.clone();
+        changed.id = "00000000-0000-4000-0000-000000000001".into();
+        changes.push(changed);
+        let mut changed = binding.clone();
+        changed.price_sats = 0;
+        changes.push(changed);
+        let mut changed = binding.clone();
+        changed.seller_did = other.clone();
+        changes.push(changed);
+        let mut changed = binding.clone();
+        changed.buyer_did = other;
+        changes.push(changed);
+        let mut changed = binding.clone();
+        changed.price_sats += 1;
+        changes.push(changed);
+        let mut changed = binding.clone();
+        changed.content_id = format!("registered_{}", uuid::Uuid::new_v4());
+        changes.push(changed);
+        let mut changed = binding.clone();
+        changed.rental = None;
+        changes.push(changed);
+        let mut changed = binding.clone();
+        changed.rental.as_mut().unwrap().content_sha256 = "ab".repeat(32);
+        changes.push(changed);
+        let mut changed = binding.clone();
+        changed.rental.as_mut().unwrap().content_size += 1;
+        changes.push(changed);
+        let mut changed = binding.clone();
+        changed.rental.as_mut().unwrap().terms_sha256 = "cd".repeat(32);
+        changes.push(changed);
+        let mut changed = binding.clone();
+        changed.rental.as_mut().unwrap().viewing_seconds += 1;
+        changes.push(changed);
+        for changed in changes {
+            assert!(validate_lightning_invoice_registration(
+                f.root.path(),
+                &f.identity,
+                &binding.buyer_did,
+                &changed
+            )
+            .is_err());
+        }
+        assert_preflight_has_no_financial_or_lease_state(&f);
+    }
+
+    #[tokio::test]
+    async fn lightning_preflight_does_not_substitute_another_registered_rail() {
+        for methods in [vec!["cashu".into()], vec!["lightning-cashu".into()]] {
+            let mut f = Fixture::new().await;
+            f.selection.payment_methods = methods;
+            let receipt = f.register(1100).unwrap();
+            f.ready(&receipt).await;
+            let binding = f.lightning_binding(&receipt);
+            assert!(validate_lightning_invoice_registration(
+                f.root.path(),
+                &f.identity,
+                &binding.buyer_did,
+                &binding
+            )
+            .is_err());
+            assert_preflight_has_no_financial_or_lease_state(&f);
+        }
+    }
+
+    #[tokio::test]
+    async fn lightning_rental_requires_explicit_start_and_keeps_original_window() {
+        let mut f = Fixture::new().await;
+        f.selection.payment_methods = vec!["lightning".into()];
+        let receipt = f.register(1100).unwrap();
+        let ready_id = f.ready(&receipt).await;
+        let binding = f.lightning_binding(&receipt);
+        let capability = f.settle_lightning_fixture(&binding).await;
+        assert!(paid_window(
+            f.root.path(),
+            &f.identity,
+            &receipt.content_id,
+            &binding.id,
+            &binding.buyer_did,
+            &capability
+        )
+        .await
+        .unwrap()
+        .is_none());
+        assert!(open_paid(
+            f.root.path().into(),
+            f.identity.clone(),
+            receipt.content_id.clone(),
+            binding.id.clone(),
+            binding.buyer_did.clone(),
+            capability.clone()
+        )
+        .await
+        .is_err());
+        prepare_paid(
+            f.root.path().into(),
+            f.identity.clone(),
+            receipt.content_id.clone(),
+            binding.id.clone(),
+            binding.buyer_did.clone(),
+            capability.clone(),
+            false,
+        )
+        .await
+        .unwrap();
+        assert!(paid_window(
+            f.root.path(),
+            &f.identity,
+            &receipt.content_id,
+            &binding.id,
+            &binding.buyer_did,
+            &capability
+        )
+        .await
+        .unwrap()
+        .is_none());
+        let mut wrong_capability = capability.clone();
+        wrong_capability.replace_range(
+            ..1,
+            if capability.starts_with('0') {
+                "1"
+            } else {
+                "0"
+            },
+        );
+        assert!(start_paid(
+            f.root.path().into(),
+            f.identity.clone(),
+            receipt.content_id.clone(),
+            binding.id.clone(),
+            binding.buyer_did.clone(),
+            wrong_capability,
+            ready_id.clone()
+        )
+        .await
+        .is_err());
+        assert!(start_paid(
+            f.root.path().into(),
+            f.identity.clone(),
+            receipt.content_id.clone(),
+            binding.id.clone(),
+            "foreign-buyer".into(),
+            capability.clone(),
+            ready_id.clone()
+        )
+        .await
+        .is_err());
+        let first = start_paid(
+            f.root.path().into(),
+            f.identity.clone(),
+            receipt.content_id.clone(),
+            binding.id.clone(),
+            binding.buyer_did.clone(),
+            capability.clone(),
+            ready_id.clone(),
+        )
+        .await
+        .unwrap();
+        let recovered = start_paid(
+            f.root.path().into(),
+            f.identity.clone(),
+            receipt.content_id.clone(),
+            binding.id.clone(),
+            binding.buyer_did.clone(),
+            capability.clone(),
+            ready_id,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (first.started_at, first.expires_at),
+            (recovered.started_at, recovered.expires_at)
+        );
+        assert_eq!(first.expires_at - first.started_at, receipt.viewing_seconds);
+        let mut opened = open_paid(
+            f.root.path().into(),
+            f.identity.clone(),
+            receipt.content_id.clone(),
+            binding.id.clone(),
+            binding.buyer_did.clone(),
+            capability.clone(),
+        )
+        .await
+        .unwrap();
+        let mut bytes = Vec::new();
+        opened.file.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, b"original immutable movie");
+        let authority = paid_contract(
+            f.root.path(),
+            &f.identity,
+            &receipt.content_id,
+            &binding.id,
+            &binding.buyer_did,
+            &capability,
+        )
+        .await
+        .unwrap();
+        assert!(
+            open_started(f.root.path(), &f.identity, &authority, &capability, || Ok(
+                first.expires_at
+            ))
+            .is_err()
+        );
+        assert!(
+            open_started(f.root.path(), &f.identity, &authority, &capability, || Ok(
+                first.started_at - 1
+            ))
+            .is_err()
+        );
+        let retained = paid_window(
+            f.root.path(),
+            &f.identity,
+            &receipt.content_id,
+            &binding.id,
+            &binding.buyer_did,
+            &capability,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(retained.expires_at, first.expires_at);
+    }
+    #[tokio::test]
+    async fn cancelled_start_cannot_persist_a_late_lease() {
+        let mut f = Fixture::new().await;
+        f.selection.payment_methods = vec!["lightning".into()];
+        let receipt = f.register(1100).unwrap();
+        let ready_id = f.ready(&receipt).await;
+        let binding = f.lightning_binding(&receipt);
+        let capability = f.settle_lightning_fixture(&binding).await;
+
+        let lease_path = f
+            .root
+            .path()
+            .join(STORE)
+            .join(format!("lease-{}.json", binding.id));
+        let commit = Arc::new(StartCommitGate::new());
+        let worker_commit = commit.clone();
+        let (at_boundary_tx, at_boundary_rx) = std::sync::mpsc::sync_channel(0);
+        let (release_tx, release_rx) = std::sync::mpsc::sync_channel(0);
+        let start = tokio::spawn(start_paid_with_commit_gate(
+            f.root.path().to_path_buf(),
+            f.identity.clone(),
+            receipt.content_id.clone(),
+            binding.id.clone(),
+            binding.buyer_did.clone(),
+            capability,
+            ready_id,
+            worker_commit,
+            move || {
+                at_boundary_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+            },
+        ));
+        tokio::task::spawn_blocking(move || at_boundary_rx.recv().unwrap())
+            .await
+            .unwrap();
+
+        // Abort while the blocking worker is paused after its final
+        // preparation step but before the commit gate. Drop must win the gate.
+        start.abort();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !commit.is_cancelled() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        release_tx.send(()).unwrap();
+        let observed = commit.clone();
+        tokio::task::spawn_blocking(move || observed.wait_for_abort())
+            .await
+            .unwrap();
+
+        let cancellation = match start.await {
+            Err(error) => error,
+            Ok(_) => panic!("Aborted Start future unexpectedly completed"),
+        };
+        assert!(cancellation.is_cancelled());
+        assert!(!lease_path.exists());
+    }
+
+    #[tokio::test]
+    async fn lightning_rental_refuses_unoffered_method_and_mismatched_duration_before_prepare() {
+        for offered in [false, true] {
+            let mut f = Fixture::new().await;
+            if offered {
+                f.selection.payment_methods = vec!["lightning".into()];
+            }
+            let receipt = f.register(1100).unwrap();
+            let ready_id = f.ready(&receipt).await;
+            let mut binding = f.lightning_binding(&receipt);
+            if offered {
+                binding.rental.as_mut().unwrap().viewing_seconds += 1;
+            }
+            let capability = f.settle_lightning_fixture(&binding).await;
+            assert!(prepare_paid(
+                f.root.path().into(),
+                f.identity.clone(),
+                receipt.content_id.clone(),
+                binding.id.clone(),
+                binding.buyer_did.clone(),
+                capability.clone(),
+                false
+            )
+            .await
+            .is_err());
+            assert!(start_paid(
+                f.root.path().into(),
+                f.identity.clone(),
+                receipt.content_id.clone(),
+                binding.id.clone(),
+                binding.buyer_did.clone(),
+                capability,
+                ready_id
+            )
+            .await
+            .is_err());
+            let held = keyed(f.root.path(), "lease", &binding.id).unwrap();
+            assert!(!held
+                .path
+                .join(format!("lease-{}.json", binding.id))
+                .exists());
+        }
+    }
+    #[tokio::test]
+    async fn present_cashu_operation_cannot_fall_through_to_an_invoice_capability() {
+        let mut f = Fixture::new().await;
+        f.selection.payment_methods = vec!["cashu".into(), "lightning".into()];
+        let receipt = f.register(1100).unwrap();
+        let binding = f.lightning_binding(&receipt);
+        let capability = f.settle_lightning_fixture(&binding).await;
+        let mut contract = f.contract(&receipt);
+        contract.id = binding.id.clone();
+        let journal = Journal::open(f.root.path()).await.unwrap();
+        journal.prepare_seller(&contract, 1200).await.unwrap();
+        drop(journal);
+        assert!(paid_contract(
+            f.root.path(),
+            &f.identity,
+            &receipt.content_id,
+            &binding.id,
+            &binding.buyer_did,
+            &capability
+        )
+        .await
+        .is_err());
     }
     #[test]
     fn independent_nodejs_terms_preimage_and_digest_match() {

@@ -12,6 +12,71 @@ use serde::Deserialize;
 struct OfferRequest {
     id: String,
     content_id: String,
+    expected: Option<crate::content_purchase_caller::ExpectedRental>,
+}
+
+#[cfg(test)]
+mod retained_source_tests {
+    use super::*;
+    use crate::content_server::retained_offer_test_support::{self as support, Fixture, Swap};
+
+    async fn synthetic_purse(manager: &std::path::Path) -> (std::path::PathBuf, Vec<u8>) {
+        use crate::wallet::ecash::{self, EcashNetwork, AcceptedMints, WalletState};
+        ecash::save_network(manager, EcashNetwork::Testnet).await.unwrap();
+        let mint = "https://mint.example.test";
+        ecash::save_accepted_mints(manager, &AcceptedMints { mints: vec![mint.into()] }).await.unwrap();
+        let mut purse = WalletState::default();
+        purse.mint_url = mint.into();
+        let path = manager.join("wallet/ecash.testnet.json");
+        let bytes = serde_json::to_vec(&purse).unwrap();
+        tokio::fs::write(&path, &bytes).await.unwrap();
+        (path, bytes)
+    }
+
+    #[tokio::test]
+    async fn cashu_offer_retains_admitted_bytes_across_root_swaps_and_original_recovery() {
+        for swap in [Swap::FileBrowserRoot, Swap::RuntimeAncestor] {
+            let fixture = Fixture::new().await;
+            // Synthetic local purse/policy only. Offer creation must neither
+            // contact this nonexistent mint nor mutate/spend the purse.
+            let (purse_path, purse_bytes) = synthetic_purse(&fixture.manager).await;
+            let binding = fixture.binding();
+            let body = serde_json::json!({"id":binding.id.clone(), "content_id":binding.content_id.clone(), "expected":null});
+            let hook = fixture.arm_swap(swap);
+            let response = fixture.handler.handle_purchase_request(fixture.request(protocol::OFFER_ROUTE, &body)).await.unwrap();
+            assert!(hook.fired());
+            let offer: protocol::Offer = serde_json::from_slice(&hyper::body::to_bytes(response.into_body()).await.unwrap()).unwrap();
+            fixture.assert_snapshots(&offer.content_sha256, offer.content_size);
+            let saved = Journal::open(&fixture.manager).await.unwrap().protocol_offer(&binding.id).await.unwrap().unwrap();
+            assert_eq!(saved.content_sha256, offer.content_sha256);
+            assert_eq!(tokio::fs::read(&purse_path).await.unwrap(), purse_bytes);
+            // Lost original reply: replay the same operation after unsharing
+            // and replacing its source. Recover the exact original offer.
+            fixture.unshare().await;
+            let no_readmission = fixture.forbid_readmission();
+            let response = fixture.handler.handle_purchase_request(fixture.request(protocol::OFFER_ROUTE, &body)).await.unwrap();
+            let recovered: protocol::Offer = serde_json::from_slice(&hyper::body::to_bytes(response.into_body()).await.unwrap()).unwrap();
+            assert_eq!(serde_json::to_value(&recovered).unwrap(), serde_json::to_value(&offer).unwrap());
+            assert!(!no_readmission.fired());
+            fixture.assert_snapshots(&recovered.content_sha256, recovered.content_size);
+            assert_eq!(tokio::fs::read(purse_path).await.unwrap(), purse_bytes);
+        }
+    }
+
+    #[tokio::test]
+    async fn changed_admitted_source_refuses_before_cashu_offer_publication() {
+        let fixture = Fixture::new().await;
+        let (purse_path, purse_bytes) = synthetic_purse(&fixture.manager).await;
+        let binding = fixture.binding();
+        let body = serde_json::json!({"id":binding.id.clone(), "content_id":binding.content_id.clone(), "expected":null});
+        let path = fixture.runtime.join("filebrowser/node_key");
+        let hook = support::install(&fixture.manager, move || std::fs::write(path, b"changed size").unwrap());
+        assert!(fixture.handler.handle_purchase_request(fixture.request(protocol::OFFER_ROUTE, &body)).await.is_err());
+        assert!(hook.fired());
+        assert!(Journal::open(&fixture.manager).await.unwrap().protocol_offer(&binding.id).await.unwrap().is_none());
+        assert!(!fixture.manager.join("content-snapshots").exists());
+        assert_eq!(tokio::fs::read(purse_path).await.unwrap(), purse_bytes);
+    }
 }
 impl ApiHandler {
     pub(super) async fn handle_purchase_request(
@@ -97,6 +162,21 @@ impl ApiHandler {
             }
             protocol::OFFER_ROUTE => {
                 let body: OfferRequest = serde_json::from_slice(&bytes)?;
+                if let Some(expected) = &body.expected {
+                    anyhow::ensure!(
+                        buyer != audience && expected.content_id == body.content_id,
+                        "Owner preview or original recovery required"
+                    );
+                    let identity = NodeIdentity::load_existing(&data_dir.join("identity")).await?;
+                    let root = data_dir.clone();
+                    let selected = body.content_id.clone();
+                    let receipt = tokio::task::spawn_blocking(move || {
+                        crate::registered_media::registered_metadata(&root, &identity, &selected)
+                    })
+                    .await??
+                    .0;
+                    expected.verify_metadata(&audience, &receipt)?;
+                }
                 anyhow::ensure!(
                     uuid::Uuid::parse_str(&body.id)?.to_string() == body.id,
                     "Invalid operation identifier"
@@ -120,6 +200,7 @@ impl ApiHandler {
                         let wallet = crate::wallet::ecash::load_wallet(data_dir).await?;
                         let offer = crate::content_cloud_offer::offer(
                             data_dir,
+                            self.config.runtime_data_dir(),
                             &body.id,
                             &body.content_id,
                             &buyer,

@@ -63,8 +63,44 @@ pub struct AppDefinition {
     #[serde(default)]
     pub hooks: LifecycleHooks,
 
+    /// Operator-facing credentials the dashboard shows on the app's page (and,
+    /// if asked, before launch) via `package.credentials`, behind the node
+    /// session. Secret items may only name files this app's OWN
+    /// `generated_secrets` materialise. See `docs/app-manifest-spec.md`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credentials: Option<AppCredentials>,
+
     #[serde(flatten)]
     pub extensions: HashMap<String, serde_yaml::Value>,
+}
+
+/// Manifest-declared credentials card. Rendered by `package.credentials`; the
+/// replacement for per-app credential code in the RPC handler.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AppCredentials {
+    pub title: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    /// Show the card as a modal before every launch. For login details the
+    /// app itself asks for; leave false for credentials used elsewhere (an
+    /// API key for an external client), which the app page still shows.
+    #[serde(default)]
+    pub prompt_before_launch: bool,
+    pub items: Vec<CredentialItem>,
+}
+
+/// One credential line: either a static `value` or a `secret_file` read from
+/// the node's secrets dir at request time. Secret items always render as
+/// sensitive (masked until revealed).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CredentialItem {
+    pub label: String,
+    #[serde(default)]
+    pub value: Option<String>,
+    #[serde(default)]
+    pub secret_file: Option<String>,
+    #[serde(default)]
+    pub sensitive: bool,
 }
 
 /// Declarative lifecycle hooks for an app. Absent = none (forward-compatible).
@@ -965,6 +1001,52 @@ impl AppManifest {
             }
         }
 
+        // credentials: a secret item may only name a file this app's own
+        // generated_secrets produce. A registry manifest must not be able to
+        // surface another app's secret (Bitcoin RPC password, LND macaroon
+        // material, …) just by naming its file.
+        if let Some(c) = &self.app.credentials {
+            if c.title.trim().is_empty() {
+                return Err(ManifestError::Invalid(
+                    "credentials.title must not be empty".into(),
+                ));
+            }
+            if c.items.is_empty() {
+                return Err(ManifestError::Invalid(
+                    "credentials.items must list at least one credential".into(),
+                ));
+            }
+            let owned: std::collections::HashSet<String> = self
+                .app
+                .container
+                .generated_secrets
+                .iter()
+                .flat_map(|g| g.target_files())
+                .collect();
+            for (i, item) in c.items.iter().enumerate() {
+                if item.label.trim().is_empty() {
+                    return Err(ManifestError::Invalid(format!(
+                        "credentials.items[{i}].label must not be empty"
+                    )));
+                }
+                match (&item.value, &item.secret_file) {
+                    (Some(_), None) => {}
+                    (None, Some(file)) if owned.contains(file)
+                        && file.starts_with(&format!("{}-", self.app.id)) => {}
+                    (None, Some(file)) => {
+                        return Err(ManifestError::Invalid(format!(
+                            "credentials.items[{i}].secret_file '{file}' is not produced by this app's container.generated_secrets"
+                        )));
+                    }
+                    _ => {
+                        return Err(ManifestError::Invalid(format!(
+                            "credentials.items[{i}] must set exactly one of value or secret_file"
+                        )));
+                    }
+                }
+            }
+        }
+
         // generated_certs: crt/key must be non-empty absolute paths with no
         // traversal (they become bind-mount sources, same safety bar as files).
         for (i, c) in self.app.container.generated_certs.iter().enumerate() {
@@ -1028,6 +1110,20 @@ impl AppManifest {
                 if !v.source.is_empty() {
                     return Err(ManifestError::Invalid(format!(
                         "volumes[{i}] (tmpfs) must not set source"
+                    )));
+                }
+                validate_container_path(i, &v.target)?;
+                // Quadlet's --tmpfs uses ':' to separate target and options.
+                // Never silently reinterpret a target as mount options or
+                // flatten control characters while serializing a unit file.
+                if v.target.contains(':')
+                    || v.target.chars().any(char::is_control)
+                    || v.tmpfs_options
+                        .as_deref()
+                        .is_some_and(|s| s.chars().any(char::is_control))
+                {
+                    return Err(ManifestError::Invalid(format!(
+                        "volumes[{i}] (tmpfs) forbids ':' in target and control characters in target/options"
                     )));
                 }
             } else if v.tmpfs_options.is_some() {
@@ -1442,6 +1538,15 @@ pub struct HostFacts {
     /// uploaders). Empty unless a manifest templates it; the orchestrator
     /// resolves it on demand and refuses to render an empty set.
     pub node_identity_pubkeys: String,
+    /// Mint URLs the node's ecash wallet accepts on its active network,
+    /// comma-joined, so a payment-receiving app takes the same mints the
+    /// node can redeem. Resolved on demand like `node_identity_pubkeys`;
+    /// an empty list refuses the render.
+    pub ecash_mints: String,
+    /// The node wallet's Lightning address (its Minibits `@minibits.cash`
+    /// address on mainnet), for apps that pay earnings out to the node.
+    /// Resolved on demand; empty when the wallet has none (e.g. testnet).
+    pub ecash_ln_address: String,
 }
 
 impl HostFacts {
@@ -1454,6 +1559,8 @@ impl HostFacts {
             disk_gb: 2000,
             bitcoin_host: "bitcoin-knots".to_string(),
             node_identity_pubkeys: "1111111111111111111111111111111111111111111111111111111111111111,2222222222222222222222222222222222222222222222222222222222222222".to_string(),
+            ecash_mints: "https://mint.minibits.cash/Bitcoin".to_string(),
+            ecash_ln_address: "node@minibits.cash".to_string(),
         }
     }
 }
@@ -1466,6 +1573,8 @@ const DERIVED_PLACEHOLDERS: &[&str] = &[
     "DISK_GB",
     "BITCOIN_HOST",
     "NODE_IDENTITY_PUBKEYS",
+    "ECASH_MINTS",
+    "ECASH_LN_ADDRESS",
 ];
 
 fn validate_derived_template(key: &str, template: &str) -> Result<(), ManifestError> {
@@ -1551,7 +1660,9 @@ impl ContainerConfig {
                     .replace("{{HOST_MDNS}}", &facts.host_mdns)
                     .replace("{{DISK_GB}}", &facts.disk_gb.to_string())
                     .replace("{{BITCOIN_HOST}}", &facts.bitcoin_host)
-                    .replace("{{NODE_IDENTITY_PUBKEYS}}", &facts.node_identity_pubkeys);
+                    .replace("{{NODE_IDENTITY_PUBKEYS}}", &facts.node_identity_pubkeys)
+                    .replace("{{ECASH_MINTS}}", &facts.ecash_mints)
+                    .replace("{{ECASH_LN_ADDRESS}}", &facts.ecash_ln_address);
                 format!("{}={}", e.key, value)
             })
             .collect()
@@ -1625,6 +1736,45 @@ mod tests {
     use std::collections::HashMap;
     use std::fs;
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn tmpfs_rejects_ambiguous_targets_and_unit_control_characters() {
+        let mut m = AppManifest::parse(
+            r#"
+app:
+  id: scratch-test
+  name: Scratch
+  version: 1.0.0
+  container:
+    image: localhost/test:latest
+  volumes:
+    - type: tmpfs
+      target: /tmp
+      tmpfs_options: rw,size=32m
+"#,
+        )
+        .unwrap();
+        for target in [
+            "tmp",
+            "/tmp/../data",
+            "/tmp:ro",
+            "/tmp\n[Service]",
+            "/tmp\r",
+            "/tmp\0",
+        ] {
+            m.app.volumes[0].target = target.into();
+            assert!(m.validate().is_err(), "accepted {target:?}");
+        }
+        m.app.volumes[0].target = "/scratch %s $PATH".into();
+        assert!(
+            m.validate().is_ok(),
+            "literal spaces/specifiers are safely quoted by renderer"
+        );
+        for options in ["rw\nPodmanArgs=--privileged", "rw\r", "rw\0"] {
+            m.app.volumes[0].tmpfs_options = Some(options.into());
+            assert!(m.validate().is_err(), "accepted {options:?}");
+        }
+    }
 
     #[test]
     fn host_can_bind_accepts_empty_wildcard_and_loopback_without_probing() {
@@ -1799,6 +1949,14 @@ app:
         // disappeared; Cuprate restricted RPC moved from none to gate-open.
         // DATUM's Stratum port is a raw public mining protocol; its separate
         // administration interface remains gated and loopback-bound.
+        // Qortal 12392/12394 are its blockchain and QDN p2p wire protocols.
+        // podsteadr (2026-10-19): 8095 serves public RSS feeds and the
+        // marketplace API to podcast clients and other instances (the app
+        // gates its own sensitive routes with NIP-98); podsteadr-blossom 8098
+        // serves public enclosure reads (uploads need BUD-02 signed auth);
+        // podsteadr-mediamtx 1935/8189/8889/8890 are RTMP/ICE/WHIP ingest and
+        // HLS playback, with publish gated by a per-stream secret checked via
+        // podsteadr's auth webhook.
         // Compare exact endpoints, not just a count that can hide substitutions.
         let expected = [
             ("bitcoin-core", 8333),
@@ -1824,6 +1982,15 @@ app:
             ("pine-openwakeword", 10400),
             ("pine-piper", 10200),
             ("pine-whisper", 10300),
+            ("podsteadr", 8095),
+            ("podsteadr-blossom", 8098),
+            ("podsteadr-mediamtx", 1935),
+            ("podsteadr-mediamtx", 8189),
+            ("podsteadr-mediamtx", 8889),
+            ("podsteadr-mediamtx", 8890),
+            ("podsteadr-player", 8097),
+            ("qortal", 12392),
+            ("qortal", 12394),
             ("router", 1900),
             ("router", 5353),
         ]
@@ -1875,6 +2042,9 @@ app:
         // Neither mounts credentials or the node's internal relay database.
         // Gashboard performs its own NIP-98/access-list authentication on
         // every data route before issuing or accepting a session.
+        // Qortal 12391 is Core's REST API for Qortal Hub, which sends an
+        // X-API-KEY header and cannot do a cookie login; Core requires that
+        // key on every admin/sensitive route (localAuthBypass refused).
         assert_eq!(
             open,
             vec![
@@ -1885,10 +2055,55 @@ app:
                 ("gashboard".to_string(), 1337u16),
                 ("gitea".to_string(), 3001u16),
                 ("nginx-proxy-manager".to_string(), 8081u16),
+                ("qortal".to_string(), 12391u16),
                 ("tailscale".to_string(), 8240u16),
             ],
             "gate-open port set changed — review login or intentional public protocol purpose"
         );
+    }
+
+    fn credentials_manifest(items: &str) -> String {
+        format!(
+            "app:\n  id: demo\n  name: Demo\n  version: 1.0.0\n  container:\n    image: docker.io/library/alpine:3.20\n    generated_secrets:\n      - {{ name: demo-api-key, kind: hex32 }}\n      - {{ name: demo-admin, kind: bcrypt }}\n  credentials:\n    title: Demo access\n    items:\n{items}"
+        )
+    }
+
+    #[test]
+    fn credentials_accept_own_generated_secrets_and_static_values() {
+        let yaml = credentials_manifest(
+            "      - { label: API key, secret_file: demo-api-key }\n      - { label: Admin password, secret_file: demo-admin.pw }\n      - { label: Username, value: admin }\n",
+        );
+        let m = AppManifest::parse(&yaml).expect("valid credentials");
+        let c = m.app.credentials.expect("credentials parsed");
+        assert_eq!(c.items.len(), 3);
+        assert!(!c.prompt_before_launch, "prompt defaults off");
+    }
+
+    #[test]
+    fn credentials_reject_secrets_the_app_does_not_own() {
+        // Naming another app's secret file must fail closed, including the
+        // bcrypt hash sibling-style and traversal shapes.
+        for file in ["bitcoin-rpc-password", "../secrets/demo-api-key", "demo-api-key.pw"] {
+            let yaml = credentials_manifest(&format!(
+                "      - {{ label: Key, secret_file: '{file}' }}\n"
+            ));
+            let err = AppManifest::parse(&yaml).unwrap_err().to_string();
+            assert!(err.contains("not produced by this app"), "{file}: {err}");
+        }
+    }
+
+    #[test]
+    fn credentials_items_need_exactly_one_source_and_a_label() {
+        for (items, want) in [
+            ("      - { label: Both, value: x, secret_file: demo-api-key }\n", "exactly one"),
+            ("      - { label: Neither }\n", "exactly one"),
+            ("      - { label: '', value: x }\n", "label must not be empty"),
+            ("      []\n", "at least one"),
+        ] {
+            let yaml = credentials_manifest(items).replace("    items:\n      []", "    items: []");
+            let err = AppManifest::parse(&yaml).unwrap_err().to_string();
+            assert!(err.contains(want), "{items:?}: {err}");
+        }
     }
 
     #[test]
@@ -1985,6 +2200,23 @@ app:
         )
         .expect_err("a rationale on a gated port must be rejected");
         assert!(err.to_string().contains("no effect"), "got: {err}");
+    }
+
+    #[test]
+    fn routstr_provider_candidates_parse_with_canonical_schema() {
+        let provider = AppManifest::parse(include_str!("../../../apps/routstr/manifest.yml"))
+            .expect("Routstr provider candidate must satisfy the canonical schema");
+        assert_eq!(provider.app.id, "routstr");
+        assert_eq!(provider.app.ports.len(), 1);
+        assert_eq!(provider.app.ports[0].auth, Some(PortAuth::Local));
+
+        let runtime = AppManifest::parse(include_str!("../../../apps/llama-server/manifest.yml"))
+            .expect("Llama runtime candidate must satisfy the canonical schema");
+        assert_eq!(runtime.app.id, "llama-server");
+        assert!(
+            runtime.app.ports.is_empty(),
+            "raw model API must not be published"
+        );
     }
 
     #[test]
@@ -2483,6 +2715,34 @@ app:
     }
 
     #[test]
+    fn resolve_derived_env_renders_node_ecash_wallet() {
+        let yaml = r#"
+app:
+  id: routstr
+  name: Routstr Provider
+  version: 0.5.0
+  container:
+    image: example/routstr:0.5.0
+    derived_env:
+      - key: CASHU_MINTS
+        template: "{{ECASH_MINTS}}"
+      - key: RECEIVE_LN_ADDRESS
+        template: "{{ECASH_LN_ADDRESS}}"
+"#;
+        let manifest = AppManifest::parse(yaml).expect("ecash placeholders are supported");
+        assert_eq!(
+            manifest
+                .app
+                .container
+                .resolve_derived_env(&HostFacts::sample()),
+            vec![
+                "CASHU_MINTS=https://mint.minibits.cash/Bitcoin".to_string(),
+                "RECEIVE_LN_ADDRESS=node@minibits.cash".to_string(),
+            ]
+        );
+    }
+
+    #[test]
     fn path_traversal_secret_file_is_rejected() {
         let yaml = r#"
 app:
@@ -2539,6 +2799,8 @@ app:
             disk_gb: 2000,
             bitcoin_host: "bitcoin-core".to_string(),
             node_identity_pubkeys: String::new(),
+            ecash_mints: String::new(),
+            ecash_ln_address: String::new(),
         };
 
         let out = c.resolve_derived_env(&facts);

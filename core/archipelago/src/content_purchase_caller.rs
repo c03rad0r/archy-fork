@@ -90,6 +90,8 @@ pub(crate) async fn purchase(
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ExpectedRental {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publication: Option<crate::native_rental_checkout::Publication>,
     pub seller_did: String,
     pub content_id: String,
     pub sha256: String,
@@ -102,6 +104,10 @@ impl ExpectedRental {
         seller_did: &str,
         receipt: &crate::media_registration::Receipt,
     ) -> Result<()> {
+        if let Some(publication) = &self.publication {
+            publication.verify(self)?;
+            publication.verify_registration(receipt)?;
+        }
         anyhow::ensure!(
             self.content_id.starts_with("registered_")
                 && receipt.content_id == self.content_id
@@ -115,6 +121,9 @@ impl ExpectedRental {
     }
 
     pub fn verify(&self, offer: &Offer) -> Result<()> {
+        if let Some(publication) = &self.publication {
+            publication.verify(self)?;
+        }
         anyhow::ensure!(
             self.content_id.starts_with("registered_")
                 && offer.content_id == self.content_id
@@ -137,6 +146,17 @@ pub(crate) async fn purchase_bound(
     transport: &impl PurchaseTransport,
     expected: Option<&ExpectedRental>,
 ) -> Result<ReadyPurchase> {
+    // Every registered-rental caller must supply signed authority, including
+    // recovery. Omission is never permission to skip an original's binding.
+    // Legacy originals without retained publication require original-only
+    // reconciliation, not this creation/payment entrypoint.
+    if content_id.starts_with("registered_") {
+        let expected = expected.context("Signed rental publication required")?;
+        expected.publication.as_ref()
+            .context("Signed rental publication required")?
+            .verify(expected)
+            .context("Published rental signature or terms changed")?;
+    }
     let _purchase_lock =
         crate::content_owned::lock_seller_purchases(transport.seller_onion()).await;
     let owned = crate::content_owned::list_owned_checked(data_dir)
@@ -229,6 +249,11 @@ pub(crate) async fn purchase_bound(
         );
         if let Some(expected) = expected {
             expected.verify(&envelope.offer)?;
+            if let Some(publication) = &expected.publication {
+                journal
+                    .check_rental_publication(&previous.contract.id, publication)
+                    .await?;
+            }
         }
         if let Some(receipt) = previous.receipt() {
             return Ok(ReadyPurchase::Entitlement {
@@ -239,10 +264,17 @@ pub(crate) async fn purchase_bound(
         envelope
     } else {
         anyhow::ensure!(
+            consent.is_none(),
+            "Payment confirmation does not match an existing pending purchase"
+        );
+        anyhow::ensure!(
             !unresolved_owned,
             "Prior purchase delivery needs recovery; no new payment operation was created"
         );
         if content_id.starts_with("registered_") {
+            if let Some(publication) = expected.and_then(|e| e.publication.as_ref()) {
+                publication.verify_fresh(u64::try_from(chrono::Utc::now().timestamp())?)?;
+            }
             if let Some((completed_bytes, total_bytes)) =
                 transport.prepare_offer(content_id, expected).await?
             {
@@ -277,6 +309,12 @@ pub(crate) async fn purchase_bound(
             offer,
             fee_plan: plan.fee_plan.clone(),
         };
+        if let Some(publication) = expected.and_then(|e| e.publication.as_ref()) {
+            Journal::open(data_dir)
+                .await?
+                .retain_rental_publication(&envelope.offer.id, publication)
+                .await?;
+        }
         purchase_plan::persist_intent(data_dir, &envelope, &plan).await?;
         envelope
     };

@@ -23,6 +23,10 @@ pub struct ModelProvider {
     pub provider: Provider,
     #[serde(default)]
     pub openai_model: String,
+    /// A peer node's npub to buy Routstr inference from over FIPS. Empty uses
+    /// the public Routstr aggregator.
+    #[serde(default)]
+    pub routstr_peer: String,
 }
 
 impl ModelProvider {
@@ -36,11 +40,20 @@ impl ModelProvider {
                     .all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b)),
             "Invalid OpenAI model name"
         );
+        if !self.routstr_peer.is_empty() {
+            crate::assistant::routstr_transport::RoutstrFipsTarget::new(&self.routstr_peer)?;
+        }
         anyhow::ensure!(
             self.provider != Provider::Openai || !self.openai_model.is_empty(),
             "Choose an OpenAI model before connecting"
         );
         Ok(())
+    }
+    /// The peer to buy Routstr inference from, if one is chosen.
+    pub(crate) fn routstr_peer(
+        &self,
+    ) -> Option<crate::assistant::routstr_transport::RoutstrFipsTarget> {
+        crate::assistant::routstr_transport::RoutstrFipsTarget::new(&self.routstr_peer).ok()
     }
     pub async fn load(data_dir: &Path) -> Result<Self> {
         match fs::read(data_dir.join("settings/model-provider.json")).await {
@@ -96,7 +109,7 @@ pub async fn save_key(data_dir: &Path, provider: &str, value: &str) -> Result<()
         write_private(&path, value.as_bytes()).await
     }
 }
-async fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) async fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     let parent = path.parent().context("Missing settings directory")?;
     fs::create_dir_all(parent).await?;
     let temporary = parent.join(format!(".provider-{}.tmp", uuid::Uuid::new_v4()));
@@ -124,6 +137,40 @@ async fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn routstr_peer_must_be_a_canonical_npub_and_old_files_still_load() {
+        let dir = tempfile::tempdir().unwrap();
+        tokio::fs::create_dir_all(dir.path().join("settings"))
+            .await
+            .unwrap();
+        tokio::fs::write(
+            dir.path().join("settings/model-provider.json"),
+            br#"{"provider":"routstr","openai_model":""}"#,
+        )
+        .await
+        .unwrap();
+        let loaded = ModelProvider::load(dir.path()).await.unwrap();
+        assert!(loaded.routstr_peer().is_none());
+
+        use nostr_sdk::prelude::{PublicKey, ToBech32};
+        let npub =
+            PublicKey::from_hex("79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798")
+                .unwrap()
+                .to_bech32()
+                .unwrap();
+        let mut settings = ModelProvider {
+            routstr_peer: npub.clone(),
+            ..ModelProvider::default()
+        };
+        settings.save(dir.path()).await.unwrap();
+        let loaded = ModelProvider::load(dir.path()).await.unwrap();
+        assert_eq!(loaded.routstr_peer().unwrap().npub(), npub);
+        for invalid in ["http://example.com", "npub1nope", &npub.to_uppercase()] {
+            settings.routstr_peer = invalid.into();
+            assert!(settings.save(dir.path()).await.is_err(), "{invalid}");
+        }
+    }
     #[tokio::test]
     async fn fresh_nodes_default_to_routstr_and_saved_choices_are_preserved() {
         let dir = tempfile::tempdir().unwrap();
@@ -140,6 +187,7 @@ mod tests {
             ModelProvider {
                 provider,
                 openai_model: "test-model".into(),
+                routstr_peer: String::new(),
             }
             .save(dir.path())
             .await
@@ -172,6 +220,7 @@ mod tests {
         let settings = ModelProvider {
             provider: Provider::Openai,
             openai_model: "test-model".into(),
+            routstr_peer: String::new(),
         };
         settings.save(dir.path()).await.unwrap();
         let body = serde_json::to_string(&ModelProvider::load(dir.path()).await.unwrap()).unwrap();
@@ -191,6 +240,7 @@ mod tests {
         let invalid = ModelProvider {
             provider: Provider::Openai,
             openai_model: String::new(),
+            routstr_peer: String::new(),
         };
         assert!(invalid.save(dir.path()).await.is_err());
         assert_eq!(

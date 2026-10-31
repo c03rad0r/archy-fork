@@ -2311,7 +2311,7 @@ impl crate::content_purchase_caller::PurchaseTransport for PurchaseTestTransport
 }
 #[tokio::test]
 async fn full_caller_recovers_lost_acceptance_and_settlement_without_another_payment() {
-    use crate::content_purchase_caller::{purchase, PurchaseConsent, ReadyPurchase};
+    use crate::content_purchase_caller::{purchase, purchase_bound, ExpectedRental, PurchaseConsent, ReadyPurchase};
     use std::sync::atomic::{AtomicBool, Ordering};
     let mint = Mint::start(0, None).await;
     let buyer = tempfile::tempdir().unwrap();
@@ -2326,7 +2326,7 @@ async fn full_caller_recovers_lost_acceptance_and_settlement_without_another_pay
     wallet.mint_url = mint.url.clone();
     save_wallet(seller.path(), &wallet).await.unwrap();
     let now = chrono::Utc::now().timestamp();
-    let transport = PurchaseTestTransport {
+    let mut transport = PurchaseTestTransport {
         seller_root: seller.path().into(),
         template: crate::content_purchase_protocol::Offer {
             id: uuid::Uuid::new_v4().to_string(),
@@ -2351,16 +2351,40 @@ async fn full_caller_recovers_lost_acceptance_and_settlement_without_another_pay
         offers: Default::default(),
     };
     let preparing_id = format!("registered_{}", uuid::Uuid::new_v4());
+    let original_template = transport.template.clone();
+    transport.template.content_id = preparing_id.clone();
+    transport.template.viewing_seconds = Some(60);
+    let mut expected = ExpectedRental {
+        publication: None,
+        seller_did: transport.template.seller_did.clone(),
+        content_id: preparing_id.clone(),
+        sha256: transport.template.content_sha256.clone(),
+        price_sats: 8,
+        viewing_seconds: 60,
+    };
+    let creator = nostr_sdk::Keys::generate();
+    let terms = serde_json::json!({"nodeDid":expected.seller_did,"contentId":expected.content_id,
+        "sha256":expected.sha256,"priceSats":8,"viewingSeconds":60,"paymentMethods":["cashu"]});
+    let tags = [("d", "fixture".to_owned()), ("title", "Fixture".to_owned()),
+        ("protocol", "archipelago-rental-v1".to_owned()), ("t", "archipelago-rental-v1".to_owned()),
+        ("rental", terms.to_string()), ("expiration", (now + 300).to_string())]
+        .into_iter().map(|(k,v)| nostr_sdk::Tag::parse(vec![k.to_owned(),v]).unwrap());
+    let event = nostr_sdk::EventBuilder::new(nostr_sdk::Kind::Custom(34235), "fixture")
+        .tags(tags).sign_with_keys(&creator).unwrap();
+    expected.publication = Some(serde_json::from_value(serde_json::to_value(event).unwrap()).unwrap());
+    assert!(purchase(buyer.path(), &buyer_did, &preparing_id, None, 8, None, &transport)
+        .await.err().unwrap().to_string().contains("Signed rental publication required"));
     for _ in 0..3 {
         assert!(matches!(
-            purchase(
+            purchase_bound(
                 buyer.path(),
                 &buyer_did,
                 &preparing_id,
                 None,
                 8,
                 None,
-                &transport
+                &transport,
+                Some(&expected)
             )
             .await
             .unwrap(),
@@ -2380,6 +2404,7 @@ async fn full_caller_recovers_lost_acceptance_and_settlement_without_another_pay
         .await
         .unwrap()
         .is_empty());
+    transport.template = original_template;
     assert!(purchase(
         buyer.path(),
         &buyer_did,
@@ -2561,6 +2586,46 @@ async fn full_caller_recovers_lost_acceptance_and_settlement_without_another_pay
     assert_eq!(mint.requests.lock().unwrap().len(), 1);
     assert_eq!(load_wallet(buyer.path()).await.unwrap().balance(), 0);
     assert_eq!(load_wallet(seller.path()).await.unwrap().balance(), 8);
+    let offer_count = transport.offers.lock().unwrap().len();
+    let stale_consent_error = match purchase(
+        buyer.path(),
+        &buyer_did,
+        "another-paid-film",
+        Some("another.mp4"),
+        8,
+        Some(&consent),
+        &transport,
+    )
+    .await
+    {
+        Ok(_) => panic!("A delayed consent callback created a fresh purchase"),
+        Err(error) => error,
+    };
+    assert!(
+        stale_consent_error
+            .to_string()
+            .contains("Payment confirmation does not match an existing pending purchase"),
+        "unexpected stale consent result: {stale_consent_error:#}"
+    );
+    assert_eq!(
+        transport.offers.lock().unwrap().len(),
+        offer_count,
+        "A delayed consent callback must not allocate or request a fresh offer"
+    );
+    assert!(
+        crate::content_purchase::Journal::open(buyer.path())
+            .await
+            .unwrap()
+            .find_buyers(
+                &buyer_did,
+                &transport.template.seller_did,
+                "another-paid-film",
+            )
+            .await
+            .unwrap()
+            .is_empty(),
+        "A delayed consent callback must not persist a fresh purchase"
+    );
     assert_eq!(
         load_wallet(buyer.path()).await.unwrap().transactions.len(),
         1
@@ -2613,13 +2678,24 @@ async fn rental_catalog_term_mismatch_never_plans_or_creates_buyer_intent() {
         lose_settle: AtomicBool::new(false),
         offers: Default::default(),
     };
-    let expected = ExpectedRental {
+    let mut expected = ExpectedRental {
+        publication: None,
         seller_did,
         content_id: "registered_film".into(),
         sha256: "ab".repeat(32),
         price_sats: 8,
         viewing_seconds: 60,
     };
+    let creator = nostr_sdk::Keys::generate();
+    let terms = serde_json::json!({"nodeDid":expected.seller_did,"contentId":expected.content_id,
+        "sha256":expected.sha256,"priceSats":8,"viewingSeconds":60,"paymentMethods":["cashu"]});
+    let tags = [("d", "fixture".to_owned()), ("title", "Fixture".to_owned()),
+        ("protocol", "archipelago-rental-v1".to_owned()), ("t", "archipelago-rental-v1".to_owned()),
+        ("rental", terms.to_string()), ("expiration", (now + 300).to_string())]
+        .into_iter().map(|(k,v)| nostr_sdk::Tag::parse(vec![k.to_owned(),v]).unwrap());
+    let event = nostr_sdk::EventBuilder::new(nostr_sdk::Kind::Custom(34235), "fixture")
+        .tags(tags).sign_with_keys(&creator).unwrap();
+    expected.publication = Some(serde_json::from_value(serde_json::to_value(event).unwrap()).unwrap());
     // Preparation checks already-verified signed metadata, without scanning bytes
     // or allocating a quote. Keep this independent of the fake offer response.
     let metadata = crate::media_registration::Receipt {
@@ -2628,7 +2704,7 @@ async fn rental_catalog_term_mismatch_never_plans_or_creates_buyer_intent() {
         nonce: "fixture".into(),
         app_audience: "indeedhub".into(),
         node_did: expected.seller_did.clone(),
-        producer: "fixture".into(),
+        producer: creator.public_key().to_hex(),
         project_id: "fixture".into(),
         price_sats: 8,
         viewing_seconds: 60,

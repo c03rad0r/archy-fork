@@ -35,6 +35,16 @@ use tokio::net::UdpSocket;
 /// path filter can restrict the exposed surface.
 pub const PEER_PORT: u16 = 5679;
 
+fn is_purchase_post_route(path: &str) -> bool {
+    path.starts_with("/content/purchase/")
+        || crate::lightning_rental_protocol::is_recovery_path(path)
+        || crate::native_rental_peer::is_path(path)
+        || matches!(
+            path,
+            crate::content_lightning::OPERATION_ROUTE | crate::content_onchain::OPERATION_ROUTE
+        )
+}
+
 fn is_rental_control_route(path: &str) -> bool {
     let parts: Vec<_> = path.split('/').collect();
     let valid_id = |value: &str| {
@@ -49,7 +59,7 @@ fn is_rental_control_route(path: &str) -> bool {
         && valid_id(parts[2])
         && parts[3] == "rental"
         && valid_id(parts[4])
-        && matches!(parts[5], "prepare" | "start")
+        && matches!(parts[5], "inspect" | "prepare" | "start")
 }
 
 /// Whether a FIPS-side HTTP status should trigger a fall-back to Tor in
@@ -569,10 +579,7 @@ impl<'a> PeerRequest<'a> {
         expected_seller: &str,
         body: &B,
     ) -> Result<(Self, Vec<u8>)> {
-        anyhow::ensure!(
-            self.path.starts_with("/content/purchase/"),
-            "Not a purchase route"
-        );
+        anyhow::ensure!(is_purchase_post_route(self.path), "Not a purchase route");
         self.prepare_authenticated_content_json(data_dir, expected_seller, body)
             .await
     }
@@ -955,6 +962,92 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn invoice_operation_routes_prepare_exact_authenticated_single_delivery_posts() {
+        let dir = tempfile::tempdir().unwrap();
+        let identity = crate::identity::NodeIdentity::load_or_create(&dir.path().join("identity"))
+            .await
+            .unwrap();
+        let seller = crate::identity::did_key_from_pubkey_hex(&hex::encode([7; 32])).unwrap();
+        tokio::fs::create_dir(dir.path().join("federation"))
+            .await
+            .unwrap();
+        let peer = serde_json::json!({"did":seller,"pubkey":hex::encode([7;32]),"onion":"seller.onion",
+            "trust_level":"trusted","added_at":"2026-10-06T00:00:00Z","fips_npub":"npub-test-seller"});
+        tokio::fs::write(
+            dir.path().join("federation/nodes.json"),
+            serde_json::to_vec(&serde_json::json!({"nodes":[peer]})).unwrap(),
+        )
+        .await
+        .unwrap();
+        let body = serde_json::json!({"action":"status","original":"fixture"});
+        for path in [
+            crate::content_lightning::OPERATION_ROUTE,
+            crate::content_onchain::OPERATION_ROUTE,
+            "/content/registered_00000000-0000-4000-8000-000000000001/rental/00000000-0000-4000-8000-000000000002/lightning-status",
+        ] {
+            let (request, bytes) = PeerRequest::new(Some("npub-test-seller"), "seller.onion", path)
+                .prepare_content_json(dir.path(), &seller, &body)
+                .await
+                .unwrap();
+            assert!(request.require_fips && request.single_delivery);
+            assert_eq!(bytes, serde_json::to_vec(&body).unwrap());
+            let mut headers = hyper::HeaderMap::new();
+            for (key, value) in request.headers {
+                headers.insert(
+                    hyper::header::HeaderName::from_bytes(key.as_bytes()).unwrap(),
+                    value.parse().unwrap(),
+                );
+            }
+            assert_eq!(
+                crate::content_auth::authenticate_request(
+                    &headers,
+                    &seller,
+                    &hyper::Method::POST,
+                    path,
+                    &bytes,
+                    chrono::Utc::now().timestamp()
+                )
+                .unwrap(),
+                identity.did_key().unwrap()
+            );
+            assert!(crate::content_auth::authenticate_request(
+                &headers,
+                &seller,
+                &hyper::Method::POST,
+                "/content/purchase/settle",
+                &bytes,
+                chrono::Utc::now().timestamp()
+            )
+            .is_err());
+            assert!(crate::content_auth::authenticate_request(
+                &headers,
+                &seller,
+                &hyper::Method::POST,
+                path,
+                b"changed",
+                chrono::Utc::now().timestamp()
+            )
+            .is_err());
+        }
+        for path in [
+            "/content/lightning/v1/operation/extra",
+            "/content/lightning/v1/operation?retry=true",
+            "/content/lightning/v2/operation",
+            "/content/onchain/v1/operation/extra",
+            "/content/onchain/v1/operation?retry=true",
+            "/content/registered_fixture/rental/id/start",
+            "/rpc/v1",
+        ] {
+            assert!(!is_purchase_post_route(path));
+            assert!(
+                PeerRequest::new(Some("npub-test-seller"), "seller.onion", path)
+                    .prepare_content_json(dir.path(), &seller, &body)
+                    .await
+                    .is_err()
+            );
+        }
+    }
     #[tokio::test]
     async fn purchase_post_serializes_once_and_binds_the_actual_bytes_to_the_peer() {
         use std::sync::atomic::{AtomicUsize, Ordering};

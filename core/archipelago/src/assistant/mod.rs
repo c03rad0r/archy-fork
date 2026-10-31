@@ -18,6 +18,9 @@ pub mod evals;
 pub mod grants;
 pub mod history;
 pub mod loop_;
+pub(crate) mod routstr_peer;
+pub(crate) mod routstr_transport;
+pub(crate) mod routstr_account;
 pub mod tools;
 pub mod untrusted;
 
@@ -449,6 +452,13 @@ impl AssistantBudget {
             );
         }
         Ok(())
+    }
+
+    /// Return change the provider refunded for a payment already recorded by
+    /// [`AssistantBudget::record_spend`]. Saturating: never below zero.
+    pub async fn record_refund(&mut self, data_dir: &Path, sats: u64) -> Result<()> {
+        self.spent_sats = self.spent_sats.saturating_sub(sats);
+        self.save(data_dir).await
     }
 }
 
@@ -1830,6 +1840,7 @@ mod tests {
         crate::settings::model_provider::ModelProvider {
             provider: crate::settings::model_provider::Provider::Auto,
             openai_model: String::new(),
+            routstr_peer: String::new(),
         }
         .save(handler.data_dir())
         .await
@@ -1869,6 +1880,22 @@ mod tests {
         );
         assert!(policy.affords(700));
         assert!(!policy.affords(701));
+    }
+
+    /// Change refunded by the provider returns to the allowance, and can
+    /// never push `spent_sats` below zero.
+    #[tokio::test]
+    async fn refunded_change_returns_to_the_allowance() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut budget = AssistantBudget {
+            allowance_sats: 100,
+            spent_sats: 0,
+        };
+        budget.record_spend(tmp.path(), 40).await.unwrap();
+        budget.record_refund(tmp.path(), 37).await.unwrap();
+        assert_eq!(AssistantBudget::load(tmp.path()).await.spent_sats, 3);
+        budget.record_refund(tmp.path(), 50).await.unwrap();
+        assert_eq!(AssistantBudget::load(tmp.path()).await.spent_sats, 0);
     }
 
     /// EV-17: a scripted injection-driven retry loop against a

@@ -369,12 +369,13 @@ import { useAppStore } from '@/stores/app'
 import { useServerStore } from '@/stores/server'
 import { useAppLauncherStore } from '@/stores/appLauncher'
 import { rpcClient } from '@/api/rpc-client'
+import { fetchPackageCredentials } from '@/api/packageCredentials'
 import { type AppCredential, type AppCredentialsResponse, type PackageDataEntry, type PackageState } from '@/types/api'
 import BaseModal from '@/components/BaseModal.vue'
 import AppCard from './apps/AppCard.vue'
 import AppIconGrid from './apps/AppIconGrid.vue'
 import AppsUninstallModal from './apps/AppsUninstallModal.vue'
-import { resolveAppCredentials } from './apps/appCredentials'
+import { resolveAppCredentials, shouldPromptBeforeLaunch } from './apps/appCredentials'
 import { useLastKnownPackages } from './apps/appPackageCache'
 import { useAppsActions } from './apps/useAppsActions'
 import { validateSideloadRequest } from './apps/sideloadValidation'
@@ -664,12 +665,7 @@ const LAUNCH_CRED_BUDGET_MS = 1200
 const credentialsCache = new Map<string, AppCredentialsResponse | null>()
 
 function fetchCredentials(id: string): Promise<AppCredentialsResponse | null> {
-  return rpcClient
-    .call<AppCredentialsResponse>({
-      method: 'package.credentials',
-      params: { app_id: id },
-      timeout: 5000,
-    })
+  return fetchPackageCredentials(id, { timeout: 5000 })
     .then((r) => {
       credentialsCache.set(id, r)
       return r
@@ -685,12 +681,12 @@ async function maybeShowCredentialsBeforeLaunch(id: string): Promise<boolean> {
     ? credentialsCache.get(id) ?? null
     : await Promise.race([
         fetchCredentials(id),
-        // Budget exceeded → launch with the static fallback config; the
+        // Budget exceeded → launch without inventing credentials; the
         // in-flight RPC still lands in the cache for next time.
         new Promise<null>((resolve) => setTimeout(() => resolve(null), LAUNCH_CRED_BUDGET_MS)),
       ])
   const credentials = resolveAppCredentials(id, result)
-  if (!credentials) return false
+  if (!credentials || !shouldPromptBeforeLaunch(credentials)) return false
   credentialModal.value = {
     show: true,
     appId: id,

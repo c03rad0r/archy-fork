@@ -47,21 +47,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use super::LND_REST_BASE_URL;
 
-/// LND's mainnet macaroon directory. 0700 and owned by the container's mapped
-/// uid, so every read/write below goes through `sudo -n`.
-const LND_MAINNET_DIR: &str = "/var/lib/archipelago/lnd/data/chain/bitcoin/mainnet";
-
 /// Quadlet service for the core LND app. Older nodes run LND as a plain podman
 /// container with no unit; `restart_lnd` handles both.
 const LND_SERVICE: &str = "lnd.service";
 const LND_CONTAINER: &str = "lnd";
-
-/// Where the orchestrator materialises app secrets. Hardcoded to match
-/// `prod_orchestrator`'s own default rather than derived from `config.data_dir`
-/// — writing the BTCPay connection string anywhere the orchestrator does not
-/// read it would be worse than not writing it at all, because it would look
-/// like it worked.
-const SECRETS_DIR: &str = "/var/lib/archipelago/secrets";
 
 /// Longest we wait for LND to mint a fresh `admin.macaroon` after the restart.
 /// Generous on purpose: LND opens its databases before serving anything, which
@@ -229,10 +218,10 @@ async fn digest_as_root(path: &str) -> Option<String> {
 /// glob evaluated by this (unprivileged) process expands to nothing. It would
 /// silently make both the backup and the removal no-ops while every surrounding
 /// step still reported success.
-async fn macaroon_files() -> Result<Vec<String>> {
+async fn macaroon_files(mainnet_dir: &str) -> Result<Vec<String>> {
     let out = sudo(&[
         "find",
-        LND_MAINNET_DIR,
+        mainnet_dir,
         "-maxdepth",
         "1",
         "(",
@@ -397,7 +386,8 @@ impl RpcHandler {
     pub(in crate::api::rpc) async fn handle_lnd_macaroon_status(
         &self,
     ) -> Result<serde_json::Value> {
-        let admin_path = format!("{LND_MAINNET_DIR}/admin.macaroon");
+        let admin_path = self.config.runtime_data_dir().join("lnd/data/chain/bitcoin/mainnet/admin.macaroon");
+        let admin_path = admin_path.to_string_lossy();
         let installed = digest_as_root(&admin_path).await;
 
         // `stat -c %y` on the macaroon is when LND last minted it, which is the
@@ -423,7 +413,8 @@ impl RpcHandler {
         // internal Lightning node configured, which is a normal state and not a
         // problem to report.
         let btcpay_current = crate::container::lnd::btcpay_lnd_connection_is_current(
-            std::path::Path::new(SECRETS_DIR),
+            &self.config.data_dir.join("secrets"),
+            self.config.runtime_data_dir(),
         )
         .await;
 
@@ -484,8 +475,9 @@ impl RpcHandler {
         }
 
         let orchestrator = self.orchestrator.clone();
+        let config = self.config.clone();
         tokio::spawn(async move {
-            let outcome = run_rotation(orchestrator).await;
+            let outcome = run_rotation(orchestrator, &config).await;
             with_progress(|p| {
                 p.running = false;
                 p.finished_at = Some(chrono::Utc::now().to_rfc3339());
@@ -542,6 +534,7 @@ impl RpcHandler {
 /// guard releases when it drops, on every path including a panic.
 async fn run_rotation(
     orchestrator: Option<Arc<dyn crate::container::ContainerOrchestrator>>,
+    config: &crate::config::Config,
 ) -> Result<()> {
     let lock = crate::app_ops::op_lock(LND_CONTAINER);
     // Fail fast rather than queue. This is a button someone just pressed: a
@@ -553,19 +546,22 @@ async fn run_rotation(
              wait for it to finish and try again"
         )
     })?;
-    rotate_with_lnd_pinned(orchestrator).await
+    rotate_with_lnd_pinned(orchestrator, config).await
 }
 
 async fn rotate_with_lnd_pinned(
     orchestrator: Option<Arc<dyn crate::container::ContainerOrchestrator>>,
+    config: &crate::config::Config,
 ) -> Result<()> {
     // 1. Preflight — establish what must survive, while LND can still be asked.
     with_progress(|p| p.set("preflight", StepState::Running, None));
-    let files = macaroon_files().await?;
+    let mainnet_dir = config.runtime_data_dir().join("lnd/data/chain/bitcoin/mainnet");
+    let mainnet_dir = mainnet_dir.to_string_lossy();
+    let files = macaroon_files(&mainnet_dir).await?;
     if files.is_empty() {
         with_progress(|p| p.set("preflight", StepState::Failed, None));
         anyhow::bail!(
-            "no macaroon material found in {LND_MAINNET_DIR} — nothing to rotate, and \
+            "no macaroon material found in {mainnet_dir} — nothing to rotate, and \
              restarting Lightning for no reason would be a pointless outage"
         );
     }
@@ -591,7 +587,8 @@ async fn rotate_with_lnd_pinned(
     //    below unrecoverable.
     with_progress(|p| p.set("backup", StepState::Running, None));
     let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
-    let backup = format!("/var/lib/archipelago/lnd/macaroon-rotation-{stamp}");
+    let backup = config.runtime_data_dir().join(format!("lnd/macaroon-rotation-{stamp}"));
+    let backup = backup.to_string_lossy().into_owned();
     sudo_ok(&["mkdir", "-p", &backup]).await?;
     sudo_ok(&["chmod", "700", &backup]).await?;
     for f in &files {
@@ -651,13 +648,13 @@ async fn rotate_with_lnd_pinned(
     start_lnd().await.with_context(|| {
         format!("starting LND after removing its macaroons — old material is in {backup}")
     })?;
-    crate::container::lnd::unlock_existing_wallet_no_wipe()
+    crate::container::lnd::unlock_existing_wallet_no_wipe_at(&config.data_dir)
         .await
         .with_context(|| format!("unlocking the wallet — old material is in {backup}"))?;
 
     let mint_deadline =
         std::time::Instant::now() + std::time::Duration::from_secs(MACAROON_WAIT_SECS);
-    let admin_path = format!("{LND_MAINNET_DIR}/admin.macaroon");
+    let admin_path = format!("{mainnet_dir}/admin.macaroon");
     let mut new_digest = None;
     while std::time::Instant::now() < mint_deadline {
         if let Some(d) = digest_as_root(&admin_path).await {
@@ -734,9 +731,9 @@ async fn rotate_with_lnd_pinned(
     //    the node looks healthy while every Lightning invoice BTCPay creates
     //    fails, which is precisely the failure this step exists to prevent.
     with_progress(|p| p.set("btcpay", StepState::Running, None));
-    match crate::container::lnd::rewrite_btcpay_lnd_connection_secret(std::path::Path::new(
-        SECRETS_DIR,
-    ))
+    match crate::container::lnd::rewrite_btcpay_lnd_connection_secret(
+        &config.data_dir.join("secrets"), config.runtime_data_dir(),
+    )
     .await
     {
         Ok(true) => {

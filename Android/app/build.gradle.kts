@@ -11,8 +11,8 @@ android {
         applicationId = "com.archipelago.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 57
-        versionName = "0.5.37"
+        versionCode = 58
+        versionName = "0.5.38"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -96,6 +96,12 @@ android {
         kotlinCompilerExtensionVersion = "1.5.14"
     }
 
+    testOptions {
+        // Receiver permissions are contributed by AndroidX's merged manifest.
+        // PiP lifecycle tests must exercise that actual application contract.
+        unitTests.isIncludeAndroidResources = true
+    }
+
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
@@ -116,9 +122,14 @@ tasks.register<Exec>("buildRustArm64") {
     workingDir = rustCrateDir.asFile
     inputs.dir(rustCrateDir.dir("src"))
     inputs.file(rustCrateDir.file("Cargo.toml"))
+    inputs.file(rustCrateDir.file("Cargo.lock"))
+    val cargoAdapter = layout.projectDirectory.file("../scripts/cargo-locked-offline.py")
+    inputs.file(cargoAdapter)
     outputs.dir(jniLibsDir)
     // cargo/cargo-ndk live in ~/.cargo/bin, which Gradle's env may not have.
     val home = System.getProperty("user.home")
+    environment("CARGO", cargoAdapter.asFile.absolutePath)
+    environment("ANDROID_REAL_CARGO", "$home/.cargo/bin/cargo")
     environment("PATH", "$home/.cargo/bin:${System.getenv("PATH")}")
     if (System.getenv("ANDROID_NDK_HOME") == null) {
         val sdkNdk = file("$home/Library/Android/sdk/ndk")
@@ -126,11 +137,11 @@ tasks.register<Exec>("buildRustArm64") {
         if (sdkNdk != null) environment("ANDROID_NDK_HOME", sdkNdk.absolutePath)
     }
     commandLine(
-        "cargo", "ndk",
+        "$home/.cargo/bin/cargo-ndk", "ndk",
         "-t", "arm64-v8a",
         "--platform", "26",
         "-o", jniLibsDir.asFile.absolutePath,
-        "build", "--release",
+        "build", "--release", "--locked", "--offline",
     )
 }
 

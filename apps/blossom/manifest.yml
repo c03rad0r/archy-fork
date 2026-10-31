@@ -1,7 +1,7 @@
 app:
   id: blossom
   name: Blossom
-  version: 6.4.1-archy.2
+  version: 6.4.1-archy.4
   upstream:
     kind: github
     repo: hzrd149/blossom-server
@@ -9,10 +9,11 @@ app:
   category: data
   container:
     network: slirp4netns
+    data_uid: "1000:1000"
     build:
       context: /opt/archipelago/docker/blossom
       dockerfile: Dockerfile
-      tag: localhost/archipelago-blossom:6.4.1-archy.2
+      tag: localhost/archipelago-blossom:6.4.1-archy.4
     derived_env:
       - key: ARCHY_BLOSSOM_PUBKEYS
         template: '{{NODE_IDENTITY_PUBKEYS}}'

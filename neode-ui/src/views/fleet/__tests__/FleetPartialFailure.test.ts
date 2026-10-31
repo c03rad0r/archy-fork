@@ -60,7 +60,7 @@ it('does not apply selected-node history after unmount', async () => {
   await flushPromises()
   fleet.selectNode('node'); await flushPromises()
   wrapper.unmount()
-  finish({ entries: [{ timestamp: 'late', cpu_pct: 80 }] })
+  finish({ entries: [{ timestamp: '2026-10-07T12:00:00Z', cpu_pct: 80, mem_pct: 20, disk_pct: 30 }] })
   await flushPromises()
   expect(fleet.nodeHistory.value).toEqual([])
 })
@@ -89,7 +89,7 @@ it('reports explicitly unavailable history and clears the message when changing 
     if (method !== 'telemetry.fleet-node-history') return Promise.resolve({ nodes: [], alerts: [] }) as never
     return Promise.resolve((params as { node_id: string }).node_id === 'trusted'
       ? { history_available: false, entries: [{ timestamp: 'must-not-render', cpu_pct: 99 }] }
-      : { entries: [{ timestamp: 'legacy-available', cpu_pct: 12 }] }) as never
+      : { entries: [{ timestamp: '2026-10-07T12:00:00Z', cpu_pct: 12, mem_pct: 23, disk_pct: 34 }] }) as never
   })
   let fleet!: ReturnType<typeof useFleetData>
   const wrapper = mount(defineComponent({ setup() { fleet = useFleetData(); return () => null } }))
@@ -108,7 +108,7 @@ it('reports explicitly unavailable history and clears the message when changing 
     detail.unmount()
     fleet.selectNode('legacy'); await flushPromises()
     expect(fleet.nodeHistoryMessage.value).toBe('')
-    expect(fleet.nodeHistory.value[0]?.timestamp).toBe('legacy-available')
+    expect(fleet.nodeHistory.value[0]?.timestamp).toBe('2026-10-07T12:00:00Z')
   } finally { wrapper.unmount() }
 })
 

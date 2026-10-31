@@ -20,6 +20,10 @@
     </div>
 
     <!-- Summary Cards -->
+    <p v-if="homeStatus.systemRefreshFailed" role="status" class="text-sm text-orange-300 mb-3">
+      System statistics could not be refreshed.
+      <span v-if="homeStatus.lastSystemRefreshAt !== null">Showing last known values.</span>
+    </p>
     <div class="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
       <div class="monitoring-stat-card">
         <p class="text-xs text-white/50 uppercase tracking-wide">{{ t('monitoring.cpu') }}</p>
@@ -34,7 +38,7 @@
       <div class="monitoring-stat-card">
         <p class="text-xs text-white/50 uppercase tracking-wide">{{ t('monitoring.diskUsage') }}</p>
         <p class="text-2xl font-bold text-white">{{ diskPercent }}%</p>
-        <p class="text-xs text-white/40">{{ formatBytes(Math.max(0, liveSystem.disk_total_bytes - liveSystem.disk_used_bytes)) }} free / {{ formatBytes(liveSystem.disk_total_bytes) }}</p>
+        <p class="text-xs text-white/40">{{ diskCapacity.free === null ? '--' : formatBytes(diskCapacity.free) }} free / {{ diskCapacity.total === null ? '--' : formatBytes(diskCapacity.total) }}</p>
       </div>
       <div class="monitoring-stat-card">
         <p class="text-xs text-white/50 uppercase tracking-wide">{{ t('monitoring.network') }}</p>
@@ -363,10 +367,20 @@ const memPercent = computed(() => {
   return ((liveSystem.value.mem_used_bytes / liveSystem.value.mem_total_bytes) * 100).toFixed(1)
 })
 
-const diskPercent = computed(() => {
-  if (!liveSystem.value.disk_total_bytes) return '--'
-  return ((liveSystem.value.disk_used_bytes / liveSystem.value.disk_total_bytes) * 100).toFixed(1)
+// Validate at the display boundary: partial RPC values must not be coerced
+// into an empty/full disk. A known total remains useful when usage is unknown.
+const diskCapacity = computed(() => {
+  const { disk_total_bytes: total, disk_used_bytes: used } = liveSystem.value
+  const validTotal = typeof total === 'number' && Number.isFinite(total) && total > 0
+  const validUsed = typeof used === 'number' && Number.isFinite(used)
+    && used >= 0 && validTotal && used <= total
+  return {
+    total: validTotal ? total : null,
+    free: validUsed ? total - used : null,
+    percent: validUsed ? ((used / total) * 100).toFixed(1) : '--',
+  }
 })
+const diskPercent = computed(() => diskCapacity.value.percent)
 
 const historyMinutesAgo = computed(() => history.value.length || 60)
 

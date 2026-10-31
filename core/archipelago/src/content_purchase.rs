@@ -17,6 +17,8 @@ use tokio::{
 };
 
 use crate::wallet::{cashu::CashuToken, ecash::EcashNetwork};
+
+mod profits_adapter;
 const VERSION: u8 = 1;
 const MAX_RECORD_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_TOKEN_BYTES: usize = 512 * 1024;
@@ -390,6 +392,82 @@ pub(crate) struct Journal {
     )>,
 }
 impl Journal {
+    /// Original-receipt recovery only: authenticate the retained settled lease
+    /// against its exact envelope and the selected signed rental. Older paid
+    /// originals need not invent a publication record they never stored. If a
+    /// publication was stored, it remains mandatory and immutable. This cannot
+    /// authorize a new spend; normal purchase_bound keeps its stricter gate.
+    pub(crate) async fn original_settled_rental(
+        &self,
+        contract: &Contract,
+        publication: &crate::native_rental_checkout::Publication,
+    ) -> Result<(Receipt, u64)> {
+        let original = self.bound_buyer(contract).await?;
+        anyhow::ensure!(matches!(original.phase, BuyerPhase::ReceiptSaved | BuyerPhase::Delivered),
+            "Original rental settlement is not confirmed; recover without paying again");
+        let receipt = original.receipt().context("Original rental receipt is missing")?;
+        let envelope = self.protocol_envelope("buyer", &contract.id).await?
+            .context("Original rental terms are missing")?;
+        anyhow::ensure!(envelope.contract()? == *contract, "Original purchase binding changed");
+        let expected = publication.selection("cashu")?;
+        expected.verify(&envelope.offer)?;
+        if let Some(saved) = self.read::<crate::native_rental_checkout::Publication>("rental-publication", &contract.id).await? {
+            anyhow::ensure!(&saved == publication, "Original signed rental publication changed");
+        }
+        Ok((receipt.clone(), expected.viewing_seconds))
+    }
+
+    pub(crate) async fn check_rental_publication(
+        &self,
+        id: &str,
+        publication: &crate::native_rental_checkout::Publication,
+    ) -> Result<()> {
+        let saved: crate::native_rental_checkout::Publication = self
+            .read("rental-publication", id)
+            .await?
+            .context("Original signed publication missing; use original purchase recovery")?;
+        anyhow::ensure!(
+            &saved == publication,
+            "Original signed rental publication changed"
+        );
+        Ok(())
+    }
+
+    pub(crate) async fn retain_rental_publication(
+        &self,
+        id: &str,
+        publication: &crate::native_rental_checkout::Publication,
+    ) -> Result<()> {
+        if self
+            .read::<crate::native_rental_checkout::Publication>("rental-publication", id)
+            .await?
+            .is_some()
+        {
+            return self.check_rental_publication(id, publication).await;
+        }
+        self.write("rental-publication", id, publication).await
+    }
+
+    /// Inspect an existing journal without creating files or changing permissions.
+    pub(crate) async fn inspect(data_dir: &Path) -> Result<Option<Self>> {
+        let directory = fs::canonicalize(data_dir).await?.join("content-purchases");
+        match fs::symlink_metadata(&directory).await {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            result => anyhow::ensure!(result?.is_dir(), "Invalid purchase journal"),
+        }
+        let path = directory.join(".lock");
+        let lock = tokio::task::spawn_blocking(move || -> Result<std::fs::File> {
+            use std::os::{unix::fs::OpenOptionsExt, fd::AsRawFd};
+            let file = std::fs::OpenOptions::new().read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
+            anyhow::ensure!(file.metadata()?.is_file(), "Invalid purchase lock");
+            anyhow::ensure!(unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } == 0,
+                "Purchase in progress; inspect again");
+            Ok(file)
+        }).await??;
+        Ok(Some(Self { directory, _lock: lock, #[cfg(test)] before_commit: None }))
+    }
+
     pub async fn open(data_dir: &Path) -> Result<Self> {
         fs::create_dir_all(data_dir).await?;
         let data_dir = fs::canonicalize(data_dir).await?;
@@ -457,6 +535,7 @@ impl Journal {
                     | "envelope-buyer"
                     | "envelope-seller"
                     | "plan-buyer"
+                    | "rental-publication"
             ),
             "Invalid purchase journal role"
         );
@@ -1204,6 +1283,10 @@ impl Journal {
 }
 
 #[cfg(test)]
+#[path = "content_purchase/legacy_tests.rs"]
+mod legacy_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     fn contract() -> Contract {
@@ -1422,6 +1505,23 @@ mod tests {
             .unwrap();
         let receipt = journal.issue_receipt(&rental).await.unwrap();
         journal.record_receipt(&rental, &receipt).await.unwrap();
+
+        // Installed-like record: real checksummed BuyerRecord/ReceiptSaved,
+        // not a fabricated inspection response. Inspection preserves its bytes
+        // and fails boundedly while a writer holds the journal.
+        assert!(Journal::inspect(root.path()).await.is_err());
+        let path = journal.path("buyer", &rental.id).unwrap();
+        let before = fs::read(&path).await.unwrap();
+        drop(journal);
+        for _ in 0..2 {
+            let inspected = Journal::inspect(root.path()).await.unwrap().unwrap();
+            let records = inspected.find_buyers(&rental.buyer_did, &rental.seller_did, &rental.content_id).await.unwrap();
+            assert_eq!(records.len(), 1);
+            assert_eq!(records[0].phase, BuyerPhase::ReceiptSaved);
+            assert_eq!(records[0].contract.id, rental.id);
+            assert_eq!(fs::read(&path).await.unwrap(), before);
+        }
+        let journal = Journal::open(root.path()).await.unwrap();
 
         assert!(journal
             .record_rental_expiry(&rental, 2000, 5600, 3600, 5599)

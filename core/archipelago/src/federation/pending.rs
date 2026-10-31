@@ -28,6 +28,21 @@ pub async fn outbound_decision_guard() -> tokio::sync::MutexGuard<'static, ()> {
 const PENDING_FILE: &str = "federation/pending_requests.json";
 const MAX_PENDING_PER_PUBKEY: usize = 5;
 const PENDING_EXPIRY_DAYS: i64 = 30;
+// Fail closed on replay-ledger saturation, rather than evicting live receipts.
+const MAX_REQUEST_RECEIPTS_PER_SENDER: usize = 256;
+const MAX_REQUEST_RECEIPTS: usize = 4096;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InboundRequestEvent {
+    pub id: String,
+    pub created_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct RequestReceipt {
+    event: InboundRequestEvent,
+    sender: String,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -71,36 +86,73 @@ pub struct PendingPeerRequest {
     /// rather than an inbound one we received (`Pending`).
     #[serde(default)]
     pub outbound: bool,
+    /// None for legacy rows. This is event identity, not approval authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_event_id: Option<String>,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[path = "correlation.rs"]
+pub mod correlation;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PendingRequestsFile {
+    #[serde(default, skip_serializing_if = "is_zero_retry_floor")]
+    retry_batch_not_before: i64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    reservations: Vec<correlation::CommandReservation>,
+    // Same atomic document as visible rows; no two-file transaction fiction.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    protected: Vec<correlation::Generation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unknown_cancels: Vec<correlation::UnknownCancel>,
     pub requests: Vec<PendingPeerRequest>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    request_receipts: Vec<RequestReceipt>,
 }
+fn is_zero_retry_floor(value: &i64) -> bool { *value == 0 }
 
 pub async fn load_pending(data_dir: &Path) -> Result<Vec<PendingPeerRequest>> {
+    Ok(load_pending_file(data_dir).await?.requests)
+}
+
+async fn load_pending_file(data_dir: &Path) -> Result<PendingRequestsFile> {
+    #[cfg(target_os = "linux")]
+    if correlation::protected_owner::installed_for(data_dir) {
+        return correlation::protected_owner::snapshot(data_dir).await;
+    }
     let path = data_dir.join(PENDING_FILE);
     if !path.exists() {
-        return Ok(Vec::new());
+        return Ok(PendingRequestsFile::default());
     }
     let content = fs::read_to_string(&path)
         .await
         .context("Failed to read pending requests file")?;
     let file: PendingRequestsFile = serde_json::from_str(&content)
         .context("Invalid pending requests file; preserving existing data")?;
-    Ok(file.requests)
+    anyhow::ensure!(file.protected.is_empty() && file.unknown_cancels.is_empty() && file.reservations.is_empty(),
+        crate::nostr_handshake::MIGRATION_REQUIRED);
+    Ok(file)
 }
 
 async fn save_pending(data_dir: &Path, requests: &[PendingPeerRequest]) -> Result<()> {
+    // All writers hold PENDING_STORE_LOCK. Preserve replay receipts even when
+    // deleting a row after cancellation or updating an operator decision.
+    let mut file = load_pending_file(data_dir).await?;
+    file.requests = requests.to_vec();
+    save_pending_file(data_dir, &file).await
+}
+
+async fn save_pending_file(data_dir: &Path, file: &PendingRequestsFile) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    anyhow::ensure!(!correlation::protected_owner::installed_for(data_dir), crate::nostr_handshake::MIGRATION_REQUIRED);
+    anyhow::ensure!(file.protected.is_empty() && file.unknown_cancels.is_empty() && file.reservations.is_empty(),
+        crate::nostr_handshake::MIGRATION_REQUIRED);
     let path = data_dir.join(PENDING_FILE);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .await
             .context("Failed to create federation dir")?;
     }
-    let file = PendingRequestsFile {
-        requests: requests.to_vec(),
-    };
     let content =
         serde_json::to_string_pretty(&file).context("Failed to serialize pending requests")?;
     let parent = path.parent().context("Pending requests parent missing")?;
@@ -128,7 +180,8 @@ async fn save_pending(data_dir: &Path, requests: &[PendingPeerRequest]) -> Resul
 }
 
 /// Sweep auto-expired entries. Returns the cleaned list, mutated in place.
-fn expire_stale(requests: &mut Vec<PendingPeerRequest>) {
+fn expire_stale(requests: &mut Vec<PendingPeerRequest>) -> bool {
+    let mut changed = false;
     let cutoff = chrono::Utc::now() - chrono::Duration::days(PENDING_EXPIRY_DAYS);
     for r in requests.iter_mut() {
         if !matches!(
@@ -140,9 +193,11 @@ fn expire_stale(requests: &mut Vec<PendingPeerRequest>) {
         if let Ok(ts) = chrono::DateTime::parse_from_rfc3339(&r.received_at) {
             if ts.with_timezone(&chrono::Utc) < cutoff {
                 r.state = PendingState::Expired;
+                changed = true;
             }
         }
     }
+    changed
 }
 
 /// Insert a new inbound peer request. Returns the stored row (with id),
@@ -155,6 +210,7 @@ fn expire_stale(requests: &mut Vec<PendingPeerRequest>) {
 /// Now, see approved + a new pending" loop). `Rejected` is intentionally NOT
 /// matched so a previously-rejected peer can still ask again later. Otherwise
 /// count `Pending` entries per pubkey and reject beyond `MAX_PENDING_PER_PUBKEY`.
+#[cfg(test)]
 pub async fn insert_inbound(
     data_dir: &Path,
     from_nostr_pubkey: String,
@@ -163,10 +219,118 @@ pub async fn insert_inbound(
     from_name: Option<String>,
     message: Option<String>,
 ) -> Result<Option<PendingPeerRequest>> {
-    let _guard = PENDING_STORE_LOCK.lock().await;
-    let mut requests = load_pending(data_dir).await?;
-    expire_stale(&mut requests);
+    insert_inbound_impl(
+        data_dir,
+        from_nostr_pubkey,
+        from_nostr_npub,
+        from_did,
+        from_name,
+        message,
+        None,
+    )
+    .await
+}
 
+/// Production insertion requires verified event identity. Only legacy fixtures
+/// can bypass this boundary; new requests never grant approval or membership.
+pub async fn insert_inbound_event(
+    data_dir: &Path,
+    from_nostr_pubkey: String,
+    from_nostr_npub: String,
+    from_did: String,
+    from_name: Option<String>,
+    message: Option<String>,
+    event: InboundRequestEvent,
+) -> Result<Option<PendingPeerRequest>> {
+    insert_inbound_impl(
+        data_dir,
+        from_nostr_pubkey,
+        from_nostr_npub,
+        from_did,
+        from_name,
+        message,
+        Some(event),
+    )
+    .await
+}
+
+async fn insert_inbound_impl(
+    data_dir: &Path,
+    from_nostr_pubkey: String,
+    from_nostr_npub: String,
+    from_did: String,
+    from_name: Option<String>,
+    message: Option<String>,
+    event: Option<InboundRequestEvent>,
+) -> Result<Option<PendingPeerRequest>> {
+    let _guard = PENDING_STORE_LOCK.lock().await;
+    let mut file = load_pending_file(data_dir).await?;
+    let expired = expire_stale(&mut file.requests);
+    if let Some(event) = &event {
+        anyhow::ensure!(
+            event.id.len() == 64 && event.id.bytes().all(|c| c.is_ascii_hexdigit()),
+            "Invalid request event identity"
+        );
+        let now = chrono::Utc::now().timestamp().max(0) as u64;
+        let oldest = now.saturating_sub((PENDING_EXPIRY_DAYS * 24 * 60 * 60) as u64);
+        // A poll must not give an expired relay event a fresh 30-day lifetime.
+        // Future events can be retried once their signed creation time arrives.
+        let previous_receipts = file.request_receipts.len();
+        file.request_receipts
+            .retain(|receipt| receipt.event.created_at >= oldest);
+        if event.created_at < oldest
+            || event.created_at > now
+            || file
+                .request_receipts
+                .iter()
+                .any(|receipt| receipt.event.id == event.id)
+        {
+            if expired || previous_receipts != file.request_receipts.len() {
+                save_pending_file(data_dir, &file).await?;
+            }
+            return Ok(None);
+        }
+        // Legacy rows lack event IDs. Conservatively retain their prior
+        // handling of messages created no later than the original receipt.
+        // New event-aware rows do not use this cutoff (same-second new events
+        // remain distinguishable by ID).
+        let mut legacy_suppressed = false;
+        for row in file.requests.iter().filter(|row| {
+            !row.outbound
+                && row.source_event_id.is_none()
+                && row.from_nostr_pubkey == from_nostr_pubkey
+                && row.from_did == from_did
+        }) {
+            let received = chrono::DateTime::parse_from_rfc3339(&row.received_at)
+                .context("Legacy request timestamp is invalid; preserving prior decision")?;
+            if event.created_at <= received.timestamp().max(0) as u64 {
+                legacy_suppressed = true;
+                break;
+            }
+        }
+        anyhow::ensure!(
+            file.request_receipts.len() < MAX_REQUEST_RECEIPTS
+                && file
+                    .request_receipts
+                    .iter()
+                    .filter(|receipt| receipt.sender == from_nostr_pubkey)
+                    .count()
+                    < MAX_REQUEST_RECEIPTS_PER_SENDER,
+            "rate-limited: peer request replay receipt capacity reached"
+        );
+        file.request_receipts.push(RequestReceipt {
+            event: event.clone(),
+            sender: from_nostr_pubkey.clone(),
+        });
+        // A verified event suppressed by a legacy row is now known. Persist
+        // its identity before reporting suppression, so deleting that row
+        // cannot reopen the event. Capacity failure above leaves disk intact.
+        if legacy_suppressed {
+            save_pending_file(data_dir, &file).await?;
+            return Ok(None);
+        }
+    }
+    let mut requests = file.requests;
     let already_handled = requests.iter().any(|r| {
         r.from_nostr_pubkey == from_nostr_pubkey
             && r.from_did == from_did
@@ -174,7 +338,8 @@ pub async fn insert_inbound(
             && !r.outbound
     });
     if already_handled {
-        save_pending(data_dir, &requests).await?;
+        file.requests = requests;
+        save_pending_file(data_dir, &file).await?;
         return Ok(None);
     }
 
@@ -187,7 +352,6 @@ pub async fn insert_inbound(
         })
         .count();
     if live_count >= MAX_PENDING_PER_PUBKEY {
-        save_pending(data_dir, &requests).await?;
         anyhow::bail!(
             "rate-limited: {} already has {} pending requests",
             from_nostr_pubkey,
@@ -205,9 +369,11 @@ pub async fn insert_inbound(
         received_at: chrono::Utc::now().to_rfc3339(),
         state: PendingState::Pending,
         outbound: false,
+        source_event_id: event.map(|event| event.id),
     };
     requests.push(row.clone());
-    save_pending(data_dir, &requests).await?;
+    file.requests = requests;
+    save_pending_file(data_dir, &file).await?;
     Ok(Some(row))
 }
 
@@ -241,6 +407,7 @@ pub async fn insert_outbound(
         received_at: chrono::Utc::now().to_rfc3339(),
         state: PendingState::Sent,
         outbound: true,
+        source_event_id: None,
     };
     requests.push(row.clone());
     save_pending(data_dir, &requests).await?;
@@ -340,6 +507,10 @@ pub async fn delete(data_dir: &Path, id: &str) -> Result<()> {
     save_pending(data_dir, &requests).await?;
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "pending_replay_tests.rs"]
+mod replay_tests;
 
 #[cfg(test)]
 mod tests {

@@ -757,6 +757,20 @@ fn pine_stack_app_ids() -> &'static [&'static str] {
     &["pine-whisper", "pine-piper", "pine-openwakeword", "pine"]
 }
 
+fn podsteadr_stack_app_ids() -> &'static [&'static str] {
+    // Startup order: the media store (blossom) and ingest/HLS server (mediamtx)
+    // first, then the player, then the user-facing app ("podsteadr", container
+    // podsteadr-app), which reaches the backends by their podsteadr-net
+    // aliases. Mirrors the podsteadr startup_order in dependencies.rs + the
+    // stack member table in app_ops.rs.
+    &[
+        "podsteadr-blossom",
+        "podsteadr-mediamtx",
+        "podsteadr-player",
+        "podsteadr",
+    ]
+}
+
 fn indeedhub_stack_app_ids() -> &'static [&'static str] {
     // Dependency order: backends + their generated secrets first, then the api
     // (owns indeedhub-jwt; reads the db/minio secrets the backends materialised),
@@ -913,7 +927,7 @@ impl RpcHandler {
         )
         .await;
 
-        let db_pass = super::config::read_or_generate_secret("immich-db-password").await;
+        let db_pass = super::config::read_or_generate_secret(&self.config.data_dir, "immich-db-password").await;
 
         let mut postgres_cmd = tokio::process::Command::new("podman");
         postgres_cmd.args([
@@ -1071,7 +1085,7 @@ impl RpcHandler {
         let host_ip = &self.config.host_ip;
 
         // Read or generate btcpay DB password
-        let db_pass = super::config::read_or_generate_secret("btcpay-db-password").await;
+        let db_pass = super::config::read_or_generate_secret(&self.config.data_dir, "btcpay-db-password").await;
 
         let images = [
             &format!("{}/postgres:15.17", REGISTRY),
@@ -1299,8 +1313,8 @@ impl RpcHandler {
 
         install_log("INSTALL START: mempool (stack: mariadb + mempool-api + mempool-web)").await;
 
-        let db_pass = super::config::read_or_generate_secret("mempool-db-password").await;
-        let root_pass = super::config::read_or_generate_secret("mysql-root-db-password").await;
+        let db_pass = super::config::read_or_generate_secret(&self.config.data_dir, "mempool-db-password").await;
+        let root_pass = super::config::read_or_generate_secret(&self.config.data_dir, "mysql-root-db-password").await;
 
         let images = [
             &format!("{}/mariadb:11.4.10", REGISTRY),
@@ -1623,10 +1637,10 @@ impl RpcHandler {
         .await;
 
         // Generate secrets
-        let db_pass = super::config::read_or_generate_secret("indeedhub-db-password").await;
-        let jwt_secret = super::config::read_or_generate_secret("indeedhub-jwt").await;
+        let db_pass = super::config::read_or_generate_secret(&self.config.data_dir, "indeedhub-db-password").await;
+        let jwt_secret = super::config::read_or_generate_secret(&self.config.data_dir, "indeedhub-jwt").await;
         let minio_user = "indeeadmin";
-        let minio_pass = super::config::read_or_generate_secret("indeedhub-minio-password").await;
+        let minio_pass = super::config::read_or_generate_secret(&self.config.data_dir, "indeedhub-minio-password").await;
 
         let tmp_env = [format!("TMPDIR={user_tmp}")];
 
@@ -1980,6 +1994,40 @@ impl RpcHandler {
 
         anyhow::bail!(
             "pine manifests not available on this node — the signed catalog must provide apps/pine-*/manifest.yml"
+        )
+    }
+
+    /// Install the podsteadr stack (app + blossom + MediaMTX + player).
+    /// Manifest-driven only, like pine: render the members from
+    /// apps/podsteadr*/manifest.yml via the orchestrator (podsteadr-net +
+    /// network_aliases for the app/blossom/mediamtx, pasta for the player's
+    /// FIPS gateway). The manifests use the exact live container names, so on
+    /// an existing node this ADOPTS the running stack rather than recreating
+    /// it.
+    pub(super) async fn install_podsteadr_stack(&self) -> Result<serde_json::Value> {
+        if let Some(orchestrated) =
+            install_stack_via_orchestrator(self, "podsteadr", podsteadr_stack_app_ids()).await?
+        {
+            return Ok(orchestrated);
+        }
+
+        if let Some(adopted) = adopt_stack_if_exists(
+            "podsteadr-app",
+            "podsteadr",
+            &[
+                "podsteadr-blossom",
+                "podsteadr-mediamtx",
+                "podsteadr-player",
+                "podsteadr-app",
+            ],
+        )
+        .await?
+        {
+            return Ok(adopted);
+        }
+
+        anyhow::bail!(
+            "podsteadr manifests not available on this node — the signed catalog must provide apps/podsteadr*/manifest.yml"
         )
     }
 

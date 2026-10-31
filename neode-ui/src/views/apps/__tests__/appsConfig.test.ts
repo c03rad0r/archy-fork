@@ -157,19 +157,20 @@ describe('appsConfig service filtering', () => {
   })
 
   it('never offers Launch for an unknown container with a bare exposed port', () => {
-    // A self-deployed compose stack (e.g. podsteadr) publishes a port, so it
-    // has a runtime lan-address — but no manifest-declared or probed UI. It
-    // must classify as a service and must NOT get a Launch button.
-    const selfDeployed = makePkg('podsteadr', 'podsteadr', 'other')
-    selfDeployed.installed = { 'interface-addresses': { main: { 'lan-address': 'http://localhost:8095' } }, status: 'running' } as unknown as PackageDataEntry['installed']
-    expect(isWebsitePackage('podsteadr', selfDeployed)).toBe(true)
+    // A self-deployed compose stack publishes a port, so it has a runtime
+    // lan-address — but no manifest-declared or probed UI. It must classify as
+    // a service and must NOT get a Launch button. (Must be an id no catalog app
+    // uses: catalog apps carry a known launch port.)
+    const selfDeployed = makePkg('my-compose-stack', 'my-compose-stack', 'other')
+    selfDeployed.installed = { 'interface-addresses': { main: { 'lan-address': 'http://localhost:18555' } }, status: 'running' } as unknown as PackageDataEntry['installed']
+    expect(isWebsitePackage('my-compose-stack', selfDeployed)).toBe(true)
     expect(canLaunch(selfDeployed)).toBe(false)
   })
 
   it('offers Launch for an unknown container once the backend confirms a UI', () => {
-    const confirmedUi = makePkg('podsteadr', 'podsteadr', 'other')
+    const confirmedUi = makePkg('my-compose-stack', 'my-compose-stack', 'other')
     ;(confirmedUi.manifest as unknown as Record<string, unknown>).interfaces = { main: { ui: 'true' } }
-    confirmedUi.installed = { 'interface-addresses': { main: { 'lan-address': 'http://localhost:8095' } }, status: 'running' } as unknown as PackageDataEntry['installed']
+    confirmedUi.installed = { 'interface-addresses': { main: { 'lan-address': 'http://localhost:18555' } }, status: 'running' } as unknown as PackageDataEntry['installed']
     expect(canLaunch(confirmedUi)).toBe(true)
   })
 

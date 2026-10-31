@@ -27,6 +27,9 @@ describe('BaseModal', () => {
     })
 
     expect(document.body.style.overflow).toBe('hidden')
+    expect(document.body.querySelector('[role="dialog"]')?.getAttribute('aria-label')).toBe('Test modal')
+    await wrapper.setProps({ title: 'Updated listing title' })
+    expect(document.body.querySelector('[role="dialog"]')?.getAttribute('aria-label')).toBe('Updated listing title')
 
     await wrapper.setProps({ show: false })
     expect(document.body.style.overflow).toBe('')

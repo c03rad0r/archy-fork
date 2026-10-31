@@ -614,6 +614,33 @@ async fn probe_container_runtime_once() -> Result<()> {
 /// boot), the node self-heals back to the previous working state
 /// without SSH intervention.
 pub async fn verify_pending_update(data_dir: &Path) {
+    // D09 admission is independent of the legacy marker. The external owner
+    // installs the pair and survives our death; retain all legacy evidence and
+    // send only a failure notice from this invocation.
+    match crate::d09_lifecycle::inspect().await {
+        Ok(status) if status.state == "NO_D09_TRANSACTION" => {}
+        Ok(status) if status.state == "PENDING" => {
+            tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+            let deadline = std::time::Instant::now()
+                + std::time::Duration::from_secs(PENDING_VERIFY_WINDOW_SECS);
+            while std::time::Instant::now() < deadline {
+                if probe_frontend_once().await.is_ok()
+                    && probe_backend_once().await.is_ok()
+                    && probe_container_runtime_once().await.is_ok()
+                {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            }
+            if let Err(error) = crate::d09_lifecycle::recover("automatic").await {
+                tracing::error!(error = %error, "D09 post-start failure notice was not accepted");
+            }
+            return;
+        }
+        // Fresh authenticated COMPLETE needs no marker cleanup here. Unknown
+        // continuity and conflicts must also preserve every recovery artifact.
+        _ => return,
+    }
     let marker = match read_pending_verification(data_dir).await {
         Some(m) => m,
         None => return, // No update pending; nothing to verify.
@@ -702,41 +729,11 @@ pub async fn verify_pending_update(data_dir: &Path) {
         "Post-OTA verification FAILED — rolling back"
     );
 
-    // Restore web-ui.bak on top of web-ui. update.rs keeps web-ui.bak
-    // from the previous apply; moving it back is the frontend half of
-    // the rollback. The binary half is handled by rollback_update().
-    let web_ui_bak = Path::new("/opt/archipelago/web-ui.bak");
-    let web_ui = "/opt/archipelago/web-ui";
-    if web_ui_bak.exists() {
-        let ts = chrono::Utc::now().timestamp_millis();
-        let quarantine = format!("/opt/archipelago/web-ui.failed.{}", ts);
-        let _ = host_sudo(&["mv", web_ui, &quarantine]).await;
-        let _ = host_sudo(&["mv", web_ui_bak.to_str().unwrap_or(""), web_ui]).await;
-        tracing::info!(quarantined = %quarantine, "Restored web-ui from web-ui.bak");
-    } else {
-        tracing::warn!("web-ui.bak not present — frontend cannot be rolled back, only binary");
+    // Durable acceptance transfers all work to the outside owner. This process
+    // may die immediately: it must not move frontend/backend or clear evidence.
+    if let Err(error) = crate::d09_lifecycle::recover("automatic").await {
+        tracing::error!(error = %error, "D09 automatic recovery was not accepted");
     }
-
-    if let Err(e) = rollback_update(data_dir).await {
-        tracing::error!(error = %e, "rollback_update() failed during post-OTA verification");
-        // Leave the marker in place so a future boot gets another shot.
-        return;
-    }
-
-    clear_pending_verification(data_dir).await;
-
-    // Record why we rolled back so the UI can show it on the next boot.
-    if let Ok(mut state) = load_state(data_dir).await {
-        state.current_version = marker.previous_version.clone();
-        if let Err(e) = save_state(data_dir, &state).await {
-            tracing::warn!(error = %e, "Failed to update state after rollback");
-        }
-    }
-
-    // Restart so the old binary takes over. --no-block because we're
-    // the service; systemd can't wait for us to exit before starting
-    // the old process.
-    let _ = host_sudo(&["systemctl", "--no-block", "restart", "archipelago"]).await;
 }
 
 pub async fn load_state(data_dir: &Path) -> Result<UpdateState> {
@@ -1481,6 +1478,7 @@ pub async fn cancel_download(data_dir: &Path) -> Result<()> {
 /// service unit that inherits systemd's default protections (i.e. none
 /// of ours), escaping the namespace.
 pub(crate) async fn host_sudo(args: &[&str]) -> Result<std::process::ExitStatus> {
+    anyhow::ensure!(!crate::host_access::installed(), "protected manager requires a typed host operation");
     #[cfg(test)]
     {
         anyhow::ensure!(
@@ -1520,9 +1518,63 @@ pub(crate) async fn host_sudo(args: &[&str]) -> Result<std::process::ExitStatus>
     }
 }
 
+/// Privileged command with data on stdin, never interpolated into argv/shell.
+/// Tests retain the same mandatory namespace boundary as host_sudo.
+pub(crate) async fn host_sudo_with_input(
+    args: &[&str],
+    input: &[u8],
+) -> Result<std::process::ExitStatus> {
+    use std::process::Stdio;
+    anyhow::ensure!(!crate::host_access::installed(), "protected manager requires a typed host operation");
+    use tokio::io::AsyncWriteExt;
+    #[cfg(test)]
+    let mut command = {
+        anyhow::ensure!(
+            std::env::var("ARCHY_TEST_ISOLATED").as_deref() == Ok("1"),
+            "Host-operation tests require scripts/test-backend-isolated.sh"
+        );
+        let (program, args) = args.split_first().context("Missing test command")?;
+        let mut command = tokio::process::Command::new(program);
+        command.args(args);
+        command
+    };
+    #[cfg(not(test))]
+    let mut command = {
+        let mut command = tokio::process::Command::new("sudo");
+        command
+            .args([
+                "systemd-run",
+                "--wait",
+                "--quiet",
+                "--collect",
+                "--pipe",
+                "--expand-environment=no",
+                "--",
+            ])
+            .args(args);
+        command
+    };
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .context("privileged stdin command failed")?;
+    let mut stdin = child.stdin.take().context("Missing command stdin")?;
+    let written = stdin.write_all(input).await;
+    drop(stdin);
+    let status = child
+        .wait()
+        .await
+        .context("privileged stdin command wait failed")?;
+    written.context("privileged command input failed")?;
+    Ok(status)
+}
+
 /// Same mechanism as `host_sudo` but captures stdout — for read-only probes
 /// (e.g. `stat`) where the answer is in the output, not the exit status.
 pub(crate) async fn host_sudo_output(args: &[&str]) -> Result<std::process::Output> {
+    anyhow::ensure!(!crate::host_access::installed(), "protected manager requires a typed host operation");
     #[cfg(test)]
     {
         anyhow::ensure!(
@@ -1563,6 +1615,17 @@ pub async fn apply_update(data_dir: &Path) -> Result<()> {
     let _op = UPDATE_OP_LOCK.try_lock().map_err(|_| {
         anyhow::anyhow!("Update already in progress — another download or apply is already running")
     })?;
+    // Read-only admission comes before invoking the privileged owner. It is not
+    // installation authority: D09 must still acquire and validate its protected
+    // transaction before any mutation, including revalidating its exact bytes.
+    validate_staged_update(data_dir).await?;
+    crate::d09_lifecycle::prepare_apply().await?;
+    Ok(())
+}
+
+/// Pure staging validation. Do not use load_state here: its version/flag repair
+/// writes state, which must not precede acquisition of the protected D09 owner.
+async fn validate_staged_update(data_dir: &Path) -> Result<UpdateManifest> {
     let staging_dir = data_dir.join("update-staging");
     if !staging_dir.exists() {
         anyhow::bail!("Update not staged — download it first, then apply.");
@@ -1578,13 +1641,28 @@ pub async fn apply_update(data_dir: &Path) -> Result<()> {
     }
 
     // Gate 2: re-verify the actual staged bytes against the manifest.
-    let manifest = load_state(data_dir)
-        .await?
+    let state: UpdateState = serde_json::from_slice(
+        &fs::read(data_dir.join(UPDATE_STATE_FILE)).await.context("Reading update state")?
+    ).context("Parsing update state")?;
+    let manifest = state
         .available_update
         .ok_or_else(|| {
             anyhow::anyhow!("Update manifest missing from state — re-download the update")
         })?;
     verify_staged_components(&staging_dir, &manifest).await?;
+    Ok(manifest)
+}
+
+// Kept as the historical supported-artifact implementation for the no-D09
+// prerequisite. It is deliberately private and has no production caller until
+// an authenticated no-D09 artifact admission route is selected.
+#[allow(dead_code)]
+async fn apply_legacy_update(data_dir: &Path) -> Result<()> {
+    let _op = UPDATE_OP_LOCK.try_lock().map_err(|_| {
+        anyhow::anyhow!("Update already in progress — another download or apply is already running")
+    })?;
+    validate_staged_update(data_dir).await?;
+    let staging_dir = data_dir.join("update-staging");
 
     let backup_dir = data_dir.join("update-backup");
     fs::create_dir_all(&backup_dir)
@@ -2027,37 +2105,26 @@ pub async fn apply_update(data_dir: &Path) -> Result<()> {
     // stop landed but the start never fired and the node sat dead all
     // night. A timer unit owned by PID1 cannot be killed by our own death,
     // and Restart=always on the unit is the second net.
-    let submitted = tokio::process::Command::new("sudo")
-        .args([
-            "systemd-run",
-            "--collect",
-            "--on-active=2",
-            "--timer-property=AccuracySec=100ms",
-            "--",
-            "systemctl",
-            "restart",
-            "archipelago",
-        ])
-        .status()
-        .await;
-    match submitted {
-        Ok(st) if st.success() => {}
-        other => {
-            tracing::warn!(
-                "detached restart submission failed ({other:?}) — falling back to in-process restart"
-            );
-            tokio::spawn(async {
-                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-                let _ = host_sudo(&["systemctl", "--no-block", "restart", "archipelago"]).await;
-            });
-        }
-    }
-
-    Ok(())
+    anyhow::bail!("legacy activation requires supported-artifact admission");
 }
 
 /// Rollback to the previous version from backup.
-pub async fn rollback_update(data_dir: &Path) -> Result<()> {
+pub async fn rollback_update(_data_dir: &Path) -> Result<()> {
+    crate::d09_lifecycle::recover("manual")
+        .await
+        .context("D09 manual recovery")?;
+    Ok(())
+}
+
+#[allow(dead_code)]
+async fn rollback_update_with_recovery(
+    data_dir: &Path,
+    recovery: &crate::d09_lifecycle::Status,
+) -> Result<()> {
+    anyhow::ensure!(
+        recovery.recovery_complete(),
+        "D09 configuration recovery is incomplete"
+    );
     let backup_dir = data_dir.join("update-backup");
     if !backup_dir.exists() {
         anyhow::bail!("No rollback backup available");
@@ -2870,6 +2937,44 @@ mod tests {
             loaded.update_in_progress,
             "a refused apply must leave the staged-update flag set for retry"
         );
+    }
+
+    #[tokio::test]
+    async fn staged_validation_is_read_only_and_rejects_same_size_corruption() {
+        use sha2::Digest;
+        let _serial = APPLY_TEST_SERIAL.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let staging = dir.path().join("update-staging");
+        fs::create_dir_all(&staging).await.unwrap();
+        fs::write(staging.join(STAGED_COMPLETE_MARKER), b"1").await.unwrap();
+        let bytes = b"verified fixture bytes";
+        fs::write(staging.join("archipelago"), bytes).await.unwrap();
+        let state = UpdateState {
+            // load_state would repair this version and erase the manifest.
+            current_version: "old-fixture-version".into(),
+            available_update: Some(UpdateManifest {
+                version: "999.0.0".into(), release_date: "2026-10-26".into(), changelog: vec![],
+                components: vec![ComponentUpdate {
+                    name: "archipelago".into(), current_version: "1.0.0".into(),
+                    new_version: "999.0.0".into(), download_url: "https://example.invalid/binary".into(),
+                    sha256: hex::encode(sha2::Sha256::digest(bytes)), size_bytes: bytes.len() as u64,
+                    blake3: None,
+                }],
+            }),
+            update_in_progress: true,
+            ..UpdateState::default()
+        };
+        save_state(dir.path(), &state).await.unwrap();
+        let before = fs::read(dir.path().join(UPDATE_STATE_FILE)).await.unwrap();
+        assert_eq!(validate_staged_update(dir.path()).await.unwrap().version, "999.0.0");
+        let mut corrupt = bytes.to_vec();
+        corrupt[0] ^= 1;
+        fs::write(staging.join("archipelago"), &corrupt).await.unwrap();
+        let error = apply_update(dir.path()).await.unwrap_err();
+        assert!(format!("{error:#}").contains("verification"), "{error:#}");
+        assert_eq!(fs::read(dir.path().join(UPDATE_STATE_FILE)).await.unwrap(), before);
+        assert_eq!(fs::read(staging.join("archipelago")).await.unwrap(), corrupt);
+        assert!(!dir.path().join("update-backup").exists());
     }
 
     #[tokio::test]

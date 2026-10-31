@@ -1,0 +1,51 @@
+# REVIEW/PROVISIONING TEMPLATE ONLY. Not installed by this change.
+# Admission currently refuses missing migration/access/runtime-owner enforcement.
+# Apply only to archipelago.service after independently qualified migration.
+[Service]
+User=root
+Group=root
+SupplementaryGroups=
+Environment=
+EnvironmentFile=
+ExecStartPre=
+ExecStart=
+ExecStart=/usr/local/bin/archipelago c01-supervisor-v3
+Type=notify
+NotifyAccess=main
+# A failed activation must not renew time grants or replace an unreaped worker.
+# The keyless root collector (including chronyc and its late dropped admin)
+# occupies one bounded role cgroup. MainPID never waits for its blocking I/O.
+Restart=no
+WatchdogSec=0
+TimeoutStartSec=infinity
+TimeoutStopSec=infinity
+KillMode=control-group
+SendSIGKILL=no
+OOMPolicy=stop
+Delegate=memory pids cpu
+DelegateSubgroup=supervisor
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=
+ReadWritePaths=/var/lib/archipelago-c01 /sys/fs/cgroup
+# Private backings retain original inodes/UIDs. Namespace idmaps expose only
+# role views. The runtime root keeps its original absolute pathname and owners.
+ReadWritePaths=@PRIVATE_BACKING_PARENT@ @RUNTIME_DATA_ROOT@
+RuntimeDirectory=archipelago-c01
+RuntimeDirectoryMode=0700
+UMask=0077
+StandardInput=null
+StandardOutput=journal
+StandardError=journal
+LimitCORE=0
+TasksMax=320
+MemoryMax=3G
+MemorySwapMax=0
+# Required: provision a separately routed network namespace. Merely hiding
+# /run does not exclude host abstract Unix IPC; missing path refuses start.
+NetworkNamespacePath=/run/netns/archipelago-managed
+# Root runtime owner / Podman containers MUST be a separate lifetime, never a
+# child in these c01 role groups. No generic root-command IPC is granted here.

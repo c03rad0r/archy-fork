@@ -1,4 +1,4 @@
-import {mount} from '@vue/test-utils'
+import {mount,flushPromises} from '@vue/test-utils'
 import {defineComponent,shallowRef} from 'vue'
 import {afterEach,describe,expect,it,vi} from 'vitest'
 import {useCompanionVideoPip} from '../useCompanionVideoPip'
@@ -27,7 +27,10 @@ describe('retained companion Cloud video PiP',()=>{
   f.bridge.onmessage({data:JSON.stringify({type:'event',session:f.messages[0].id,state:'command',command:'pause'})})
   expect(f.video.pause).toHaveBeenCalled()
   f.bridge.onmessage({data:JSON.stringify({type:'event',session:f.messages[0].id,state:'restored'})})
-  expect(f.pip.active.value).toBe(false);expect(f.messages[f.messages.length - 1].action).toBe('release');f.wrapper.unmount()
+  expect(f.pip.active.value).toBe(false);await flushPromises()
+  // Restored already retired native ownership; a redundant release would be stale.
+  expect(f.messages.map(v=>v.action)).toEqual(['arm','enter'])
+  await f.pip.enter();expect(f.messages.map(v=>v.action)).toEqual(['arm','enter','arm','enter']);f.wrapper.unmount()
  })
  it('ignores another session controls and stops original video on native dismissal',async()=>{
   const f=fixture();await f.pip.enter();vi.mocked(f.video.pause).mockClear()

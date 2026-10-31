@@ -6,6 +6,7 @@ import { rpcClient } from '@/api/rpc-client'
 
 vi.mock('vue-router', () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
+  useRoute: () => ({ fullPath: '/dashboard/apps/lnd/channels' }),
 }))
 
 vi.mock('@/api/rpc-client', () => ({

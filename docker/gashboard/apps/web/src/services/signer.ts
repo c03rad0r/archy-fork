@@ -6,6 +6,9 @@ import type { Event as NostrEvent, EventTemplate } from "nostr-tools";
 import type { Filter } from "nostr-tools/filter";
 import { SimplePool } from "nostr-tools/pool";
 import { readonly, ref } from "vue";
+// Preserve the user's tap when opening a mobile signer: no dynamic import
+// may suspend connection setup before the app URI is opened.
+import * as signerLibrary from "applesauce-signers";
 
 export type SignerKind = "extension" | "bunker";
 
@@ -23,6 +26,13 @@ const NOSTR_CONNECT_TIMEOUT_MS = 120_000;
 const NOSTR_CONNECT_PENDING_KEY = "gashboard.nostrconnect.pending";
 const SIGNER_SESSION_KEY = "gashboard.signer.session";
 const pool = new SimplePool();
+
+export function getNativeIdentityPicker(): Window["archipelagoNostr"] | undefined {
+  const native = window.archipelagoNostr;
+  // Extensions may inject after the dashboard shim. Do not route their users
+  // through the node identity picker (external viewers need no node account).
+  return window.nostr && native?.provider === window.nostr ? native : undefined;
+}
 
 export function getActiveSigner(): Signer | null {
   return activeSigner.value;
@@ -71,9 +81,7 @@ export async function loginWithExtension(): Promise<string> {
 }
 
 export async function loginWithBunker(bunkerUri: string): Promise<string> {
-  // Lazy-load applesauce-signers — only pulled when bunker login is attempted
-  // so the dashboard works for users who only use NIP-07.
-  const mod = await import("applesauce-signers");
+  const mod = signerLibrary;
   const Ctor =
     (mod as { NostrConnectSigner?: any }).NostrConnectSigner ??
     ((mod as { default?: { NostrConnectSigner?: any } }).default?.NostrConnectSigner);
@@ -84,7 +92,10 @@ export async function loginWithBunker(bunkerUri: string): Promise<string> {
   if (!fromUri) {
     throw new Error("NostrConnectSigner has no fromBunkerURI / fromURI helper");
   }
-  const signer = await fromUri.call(Ctor, bunkerUri);
+  const signer = await fromUri.call(Ctor, bunkerUri, {
+    subscriptionMethod: subscribeToRelays,
+    publishMethod: publishToRelays,
+  });
   const pubkey: string = await signer.getPublicKey();
   const remote = signer.remote || pubkey;
   activeSigner.value = {
@@ -124,7 +135,7 @@ export function hasPendingRemoteAppLogin(): boolean {
 }
 
 async function connectRemoteApp(opts: { openApp: boolean }): Promise<string> {
-  const mod = await import("applesauce-signers");
+  const mod = signerLibrary;
   const NostrConnectSigner =
     (mod as { NostrConnectSigner?: any }).NostrConnectSigner ??
     ((mod as { default?: { NostrConnectSigner?: any } }).default?.NostrConnectSigner);
@@ -239,7 +250,7 @@ export async function restoreSavedSigner(): Promise<boolean> {
     return true;
   }
 
-  const mod = await import("applesauce-signers");
+  const mod = signerLibrary;
   const NostrConnectSigner =
     (mod as { NostrConnectSigner?: any }).NostrConnectSigner ??
     ((mod as { default?: { NostrConnectSigner?: any } }).default?.NostrConnectSigner);

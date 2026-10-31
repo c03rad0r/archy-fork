@@ -86,10 +86,12 @@ describe('Lightning file delivery recovery', () => {
     expect(vm.purchaseError).toContain('do not pay again')
     wrapper.unmount()
   })
-  it('retries delivery after a seller rejection without paying or requesting another invoice', async () => {
-    download.mockResolvedValue({ error: 'Seller has not registered this payment yet' })
+  it('retries delivery after a seller rejection without paying, requesting another invoice, or showing its diagnostics', async () => {
+    download.mockResolvedValue({ error: 'private seller delivery provider diagnostic' })
     const { wrapper, vm } = await open()
     await vm.payWithLightning()
+    expect(vm.lnError).toContain('Download unavailable')
+    expect(vm.lnError).not.toContain('private seller')
     expect(JSON.parse(localStorage.getItem(receiptKey)!)).toMatchObject({ payment_hash: hash })
     vm.closePayModal(); vm.openPayModal(item)
     await vm.payWithLightning()
@@ -97,6 +99,18 @@ describe('Lightning file delivery recovery', () => {
     expect(vi.mocked(rpcClient.call).mock.calls.filter(([v]) => v.method === 'content.invoice-create')).toHaveLength(1)
     expect(download).toHaveBeenCalledTimes(2)
     expect(vi.mocked(rpcClient.call).mock.calls.find(([v]) => v.method === 'content.invoice-download')![0].params).toEqual({onion:'peer.onion',content_id:item.id,operation_id:'11111111-1111-4111-8111-111111111111'})
+    wrapper.unmount()
+  })
+  it.each(['result', 'rejection'])('does not trust provider diagnostics from an invoice RPC %s', async mode => {
+    vi.mocked(rpcClient.call).mockImplementation(async ({method})=>{
+      if(method!=='content.invoice-create')return {items:[],attempts:[],attempt:null}
+      if(mode==='rejection')throw new Error('private seller Lightning provider rejection')
+      return {state:'unknown',error:'private seller Lightning provider diagnostic'}
+    })
+    const {wrapper,vm}=await open();await vm.payWithInvoice()
+    expect(vm.invoiceError).toContain(mode==='rejection'?'Lightning outcome':'original invoice')
+    expect(vm.invoiceError).not.toContain('private seller')
+    expect(nativePay).not.toHaveBeenCalled()
     wrapper.unmount()
   })
   it('recovers the same node-owned payment operation after an ambiguous reply', async () => {
@@ -519,16 +533,28 @@ describe('Durable node Cashu purchases', () => {
     vi.mocked(rpcClient.call).mockImplementation(async ({method})=>{
       if(method==='content.purchase')return canceled?{...cashuQuoteFixture,operation_id:'87654321-1234-4234-8234-123456789abc'}:cashuQuoteFixture
       if(method==='content.cancel-purchase'){
-        if(++cancelCalls===1)throw new Error('Cancellation reply lost')
+        if(++cancelCalls===1)throw new Error('private seller provider cancellation diagnostic')
         canceled=true;return {state:'cancelled_unspent',operation_id:cashuQuoteFixture.operation_id}
       }
       return {items:[],attempts:[],attempt:null}
     })
     const {wrapper,vm}=await open();await vm.prepareEcashPay();await vm.cancelCashuPurchase()
     expect(vm.hasBlockingCashuPurchase).toBe(true)
+    expect(vm.purchaseError).toContain('Cancellation has not been confirmed')
+    expect(vm.purchaseError).not.toContain('private seller')
     await vm.payWithLightning();expect(nativePay).not.toHaveBeenCalled()
     await vm.cancelCashuPurchase();expect(vm.hasBlockingCashuPurchase).toBe(false)
     await vm.prepareEcashPay();expect(vm.cashuQuote.operation_id).not.toBe(cashuQuoteFixture.operation_id)
+    wrapper.unmount()
+  })
+  it('does not trust provider diagnostics returned inside a successful Cashu RPC response', async () => {
+    vi.mocked(rpcClient.call).mockImplementation(async ({method})=>{
+      if(method==='content.purchase')return {state:'unknown',error:'private seller mint and wallet diagnostic'}
+      return {items:[],attempts:[],attempt:null}
+    })
+    const {wrapper,vm}=await open();await vm.prepareEcashPay()
+    expect(vm.purchaseError).toContain('original Cashu purchase')
+    expect(vm.purchaseError).not.toContain('private seller')
     wrapper.unmount()
   })
   it('finds a node-owned pending purchase after browser state loss before another rail can dispatch', async () => {
@@ -572,7 +598,8 @@ describe('Malformed browser Cashu marker recovery', () => {
     expect(localStorage.getItem(marker)).toBe('{original broken marker')
     expect(localStorage.getItem(`${marker}:unreadable`)).toBeNull()
     expect(vm.hasBlockingCashuPurchase).toBe(true)
-    expect(vm.purchaseError).toContain('journal is unavailable')
+    expect(vm.purchaseError).toContain('Cashu purchase outcome could not be confirmed')
+    expect(vm.purchaseError).not.toContain('journal is unavailable')
     expect(nativePay).not.toHaveBeenCalled()
     wrapper.unmount()
   })
@@ -783,14 +810,15 @@ describe('Supported peer-file ecash choices', () => {
 
 
 describe('Unknown on-chain verification', () => {
-  it('shows verification errors without downloading, paying or creating another address', async () => {
+  it('shows safe verification guidance without provider diagnostics, downloading, paying or creating another address', async () => {
     vi.mocked(rpcClient.call).mockImplementation(async ({ method }) => {
-      if (method === 'content.onchain-recover') throw Error('Exact outputs unavailable; do not pay again.')
+      if (method === 'content.onchain-recover') throw Error('private seller chain provider and address diagnostic')
       return { items: [], attempts: [], attempt: null }
     })
     const { wrapper, vm } = await open()
     await vm.pollOnchain('original-address')
     expect(vm.lnError).toContain('do not pay again')
+    expect(vm.lnError).not.toContain('private seller')
     const calls = vi.mocked(rpcClient.call).mock.calls.map(([call]) => call.method)
     expect(calls).not.toContain('content.download-peer-onchain')
     expect(calls).not.toContain('content.request-onchain')

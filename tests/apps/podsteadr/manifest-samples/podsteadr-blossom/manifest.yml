@@ -1,0 +1,110 @@
+{
+  "app": {
+    "id": "podsteadr-blossom",
+    "name": "Blossom fixture",
+    "version": "6.4.1-archy.4",
+    "description": "Fixture-only integration review candidate; not an approved managed installation.",
+    "category": "media",
+    "container_name": "blossom",
+    "container": {
+      "image": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "pull_policy": "never",
+      "network": "podsteadr-fixture-net",
+      "network_aliases": [
+        "blossom"
+      ],
+      "data_uid": "1000:1000",
+      "derived_env": [
+        {
+          "key": "ARCHY_BLOSSOM_PUBKEYS",
+          "template": "{{NODE_IDENTITY_PUBKEYS}},dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+        }
+      ]
+    },
+    "dependencies": [
+      {
+        "storage": "20Gi"
+      }
+    ],
+    "resources": {
+      "cpu_limit": 1,
+      "memory_limit": "512Mi",
+      "disk_limit": "20Gi"
+    },
+    "security": {
+      "capabilities": [],
+      "readonly_root": true,
+      "no_new_privileges": true,
+      "network_policy": "isolated"
+    },
+    "volumes": [
+      {
+        "type": "tmpfs",
+        "target": "/tmp",
+        "options": [
+          "rw",
+          "nosuid",
+          "nodev",
+          "size=64m"
+        ]
+      },
+      {
+        "type": "bind",
+        "source": "/var/lib/archipelago/fixture-podsteadr-test/blossom/data",
+        "target": "/data",
+        "options": [
+          "rw"
+        ]
+      },
+      {
+        "type": "bind",
+        "source": "/var/lib/archipelago/fixture-podsteadr-test/blossom/config.json",
+        "target": "/config/config.json",
+        "options": [
+          "ro"
+        ]
+      },
+      {
+        "type": "bind",
+        "source": "/var/lib/archipelago/fixture-podsteadr-test/blossom/bridge",
+        "target": "/bridge",
+        "options": [
+          "ro"
+        ]
+      }
+    ],
+    "environment": [],
+    "metadata": {
+      "author": "Archipelago",
+      "license": "MIT",
+      "tags": [
+        "fixture-only"
+      ]
+    },
+    "files": [
+      {
+        "path": "/var/lib/archipelago/fixture-podsteadr-test/blossom/config.json",
+        "overwrite": false,
+        "content": "{}"
+      }
+    ],
+    "ports": [
+      {
+        "host": 8098,
+        "container": 3000,
+        "protocol": "tcp",
+        "bind": "127.0.0.1",
+        "auth": "none",
+        "auth_rationale": "Disposable loopback-only fixture; application protocol authentication remains mandatory. Not approved public exposure."
+      }
+    ],
+    "health_check": {
+      "type": "http",
+      "endpoint": "http://127.0.0.1:3000",
+      "path": "/healthz",
+      "interval": "30s",
+      "timeout": "5s",
+      "retries": 3
+    }
+  }
+}

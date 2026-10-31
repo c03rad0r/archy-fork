@@ -50,6 +50,56 @@ describe('FileBrowserClient', () => {
     document.cookie = 'auth=; expires=Thu, 01 Jan 1970 00:00:00 GMT'
   })
 
+  it('refuses a redirected login response before making a downloadable blob', async () => {
+    setAuthenticated()
+    const response = { ...jsonResponse('<html>Login</html>'), redirected: true, blob: vi.fn() }
+    const original = URL.createObjectURL
+    URL.createObjectURL = vi.fn(() => 'blob:should-not-be-created')
+    try {
+      mockFetch.mockResolvedValueOnce(response)
+      await expect(fileBrowserClient.fetchBlobUrl('/photo.jpg')).rejects.toThrow('redirected')
+      expect(mockFetch).toHaveBeenCalledWith(expect.stringContaining('/api/raw/photo.jpg'), expect.objectContaining({ redirect: 'error' }))
+      expect(response.blob).not.toHaveBeenCalled()
+      expect(URL.createObjectURL).not.toHaveBeenCalled()
+    } finally { URL.createObjectURL = original }
+  })
+
+  it('propagates cancellation and refuses a blob after cancelled body completion', async () => {
+    setAuthenticated()
+    const controller = new AbortController()
+    const original = URL.createObjectURL
+    URL.createObjectURL = vi.fn(() => 'blob:cancelled')
+    try {
+      mockFetch.mockResolvedValueOnce({ ...jsonResponse(null), blob: async () => { controller.abort(); return new Blob(['partial']) } })
+      await expect(fileBrowserClient.fetchBlobUrl('/photo.jpg', controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
+      expect(mockFetch).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ signal: controller.signal }))
+      expect(URL.createObjectURL).not.toHaveBeenCalled()
+    } finally { URL.createObjectURL = original }
+  })
+
+  it('preserves redirect refusal across automatic credential refresh', async () => {
+    setAuthenticated()
+    mockFetch.mockResolvedValueOnce(jsonResponse({}, 401))
+    mockFetch.mockResolvedValueOnce(jsonResponse({ result: { token: 'fresh-token' } }))
+    mockFetch.mockRejectedValueOnce(new TypeError('Redirect refused'))
+    await expect(fileBrowserClient.fetchBlobUrl('/photo.jpg')).rejects.toThrow('Redirect refused')
+    const rawCalls = mockFetch.mock.calls.filter(([url]) => String(url).includes('/api/raw/'))
+    expect(rawCalls).toHaveLength(2)
+    for (const [, options] of rawCalls) expect(options.redirect).toBe('error')
+  })
+
+  it('preserves genuine HTML bytes from the nonredirected raw route', async () => {
+    setAuthenticated()
+    const html = new Blob(['<!doctype html><title>Saved page</title>'], { type: 'text/html' })
+    const original = URL.createObjectURL
+    URL.createObjectURL = vi.fn(() => 'blob:fixture-html')
+    try {
+      mockFetch.mockResolvedValueOnce({ ...jsonResponse(null), headers: new Headers({ 'content-type': 'text/html' }), blob: async () => html })
+      await expect(fileBrowserClient.fetchBlobUrl('/saved.html')).resolves.toBe('blob:fixture-html')
+      expect(URL.createObjectURL).toHaveBeenCalledWith(html)
+    } finally { URL.createObjectURL = original }
+  })
+
   it('allows a failed network login to recover immediately instead of caching an auth rejection', async () => {
     ;(fileBrowserClient as any)._lastLoginFailure = 0
     mockFetch.mockRejectedValueOnce(new TypeError('Network disconnected'))
@@ -173,6 +223,43 @@ describe('FileBrowserClient', () => {
 
       await expect(fileBrowserClient.listDirectory('/')).rejects.toThrow('File Browser is not available')
     })
+  })
+
+  describe('downloadFile cleanup', () => {
+    for (const outcome of ['success', 'click failure', 'cancelled'] as const) {
+      it(`cleans up the download URL and anchor on ${outcome}`, async () => {
+        const controller = new AbortController()
+        const fetchBlob = vi.spyOn(fileBrowserClient, 'fetchBlobUrl').mockImplementation(async () => {
+          if (outcome === 'cancelled') controller.abort()
+          return 'blob:download-fixture'
+        })
+        const originalRevoke = URL.revokeObjectURL
+        const revoke = vi.fn()
+        URL.revokeObjectURL = revoke
+        let anchor: HTMLAnchorElement | undefined
+        const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+          anchor = this
+          expect(this.isConnected).toBe(true)
+          expect(this.download).toBe('report #.pdf')
+          expect(this.getAttribute('href')).toBe('blob:download-fixture')
+          if (outcome === 'click failure') throw new Error('Click failed')
+        })
+        try {
+          const job = fileBrowserClient.downloadFile('/docs/report #.pdf', controller.signal)
+          if (outcome === 'cancelled') await expect(job).rejects.toMatchObject({ name: 'AbortError' })
+          else if (outcome === 'click failure') await expect(job).rejects.toThrow('Click failed')
+          else await job
+          expect(fetchBlob).toHaveBeenCalledWith('/docs/report #.pdf', controller.signal)
+          expect(click).toHaveBeenCalledTimes(outcome === 'cancelled' ? 0 : 1)
+          expect(anchor?.isConnected ?? false).toBe(false)
+          expect(document.querySelector('a[download]')).toBeNull()
+          expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:download-fixture')
+        } finally {
+          anchor?.remove()
+          click.mockRestore(); fetchBlob.mockRestore(); URL.revokeObjectURL = originalRevoke
+        }
+      })
+    }
   })
 
   describe('downloadUrl', () => {

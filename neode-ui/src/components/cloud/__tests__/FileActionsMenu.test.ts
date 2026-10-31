@@ -3,20 +3,54 @@ import { mount, flushPromises } from '@vue/test-utils'
 import FileActionsMenu from '../FileActionsMenu.vue'
 import FileCard from '../FileCard.vue'
 import FileCardGrid from '../FileCardGrid.vue'
-vi.mock('@/stores/cloud', () => ({ useCloudStore: () => ({ downloadUrl: (p: string) => '/download' + p }) }))
+const { downloadFile } = vi.hoisted(() => ({ downloadFile: vi.fn<(path: string, signal: AbortSignal) => Promise<void>>() }))
+vi.mock('@/stores/cloud', () => ({ useCloudStore: () => ({ downloadUrl: (p: string) => '/download' + p, downloadFile }) }))
 vi.mock('@/composables/useAudioPlayer', () => ({ useAudioPlayer: () => ({ playing: { value: false }, currentSrc: { value: '' } }) }))
 const wrappers: ReturnType<typeof mount>[] = []
 function render(component: any, props: any) { const w = mount(component, { props, attachTo: document.body }); wrappers.push(w); return w }
-afterEach(() => { wrappers.forEach(w => w.unmount()); wrappers.length = 0; document.body.innerHTML = '' })
+afterEach(() => { wrappers.forEach(w => w.unmount()); wrappers.length = 0; document.body.innerHTML = ''; downloadFile.mockReset() })
 async function openMenu() { (document.querySelector('.file-actions-trigger') as HTMLButtonElement).click(); await flushPromises() }
 function action(text: string) { return Array.from(document.querySelectorAll('.file-actions-panel button')).find(e => e.textContent === text) as HTMLButtonElement }
+describe('authenticated download wiring', () => {
+ it('forwards the exact cancellation signal through the real cloud store', async () => {
+  const { createPinia } = await import('pinia')
+  const { useCloudStore } = await vi.importActual<typeof import('@/stores/cloud')>('@/stores/cloud')
+  const { fileBrowserClient } = await import('@/api/filebrowser-client')
+  const save = vi.spyOn(fileBrowserClient, 'downloadFile').mockRejectedValue(new DOMException('Cancelled', 'AbortError'))
+  const controller = new AbortController()
+  try {
+   await expect(useCloudStore(createPinia()).downloadFile('/report.pdf', controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
+   expect(save).toHaveBeenCalledExactlyOnceWith('/report.pdf', controller.signal)
+  } finally { save.mockRestore() }
+ })
+ for (const view of ['Cloud', 'CloudFolder']) {
+  it(`${view} binds own-file viewer saves to the authenticated store action`, async () => {
+   const source = view === 'Cloud' ? (await import('@/views/Cloud.vue?raw')).default : (await import('@/views/CloudFolder.vue?raw')).default
+   expect(source).toContain(':download-file="cloudStore.downloadFile"')
+   expect(source).not.toContain(':download-url="cloudStore.downloadUrl"')
+  })
+ }
+})
+
 describe('visible file actions', () => {
  for (const card of [FileCard, FileCardGrid]) {
+  it(`${card.__name} document click opens a cancellable authenticated download without navigation`, async () => {
+   let signal!: AbortSignal
+   downloadFile.mockImplementation((_path, s) => { signal = s; return new Promise<void>((_resolve, reject) => s.addEventListener('abort', () => reject(new DOMException('Cancelled', 'AbortError')))) })
+   const item = { name: 'report.pdf', path: '/report.pdf', extension: 'pdf', isDir: false, size: 123, modified: '2026-10-05' }
+   const w = render(card, { item }); await w.trigger('click'); await flushPromises()
+   expect(downloadFile).toHaveBeenCalledWith('/report.pdf', expect.any(AbortSignal))
+   expect(document.querySelector('.file-actions-panel a')).toBeNull()
+   action('Cancel download').click(); await flushPromises()
+   expect(signal.aborted).toBe(true)
+   expect(w.emitted('preview')).toBeUndefined(); expect(w.emitted('navigate')).toBeUndefined()
+  })
   it(`${card.__name} menu never opens a file and forwards share/delete correctly`, async () => {
    const item = { name: 'photo.jpg', path: '/photo.jpg', extension: 'jpg', isDir: false, size: 123, modified: '2026-10-05' }
    const w = render(card, { item }); await openMenu()
    expect(w.emitted('preview')).toBeUndefined()
-   expect(document.querySelector('.file-actions-panel a')?.getAttribute('href')).toBe('/download/photo.jpg')
+   expect(document.querySelector('.file-actions-panel a')).toBeNull()
+   expect(action('Download')).toBeTruthy()
    action('Share with peers').click(); await flushPromises()
    expect(w.emitted('share')).toEqual([['/photo.jpg', 'photo.jpg', false]])
    expect(w.emitted('preview')).toBeUndefined()
@@ -29,6 +63,29 @@ describe('visible file actions', () => {
    expect(w.emitted('preview')).toBeUndefined()
   })
  }
+ it('uses guarded download instead of a raw link and cancels its real signal', async () => {
+  let signal!: AbortSignal
+  const download = vi.fn((s: AbortSignal) => { signal = s; return new Promise<void>((_resolve, reject) => s.addEventListener('abort', () => reject(new DOMException('Cancelled', 'AbortError')))) })
+  render(FileActionsMenu, { name: 'photo.jpg', downloadHref: '/unsafe', download }); await openMenu()
+  expect(document.querySelector('.file-actions-panel a')).toBeNull()
+  action('Download').click(); await flushPromises()
+  expect(download).toHaveBeenCalledTimes(1); expect(signal.aborted).toBe(false)
+  action('Cancel download').click(); await flushPromises()
+  expect(signal.aborted).toBe(true); expect(action('Download')).toBeTruthy()
+  expect(document.querySelector('[role=alert]')).toBeNull()
+ })
+ it('shows a failed authenticated download without navigating or silently closing', async () => {
+  render(FileActionsMenu, { name: 'photo.jpg', download: vi.fn().mockRejectedValue(new Error('Authentication required')) }); await openMenu()
+  action('Download').click(); await flushPromises()
+  expect(document.querySelector('[role=alert]')?.textContent).toBe('Authentication required')
+  expect(action('Download')).toBeTruthy()
+ })
+ it('aborts a pending download on unmount', async () => {
+  let signal!: AbortSignal
+  const w = render(FileActionsMenu, { name: 'photo.jpg', download: (s: AbortSignal) => { signal = s; return new Promise<void>(() => {}) } }); await openMenu()
+  action('Download').click(); await flushPromises(); w.unmount()
+  expect(signal.aborted).toBe(true)
+ })
  it('omits actions that the caller cannot offer', async () => {
   render(FileActionsMenu, { name: 'Purchased image.jpg', downloadHref: 'blob:owned' }); await openMenu()
   expect(action('Delete…')).toBeUndefined(); expect(action('Share with peers')).toBeUndefined()

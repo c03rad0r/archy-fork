@@ -23,7 +23,7 @@ const label = computed(() => {
   const t = task.value
   if (!t) return ''
   if (t.error) return t.error
-  if (t.cancelled) return `Upload stopped · ${t.completed}/${t.count} saved`
+  if (t.cancelled) return `Upload stopped · ${t.saveUncertain ? `Save uncertain; check ${t.destination} · ` : ''}${t.completed}/${t.count} confirmed saved`
   if (!t.active) return `Complete · ${t.count === 1 ? t.filename : `${t.count} files`}`
   if (t.paused) return `Connection interrupted · resuming ${t.filename}`
   return `${percent.value === 100 ? 'Saving' : 'Uploading'} ${t.filename}${t.count > 1 ? ` · ${t.completed + 1}/${t.count}` : ''}`

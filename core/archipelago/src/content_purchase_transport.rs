@@ -16,6 +16,7 @@ pub(crate) struct FipsPurchaseTransport {
     seller_did: String,
     fips_npub: String,
     retry_preparation: bool,
+    expected_rental: Option<crate::content_purchase_caller::ExpectedRental>,
 }
 impl FipsPurchaseTransport {
     pub async fn load(data_dir: PathBuf, onion: String) -> Result<Self> {
@@ -33,10 +34,18 @@ impl FipsPurchaseTransport {
             seller_did: peer.did,
             fips_npub,
             retry_preparation: false,
+            expected_rental: None,
         })
     }
     pub fn retry_preparation(mut self, retry: bool) -> Self {
         self.retry_preparation = retry;
+        self
+    }
+    pub fn expected_rental(
+        mut self,
+        expected: crate::content_purchase_caller::ExpectedRental,
+    ) -> Self {
+        self.expected_rental = Some(expected);
         self
     }
 
@@ -48,8 +57,17 @@ impl FipsPurchaseTransport {
         capability: &str,
         viewing_seconds: u64,
     ) -> Result<(u64, u64)> {
+        let value = self.inspect_rental_window(contract, capability, viewing_seconds).await?;
+        anyhow::ensure!(value["state"] == "expired", "Original rental viewing period is still available");
+        Ok((value["started_at"].as_u64().context("Missing rental start")?,
+            value["expires_at"].as_u64().context("Missing rental expiry")?))
+    }
+
+    pub async fn inspect_rental_window(
+        &self, contract: &crate::content_purchase::Contract, capability: &str, viewing_seconds: u64,
+    ) -> Result<serde_json::Value> {
         let route = format!(
-            "/content/{}/rental/{}/prepare",
+            "/content/{}/rental/{}/inspect",
             contract.content_id, contract.id
         );
         let body = serde_json::json!({"capability":capability,"ready_id":null,"retry":false});
@@ -76,10 +94,11 @@ impl FipsPurchaseTransport {
             bytes.extend_from_slice(&chunk);
         }
         let value: serde_json::Value = serde_json::from_slice(&bytes)?;
-        anyhow::ensure!(
-            value["state"] == "expired",
-            "Original rental viewing period is still available"
-        );
+        anyhow::ensure!(value["state"] == "expired" || value["state"] == "active", "Unknown original rental state");
+        anyhow::ensure!(value["viewing_seconds"].as_u64() == Some(viewing_seconds), "Original rental duration changed");
+        if value["state"] == "active" && value["started_at"].is_null() && value["expires_at"].is_null() {
+            return Ok(serde_json::json!({"state":"active","started_at":null,"expires_at":null}));
+        }
         let started = value["started_at"]
             .as_u64()
             .context("Missing rental start")?;
@@ -88,10 +107,10 @@ impl FipsPurchaseTransport {
             .context("Missing rental expiry")?;
         anyhow::ensure!(
             value["viewing_seconds"].as_u64() == Some(viewing_seconds)
-                && started.checked_add(viewing_seconds) == Some(expires),
+                && started > 0 && started.checked_add(viewing_seconds) == Some(expires),
             "Seller changed the original rental window"
         );
-        Ok((started, expires))
+        Ok(serde_json::json!({"state":value["state"],"started_at":started,"expires_at":expires}))
     }
     async fn post<B: Serialize + Sync, R: DeserializeOwned>(
         &self,
@@ -166,9 +185,18 @@ impl PurchaseTransport for FipsPurchaseTransport {
         struct Request<'a> {
             id: &'a str,
             content_id: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            expected: Option<&'a crate::content_purchase_caller::ExpectedRental>,
         }
-        self.post(protocol::OFFER_ROUTE, &Request { id, content_id })
-            .await
+        self.post(
+            protocol::OFFER_ROUTE,
+            &Request {
+                id,
+                content_id,
+                expected: self.expected_rental.as_ref(),
+            },
+        )
+        .await
     }
     async fn accept(&self, envelope: &Envelope) -> Result<Accepted> {
         self.post(protocol::ACCEPT_ROUTE, envelope).await

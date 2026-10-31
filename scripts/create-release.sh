@@ -19,6 +19,29 @@ PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 DRY_RUN=false
 VERSION=""
 
+# Compile an already-selected backend without version edits, tests, frontend,
+# signing, commits or tags. The caller must supply the independently selected
+# reconciled lock pin and provision isolated, pinned tools/cache/source inputs.
+# This digest is input consistency, NOT source acceptance or build authority.
+# Usage: scripts/create-release.sh --backend-only EXACT_CORE_LOCK_SHA256
+if [ "${1:-}" = "--backend-only" ]; then
+    if [ "$#" -ne 2 ] || [[ ! "$2" =~ ^[0-9a-f]{64}$ ]]; then
+        echo "Error: --backend-only requires one exact core/Cargo.lock SHA-256" >&2
+        exit 1
+    fi
+    cd "$PROJECT_ROOT/core"
+    if [ ! -f Cargo.lock ] || [ -L Cargo.lock ]; then
+        echo "Error: selected core/Cargo.lock must be a regular non-symlink file" >&2
+        exit 1
+    fi
+    ACTUAL_LOCK_SHA256=$(sha256sum -- Cargo.lock)
+    if [ "${ACTUAL_LOCK_SHA256%% *}" != "$2" ]; then
+        echo "Error: selected core/Cargo.lock SHA-256 mismatch" >&2
+        exit 1
+    fi
+    exec cargo build --release -p archipelago --locked --offline
+fi
+
 # Parse args
 for arg in "$@"; do
     case "$arg" in

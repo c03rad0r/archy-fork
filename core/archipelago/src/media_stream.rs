@@ -7,7 +7,7 @@ use tokio::{
     io::{AsyncReadExt, AsyncSeekExt},
 };
 
-fn range(value: &str, total: u64) -> Option<(u64, u64)> {
+pub(crate) fn range(value: &str, total: u64) -> Option<(u64, u64)> {
     let (start, end) = value.strip_prefix("bytes=")?.split_once('-')?;
     if total == 0 || end.contains(',') {
         return None;

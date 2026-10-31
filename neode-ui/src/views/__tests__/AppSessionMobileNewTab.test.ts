@@ -1,5 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { createPinia } from 'pinia'
 import AppSession from '../AppSession.vue'
 
 const { mockReplace, mockPush, mockWindowOpen, mockSuppress, mockResume } = vi.hoisted(() => ({
@@ -75,6 +76,7 @@ describe('AppSession mobile new-tab apps', () => {
   it('opens tab-only apps directly on mobile instead of showing an interstitial', async () => {
     const wrapper = mount(AppSession, {
       global: {
+        plugins: [createPinia()],
         stubs: {
           Teleport: true,
           AppSessionHeader: true,
@@ -91,5 +93,6 @@ describe('AppSession mobile new-tab apps', () => {
     expect(mockWindowOpen).toHaveBeenCalled()
     expect(mockReplace).toHaveBeenCalled()
     expect(wrapper.text()).not.toContain('This app opens in a new tab')
+    wrapper.unmount()
   })
 })
