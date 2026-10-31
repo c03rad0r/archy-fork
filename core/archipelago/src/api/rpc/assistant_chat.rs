@@ -240,10 +240,20 @@ impl RpcHandler {
         budget.allowance_sats = allowance_sats;
         budget.save(self.data_dir()).await?;
 
+        // Turning Routstr off pulls any prepaid API-key credit back into the
+        // node wallet (and credits it to the period's spend).
+        let reclaimed_sats = if allowance_sats == 0 {
+            crate::assistant::routstr_account::refund_all(self.data_dir()).await
+        } else {
+            0
+        };
+        let budget = crate::assistant::AssistantBudget::load(self.data_dir()).await;
+
         Ok(serde_json::json!({
             "allowance_sats": budget.allowance_sats,
             "spent_sats": budget.spent_sats,
             "remaining_sats": budget.remaining_sats(),
+            "reclaimed_sats": reclaimed_sats,
         }))
     }
 

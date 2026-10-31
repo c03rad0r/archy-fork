@@ -12,10 +12,10 @@
 //! Payment is Cashu, D-05-gated end to end: a request is refused unless the
 //! operator has set a non-zero Routstr allowance (Settings → System), the
 //! quoted price fits the remaining allowance, and `auto_pay_token` (the ONE
-//! budget-capped payment primitive, T-13-89) agrees to build the token. The
-//! provider's change (`X-Cashu` / `X-Cashu-Refund` response headers, per
-//! docs.routstr.com) is redeemed back into the node wallet and only the net
-//! is recorded against the allowance.
+//! budget-capped payment primitive, T-13-89) agrees to fund it. Requests are
+//! paid from the node's prepaid Routstr API key (`assistant::routstr_account`),
+//! topped up only by the shortfall of each quote; unspent credit stays on the
+//! key for the next request.
 //!
 //! Upstream is the public Routstr aggregator instance routstr.com itself
 //! ships against (verified live 2026-08-14: `/v1/models` serves the full
@@ -25,6 +25,7 @@
 //! is the planned follow-up, not this file's job.
 
 use super::ApiHandler;
+use crate::assistant::routstr_account;
 use crate::session::SessionStore;
 use anyhow::Result;
 use hyper::{Body, Method, Request, Response, StatusCode};
@@ -71,9 +72,9 @@ struct SatsPricing {
 /// prompt rate × (payload chars / 4, the usual chars-per-token rule of thumb)
 /// + completion rate × the forced `MAX_COMPLETION_TOKENS` cap, +20% margin,
 /// rounded up, never below 1. Deliberately a pure function so the arithmetic
-/// is unit-testable; deliberately conservative because the provider's change
-/// comes back as a Cashu refund and is redeemed — overquoting costs nothing
-/// but float, underquoting gets the request rejected upstream.
+/// is unit-testable; deliberately conservative because the provider debits
+/// only the real cost from the API key — overquoting costs nothing but
+/// prepaid credit, underquoting gets the request rejected upstream.
 fn estimate_price_sats(pricing: &SatsPricing, prompt_chars: usize, completion_tokens: u64) -> u64 {
     let prompt_tokens = (prompt_chars as f64) / 4.0;
     let raw = pricing.request
@@ -203,7 +204,7 @@ async fn forward_models(data_dir: &Path) -> Result<Response<Body>> {
 
 /// POST /aiui/api/routstr/chat/completions — one paid, non-streaming,
 /// OpenAI-shaped completion. Order matters: screen (S3) → budget gate (D-05,
-/// offline) → price quote → pay → forward → redeem change → record net.
+/// offline) → price quote → fund the API key → forward.
 async fn forward_chat(req: Request<Body>, data_dir: &Path) -> Result<Response<Body>> {
     // An already-open iframe may still show its previous selection. The node's
     // saved choice is authoritative before any pricing, token or network work.
@@ -265,16 +266,10 @@ async fn forward_chat(req: Request<Body>, data_dir: &Path) -> Result<Response<Bo
                 .to_string(),
         ));
     }
-    let remaining = budget.remaining_sats();
-    if remaining == 0 {
-        return Ok(budget_refusal(format!(
-            "This period's Routstr budget is spent ({} of {} sats). Raise the allowance in \
-             Settings → System → Routstr AI budget to continue.",
-            budget.spent_sats, budget.allowance_sats
-        )));
-    }
-
     if let Some(peer) = settings.routstr_peer() {
+        if budget.remaining_sats() == 0 {
+            return Ok(budget_refusal("This period's Routstr budget is spent.".into()));
+        }
         return forward_chat_to_peer(data_dir, &peer, body, &model_id, budget).await;
     }
 
@@ -308,33 +303,47 @@ async fn forward_chat(req: Request<Body>, data_dir: &Path) -> Result<Response<Bo
     body["max_tokens"] = json!(max_tokens);
 
     let price_sats = estimate_price_sats(&pricing, payload_str.len(), max_tokens);
-    if price_sats > remaining {
-        return Ok(budget_refusal(format!(
-            "This request quotes ~{price_sats} sats but only {remaining} sats remain in this \
-             period's Routstr budget (Settings → System → Routstr AI budget)."
-        )));
-    }
 
-    // Pay via the ONE budget-capped primitive (T-13-89) — same call, same
-    // mint list as the fallback leg in backends/routstr.rs.
+    // Fund the API key via the ONE budget-capped primitive (T-13-89) — same
+    // account, same mint list as the fallback leg in backends/routstr.rs.
+    // Existing credit is used first, so only the shortfall leaves the wallet.
     let accepted_mints = crate::wallet::ecash::load_accepted_mints(data_dir)
         .await
         .map(|m| m.mints)
         .unwrap_or_default();
-    let token = match crate::swarm::payment::auto_pay_token(
+    let _account = routstr_account::lock().await;
+    let funding = routstr_account::fund(
         data_dir,
+        ROUTSTR_INSTANCE,
         &budget.payment_policy(),
         &accepted_mints,
         price_sats,
     )
-    .await?
-    {
-        Some(t) => t,
-        None => {
-            return Ok(budget_refusal(format!(
-                "The node wallet could not fund this request (~{price_sats} sats) — check the \
-                 ecash balance and accepted mints in Settings → Wallet."
-            )));
+    .await;
+    let (api_key, deposited) = match funding {
+        Ok(routstr_account::Funding::Ready {
+            api_key,
+            deposited_sats,
+        }) => (api_key, deposited_sats),
+        Ok(routstr_account::Funding::Declined { deposit_sats }) => {
+            let remaining = budget.remaining_sats();
+            return Ok(budget_refusal(if deposit_sats > remaining {
+                format!(
+                    "This request needs ~{deposit_sats} more sats of Routstr credit but only \
+                     {remaining} sats remain in this period's Routstr budget ({} of {} spent). \
+                     Raise the allowance in Settings → System → Routstr AI budget to continue.",
+                    budget.spent_sats, budget.allowance_sats
+                )
+            } else {
+                format!(
+                    "The node wallet could not fund this request (~{deposit_sats} sats) — check \
+                     the ecash balance and accepted mints in Settings → Wallet."
+                )
+            }));
+        }
+        Err(e) => {
+            tracing::warn!("routstr proxy: funding the API key failed: {e:#}");
+            return Ok(bad_gateway("Routstr provider is unreachable"));
         }
     };
 
@@ -344,9 +353,7 @@ async fn forward_chat(req: Request<Body>, data_dir: &Path) -> Result<Response<Bo
     let url = format!("{ROUTSTR_INSTANCE}/v1/chat/completions");
     let resp = match client
         .post(&url)
-        // Per-request payment: the change comes back in-band. A Bearer token
-        // would instead fund a provider-side balance and return no change.
-        .header(crate::assistant::backends::routstr::PAYMENT_HEADER, &token)
+        .bearer_auth(&api_key)
         .header("Content-Type", "application/json")
         .json(&body)
         .send()
@@ -354,66 +361,17 @@ async fn forward_chat(req: Request<Body>, data_dir: &Path) -> Result<Response<Bo
     {
         Ok(r) => r,
         Err(e) => {
-            // The token never reached the provider — reclaim it into our own
-            // wallet so the sats aren't stranded, and record nothing.
-            match crate::wallet::ecash::receive_token(data_dir, &token).await {
-                Ok(_) => tracing::info!(
-                    "routstr proxy: upstream send failed ({e}); unsent payment token reclaimed"
-                ),
-                Err(re) => tracing::warn!(
-                    "routstr proxy: upstream send failed ({e}) AND reclaiming the unsent token \
-                     failed ({re}) — {price_sats} sats may be stranded in the token"
-                ),
-            }
+            // Nothing to reclaim: the deposit is credit on the key.
+            tracing::warn!("routstr proxy: upstream send failed: {e}");
             return Ok(bad_gateway("Routstr provider is unreachable"));
         }
     };
-
     let status = resp.status();
-    // Change comes back as a Cashu token header; redeem it so only the net
-    // leaves the allowance.
-    let refund_token = crate::assistant::backends::routstr::change_token(resp.headers());
     let resp_body = resp.bytes().await.unwrap_or_default();
-
-    let mut reclaimed = 0u64;
-    if let Some(refund) = refund_token {
-        match crate::wallet::ecash::receive_token(data_dir, &refund).await {
-            Ok(sats) => reclaimed = sats,
-            Err(e) => tracing::warn!("routstr proxy: redeeming the change token failed: {e}"),
-        }
-    } else if !status.is_success() {
-        // The provider refused the request (e.g. "mint unreachable") and
-        // sent no change — if it never actually redeemed our token, the
-        // proofs are still ours to take back. If it DID redeem and then
-        // failed, this reclaim fails harmlessly and the spend stands.
-        match crate::wallet::ecash::receive_token(data_dir, &token).await {
-            Ok(sats) => {
-                reclaimed = sats;
-                tracing::info!(
-                    "routstr proxy: upstream refused (HTTP {status}); unredeemed payment token \
-                     reclaimed ({sats} sats)"
-                );
-            }
-            Err(e) => tracing::warn!(
-                "routstr proxy: upstream refused (HTTP {status}) and the payment token could \
-                 not be reclaimed ({e}) — treating the {price_sats} sats as spent"
-            ),
-        }
-    }
-    let net_sats = price_sats.saturating_sub(reclaimed);
-    if net_sats > 0 {
-        if let Err(e) = budget.record_spend(data_dir, net_sats).await {
-            tracing::warn!(
-                error = %e,
-                "routstr proxy: failed to persist the budget spend (the payment itself already happened)"
-            );
-        }
-    }
     tracing::info!(
         model = %model_id,
         quoted = price_sats,
-        reclaimed,
-        net = net_sats,
+        deposited,
         status = %status,
         "routstr proxy: forwarded paid chat completion"
     );
