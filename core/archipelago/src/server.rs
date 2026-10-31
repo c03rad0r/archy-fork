@@ -2327,6 +2327,7 @@ fn ensure_main_lan_address(pkg: &mut crate::data_model::PackageDataEntry, port: 
         .or_insert_with(|| crate::data_model::InterfaceAddress {
             tor_address: String::new(),
             lan_address: None,
+            lan_port_auth: None,
         });
     if main.lan_address.is_none() {
         main.lan_address = Some(format!("http://localhost:{port}"));

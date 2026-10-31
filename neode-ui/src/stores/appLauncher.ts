@@ -7,6 +7,7 @@ import { requestExternalOpen } from '@/api/remote-relay'
 import { openInAppOrNewTab, isCompanionApp, type InAppLaunchMeta } from '@/utils/openExternal'
 import { directAppUrl, HOST_FRAME_APPS, HTTPS_APP_IDS, resolveAppUrl } from '@/views/appSession/appSessionConfig'
 import { appPortIsGateFronted } from '@/views/appSession/appSessionConfig'
+import { reportedPortAuth } from '@/views/discover/curatedApps'
 import { useAppStore } from '@/stores/app'
 import { resolveAppIcon, isAppReadyForLaunch } from '@/views/apps/appsConfig'
 import { useToast } from '@/composables/useToast'
@@ -260,8 +261,9 @@ export const useAppLauncherStore = defineStore('appLauncher', () => {
     // connected (for example GitWorkshop's consent-gated NIP-07 provider).
     const retainedMedia = mediaAppId.value === appId && mediaVersion === pkg?.manifest.version
     if (!IS_DEMO && isCompanionApp() && !opts.basicFrameOnly && !retainedMedia && !HOST_FRAME_APPS.has(appId) && !appRequiresHostFrame(appId, pkg?.manifest.version) && !appHasMediaBridge(appId, pkg?.manifest.version)) {
-      const runtimeUrl = useAppStore().data?.['package-data']?.[appId]?.installed?.['interface-addresses']?.main?.['lan-address'] || undefined
-      const launchUrl = directAppUrl(appId) || resolveAppUrl(appId, opts.path, runtimeUrl)
+      const main = useAppStore().data?.['package-data']?.[appId]?.installed?.['interface-addresses']?.main
+      const runtimeUrl = main?.['lan-address'] || undefined
+      const launchUrl = directAppUrl(appId) || resolveAppUrl(appId, opts.path, runtimeUrl, main?.['lan-port-auth'])
       if (launchUrl) {
         openInAppOrNewTab(launchUrl, launchMeta(appId))
         return
@@ -472,7 +474,11 @@ export const useAppLauncherStore = defineStore('appLauncher', () => {
       const sameHost = u.hostname === window.location.hostname
       const alwaysHttps = !!resolvedId && HTTPS_APP_IDS.has(resolvedId)
       const httpsPage = window.location.protocol === 'https:'
-      const gateFronted = !!resolvedId && appPortIsGateFronted(resolvedId, u.port)
+      const gateFronted = !!resolvedId && appPortIsGateFronted(
+        resolvedId,
+        u.port,
+        reportedPortAuth(useAppStore().data?.['package-data']?.[resolvedId]?.installed?.['interface-addresses']?.main, u.port),
+      )
       if (u.protocol === 'http:' && sameHost && (alwaysHttps || (httpsPage && gateFronted))) {
         // Pure prefix swap — never re-serialize the URL (URL.href would add
         // a trailing slash and change the string the caller handed over).

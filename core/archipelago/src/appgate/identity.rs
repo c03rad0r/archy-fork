@@ -74,12 +74,27 @@ pub struct PortMap {
     gated: HashMap<u16, GatedPort>,
     exempt: Vec<ExemptPort>,
     local: std::collections::HashSet<u16>,
+    /// The `auth` each manifest states in so many words, by app and host port.
+    declared_auth: HashMap<(String, u16), PortAuth>,
 }
 
 impl PortMap {
     /// The app behind `port`, if the gate is responsible for it.
     pub fn gated(&self, port: u16) -> Option<&GatedPort> {
         self.gated.get(&port)
+    }
+
+    /// The `auth` the manifest of `app_id` declares for `port`, as the
+    /// manifest spells it. None when the app is unknown or the manifest is
+    /// silent: the default policy is not a declaration.
+    pub fn declared_auth(&self, app_id: &str, port: u16) -> Option<&'static str> {
+        Some(match self.declared_auth.get(&(app_id.to_string(), port))? {
+            PortAuth::Session => "session",
+            PortAuth::None => "none",
+            PortAuth::Local => "local",
+            PortAuth::Gated => "gated",
+            PortAuth::Open => "open",
+        })
     }
 
     pub fn gated_ports(&self) -> impl Iterator<Item = &GatedPort> {
@@ -243,6 +258,10 @@ fn classify_manifest(manifest: &AppManifest, map: &mut PortMap) {
     };
 
     for port in &manifest.app.ports {
+        if port.auth_is_declared() {
+            map.declared_auth
+                .insert((app_id.clone(), port.host), port.auth_policy());
+        }
         let protocol = if port.protocol.is_empty() {
             "tcp"
         } else {
@@ -377,6 +396,26 @@ mod tests {
                 exempt.app_id
             );
         }
+    }
+
+    fn classified(yaml: &str) -> PortMap {
+        let mut map = PortMap::default();
+        classify_manifest(&manifest(yaml), &mut map);
+        map
+    }
+
+    /// An installed manifest the catalogue does not list still reports the
+    /// auth it declares, so the dashboard can frame a gated port over https.
+    #[test]
+    fn declared_auth_reports_installed_manifests() {
+        let map = classified(&format!(
+            "{BASE}  ports:\n    - host: 8090\n      container: 7777\n      protocol: tcp\n      bind: 127.0.0.1\n      auth: gated\n    - host: 8091\n      container: 7778\n      protocol: tcp\n      auth: local\n    - host: 8092\n      container: 7779\n      protocol: tcp\n"
+        ));
+        assert_eq!(map.declared_auth("testapp", 8090), Some("gated"));
+        assert_eq!(map.declared_auth("testapp", 8091), Some("local"));
+        // Silence is the default policy, not a declaration.
+        assert_eq!(map.declared_auth("testapp", 8092), None);
+        assert_eq!(map.declared_auth("otherapp", 8090), None);
     }
 
     fn manifest(yaml: &str) -> AppManifest {

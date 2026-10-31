@@ -258,6 +258,16 @@ pub struct InterfaceAddress {
     pub tor_address: String,
     #[serde(rename = "lan-address")]
     pub lan_address: Option<String>,
+    /// The `auth` the app's installed manifest declares for the port in
+    /// `lan-address` (`gated`, `open`, `none`, `local`, `session`); absent
+    /// when the manifest says nothing. Lets the dashboard pick https for a
+    /// gate-fronted port of an app the signed catalogue does not list.
+    #[serde(
+        rename = "lan-port-auth",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub lan_port_auth: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
