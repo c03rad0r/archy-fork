@@ -1497,6 +1497,8 @@ struct OrchestratorState {
     /// stop+remove+install_fresh "repair" recreate paths below. See
     /// `should_attempt_repair`.
     repair_attempts: HashMap<String, (u32, std::time::Instant)>,
+    /// App a reconcile pass yielded at; the next pass starts there.
+    reconcile_resume_from: Option<String>,
 }
 
 impl OrchestratorState {
@@ -1506,6 +1508,7 @@ impl OrchestratorState {
             disabled: HashSet::new(),
             locks: HashMap::new(),
             repair_attempts: HashMap::new(),
+            reconcile_resume_from: None,
         }
     }
 }
@@ -2159,9 +2162,24 @@ impl ProdContainerOrchestrator {
                     ]
                 }),
         );
+        // Resume where a yielded pass stopped, so a busy UI can't starve the
+        // apps at the end of the priority order.
+        if let Some(resume) = self.state.write().await.reconcile_resume_from.take() {
+            if let Some(i) = manifests.iter().position(|lm| lm.manifest.app.id == resume) {
+                manifests.rotate_left(i);
+            }
+        }
         for lm in manifests {
             let app_id = lm.manifest.app.id.clone();
             let container_name = compute_container_name(&lm.manifest);
+            // This pass holds the lifecycle lock throughout. A user command
+            // waiting on it gets it between apps instead of after the whole
+            // walk; the rest of the apps are reconciled next pass.
+            if super::update_transaction::command_waiting(&self.data_dir) {
+                tracing::debug!(app_id = %app_id, "reconcile pass yielding to a waiting command");
+                self.state.write().await.reconcile_resume_from = Some(app_id);
+                break;
+            }
             // A package.start/stop/restart worker is mid-sequence on this app
             // (or its stack): between its stop and start halves the container
             // is legitimately absent, and repair-recreating it here races the
@@ -9302,6 +9320,58 @@ app:
             "catalog-only".to_string(),
             ReconcileAction::Left("absent".into())
         )));
+    }
+
+    #[tokio::test]
+    async fn reconcile_pass_yields_to_a_waiting_command_and_resumes_there() {
+        let rt = Arc::new(MockRuntime::default());
+        let orch = orch_with(rt.clone()).await;
+        for id in ["yield-a", "yield-b", "yield-c"] {
+            orch.insert_manifest_for_test(
+                pull_manifest(id, "localhost/yield:1"),
+                PathBuf::from("/tmp/yield"),
+            )
+            .await;
+        }
+        // Processes spawned by parallel tests can hold a copy of the lock fd
+        // for a few ms around fork/exec, so let it settle before each pass.
+        let pass = || async {
+            drop(
+                super::super::update_transaction::Guard::acquire_waiting(
+                    &orch.data_dir,
+                    std::time::Duration::from_secs(5),
+                )
+                .await
+                .unwrap(),
+            );
+            let report = orch.reconcile_existing().await;
+            assert!(report.failures.is_empty(), "{:?}", report.failures);
+            report
+                .actions
+                .iter()
+                .map(|(id, _)| id.clone())
+                .collect::<Vec<_>>()
+        };
+
+        // A waiting command makes the pass hand the lock over before any app.
+        let waiting = super::super::update_transaction::register_waiting_for_test(&orch.data_dir);
+        assert!(orch.reconcile_existing().await.actions.is_empty());
+        let resume = orch.state.read().await.reconcile_resume_from.clone();
+        assert!(resume.is_some());
+        drop(waiting);
+
+        // With nobody waiting the pass covers every app, starting where it yielded.
+        let full = pass().await;
+        assert_eq!(full.len(), 3, "{full:?}");
+        assert_eq!(Some(&full[0]), resume.as_ref());
+
+        // A resume point in the middle rotates the walk to start there.
+        orch.state.write().await.reconcile_resume_from = Some(full[1].clone());
+        assert_eq!(
+            pass().await,
+            vec![full[1].clone(), full[2].clone(), full[0].clone()]
+        );
+        assert!(orch.state.read().await.reconcile_resume_from.is_none());
     }
 
     #[tokio::test]
