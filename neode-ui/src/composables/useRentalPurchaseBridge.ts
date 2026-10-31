@@ -2,9 +2,27 @@ import { ref, shallowRef } from 'vue'
 import { validCashuIdentity } from './peerCashuPurchase'
 import { rpcClient } from '@/api/rpc-client'
 import { installedOriginMatches } from './useMediaRegistrationBridge'
+import { checkedRentalOffer, type RentalOffer } from './signedRentalOffer'
+export type { RentalOffer } from './signedRentalOffer'
+/** Producer/provider failures must not become a wallet-configuration oracle in
+ * either the native consent surface or the app response. Keep detailed errors
+ * on their existing authorized backend diagnostic path, not in customer UI.
+ */
+async function rentalRpc<T>(options: Parameters<typeof rpcClient.call>[0]): Promise<T> {
+  try { return await rpcClient.call<T>(options) }
+  catch {
+    const message = options.method === 'media.registration.context'
+      ? 'This app connection could not be verified. Reopen the app from your node dashboard.'
+      : options.method === 'content.cancel-purchase'
+        ? 'Cancellation has not been confirmed. Recover the original purchase before trying another payment.'
+        : options.method.startsWith('content.playback-')
+          ? 'Playback could not be verified. Recover the original purchase; no new payment is needed.'
+          : 'The purchase outcome could not be confirmed. Recover the original attempt; do not switch methods or assume payment failed.'
+    throw new Error(message)
+  }
+}
 interface FrameContext { appId: () => string; appUrl: () => string; frameWindow: () => Window | null; consentBusy?: () => boolean }
-export interface RentalOffer { title: string; terms: { nodeDid: string; contentId: string; sha256: string; priceSats: number; viewingSeconds: number } }
-interface Quote { network: 'mainnet' | 'testnet'; mint_url: string; state: string; operation_id: string; envelope_sha256: string; wallet_debit_sats: number; gross_token_sats: number; seller_net_sats: number; expires_at: number; seller_onion: string }
+interface Quote { rail?: 'cashu' | 'lightning'; fee_limit_sats?: number; payee?: string; network: string; mint_url: string; state: string; operation_id: string; envelope_sha256: string; wallet_debit_sats: number; gross_token_sats: number; seller_net_sats: number; expires_at: number; seller_onion: string }
 interface Pending { source: Window; origin: string; id: string; offer: RentalOffer; renewExpired: boolean; quote?: Quote }
 type PlaybackAction = 'status' | 'prepare' | 'start'
 interface PlaybackBinding { duration?: number; startedAt?: number; expiresAt?: number }
@@ -60,6 +78,12 @@ export function useRentalPurchaseBridge(context: FrameContext) {
   const request = shallowRef<RentalOffer | null>(null), quote = shallowRef<Quote | null>(null)
   const phase = ref<'review' | 'loading' | 'preparing' | 'confirm' | 'paying'>('review'), error = ref('')
   const progress = ref('')
+  const paymentMethod = ref<'cashu' | 'lightning'>('cashu'), feeLimit = ref('')
+  const selectionLocked = ref(false)
+  function selectMethod(value: 'cashu' | 'lightning') {
+    if (!selectionLocked.value && phase.value === 'review' && pending?.offer.terms.paymentMethods.includes(value)) paymentMethod.value = value
+  }
+  function setFeeLimit(value: string) { if (!selectionLocked.value && phase.value === 'review') feeLimit.value = value }
   const playbackBindings = new Map<string, PlaybackBinding>()
   let stopWait: (() => void) | undefined
   let pending: Pending | null = null, disposed = false, generation = 0
@@ -70,15 +94,19 @@ export function useRentalPurchaseBridge(context: FrameContext) {
     if (current(item)) item.source.postMessage({ type: 'archipelago-rental-response', id: item.id,
       ...(failure ? { error: failure } : { result }) }, item.origin)
   }
+  function stage(value: string) {
+    if (pending && current(pending)) pending.source.postMessage({ type: 'archipelago-rental-progress', id: pending.id, stage: value }, pending.origin)
+  }
   function cancel() {
     if (pending) reply(pending, undefined, phase.value === 'paying'
       ? 'Payment may be processing. Reopen this title to recover the same purchase.' : 'Rental confirmation closed. No new payment was approved.')
     stopWait?.(); stopWait = undefined; progress.value = ''
     generation++
     pending = null; request.value = null; quote.value = null; error.value = ''; phase.value = 'review'
+    selectionLocked.value = false; feeLimit.value = ''
   }
   async function installed(item: Pending) {
-    const value = await rpcClient.call<{ appId: string; appOrigins: string[] }>({ method: 'media.registration.context', params: {} })
+    const value = await rentalRpc<{ appId: string; appOrigins: string[] }>({ method: 'media.registration.context', params: {} })
     if (!current(item) || value.appId !== 'indeedhub' || !value.appOrigins.some(origin => installedOriginMatches(item.origin, origin))) throw new Error('The installed app or its frame changed.')
   }
   async function run(confirm: boolean) {
@@ -86,7 +114,13 @@ export function useRentalPurchaseBridge(context: FrameContext) {
     if (!item || !current(item) || (confirm ? phase.value !== 'confirm' : phase.value !== 'review')) return
     if (!supportsRentalPlaybackOrigin(item.origin, window.location.origin)) { error.value = 'Open the app from the same node dashboard address before paying.'; return }
     if (context.consentBusy?.()) { error.value = 'Finish the other native confirmation first.'; return }
+    if (paymentMethod.value === 'lightning' && (!/^(0|[1-9][0-9]*)$/.test(feeLimit.value)
+      || !Number.isSafeInteger(Number(feeLimit.value)) || !Number.isSafeInteger(Number(feeLimit.value) + item.offer.terms.priceSats))) {
+      error.value = 'Enter your maximum Lightning routing fee in whole sats (zero is allowed).'; return
+    }
+    selectionLocked.value = true
     phase.value = confirm ? 'paying' : 'loading'; error.value = ''; progress.value = ''
+    stage(confirm ? 'paying' : 'quoting')
     try {
       const terms = item.offer.terms
       const deadline = Date.now() + 300000
@@ -96,7 +130,10 @@ export function useRentalPurchaseBridge(context: FrameContext) {
       if (!current(item)) return
       if (context.consentBusy?.()) throw new Error('Finish the other native confirmation first.')
       if (Date.now() >= deadline) throw new Error('Preparation is still running. Check purchase again; no new payment was approved.')
-      result = await rpcClient.call<Quote & { completed_bytes?: number; total_bytes?: number }>({ method: 'content.rental-purchase', params: {
+      result = await rentalRpc<Quote & { completed_bytes?: number; total_bytes?: number }>({ method: 'content.native-rental-checkout', params: {
+        publication: item.offer.signedEvent,
+        payment_method: paymentMethod.value,
+        ...(paymentMethod.value === 'lightning' ? {fee_limit_sats:Number(feeLimit.value)} : {}),
         seller_did: terms.nodeDid, content_id: terms.contentId, expected_sha256: terms.sha256,
         expected_price_sats: terms.priceSats, expected_viewing_seconds: terms.viewingSeconds,
         renew_expired: item.renewExpired,
@@ -111,6 +148,7 @@ export function useRentalPurchaseBridge(context: FrameContext) {
       if (!Number.isSafeInteger(result.completed_bytes) || !Number.isSafeInteger(result.total_bytes)
         || result.total_bytes! < 1 || result.completed_bytes! < 0 || result.completed_bytes! > result.total_bytes!) throw new Error('Invalid media preparation response. No new payment approved.')
       phase.value = 'preparing'
+      stage('preparing')
       progress.value = `Preparing video: ${Math.floor(result.completed_bytes! / result.total_bytes! * 100)}%. Your viewing time has not started.`
       if (attempt === 149) throw new Error('Video preparation is still running. Check purchase again to continue; no new payment was approved.')
       await new Promise<void>(resolve => { const timer = setTimeout(() => { stopWait = undefined; resolve() }, 2000); stopWait = () => { clearTimeout(timer); resolve() } })
@@ -118,13 +156,21 @@ export function useRentalPurchaseBridge(context: FrameContext) {
       }
       progress.value = ''
       if (result.state === 'confirmation_required') {
-        if (!validCashuIdentity(result) || !Number.isSafeInteger(result.wallet_debit_sats) || result.wallet_debit_sats < terms.priceSats
-          || !/^[0-9a-f]{64}$/.test(result.envelope_sha256) || !result.operation_id) throw new Error('Invalid payment confirmation. No payment approved.')
-        item.quote = result; quote.value = result; phase.value = 'confirm'; return
+        const validRail = paymentMethod.value === 'cashu' ? result.rail !== 'lightning' && validCashuIdentity(result)
+          : result.rail === 'lightning' && ['mainnet','testnet','regtest','signet','simnet'].includes(result.network)
+            && typeof result.payee === 'string' && /^(02|03)[0-9a-f]{64}$/.test(result.payee)
+            && result.fee_limit_sats === Number(feeLimit.value)
+            && result.wallet_debit_sats === terms.priceSats + Number(feeLimit.value)
+        if (!validRail || !Number.isSafeInteger(result.wallet_debit_sats)
+          || result.seller_net_sats !== terms.priceSats || !Number.isSafeInteger(result.gross_token_sats)
+          || result.gross_token_sats < result.seller_net_sats || result.wallet_debit_sats < result.gross_token_sats
+          || !positiveInteger(result.expires_at)
+          || !/^[0-9a-f]{64}$/.test(result.envelope_sha256) || !readyPattern.test(result.operation_id)) throw new Error('Invalid payment confirmation. No payment approved.')
+        item.quote = result; quote.value = result; phase.value = 'confirm'; stage('awaiting-approval'); return
       }
       if (result.state !== 'entitled') throw new Error(result.state === 'cancelled_unspent' ? 'This purchase was cancelled without spending.' : 'Purchase has not completed. Reopen this title to recover it.')
       if (!readyPattern.test(result.operation_id)) throw new Error('Invalid original purchase identifier. Recover the original payment.')
-      const playback = await rpcClient.call<{ handle: string; expires_at: number | null }>({ method: 'content.playback-handle', params: { purchase_id: result.operation_id } })
+      const playback = await rentalRpc<{ handle: string; expires_at: number | null }>({ method: 'content.playback-handle', params: { purchase_id: result.operation_id } })
       if (!current(item)) return
       if (!/^[0-9a-f]{64}$/.test(playback.handle) || !(playback.expires_at === null || positiveInteger(playback.expires_at))) throw new Error('Invalid playback handle.')
       playbackBindings.set(`${item.origin}:${playback.handle}`, {duration:terms.viewingSeconds,...(playback.expires_at === null ? {} : {expiresAt:playback.expires_at})})
@@ -136,12 +182,12 @@ export function useRentalPurchaseBridge(context: FrameContext) {
   }
   async function cancelUnpaid() {
     const item = pending
-    if (!item?.quote || !current(item) || phase.value === 'paying' || phase.value === 'loading' || phase.value === 'preparing') return
+    if (!item?.quote || item.quote.rail === 'lightning' || !current(item) || phase.value === 'paying' || phase.value === 'loading' || phase.value === 'preparing') return
     phase.value = 'loading'; error.value = ''
     try {
       await installed(item)
       if (!current(item)) return
-      const result = await rpcClient.call<{ state: string }>({ method: 'content.cancel-purchase',
+      const result = await rentalRpc<{ state: string }>({ method: 'content.cancel-purchase',
         params: { onion: item.quote.seller_onion, operation_id: item.quote.operation_id }, timeout: 120000 })
       if (!current(item)) return
       if (result.state !== 'cancelled_unspent') throw new Error('Cancellation has not been confirmed. Recover this original purchase before trying another payment.')
@@ -155,6 +201,35 @@ export function useRentalPurchaseBridge(context: FrameContext) {
     const { id, offer } = event.data
     if (typeof id !== 'string' || !/^[0-9a-f-]{36}$/.test(id)) return
     if (event.data.action === 'cancel') { if (pending?.id === id && event.data.playbackProtocol === 2) cancel(); return }
+    if (event.data.action === 'capabilities') {
+      (event.source as Window).postMessage({type:'archipelago-rental-response',id,result:{inspectionProtocol:1}}, event.origin); return
+    }
+    if (event.data.action === 'inspect') {
+      const source = event.source as Window, origin = event.origin, scope = generation
+      const selected = () => !disposed && generation === scope && source === context.frameWindow()
+        && context.appId() === 'indeedhub' && frameOrigin() === origin
+      try {
+        const signed = checkedRentalOffer(offer)
+        const value = await rentalRpc<{appId:string;appOrigins:string[]}>({method:'media.registration.context',params:{},timeout:5000})
+        if (!selected()) return
+        if (value.appId !== 'indeedhub' || !value.appOrigins.some(expected => installedOriginMatches(origin,expected))) throw new Error('Installed app changed.')
+        const result = await rentalRpc<Record<string,unknown>>({method:'content.native-rental-inspect',params:{publication:signed.signedEvent},timeout:30000,maxRetries:0})
+        if (!selected()) return
+        if (!['none','owner','recovery','active','expired'].includes(result.state as string)) throw new Error('Original purchase is unknown.')
+        let safe: Record<string,unknown> = {state:result.state}
+        if (result.state === 'active' || result.state === 'expired') {
+          if (typeof result.operation_id !== 'string' || !readyPattern.test(result.operation_id)) throw new Error('Original purchase is unknown.')
+          const start = result.started_at, end = result.expires_at
+          if (!(result.state === 'active' && start === null && end === null)
+            && !(positiveInteger(start) && positiveInteger(end) && end - start === signed.terms.viewingSeconds)) throw new Error('Original window changed.')
+          safe = {...safe, operation_id:result.operation_id,started_at:start,expires_at:end}
+        }
+        source.postMessage({type:'archipelago-rental-response',id,result:safe},origin)
+      } catch {
+        if (selected()) source.postMessage({type:'archipelago-rental-response',id,error:'Original purchase could not be verified. Recover it without another payment.'},origin)
+      }
+      return
+    }
     if (['status', 'prepare', 'start'].includes(event.data.action)) {
       const source = event.source as Window, origin = event.origin, handle = event.data.handle, scope = generation
       const action = event.data.action as PlaybackAction, readyId = event.data.ready_id
@@ -165,10 +240,10 @@ export function useRentalPurchaseBridge(context: FrameContext) {
       const selected = () => !disposed && generation === scope && context.appId() === 'indeedhub' && source === context.frameWindow() && frameOrigin() === origin
       if (typeof handle !== 'string' || !/^[0-9a-f]{64}$/.test(handle)) return
       try {
-        const value = await rpcClient.call<{ appId: string; appOrigins: string[] }>({ method: 'media.registration.context', params: {} })
+        const value = await rentalRpc<{ appId: string; appOrigins: string[] }>({ method: 'media.registration.context', params: {} })
         if (!selected()) return
         if (value.appId !== 'indeedhub' || !value.appOrigins.some(expected => installedOriginMatches(origin, expected))) throw new Error('Installed app changed.')
-        const result = await rpcClient.call<Record<string, unknown>>({ method: `content.playback-${action}`, params: { handle,
+        const result = await rentalRpc<Record<string, unknown>>({ method: `content.playback-${action}`, params: { handle,
           ...(action === 'prepare' ? { retry: event.data.retry === true } : {}), ...(action === 'start' ? {ready_id: readyId} : {}) }, timeout: 30000 })
         if (!selected()) return
         const key = `${origin}:${handle}`
@@ -194,11 +269,32 @@ export function useRentalPurchaseBridge(context: FrameContext) {
       (event.source as Window).postMessage({ type: 'archipelago-rental-response', id, error: 'Invalid rental terms.' }, event.origin); return
     }
     if (event.data.renewExpired !== undefined && typeof event.data.renewExpired !== 'boolean') return
-    const item: Pending = { source: event.source as Window, origin: event.origin, id, offer: structuredClone(offer), renewExpired: event.data.renewExpired === true }
+    let signed: RentalOffer
+    try { signed = checkedRentalOffer(offer) }
+    catch { (event.source as Window).postMessage({ type: 'archipelago-rental-response', id, error: 'A valid signed native rental offer is required. Not offered.' }, event.origin); return }
+    const item: Pending = { source: event.source as Window, origin: event.origin, id, offer: signed, renewExpired: event.data.renewExpired === true }
     pending = item
-    try { await installed(item); if (current(item)) { request.value = item.offer; phase.value = 'review' } }
+    paymentMethod.value = signed.terms.paymentMethods.includes('cashu') ? 'cashu' : 'lightning'
+    feeLimit.value = ''; selectionLocked.value = false
+    stage('connecting')
+    try {
+      await installed(item)
+      if (!current(item)) return
+      if (item.renewExpired) {
+        const original = await rentalRpc<{state:string}>({method:'content.native-rental-inspect',params:{publication:item.offer.signedEvent},timeout:30000,maxRetries:0})
+        if (!current(item)) return
+        if (original.state !== 'expired' && original.state !== 'recovery') throw new Error('Recover the original purchase before requesting another viewing period.')
+      }
+      if (document.visibilityState === 'hidden') throw new Error('Rental confirmation is unavailable while the node window is hidden. Reopen the app from your node dashboard.')
+      if (typeof document.createElement('dialog').showModal !== 'function') throw new Error('This host cannot display trusted rental confirmation. Open the app in a supported node dashboard browser.')
+      if (document.fullscreenElement) await document.exitFullscreen()
+      if (!current(item)) return
+      request.value = item.offer; phase.value = 'review'
+      stage('awaiting-approval')
+      if (signed.terms.paymentMethods.length === 1 && paymentMethod.value === 'cashu') await run(false)
+    }
     catch (cause) { reply(item, undefined, String(cause)); if (pending === item) pending = null }
   }
-  return { isBusy: () => pending !== null, request, quote, phase, error, progress, handle, cancelUnpaid, review: () => run(false), approve: () => run(true), cancel,
+  return { isBusy: () => pending !== null, request, quote, phase, error, progress, paymentMethod, feeLimit, selectionLocked, selectMethod, setFeeLimit, handle, cancelUnpaid, review: () => run(false), approve: () => run(true), cancel,
     dispose: () => { cancel(); disposed = true } }
 }

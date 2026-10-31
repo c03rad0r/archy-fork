@@ -121,6 +121,7 @@ export type ApiError = { error: { code: string; message: string } };
 declare global {
   interface Window {
     archipelagoNostr?: {
+      provider?: Window["nostr"];
       selectIdentity(): Promise<unknown>;
       getSelectedIdentity(): { nostr_pubkey: string } | null;
     };

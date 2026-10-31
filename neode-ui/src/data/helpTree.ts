@@ -128,7 +128,7 @@ export const helpTree: HelpSection[] = [
       { id: 'goal-photos', label: 'Store My Photos', path: '/dashboard/goals/store-photos' },
       { id: 'goal-files', label: 'Store My Files', path: '/dashboard/goals/store-files' },
       { id: 'goal-lightning', label: 'Run a Lightning Node', path: '/dashboard/goals/run-lightning-node' },
-      { id: 'goal-identity', label: 'Create My Identity', path: '/dashboard/goals/create-identity' },
+      { id: 'goal-identity', label: 'Create another Identity', path: '/dashboard/goals/create-identity' },
       { id: 'goal-backup', label: 'Back Up Everything', path: '/dashboard/goals/back-up-everything' },
     ],
   },

@@ -1,9 +1,6 @@
 //! Process-local media handles; recovery reissues a handle for the same receipt.
 //! No seller capability, wallet token or peer proof is sent to the browser.
-use crate::{
-    container::registration_pin::InstalledAppContext,
-    content_purchase::{Contract, Journal},
-};
+use crate::{container::registration_pin::InstalledAppContext, rental_buyer::Purchase};
 use anyhow::{Context, Result};
 use rand::RngCore;
 use sha2::{Digest, Sha256};
@@ -21,7 +18,7 @@ const HANDLE_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
 pub(crate) struct Binding {
     pub context: InstalledAppContext,
     pub seller_onion: String,
-    pub contract: Contract,
+    pub purchase: Purchase,
     session: [u8; 32],
 }
 struct Entry {
@@ -58,33 +55,24 @@ impl PlaybackHandles {
         purchase_id: &str,
     ) -> Result<String> {
         anyhow::ensure!(!session.is_empty(), "Owner session required");
-        let record = Journal::open(data_dir)
+        let purchase = crate::rental_buyer::load(data_dir, purchase_id)
             .await?
-            .buyer(purchase_id)
-            .await?
-            .context("Original purchase is missing; recover it without paying again")?;
-        let seller_onion = crate::content_purchase_transport::seller_onion_for_did(
-            data_dir,
-            &record.contract.seller_did,
-        )
-        .await?;
+            .purchase;
+        let seller_onion =
+            crate::content_purchase_transport::seller_onion_for_did(data_dir, &purchase.seller_did)
+                .await?;
         let peer = crate::federation::load_unique_payment_peer(data_dir, &seller_onion).await?;
         anyhow::ensure!(
-            record.receipt().is_some(),
-            "Original purchase is not settled"
-        );
-        anyhow::ensure!(
-            record.contract.buyer_did == context.node_did
-                && record.contract.seller_did == peer.did
-                && record.contract.content_id.starts_with("registered_"),
+            purchase.buyer_did == context.node_did
+                && purchase.seller_did == peer.did
+                && purchase.content_id.starts_with("registered_"),
             "Purchase does not match the current node and seller"
         );
-        record.contract.validate()?;
         self.insert(
             Binding {
                 context,
                 seller_onion: seller_onion.trim_end_matches(".onion").to_owned(),
-                contract: record.contract,
+                purchase,
                 session: session_fingerprint(session),
             },
             Instant::now(),
@@ -202,23 +190,26 @@ mod tests {
             },
             seller_onion: "seller".into(),
             session: session_fingerprint("original-session"),
-            contract: Contract {
-                version: 1,
-                id: uuid::Uuid::new_v4().to_string(),
-                buyer_did: buyer,
-                seller_did: crate::identity::did_key_from_pubkey_hex(&hex::encode([2; 32]))
-                    .unwrap(),
-                content_id: "registered_media".into(),
-                content_sha256: "ab".repeat(32),
-                content_size: 1024,
-                terms_sha256: "cd".repeat(32),
-                network: crate::wallet::ecash::EcashNetwork::Mainnet,
-                mint_url: "https://mint.invalid".into(),
-                gross_token_sats: 8,
-                minimum_net_sats: 7,
-                offered_at: 1000,
-                expires_at: 2000,
-            },
+            purchase: Purchase::cashu(
+                crate::content_purchase::Contract {
+                    version: 1,
+                    id: uuid::Uuid::new_v4().to_string(),
+                    buyer_did: buyer,
+                    seller_did: crate::identity::did_key_from_pubkey_hex(&hex::encode([2; 32]))
+                        .unwrap(),
+                    content_id: "registered_media".into(),
+                    content_sha256: "ab".repeat(32),
+                    content_size: 1024,
+                    terms_sha256: "cd".repeat(32),
+                    network: crate::wallet::ecash::EcashNetwork::Mainnet,
+                    mint_url: "https://mint.invalid".into(),
+                    gross_token_sats: 8,
+                    minimum_net_sats: 7,
+                    offered_at: 1000,
+                    expires_at: 2000,
+                },
+                3600,
+            ),
         }
     }
     #[test]
@@ -252,8 +243,8 @@ mod tests {
             handles
                 .lookup(&refreshed, "original-session", &binding.context)
                 .unwrap()
-                .contract,
-            binding.contract
+                .purchase,
+            binding.purchase
         );
         // No new seller lease is implied by a process-local handle: expiry stays
         // unknown until the original receipt's authenticated GET reports it.

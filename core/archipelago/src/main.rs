@@ -37,6 +37,7 @@ mod bitcoin_status;
 mod blobs;
 mod bootstrap;
 mod ceremony;
+mod cloud_sources;
 mod config;
 mod constants;
 mod container;
@@ -57,6 +58,7 @@ mod content_snapshot;
 mod crash_recovery;
 mod credentials;
 mod data_model;
+mod d09_lifecycle;
 mod device_tokens;
 mod disk_monitor;
 mod electrs_status;
@@ -70,6 +72,9 @@ mod identity;
 mod identity_manager;
 mod marketplace;
 mod media_registration;
+mod app_master_admission;
+mod app_master_registration;
+mod indeehub_media_transport;
 mod media_stream;
 mod mesh;
 mod mesh_ports;
@@ -79,6 +84,13 @@ mod names;
 mod network;
 mod node_message;
 mod nostr_discovery;
+// Dedicated native handshake transport; activation remains independently refused.
+mod handshake_transport;
+mod c01_launcher;
+mod c01_supervisor;
+mod c01_migration_control;
+mod host_access;
+mod runtime_proxy;
 mod nostr_handshake;
 mod nostr_relays;
 #[cfg(test)]
@@ -89,6 +101,13 @@ mod prepared_media;
 mod publishing;
 mod rate_limit;
 mod registered_media;
+mod registered_rental_terms;
+mod rental_buyer;
+mod native_rental_checkout;
+mod native_rental_admission_client;
+mod native_rental_peer;
+mod lightning_rental_protocol;
+mod native_publication_admission;
 mod rental_chunk_index;
 mod rental_readiness;
 pub mod seed;
@@ -110,14 +129,40 @@ mod wallet;
 mod webhooks;
 
 use config::Config;
+mod runtime_read;
 use container::{
     BootReconciler, ContainerOrchestrator, DevContainerOrchestrator, ProdContainerOrchestrator,
     RECONCILER_DEFAULT_INTERVAL,
 };
 use server::Server;
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
+    if std::env::args().nth(1).as_deref() == Some("runtime-read-v1") {
+        return runtime_read::run_reader();
+    }
+    if std::env::args().nth(1).as_deref() == Some("c01-supervisor-v3") {
+        return c01_supervisor::run();
+    }
+    if std::env::args().nth(1).as_deref() == Some("export-manager-exec-profile") {
+        return runtime_proxy::export_profile();
+    }
+    if std::env::args().nth(1).as_deref() == Some("export-runtime-proxy") {
+        return runtime_proxy::export();
+    }
+    if std::env::args().nth(1).as_deref() == Some("host-access-owner") {
+        return host_access::run_owner();
+    }
+    if std::env::args().nth(1).as_deref() == Some("c01-authority-v3") {
+        return c01_launcher::run_authority();
+    }
+    // Inherited capabilities occupy fixed descriptor slots. Consume them
+    // before Tokio can allocate its own epoll/event descriptors in those slots.
+    let c01_application = c01_launcher::prepare_application()?;
+    tokio::runtime::Builder::new_multi_thread().enable_all().build()?
+        .block_on(run(c01_application))
+}
+
+async fn run(c01_application: Option<c01_launcher::ApplicationLaunch>) -> Result<()> {
     // Release-root signing ceremony: a publisher-side subcommand of the same
     // binary. Handle it before any server/tracing init so its stdout stays
     // clean (machine-readable KEY=VALUE lines) and it never touches node state.
@@ -184,11 +229,11 @@ async fn main() -> Result<()> {
             println!("  -h, --help     Print this help and exit");
             return Ok(());
         }
-        Some(other) if other.starts_with('-') => {
-            eprintln!("archipelago: unknown option '{other}' (see --help)");
+        Some("c01-managed-v3") | None => {}
+        Some(other) => {
+            eprintln!("archipelago: unknown command or option '{other}' (see --help)");
             std::process::exit(2);
         }
-        _ => {}
     }
 
     let startup_start = std::time::Instant::now();
@@ -207,13 +252,21 @@ async fn main() -> Result<()> {
 
     info!("Starting Archipelago Bitcoin Node OS");
 
+    let config = match c01_application.as_ref() {
+        Some(launch) => Config::load_bound_roots(launch.data_dir(), launch.runtime_data_dir()?).await?,
+        None => Config::load().await?,
+    };
+    let protected_launch = c01_application.is_some();
+    c01_launcher::start_background(&config.data_dir, c01_application)?;
+
     // Self-heal web-ui permissions. The OTA updater in <=v1.7.38 left
     // /opt/archipelago/web-ui as drwx------ (700) after the atomic
     // swap — nginx (www-data) then returned 500/403 on every request
     // until someone shelled in and chmod'd it. Check on every boot
     // and repair if needed so a node auto-recovers after the next
     // service restart that follows a broken OTA.
-    tokio::spawn(async move {
+    // Protected payload repair belongs to the independent lifecycle owner.
+    if !protected_launch { tokio::spawn(async move {
         use std::os::unix::fs::PermissionsExt;
         let web_ui = std::path::Path::new("/opt/archipelago/web-ui");
         if let Ok(meta) = tokio::fs::metadata(web_ui).await {
@@ -232,10 +285,7 @@ async fn main() -> Result<()> {
                     .await;
             }
         }
-    });
-
-    // Load configuration
-    let config = Config::load().await?;
+    }); }
     info!("📁 Data directory: {}", config.data_dir.display());
 
     // Load user transport preferences so peer-to-peer call sites can
@@ -310,6 +360,9 @@ async fn main() -> Result<()> {
     // Disk manifests must be stable before the initial load and all later
     // catalog reloads. Do not move this into the background doctor bootstrap.
     bootstrap::ensure_runtime_assets_ready().await;
+    // Observation is non-mutating and never substitutes for installed
+    // namespace/default-terminal and preservation acceptance.
+    bootstrap::observe_d09_lifecycle().await;
 
     // Construct the container orchestrator once. In prod mode we load the
     // on-disk app manifests, do an initial adoption pass, and spawn the
@@ -431,12 +484,15 @@ async fn main() -> Result<()> {
     // Create server. Keep a clone of the orchestrator handle for the background
     // update scheduler (per-app auto-update applies via the orchestrator).
     let update_orchestrator = orchestrator.clone();
-    let server = Server::new(config.clone(), orchestrator, dev_orchestrator).await?;
-
     // Start server
     let addr: SocketAddr = format!("{}:{}", config.bind_host, config.bind_port)
         .parse()
         .context("Invalid bind address")?;
+    let mut sigterm = signal::unix::signal(signal::unix::SignalKind::terminate())
+        .context("Failed to register SIGTERM handler")?;
+
+    let server = Server::new(config.clone(), orchestrator, dev_orchestrator).await?;
+
 
     // The FIPS peer listener is bound lazily by server::serve_with_shutdown
     // on a 30s poll of fips0 — so a post-onboarding fips.install brings it
@@ -590,8 +646,6 @@ async fn main() -> Result<()> {
     // of sitting in `activating` through a minutes-long recovery.
 
     // Graceful shutdown: wait for SIGTERM or SIGINT
-    let mut sigterm = signal::unix::signal(signal::unix::SignalKind::terminate())
-        .context("Failed to register SIGTERM handler")?;
     let shutdown_notify_for_signal = shutdown_notify.clone();
     let shutdown = async move {
         tokio::select! {
@@ -608,7 +662,12 @@ async fn main() -> Result<()> {
         shutdown_notify_for_signal.notify_one();
     };
 
-    server.serve_with_shutdown(addr, shutdown).await?;
+    if let Err(error) = server.serve_with_shutdown(addr, shutdown).await {
+        // Startup/serve errors retain the crash marker. Unresolved handshake
+        // ownership never returns here: its supervisor continues STOPPING.
+        tracing::error!(%error, "Service stop failed; clean marker retained");
+        return Err(error);
+    }
 
     // Clean shutdown: remove PID marker so next startup doesn't trigger recovery
     crash_recovery::remove_pid_marker(&config.data_dir).await;

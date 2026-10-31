@@ -891,6 +891,7 @@ mod tests {
             seller_did: crate::identity::did_key_from_pubkey_hex(&hex::encode([8; 32])).unwrap(),
             content_id: "file".into(),
             price_sats: 546,
+            rental: None,
         };
         let journal = Journal::open(data.path(), &binding.id).await.unwrap();
         let record = Record::new(binding.clone(), format!("{}.onion", "a".repeat(56))).unwrap();

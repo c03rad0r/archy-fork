@@ -4,15 +4,12 @@ import { createPinia, setActivePinia } from 'pinia'
 import { PackageState, type PackageDataEntry } from '@/types/api'
 import { useAppLauncherStore } from '@/stores/appLauncher'
 import { useServerStore } from '@/stores/server'
+import { fetchPackageCredentials } from '@/api/packageCredentials'
 import AppIconGrid from '../AppIconGrid.vue'
 
 const mockWindowOpen = vi.fn()
 
-vi.mock('@/api/rpc-client', () => ({
-  rpcClient: {
-    call: vi.fn().mockResolvedValue({ credentials: [] }),
-  },
-}))
+vi.mock('@/api/packageCredentials', () => ({ fetchPackageCredentials: vi.fn() }))
 
 vi.stubGlobal('open', mockWindowOpen)
 
@@ -45,6 +42,7 @@ describe('AppIconGrid', () => {
     pinia = createPinia()
     setActivePinia(pinia)
     vi.clearAllMocks()
+    vi.mocked(fetchPackageCredentials).mockResolvedValue({ credentials: [] })
     localStorage.clear()
     Object.defineProperty(window, 'innerWidth', {
       value: 1024,
@@ -73,7 +71,7 @@ describe('AppIconGrid', () => {
     expect(useAppLauncherStore(pinia).panelAppId).toBe('lnd')
   })
 
-  it('shows File Browser credentials before launch even when backend returns no credentials', async () => {
+  it('launches without inventing File Browser credentials when the backend has none', async () => {
     const wrapper = mount(AppIconGrid, {
       props: { apps: [['filebrowser', makePkg('filebrowser')]] },
       global: {
@@ -88,9 +86,42 @@ describe('AppIconGrid', () => {
     await wrapper.get('.app-icon-item').trigger('click')
     await flushPromises()
 
-    expect(wrapper.text()).toContain('File Browser credentials')
-    expect(wrapper.text()).toContain('Username')
-    expect(wrapper.text()).toContain('admin')
+    expect(wrapper.text()).not.toContain('File Browser credentials')
+    expect(wrapper.text()).not.toContain('Username')
+    expect(wrapper.text()).not.toContain('admin')
+    expect(useAppLauncherStore(pinia).panelAppId).toBe('filebrowser')
+  })
+
+  it.each([false, true, undefined])('honours explicit launch prompt policy %s', async (prompt) => {
+    vi.mocked(fetchPackageCredentials).mockResolvedValue({
+      title: 'External client credentials',
+      prompt_before_launch: prompt,
+      credentials: [{ label: 'API key', value: 'synthetic-managed-key', sensitive: true }],
+    })
+    const wrapper = mount(AppIconGrid, {
+      props: { apps: [['filebrowser', makePkg('filebrowser')]] },
+      global: { plugins: [pinia], stubs: { teleport: true } },
+    })
+    await wrapper.get('.app-icon-item').trigger('click')
+    await flushPromises()
+    expect(wrapper.text().includes('External client credentials')).toBe(prompt !== false)
+    expect(useAppLauncherStore(pinia).panelAppId).toBe(prompt === false ? 'filebrowser' : null)
+    wrapper.unmount()
+  })
+
+  it('still shows an actual server-provided credential card before launch', async () => {
+    vi.mocked(fetchPackageCredentials).mockResolvedValue({
+      title: 'Managed File Browser credentials',
+      credentials: [{ label: 'Username', value: 'synthetic-managed-user' }],
+    })
+    const wrapper = mount(AppIconGrid, {
+      props: { apps: [['filebrowser', makePkg('filebrowser')]] },
+      global: { plugins: [pinia], stubs: { teleport: true } },
+    })
+    await wrapper.get('.app-icon-item').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('Managed File Browser credentials')
+    expect(wrapper.text()).toContain('synthetic-managed-user')
     expect(useAppLauncherStore(pinia).panelAppId).toBeNull()
   })
 

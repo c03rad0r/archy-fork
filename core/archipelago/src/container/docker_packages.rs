@@ -157,7 +157,7 @@ impl DockerPackageScanner {
             }
 
             // Get metadata for this app
-            let metadata = get_app_metadata(&app_id);
+            let metadata = get_app_metadata(data_dir, &app_id);
             // Manifest-owned metadata (icon) wins over the static table: the
             // manifest is what the catalog signed and what the App Store shows,
             // so it is also what an installed tile must render.
@@ -996,7 +996,7 @@ fn manifest_launch_path(address: &str, path: &str) -> Option<String> {
     Some(updated.into())
 }
 
-fn get_app_metadata(app_id: &str) -> AppMetadata {
+fn get_app_metadata(data_dir: &std::path::Path, app_id: &str) -> AppMetadata {
     let mut meta = match app_id {
         "bitcoin-core" => AppMetadata {
             title: "Bitcoin Core".to_string(),
@@ -1244,13 +1244,13 @@ fn get_app_metadata(app_id: &str) -> AppMetadata {
             tier: "",
         },
     };
-    apply_dynamic_metadata(app_id, &mut meta);
+    apply_dynamic_metadata(data_dir, app_id, &mut meta);
     meta.tier = get_app_tier(app_id);
     meta
 }
 
-fn apply_dynamic_metadata(app_id: &str, meta: &mut AppMetadata) {
-    let config_path = format!("/var/lib/archipelago/app-configs/{}.json", app_id);
+fn apply_dynamic_metadata(data_dir: &std::path::Path, app_id: &str, meta: &mut AppMetadata) {
+    let config_path = data_dir.join("app-configs").join(format!("{}.json", app_id));
     let Ok(data) = std::fs::read_to_string(config_path) else {
         return;
     };

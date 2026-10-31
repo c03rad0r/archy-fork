@@ -109,6 +109,35 @@ fn heal_indeehub_maintenance_guards(content: &str) -> String {
     result
 }
 
+const APP_ORIGIN_SANDBOX: &str = "add_header Content-Security-Policy \"sandbox allow-scripts allow-forms allow-downloads allow-modals allow-popups allow-popups-to-escape-sandbox\" always;";
+
+/// Mounted applications must not remain dashboard-origin principals. Applying
+/// the response sandbox at nginx (not only on the iframe element) also covers a
+/// user opening an `/app/...` URL in a top-level tab.
+fn heal_app_origin_isolation(content: &str) -> String {
+    let route = regex::Regex::new(r"(?m)^([ \t]*)(location[ \t]+(?:(?:\^~|=|~\*?)[ \t]+)?\^?/app/[^\s{]+[ \t]*\{)[ \t]*$").unwrap();
+    let mut result = String::new();
+    let mut previous = 0;
+    for capture in route.captures_iter(content) {
+        let full = capture.get(0).unwrap();
+        result.push_str(&content[previous..full.end()]);
+        let body = &content[full.end()..];
+        let already_isolated = body
+            .lines()
+            .take(6)
+            .any(|line| line.contains(APP_ORIGIN_SANDBOX));
+        if !already_isolated {
+            result.push_str(&format!(
+                "\n{}    # LP-CRED-01: force an opaque origin in frames and top-level tabs.\n{}    proxy_hide_header Content-Security-Policy;\n{}    {}",
+                &capture[1], &capture[1], &capture[1], APP_ORIGIN_SANDBOX
+            ));
+        }
+        previous = full.end();
+    }
+    result.push_str(&content[previous..]);
+    result
+}
+
 const NGINX_APP_CATALOG_BLOCK: &str = "\n    # App Store catalog proxy — backend fetches from configured registries\n    # so the browser doesn't hit CORS/CSP. Without this block nginx falls\n    # through to the SPA index.html and the frontend gets HTML back instead\n    # of JSON.\n    location ~ ^/api/(?:app-catalog|node-app-catalog)$ {\n        proxy_pass http://127.0.0.1:5678;\n        proxy_http_version 1.1;\n        proxy_set_header Host $host;\n        proxy_set_header X-Real-IP $remote_addr;\n        proxy_set_header Cookie $http_cookie;\n        proxy_connect_timeout 15s;\n        proxy_read_timeout 30s;\n        proxy_send_timeout 15s;\n        error_page 502 503 = @backend_unavailable;\n        error_page 504 = @backend_timeout;\n    }\n\n";
 
 const NGINX_SOURCE_PROXY_BLOCK: &str = "    # GitWorkshop follows the dashboard origin so LAN, Tailscale, FIPS, Tor,\n    # hostnames and reverse proxies all use the connection that already works.\n    location /app/archipelago-source/ {\n        proxy_pass http://127.0.0.2:8337/;\n        proxy_http_version 1.1;\n        proxy_set_header Host $http_host;\n        proxy_set_header Cookie $http_cookie;\n        proxy_set_header X-Real-IP $remote_addr;\n        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n        proxy_set_header X-Forwarded-Proto $scheme;\n        proxy_set_header X-Forwarded-Prefix /app/archipelago-source;\n        proxy_hide_header X-Frame-Options;\n        add_header X-Frame-Options \"SAMEORIGIN\" always;\n        add_header X-Content-Type-Options \"nosniff\" always;\n        proxy_read_timeout 300s;\n    }\n";
@@ -277,6 +306,16 @@ pub async fn ensure_runtime_assets_ready() {
         }
         Ok(false) => debug!("/opt/archipelago/apps already populated (or no installer copy)"),
         Err(e) => warn!("Apps dir repair failed (non-fatal): {:#}", e),
+    }
+}
+
+/// Report the current managed-service invocation to the external D09 owner.
+/// This is observation only: bootstrap never commits configuration or starts a
+/// second lifecycle transaction, and failure remains visible as pending.
+pub async fn observe_d09_lifecycle() {
+    match crate::d09_lifecycle::observe_current_invocation().await {
+        Ok(status) => debug!(state = %status.state, "D09 lifecycle invocation observed"),
+        Err(error) => warn!("D09 lifecycle observation pending: {error:#}"),
     }
 }
 
@@ -576,7 +615,11 @@ async fn run_runtime_assets() -> Result<bool> {
             "python3",
             "-c",
             include_str!("../../../scripts/dashboard-public-guard.py"),
-            "--install",
+            // Runtime payloads may predate node-specific routing. Normal boot
+            // guards the active site and carries it into the inactive template
+            // so a later old-binary restart cannot reinstall stale routes.
+            // Explicit managed migrations retain the helper's --install path.
+            "--install-runtime",
             &src_s,
         ])
         .await
@@ -2049,8 +2092,12 @@ async fn patch_nginx_conf(path: &str) -> Result<bool> {
     let missing_nostr_signer = heal_missing_nostr_signer(&content).is_some();
     let missing_rental_playback = heal_rental_playback_route(&content) != content;
     let missing_maintenance = heal_indeehub_maintenance_guards(&content) != content;
+    let missing_app_origin_isolation = heal_app_origin_isolation(&content) != content;
+    let missing_cloud_origin = crate::cloud_sources::origin::nginx_headers(&content) != content;
     let legacy_catalog_route = content.contains("location /api/app-catalog {");
-    if !missing_maintenance
+    if !missing_cloud_origin
+        && !missing_app_origin_isolation
+        && !missing_maintenance
         && !missing_rental_playback
         && !missing_app_catalog
         && !legacy_catalog_route
@@ -2193,12 +2240,16 @@ async fn patch_nginx_conf(path: &str) -> Result<bool> {
         }
     }
 
+    patched = heal_app_origin_isolation(&patched);
+    patched = crate::cloud_sources::origin::nginx_headers(&patched);
     if patched == content {
         return Ok(false);
     }
 
-    // Write patched config via a user-owned tmp + sudo mv, after stashing
-    // a backup outside nginx include dirs so validation cannot load it too.
+    // Write via a tmp inode, preserving the original site's ownership/mode
+    // before promotion. A sudo rename alone retains the manager-owned tmp's
+    // UID/GID and incorrectly transfers root-owned nginx configuration to it.
+    // Keep the backup outside include dirs and preserve its metadata as well.
     let pid = std::process::id();
     let tmp = format!("/tmp/archipelago-nginx-{}.conf", pid);
     fs::write(&tmp, &patched)
@@ -2210,9 +2261,24 @@ async fn patch_nginx_conf(path: &str) -> Result<bool> {
         pid,
         patched.len()
     );
-    if let Err(e) = host_sudo(&["cp", path, &backup]).await {
-        let _ = fs::remove_file(&tmp).await;
-        return Err(e.context("backup nginx conf"));
+    match host_sudo(&["cp", "--preserve=mode,ownership", "--", path, &backup]).await {
+        Ok(status) if status.success() => {}
+        result => {
+            let _ = fs::remove_file(&tmp).await;
+            match result {
+                Err(error) => return Err(error.context("backup nginx conf")),
+                Ok(status) => anyhow::bail!("backup nginx conf exited with {}", status),
+            }
+        }
+    }
+    for command in ["chown", "chmod"] {
+        let status = host_sudo(&[command, "--reference", &backup, "--", &tmp]).await;
+        if !matches!(status, Ok(status) if status.success()) {
+            // chown may already have transferred the tmp to root; clean up
+            // through the same privileged path without touching the live site.
+            let _ = host_sudo(&["rm", "-f", "--", &tmp]).await;
+            anyhow::bail!("preserve nginx {} metadata before promotion failed", command);
+        }
     }
 
     let mv = host_sudo(&["mv", &tmp, path]).await;

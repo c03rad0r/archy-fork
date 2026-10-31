@@ -6,6 +6,7 @@ mod auth;
 mod backup_rpc;
 mod bitcoin;
 pub(crate) mod bitcoin_relay;
+mod cloud_sources;
 mod container;
 mod content;
 mod credentials;
@@ -69,7 +70,10 @@ use crate::session::{self, SessionStore, REMEMBER_TTL};
 use crate::state::StateManager;
 use anyhow::{Context, Result};
 use hyper::{Request, Response, StatusCode};
+use rand::RngCore;
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tracing::{debug, error};
 
 pub use middleware::PeerAddr;
@@ -103,7 +107,61 @@ fn nostr_signing_origin_allowed(headers: &hyper::HeaderMap, dev_mode: bool) -> b
     matches!(url.port_or_known_default(), Some(80 | 443))
 }
 
+fn privileged_admin_origin_allowed(headers: &hyper::HeaderMap, dev_mode: bool) -> bool {
+    let Some(origin) = headers.get("origin") else {
+        return true;
+    };
+    let Some(origin) = origin
+        .to_str()
+        .ok()
+        .and_then(|s| reqwest::Url::parse(s).ok())
+    else {
+        return false;
+    };
+    if !matches!(origin.scheme(), "http" | "https")
+        || origin.path() != "/"
+        || origin.query().is_some()
+        || origin.fragment().is_some()
+        || !origin.username().is_empty()
+        || origin.password().is_some()
+    {
+        return false;
+    }
+    let Some(host) = headers.get("host").and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    let Ok(target) = reqwest::Url::parse(&format!("{}://{host}", origin.scheme())) else {
+        return false;
+    };
+    if target.path() != "/"
+        || target.query().is_some()
+        || target.fragment().is_some()
+        || !target.username().is_empty()
+        || target.password().is_some()
+        || origin.host_str().is_none()
+        || origin.host_str() != target.host_str()
+    {
+        return false;
+    }
+    if dev_mode && matches!(origin.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")) {
+        return true;
+    }
+    matches!(origin.port_or_known_default(), Some(80 | 443))
+}
+
+/// Credential capabilities can only be minted by dashboard chrome. A missing
+/// Origin is not native authority: no package-credential native IPC exists.
+fn credential_dashboard_origin_allowed(headers: &hyper::HeaderMap, dev_mode: bool) -> bool {
+    headers.get("origin").is_some() && privileged_admin_origin_allowed(headers, dev_mode)
+}
+
 fn native_consent_origin_allowed(method: &str, headers: &hyper::HeaderMap, dev_mode: bool) -> bool {
+    if method == "package.credentials-authorize" {
+        return credential_dashboard_origin_allowed(headers, dev_mode);
+    }
+    if method == "lnd.connectpeer" {
+        return privileged_admin_origin_allowed(headers, dev_mode);
+    }
     !matches!(
         method,
         "node.nostr-sign"
@@ -111,7 +169,12 @@ fn native_consent_origin_allowed(method: &str, headers: &hyper::HeaderMap, dev_m
             | "media.registration.prepare"
             | "media.registration.context"
             | "media.registration.resolve"
+            | "media.master.resolve"
+            | "media.master.prepare"
+            | "media.master.recover"
             | "content.rental-purchase"
+            | "content.native-rental-checkout"
+            | "content.native-rental-inspect"
             | "content.onchain-cancel"
             | "content.onchain-attempt"
             | "content.onchain-create"
@@ -140,6 +203,14 @@ fn native_consent_origin_allowed(method: &str, headers: &hyper::HeaderMap, dev_m
 /// the dispatcher. The tab signer uses `system.get-hostname` as its lightweight
 /// session probe, so keeping the policy in one testable function protects that
 /// cross-origin app-gate bootstrap contract.
+const CREDENTIAL_CAPABILITY_TTL: Duration = Duration::from_secs(30);
+
+struct CredentialCapability {
+    session_fingerprint: blake3::Hash,
+    app_id: String,
+    expires_at: Instant,
+}
+
 fn csrf_exempt_method(method: &str) -> bool {
     matches!(
         method,
@@ -165,6 +236,7 @@ fn csrf_exempt_method(method: &str) -> bool {
 pub(crate) const DEV_DEFAULT_PASSWORD: &str = "password123";
 
 pub struct RpcHandler {
+    handshake_admission: crate::nostr_handshake::HandshakeAdmission,
     config: Config,
     auth_manager: AuthManager,
     /// Shared lifecycle orchestrator (Dev or Prod). Always `Some` in a normal
@@ -186,6 +258,8 @@ pub struct RpcHandler {
     /// by moving from the dashboard to an app port.
     pub(crate) app_gate: Arc<crate::appgate::AppGate>,
     endpoint_rate_limiter: EndpointRateLimiter,
+    /// One-use, process-memory-only authority for secret-returning package RPC.
+    credential_capabilities: tokio::sync::Mutex<HashMap<String, CredentialCapability>>,
     response_cache: ResponseCache,
     playback_handles: crate::playback_handles::PlaybackHandles,
     mesh_service: Arc<tokio::sync::RwLock<Option<crate::mesh::MeshService>>>,
@@ -212,6 +286,45 @@ pub struct RpcHandler {
 }
 
 impl RpcHandler {
+    async fn mint_credential_capability(
+        &self,
+        session_token: &Option<String>,
+        params: &Option<serde_json::Value>,
+    ) -> Result<serde_json::Value> {
+        let session = session_token.as_deref().context("Authenticated session unavailable")?;
+        let app_id = params.as_ref().and_then(|p| p.get("app_id")).and_then(|v| v.as_str()).context("Missing app_id")?;
+        package::validate_app_id(app_id)?;
+        let mut bytes = [0u8; 32];
+        rand::rngs::OsRng.fill_bytes(&mut bytes);
+        let capability = hex::encode(bytes);
+        let mut entries = self.credential_capabilities.lock().await;
+        let now = Instant::now();
+        entries.retain(|_, entry| entry.expires_at > now);
+        entries.insert(capability.clone(), CredentialCapability {
+            session_fingerprint: blake3::hash(session.as_bytes()),
+            app_id: app_id.to_owned(),
+            expires_at: now + CREDENTIAL_CAPABILITY_TTL,
+        });
+        Ok(serde_json::json!({ "capability": capability, "expires_in_ms": 30_000 }))
+    }
+
+    async fn consume_credential_capability(
+        &self,
+        session_token: &Option<String>,
+        params: &Option<serde_json::Value>,
+    ) -> Result<()> {
+        let session = session_token.as_deref().context("Authenticated session unavailable")?;
+        let params = params.as_ref().context("Missing credential parameters")?;
+        let app_id = params.get("app_id").and_then(|v| v.as_str()).context("Missing app_id")?;
+        let capability = params.get("capability").and_then(|v| v.as_str()).context("Credential capability required")?;
+        let mut entries = self.credential_capabilities.lock().await;
+        let entry = entries.remove(capability).context("Credential capability invalid or already used")?;
+        anyhow::ensure!(entry.expires_at > Instant::now(), "Credential capability expired");
+        anyhow::ensure!(entry.app_id == app_id, "Credential capability app mismatch");
+        anyhow::ensure!(entry.session_fingerprint == blake3::hash(session.as_bytes()), "Credential capability session mismatch");
+        Ok(())
+    }
+
     pub(crate) fn playback_handles(&self) -> &crate::playback_handles::PlaybackHandles {
         &self.playback_handles
     }
@@ -223,6 +336,19 @@ impl RpcHandler {
         session_store: SessionStore,
         orchestrator: Option<Arc<dyn ContainerOrchestrator>>,
         dev_orchestrator: Option<Arc<DevContainerOrchestrator>>,
+    ) -> Result<Self> {
+        Self::new_with_handshake_admission(config, state_manager, metrics_store, session_store, orchestrator, dev_orchestrator,
+            crate::nostr_handshake::HandshakeAdmission::default()).await
+    }
+
+    pub(crate) async fn new_with_handshake_admission(
+        config: Config,
+        state_manager: Arc<StateManager>,
+        metrics_store: Arc<MetricsStore>,
+        session_store: SessionStore,
+        orchestrator: Option<Arc<dyn ContainerOrchestrator>>,
+        dev_orchestrator: Option<Arc<DevContainerOrchestrator>>,
+        handshake_admission: crate::nostr_handshake::HandshakeAdmission,
     ) -> Result<Self> {
         let auth_manager = AuthManager::new(config.data_dir.clone());
         let port_allocator = Arc::new(tokio::sync::Mutex::new(
@@ -263,6 +389,7 @@ impl RpcHandler {
         ));
 
         Ok(Self {
+            handshake_admission,
             config,
             auth_manager,
             orchestrator,
@@ -274,6 +401,7 @@ impl RpcHandler {
             login_rate_limiter,
             app_gate,
             endpoint_rate_limiter,
+            credential_capabilities: tokio::sync::Mutex::new(HashMap::new()),
             response_cache: ResponseCache::new(5),
             playback_handles: Default::default(),
             mesh_service: Arc::new(tokio::sync::RwLock::new(None)),
@@ -366,7 +494,7 @@ impl RpcHandler {
     ) -> Result<Response<hyper::Body>> {
         // Extract session cookie before consuming the request
         let (parts, body) = req.into_parts();
-        let session_token = session::extract_session_cookie(&parts.headers);
+        let mut session_token = session::extract_session_cookie(&parts.headers);
         let secure_suffix = self.cookie_suffix_for_request(&parts.headers);
 
         let body_bytes = hyper::body::to_bytes(body)
@@ -382,6 +510,20 @@ impl RpcHandler {
             return Ok(self.error_response(
                 403,
                 "Native signing and Cloud registration from app origins require the dashboard consent bridge",
+                StatusCode::FORBIDDEN,
+            ));
+        }
+
+        if rpc_req.method.starts_with("cloud.sources.")
+            && !crate::cloud_sources::origin::allowed(
+                &parts.headers,
+                &parts.extensions,
+                self.config.dev_mode,
+            )
+        {
+            return Ok(self.error_response(
+                403,
+                "Private Cloud sources require the dashboard origin",
                 StatusCode::FORBIDDEN,
             ));
         }
@@ -412,7 +554,8 @@ impl RpcHandler {
                         let new_token = self.session_store.create().await;
                         let new_csrf = derive_csrf_token(&new_token).await?;
                         tracing::info!("Auto-restored session from remember-me token");
-                        new_session_cookies = Some((new_token, new_csrf));
+                        new_session_cookies = Some((new_token.clone(), new_csrf));
+                        session_token = Some(new_token);
                         authenticated = true;
                     }
                 }
@@ -429,9 +572,23 @@ impl RpcHandler {
             }
         }
 
-        // RBAC: check if the user's role allows this method
+        // Secret-returning cards and persistent peer writes fail closed when
+        // a still-valid session outlives a missing/unreadable user record.
         if !is_unauthenticated {
-            if let Ok(Some(user)) = self.auth_manager.get_user().await {
+            let user = self.auth_manager.get_user().await;
+            if matches!(
+                rpc_req.method.as_str(),
+                "package.credentials" | "package.credentials-authorize" | "lnd.connectpeer" | "handshake.discover" | "handshake.connect" | "handshake.poll"
+            ) && !matches!(&user, Ok(Some(user)) if user.role == crate::auth::UserRole::Admin)
+            {
+                return Ok(self.error_response(
+                    403,
+                    "Forbidden: administrator credentials unavailable",
+                    StatusCode::FORBIDDEN,
+                ));
+            }
+            // Retain existing policy for unrelated RPCs.
+            if let Ok(Some(user)) = user {
                 if !user.role.can_access(&rpc_req.method) {
                     return Ok(self.error_response(
                         403,
@@ -444,9 +601,18 @@ impl RpcHandler {
 
         // CSRF protection: validate X-CSRF-Token header via HMAC derivation from session token.
         // Skip CSRF for read-only methods (polling, status) — CSRF prevents state-changing forgery.
-        // Skip when session was just auto-restored from remember-me (browser has stale CSRF cookie).
+        // Remember-me recovery skips unrelated methods; sensitive methods below validate
+        // and use the existing cookie refresh-and-retry rejection path.
         let csrf_exempt = csrf_exempt_method(&rpc_req.method);
-        if !is_unauthenticated && new_session_cookies.is_none() && !csrf_exempt {
+        if !is_unauthenticated
+            && (new_session_cookies.is_none()
+                || rpc_req.method.starts_with("cloud.sources.")
+                || matches!(
+                    rpc_req.method.as_str(),
+                    "package.credentials" | "package.credentials-authorize" | "lnd.connectpeer" | "handshake.discover" | "handshake.connect" | "handshake.poll"
+                ))
+            && !csrf_exempt
+        {
             let csrf_header = parts
                 .headers
                 .get("x-csrf-token")
@@ -486,7 +652,10 @@ impl RpcHandler {
                 // cookie so the browser can retry normally after a key rotation
                 // or a stale companion cookie. Never return a token to an
                 // unauthenticated client or relax CSRF validation on retry.
-                if let Some(token) = &session_token {
+                if let Some((new_session, new_csrf)) = &new_session_cookies {
+                    self.set_session_cookie(&mut response, new_session, secure_suffix);
+                    self.set_csrf_cookie(&mut response, new_csrf, secure_suffix);
+                } else if let Some(token) = &session_token {
                     self.set_csrf_cookie(
                         &mut response,
                         &derive_csrf_token(token).await?,
@@ -511,16 +680,26 @@ impl RpcHandler {
         // Rate limit sensitive endpoints
         {
             let client_ip = extract_client_ip(&parts);
-            if !self
-                .endpoint_rate_limiter
-                .check(&rpc_req.method, client_ip)
-                .await
-            {
-                return Ok(self.rate_limit_response());
+            if rpc_req.method == "lnd.connectpeer" {
+                if !self
+                    .endpoint_rate_limiter
+                    .admit(&rpc_req.method, client_ip)
+                    .await
+                {
+                    return Ok(self.rate_limit_response());
+                }
+            } else {
+                if !self
+                    .endpoint_rate_limiter
+                    .check(&rpc_req.method, client_ip)
+                    .await
+                {
+                    return Ok(self.rate_limit_response());
+                }
+                self.endpoint_rate_limiter
+                    .record(&rpc_req.method, client_ip)
+                    .await;
             }
-            self.endpoint_rate_limiter
-                .record(&rpc_req.method, client_ip)
-                .await;
         }
 
         // Extract params; clone for post-routing use (login 2FA check needs password)
@@ -546,7 +725,19 @@ impl RpcHandler {
 
         // Route to handler (track latency for metrics)
         let rpc_start = std::time::Instant::now();
-        let result = Self::dispatch(&self, &rpc_req.method, params, &session_token).await;
+        let result = if rpc_req.method == "package.credentials-authorize" {
+            self.mint_credential_capability(&session_token, &params).await
+        } else if rpc_req.method == "package.credentials" {
+            match self
+                .consume_credential_capability(&session_token, &params)
+                .await
+            {
+                Ok(()) => Self::dispatch(&self, &rpc_req.method, params, &session_token).await,
+                Err(error) => Err(error),
+            }
+        } else {
+            Self::dispatch(&self, &rpc_req.method, params, &session_token).await
+        };
 
         // Record RPC latency for monitoring
         let elapsed_ms = rpc_start.elapsed().as_secs_f64() * 1000.0;
@@ -572,7 +763,11 @@ impl RpcHandler {
                 // error (Tor SOCKS failure, FIPS resolve, timeout) discarded — so
                 // the logs couldn't distinguish a dead peer from a slow circuit.
                 // The client-facing message below stays `{}` so internals aren't leaked.
-                error!("RPC error on {}: {:#}", rpc_req.method, e);
+                if rpc_req.method.starts_with("cloud.sources.") {
+                    error!(method = %rpc_req.method, "Private Cloud source request failed");
+                } else {
+                    error!("RPC error on {}: {:#}", rpc_req.method, e);
+                }
                 let user_message = sanitize_error_message(&e.to_string());
                 RpcResponse {
                     result: None,
@@ -588,6 +783,9 @@ impl RpcHandler {
         let resp_body = serde_json::to_vec(&rpc_resp).context("Failed to serialize response")?;
 
         let mut response = json_response(StatusCode::OK, &resp_body);
+        if matches!(rpc_req.method.as_str(), "package.credentials" | "package.credentials-authorize") {
+            response.headers_mut().insert("Cache-Control", cookie_header("private, no-store"));
+        }
 
         // Post-dispatch: set cookies for auth-related methods
         let client_ip = extract_client_ip(&parts);
@@ -846,7 +1044,12 @@ mod nostr_signing_origin_tests {
             "media.registration.prepare",
             "media.registration.context",
             "media.registration.resolve",
+            "media.master.resolve",
+            "media.master.prepare",
+            "media.master.recover",
             "content.rental-purchase",
+            "content.native-rental-checkout",
+            "content.native-rental-inspect",
             "content.onchain-cancel",
             "content.onchain-attempt",
             "content.onchain-create",
@@ -906,6 +1109,11 @@ mod nostr_signing_origin_tests {
         ));
     }
 }
+
+#[cfg(test)]
+mod credential_boundary_tests;
+#[cfg(test)]
+mod peer_boundary_tests;
 
 #[cfg(test)]
 mod session_probe_contract_tests {
@@ -1011,3 +1219,6 @@ mod csrf_recovery_tests {
         assert!(settings.exists());
     }
 }
+
+#[cfg(test)]
+mod handshake_authorization_regression_tests;

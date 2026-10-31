@@ -1030,6 +1030,20 @@ impl AppManifest {
                         "volumes[{i}] (tmpfs) must not set source"
                     )));
                 }
+                validate_container_path(i, &v.target)?;
+                // Quadlet's --tmpfs uses ':' to separate target and options.
+                // Never silently reinterpret a target as mount options or
+                // flatten control characters while serializing a unit file.
+                if v.target.contains(':')
+                    || v.target.chars().any(char::is_control)
+                    || v.tmpfs_options
+                        .as_deref()
+                        .is_some_and(|s| s.chars().any(char::is_control))
+                {
+                    return Err(ManifestError::Invalid(format!(
+                        "volumes[{i}] (tmpfs) forbids ':' in target and control characters in target/options"
+                    )));
+                }
             } else if v.tmpfs_options.is_some() {
                 return Err(ManifestError::Invalid(format!(
                     "volumes[{i}] sets tmpfs_options but type is '{}', not 'tmpfs'",
@@ -1625,6 +1639,45 @@ mod tests {
     use std::collections::HashMap;
     use std::fs;
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn tmpfs_rejects_ambiguous_targets_and_unit_control_characters() {
+        let mut m = AppManifest::parse(
+            r#"
+app:
+  id: scratch-test
+  name: Scratch
+  version: 1.0.0
+  container:
+    image: localhost/test:latest
+  volumes:
+    - type: tmpfs
+      target: /tmp
+      tmpfs_options: rw,size=32m
+"#,
+        )
+        .unwrap();
+        for target in [
+            "tmp",
+            "/tmp/../data",
+            "/tmp:ro",
+            "/tmp\n[Service]",
+            "/tmp\r",
+            "/tmp\0",
+        ] {
+            m.app.volumes[0].target = target.into();
+            assert!(m.validate().is_err(), "accepted {target:?}");
+        }
+        m.app.volumes[0].target = "/scratch %s $PATH".into();
+        assert!(
+            m.validate().is_ok(),
+            "literal spaces/specifiers are safely quoted by renderer"
+        );
+        for options in ["rw\nPodmanArgs=--privileged", "rw\r", "rw\0"] {
+            m.app.volumes[0].tmpfs_options = Some(options.into());
+            assert!(m.validate().is_err(), "accepted {options:?}");
+        }
+    }
 
     #[test]
     fn host_can_bind_accepts_empty_wildcard_and_loopback_without_probing() {

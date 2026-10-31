@@ -26,8 +26,12 @@ opt-level = 0
 [profile.test]
 opt-level = 3
 
-# Archipelago workspace - no StartOS dependencies
-# All patches removed - we use standard crates.io dependencies
+# C01 configured transport and retained native connection-task ownership.
+# Keep these exact source overlays with the caller's cleanup/receive bounds.
+[patch.crates-io]
+async-wsocket = { path = "vendor/async-wsocket-0.13.1" }
+tungstenite = { path = "vendor/tungstenite-0.26.2" }
+nostr-relay-pool = { path = "vendor/nostr-relay-pool-0.44.3" }
 
 # Small source-sharing validation harness; no optimized tests needed.
 [profile.test.package.archipelago-publishing-tests]

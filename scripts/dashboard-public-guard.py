@@ -168,6 +168,14 @@ def active_dashboard(nginx_root=Path('/etc/nginx')):
     return selected.resolve(strict=True)
 
 
+def runtime_dashboard(nginx_root=Path('/etc/nginx')):
+    """A fresh install may have no site yet; never mask a broken enabled link."""
+    enabled = nginx_root / 'sites-enabled/archipelago'
+    if enabled.exists() or enabled.is_symlink():
+        return enabled.resolve(strict=True)
+    return (nginx_root / 'sites-available/archipelago').resolve(strict=False)
+
+
 def apply(path, command=subprocess.run, lock_path=Path('/run/lock/archy-nginx-config.lock'), source=None):
     # The NPM bridge uses this same lock for nginx configuration transactions.
     with lock_path.open('a+b') as lock:
@@ -176,7 +184,9 @@ def apply(path, command=subprocess.run, lock_path=Path('/run/lock/archy-nginx-co
 
 
 def apply_locked(path, command, source=None):
-    old = path.read_bytes()
+    old = path.read_bytes() if path.exists() else None
+    if old is None and source is None:
+        raise ValueError('Missing active configuration and managed source')
     # A cached legacy OTA can predate the guard. Never install its unguarded
     # bytes and repair them afterwards: another startup task can reload nginx
     # in that gap. Validate/render before the atomic replacement, under the
@@ -189,13 +199,14 @@ def apply_locked(path, command, source=None):
     backup_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     backup = backup_dir / (path.name + '.before-management-guard-' + str(time.time_ns()))
     # Exclusive, synced backup is a prerequisite to modifying the live config.
-    with backup.open('xb') as stream:
-        os.fchmod(stream.fileno(), 0o600)
-        stream.write(old)
-        stream.flush()
-        os.fsync(stream.fileno())
-    sync_directory(backup.parent)
-    mode = path.stat().st_mode & 0o777
+    if old is not None:
+        with backup.open('xb') as stream:
+            os.fchmod(stream.fileno(), 0o600)
+            stream.write(old)
+            stream.flush()
+            os.fsync(stream.fileno())
+        sync_directory(backup.parent)
+    mode = path.stat().st_mode & 0o777 if old is not None else 0o644
     atomic(path, new, mode)
     try:
         for args in (['nginx', '-t'], ['systemctl', 'reload', 'nginx']):
@@ -203,7 +214,11 @@ def apply_locked(path, command, source=None):
             if result.returncode:
                 raise RuntimeError('Dashboard source guard validation/reload failed')
     except Exception as failure:
-        atomic(path, old, mode)
+        if old is None:
+            path.unlink()
+            sync_directory(path.parent)
+        else:
+            atomic(path, old, mode)
         # Reload the known previous configuration if a failed reload changed state.
         for args in (['nginx', '-t'], ['systemctl', 'reload', 'nginx']):
             result = command(args, capture_output=True, timeout=30)
@@ -211,6 +226,51 @@ def apply_locked(path, command, source=None):
                 raise RuntimeError('Previous configuration restored on disk, but rollback validation/reload failed') from failure
         raise
     return True
+
+
+def install_runtime(path, source, command=subprocess.run,
+                    lock_path=Path('/run/lock/archy-nginx-config.lock')):
+    """Normal boot is not authority to replace established node routing.
+
+    Keep explicit --install for intentional managed configuration migrations.
+    For a fresh site use the packaged template. For an existing site enforce
+    the security guard on its actual bytes, retaining custom locations/includes.
+    Validate nginx, then pin the inactive template to those accepted bytes so
+    legacy binary rollback cannot undo that preservation. The template's prior
+    bytes are retained privately; this is an explicit static-code postimage.
+    """
+    with lock_path.open('a+b') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        path = path.resolve(strict=False)
+        source = source.resolve(strict=True)
+        if path == source:
+            raise ValueError('Active site and inactive runtime template must differ')
+        # Reject incomplete payloads before touching either file.
+        guarded(source.read_text())
+        changed = apply_locked(path, command, None if path.exists() else source)
+        # apply_locked's no-op deliberately avoids reload. Still validate before
+        # admitting its bytes into a rollback payload; do not trust a stale worker.
+        result = command(['nginx', '-t'], capture_output=True, timeout=30)
+        if result.returncode:
+            raise RuntimeError('Active routing validation failed; runtime template retained')
+        accepted = path.read_bytes()
+        if guarded(accepted.decode()).encode() != accepted:
+            raise ValueError('Active site changed during guarded runtime admission')
+        old = source.read_bytes()
+        if old == accepted:
+            return changed
+        backup_dir = (Path('/var/lib/archipelago/nginx-management-guard')
+                      if source.is_relative_to('/opt/archipelago') else source.parent)
+        backup_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        backup = backup_dir / ('runtime-template.before-preservation-' + str(time.time_ns()))
+        with backup.open('xb') as stream:
+            os.fchmod(stream.fileno(), 0o600)
+            stream.write(old)
+            stream.flush()
+            os.fsync(stream.fileno())
+        sync_directory(backup_dir)
+        atomic(source, accepted, source.stat().st_mode & 0o777)
+        return True
 
 
 def protect_template(path):
@@ -232,14 +292,20 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--render', action='store_true')
     parser.add_argument('--install', type=Path, metavar='SOURCE')
+    parser.add_argument('--install-runtime', type=Path, metavar='SOURCE')
     parser.add_argument('--protect-template', type=Path, metavar='PATH')
     parser.add_argument('path', nargs='?')
     args = parser.parse_args()
-    if sum(bool(value) for value in [args.render, args.install, args.protect_template]) > 1:
-        parser.error('--render, --install and --protect-template cannot be combined')
+    if sum(bool(value) for value in [args.render, args.install, args.install_runtime, args.protect_template]) > 1:
+        parser.error('Choose one rendering/installation operation')
     if args.protect_template:
         protect_template(args.protect_template)
         print('Rollback runtime template protected')
+        return
+    if args.install_runtime:
+        path = Path(args.path) if args.path else runtime_dashboard()
+        changed = install_runtime(path, args.install_runtime)
+        print('Runtime routing preserved' if changed else 'Runtime routing already preserved')
         return
     path = Path(args.path) if args.path else active_dashboard()
     if args.render:

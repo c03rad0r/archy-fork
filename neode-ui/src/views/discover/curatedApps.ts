@@ -1,3 +1,4 @@
+import { shallowRef } from 'vue'
 import type { MarketplaceApp } from './types'
 import { isStoreListedApp, normalizeStoreApps } from '../apps/serviceNames'
 
@@ -69,7 +70,7 @@ export interface SignedAppEntry {
       description?: string
       category?: string
       container?: { image?: string; build?: { tag?: string } }
-      metadata?: { icon?: string; author?: string; repo?: string; launch?: { media_controls?: string; requires_host_frame?: boolean; open_in_new_tab?: boolean } }
+      metadata?: { icon?: string; author?: string; repo?: string; launch?: { media_controls?: string; video_pip?: string; iframe_permissions?: unknown; requires_host_frame?: boolean; open_in_new_tab?: boolean } }
       ports?: { host?: number | string; container?: number | string; auth?: string }[]
     }
   }
@@ -104,18 +105,28 @@ export function signedCatalogToApps(catalog: SignedAppCatalog): MarketplaceApp[]
 
 /** The daemon-verified signed catalog, kept for synchronous port-auth lookups
  *  after fetchAppCatalog() has run. Test-hookable. */
-let signedCatalogCache: SignedAppCatalog | null = null
-let nodeCatalogCache: SignedAppCatalog | null = null
-let nodeCatalogExpires = 0
+const signedCatalogCache = shallowRef<SignedAppCatalog | null>(null)
+const nodeCatalogCache = shallowRef<SignedAppCatalog | null>(null)
+const nodeCatalogExpires = shallowRef(0)
+let nodeCatalogExpiryTimer: ReturnType<typeof setTimeout> | null = null
 let nodeCatalogRequest: Promise<SignedAppCatalog | null> | null = null
+function scheduleNodeCatalogExpiry() {
+  if (nodeCatalogExpiryTimer !== null) clearTimeout(nodeCatalogExpiryTimer)
+  nodeCatalogExpiryTimer = null
+  const remaining = nodeCatalogExpires.value - Date.now()
+  if (remaining <= 0) { nodeCatalogExpires.value = 0; return }
+  // Timers clamp at signed 32-bit milliseconds; a distant expiry must not
+  // overflow into an immediate invalidation. Recheck wall time on wake.
+  nodeCatalogExpiryTimer = setTimeout(scheduleNodeCatalogExpiry, Math.min(remaining, 2_147_483_647))
+}
 export function nodeAppIsAvailable(id: string): boolean {
-  return nodeCatalogExpires > Date.now() && Boolean(nodeCatalogCache?.apps[id])
+  return nodeCatalogExpires.value > Date.now() && Boolean(nodeCatalogCache.value?.apps[id])
 }
 function verifiedLaunchEntry(id: string): SignedAppEntry | undefined {
   // Node-only app names never acquire authority from the public catalog.
   const entry = id.startsWith('node-demo-')
-    ? (nodeAppIsAvailable(id) ? nodeCatalogCache?.apps[id] : undefined)
-    : signedCatalogCache?.apps[id]
+    ? (nodeAppIsAvailable(id) ? nodeCatalogCache.value?.apps[id] : undefined)
+    : signedCatalogCache.value?.apps[id]
   return entry?.manifest?.app?.id === id ? entry : undefined
 }
 /** Older package scanners expose the inspected image digest as manifest.version.
@@ -131,11 +142,19 @@ function installedEntryMatches(entry: SignedAppEntry, installedVersion?: string)
   const manifestImage = entry.manifest?.app?.container?.image
   return manifestImage === undefined || manifestImage.match(/@sha256:([a-f0-9]{64})$/i)?.[1]?.toLowerCase() === pin
 }
-export function appHasMediaBridge(id: string, installedVersion?: string): boolean {
-  const entry = verifiedLaunchEntry(id)
+function entryHasMediaBridge(entry: SignedAppEntry | undefined, installedVersion?: string): boolean {
   if (!entry || !installedEntryMatches(entry, installedVersion)) return false
   const launch = entry.manifest?.app?.metadata?.launch
   return launch?.media_controls === 'archipelago-v1' && launch.open_in_new_tab !== true
+}
+export function appHasMediaBridge(id: string, installedVersion?: string): boolean {
+  return entryHasMediaBridge(verifiedLaunchEntry(id), installedVersion)
+}
+/** Retention only: ignore passive node expiry, never affirmative policy removal.
+ * New admission must still use appHasMediaBridge and its expiry check. */
+export function appMediaAdmissionIsRetained(id: string, installedVersion: string): boolean {
+  const entry = (id.startsWith('node-demo-') ? nodeCatalogCache : signedCatalogCache).value?.apps[id]
+  return entry?.manifest?.app?.id === id && entryHasMediaBridge(entry, installedVersion)
 }
 export function appRequiresHostFrame(id: string, installedVersion?: string): boolean {
   const entry = verifiedLaunchEntry(id)
@@ -143,22 +162,76 @@ export function appRequiresHostFrame(id: string, installedVersion?: string): boo
     && entry.manifest?.app?.metadata?.launch?.requires_host_frame === true
     && entry.manifest.app.metadata.launch.open_in_new_tab !== true)
 }
+/** Optional browser capabilities are granted only by verified installed policy.
+ * Never interpolate arbitrary manifest text into an iframe allow attribute. */
+export function appIframePermissions(id: string, installedVersion?: string): string {
+  const entry = verifiedLaunchEntry(id)
+  if (!installedVersion || !entry || !installedEntryMatches(entry, installedVersion)) return ''
+  const launch = entry.manifest?.app?.metadata?.launch
+  const permissions = launch?.iframe_permissions
+  if (launch?.open_in_new_tab === true || !Array.isArray(permissions)) return ''
+  const allowed = ['camera', 'microphone', 'display-capture', 'picture-in-picture', 'fullscreen']
+  return allowed.filter(name => permissions.includes(name))
+    .map(name => `${name} 'src'`).join('; ')
+}
+
+export function appHasVideoPip(id: string, installedVersion?: string): boolean {
+  const entry = verifiedLaunchEntry(id)
+  if (!installedVersion || !entry || !installedEntryMatches(entry, installedVersion)) return false
+  const launch = entry.manifest?.app?.metadata?.launch
+  return launch?.video_pip === 'archipelago-video-v1' && launch.requires_host_frame === true
+    && launch.open_in_new_tab !== true
+}
+
 let launchPolicyRequest: Promise<boolean> | null = null
-export function appLaunchPolicyLoaded(): boolean { return signedCatalogCache !== null }
+let policyGeneration = 0
+// Both authenticated public-catalog readers share request-start ordering.
+let publicPolicyRevision = 0
+let policyAdmissionOpen = true
+/** Logout closes admission until a fresh authenticated session is established. */
+export function suspendAppLaunchPolicy(): void {
+  policyAdmissionOpen = false
+  clearAppLaunchPolicy()
+}
+export function resumeAppLaunchPolicy(): void {
+  if (policyAdmissionOpen) return
+  clearAppLaunchPolicy()
+  policyAdmissionOpen = true
+}
+/** Logout owns invalidation, including requests still awaiting a response body. */
+export function clearAppLaunchPolicy(): void {
+  ++policyGeneration
+  signedCatalogCache.value = null
+  nodeCatalogCache.value = null
+  nodeCatalogExpires.value = 0
+  scheduleNodeCatalogExpiry()
+  launchPolicyRequest = null
+  nodeCatalogRequest = null
+  cachedCatalog = null
+  catalogFetchedAt = 0
+  try { localStorage.removeItem('archy_catalog') } catch {}
+}
+export function appLaunchPolicyLoaded(): boolean { return signedCatalogCache.value !== null }
 /** Read only the authenticated daemon-verified catalog; community fallback
  * metadata must never grant a native integration. */
 export async function ensureAppLaunchPolicy(): Promise<boolean> {
-  if (signedCatalogCache) return true
+  if (!policyAdmissionOpen) return false
+  const generation = policyGeneration
   if (!launchPolicyRequest) launchPolicyRequest = (async () => {
+    const revision = ++publicPolicyRevision
     try {
       const response = await fetch('/api/app-catalog', {credentials:'include',signal:AbortSignal.timeout(5000)})
-      if (!response.ok) return false
+      if (!response.ok) throw new Error('Unavailable launch policy')
       const value = await response.json() as SignedAppCatalog
-      if (!value.apps || typeof value.apps !== 'object' || Array.isArray(value.apps)) return false
-      signedCatalogCache = value
+      if (generation !== policyGeneration || revision !== publicPolicyRevision) return false
+      if (!value.apps || typeof value.apps !== 'object' || Array.isArray(value.apps)) throw new Error('Invalid launch policy')
+      signedCatalogCache.value = value
       return true
-    } catch { return false /* Unavailable policy cannot authorize a new integration. */ }
-    finally { launchPolicyRequest = null }
+    } catch {
+      if (generation === policyGeneration && revision === publicPolicyRevision) signedCatalogCache.value = null
+      return false
+    }
+    finally { if (generation === policyGeneration) launchPolicyRequest = null }
   })()
   return await launchPolicyRequest
 }
@@ -166,29 +239,36 @@ export async function ensureAppLaunchPolicy(): Promise<boolean> {
 /** Resolve node-owned launch policy independently of the public storefront.
  * Home/companion launches must not depend on visiting Discover first. */
 async function fetchNodeCatalog(): Promise<SignedAppCatalog | null> {
+  if (!policyAdmissionOpen) return null
   if (nodeCatalogRequest) return nodeCatalogRequest
+  const generation = policyGeneration
   nodeCatalogRequest = (async () => {
     try {
       const response = await fetch('/api/node-app-catalog', { credentials: 'include', signal: AbortSignal.timeout(5000) })
       const node = response.ok ? await response.json() : null
+      if (generation !== policyGeneration) return null
       if (node?.scope !== 'single-node-demo' || !node.apps || Array.isArray(node.apps)
         || !Object.keys(node.apps).every(id => id.startsWith('node-demo-'))
         || !(Date.parse(node.expires_at) > Date.now())) throw new Error('Unavailable node catalog')
-      nodeCatalogCache = node as SignedAppCatalog
-      nodeCatalogExpires = Date.parse(node.expires_at)
-      return nodeCatalogCache
+      nodeCatalogCache.value = node as SignedAppCatalog
+      nodeCatalogExpires.value = Date.parse(node.expires_at)
+      scheduleNodeCatalogExpiry()
+      return nodeCatalogCache.value
     } catch {
-      nodeCatalogCache = null
-      nodeCatalogExpires = 0
+      if (generation !== policyGeneration) return null
+      nodeCatalogCache.value = null
+      nodeCatalogExpires.value = 0
+      scheduleNodeCatalogExpiry()
       return null
-    } finally { nodeCatalogRequest = null }
+    } finally { if (generation === policyGeneration) nodeCatalogRequest = null }
   })()
   return nodeCatalogRequest
 }
 
 export async function ensureNodeAppAvailable(id: string): Promise<boolean> {
+  const generation = policyGeneration
   if (!nodeAppIsAvailable(id)) await fetchNodeCatalog()
-  return nodeAppIsAvailable(id)
+  return generation === policyGeneration && nodeAppIsAvailable(id)
 }
 
 
@@ -228,7 +308,7 @@ const CATALOG_APP_ID_ALIASES: Record<string, string> = {
  *  answered `gated`, or an https frame URL would point at a port that never
  *  serves TLS. */
 export function portAuth(appId: string, hostPort: number | string): string | null {
-  const apps = { ...signedCatalogCache?.apps, ...nodeCatalogCache?.apps }
+  const apps = { ...signedCatalogCache.value?.apps, ...nodeCatalogCache.value?.apps }
   if (!apps) return null
   const alias: string | undefined = CATALOG_APP_ID_ALIASES[appId]
   const ids: string[] = alias === undefined || alias === appId ? [appId] : [appId, alias]
@@ -259,7 +339,7 @@ export function portIsGateFronted(appId: string, hostPort: number | string): boo
 }
 
 export function __setSignedCatalogForTests(catalog: SignedAppCatalog | null) {
-  signedCatalogCache = catalog
+  signedCatalogCache.value = catalog
 }
 
 let cachedCatalog: AppCatalog | null = null
@@ -279,7 +359,10 @@ const CATALOG_URLS = [
  * storage or the global release catalog. A copied catalog is rejected by the
  * daemon unless its release signature and exact node audience match. */
 export async function fetchAppCatalog(): Promise<AppCatalog | null> {
+  if (!policyAdmissionOpen) return null
+  const generation = policyGeneration
   const [base, node] = await Promise.all([fetchBaseAppCatalog(), fetchNodeCatalog()])
+  if (generation !== policyGeneration) return null
   if (!base || !node) return base
   const known = new Set(base.apps.map(app => app.id))
   const additions = signedCatalogToApps(node).filter(app => !known.has(app.id))
@@ -295,6 +378,7 @@ export async function fetchAppCatalog(): Promise<AppCatalog | null> {
 /** Fetch app catalog from remote registry, with local fallback.
  *  Caches for 1 hour. Returns null only if ALL sources fail. */
 async function fetchBaseAppCatalog(): Promise<AppCatalog | null> {
+  const generation = policyGeneration
   // Return cache if fresh
   if (cachedCatalog && Date.now() - catalogFetchedAt < CATALOG_TTL) return { ...cachedCatalog, apps: normalizeStoreApps(cachedCatalog.apps) }
 
@@ -306,26 +390,31 @@ async function fetchBaseAppCatalog(): Promise<AppCatalog | null> {
   let signedFeatured: CatalogFeatured | undefined
   let signedStorefront: CatalogStorefront | undefined
   let signedOk = false
+  const revision = ++publicPolicyRevision
   try {
     const res = await fetch('/api/app-catalog', { credentials: 'include', signal: AbortSignal.timeout(20000) })
-    if (res.ok) {
-      const data = await res.json() as SignedAppCatalog
-      if (data.apps && !Array.isArray(data.apps)) {
-        signedCatalogCache = data
-        signedApps = signedCatalogToApps(data)
-        signedFeatured = data.featured
-        signedStorefront = data.storefront
-        signedOk = signedApps.length > 0
-      }
-    }
-  } catch { /* fall through to the community catalog */ }
+    if (!res.ok) throw new Error('Unavailable launch policy')
+    const data = await res.json() as SignedAppCatalog
+    if (generation !== policyGeneration) return null
+    if (!data?.apps || typeof data.apps !== 'object' || Array.isArray(data.apps)) throw new Error('Invalid launch policy')
+    if (revision === publicPolicyRevision) signedCatalogCache.value = data
+    signedApps = signedCatalogToApps(data)
+    signedFeatured = data.featured
+    signedStorefront = data.storefront
+    signedOk = signedApps.length > 0
+  } catch {
+    if (generation === policyGeneration && revision === publicPolicyRevision) signedCatalogCache.value = null
+    // Listing fallback is not launch authority and remains available.
+  }
 
   let community: AppCatalog | null = null
+  if (generation !== policyGeneration) return null
   for (const url of CATALOG_URLS) {
     try {
       const res = await fetch(url, { credentials: 'include', signal: AbortSignal.timeout(20000) })
       if (!res.ok) continue
       const data = await res.json() as AppCatalog
+      if (generation !== policyGeneration) return null
       if (!data.apps?.length) continue
       const registry = data.registry || R
       for (const app of data.apps) {
@@ -338,6 +427,7 @@ async function fetchBaseAppCatalog(): Promise<AppCatalog | null> {
     } catch { /* try the next source */ }
   }
 
+  if (generation !== policyGeneration) return null
   if (signedOk || community) {
     // Community copy wins for shared ids (curated descriptions, webUrl-only
     // apps); signed entries fill version/image gaps and append brand-new apps.

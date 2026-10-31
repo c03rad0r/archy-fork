@@ -45,6 +45,7 @@ describe('connection journey navigation', () => {
 })
 
 it('does not start a poll timer after navigating away during initial identity loading', async () => {
+  vi.useFakeTimers()
   let resolve!: (value: Awaited<ReturnType<typeof rpcClient.getNodeDid>>) => void
   vi.mocked(rpcClient.getNodeDid).mockReturnValueOnce(new Promise(done => { resolve = done }))
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: Federation }] })
@@ -52,9 +53,16 @@ it('does not start a poll timer after navigating away during initial identity lo
   const timer = vi.spyOn(globalThis, 'setInterval')
   const wrapper = shallowMount(Federation, { global: { plugins: [router] } })
   wrapper.unmount()
+  // jsdom uses a 60Hz interval for requestAnimationFrame, including queued Vue
+  // transitions. Observe the actual five-second poll and its RPC effect rather
+  // than conflating that browser animation plumbing with application polling.
+  timer.mockClear()
+  const initialPolls = vi.mocked(rpcClient.federationListPendingRequests).mock.calls.length
   resolve({ did: 'did:key:late', pubkey: 'fixture' })
   await flushPromises()
-  expect(timer).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(10_000)
+  expect(timer.mock.calls.filter(([, delay]) => delay === 5000)).toEqual([])
+  expect(rpcClient.federationListPendingRequests).toHaveBeenCalledTimes(initialPolls)
   timer.mockRestore()
 })
 

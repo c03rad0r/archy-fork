@@ -1,6 +1,8 @@
 //! Durable native on-chain purchase engine. Not yet connected to owner RPC/UI.
 //! One operation owns one address and one funded transaction. Funding ambiguity
 //! never invokes coin selection again; broadcast retries reuse saved bytes only.
+pub(crate) const OPERATION_ROUTE: &str = "/content/onchain/v1/operation";
+
 use crate::content_lightning::{Binding, RetainedFile};
 use anyhow::{Context, Result};
 use base64::Engine;
@@ -1366,6 +1368,7 @@ mod tests {
             seller_did: crate::identity::did_key_from_pubkey_hex(&hex::encode([8; 32])).unwrap(),
             content_id: "paid-file".into(),
             price_sats: 546,
+            rental: None,
         }
     }
     async fn prepared() -> (tempfile::TempDir, Journal) {

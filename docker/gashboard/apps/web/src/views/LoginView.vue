@@ -2,6 +2,7 @@
 import { onMounted, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { useAuthStore } from "../stores/auth";
+import { getNativeIdentityPicker } from "../services/signer";
 
 const auth = useAuthStore();
 const router = useRouter();
@@ -16,7 +17,7 @@ async function loginExt(initialLaunch = false): Promise<void> {
   choosingIdentity.value = true;
   auth.error = null;
   try {
-    const native = window.archipelagoNostr;
+    const native = getNativeIdentityPicker();
     if (native && (!initialLaunch || !native.getSelectedIdentity())) {
       await native.selectIdentity();
     }
@@ -70,7 +71,7 @@ async function resumeRemoteApp(): Promise<void> {
 onMounted(() => {
   if (route.query.remote === "return") {
     void resumeRemoteApp();
-  } else if (window.archipelagoNostr && auth.nativeLoginPending && !auth.isLoggedIn) {
+  } else if (getNativeIdentityPicker() && auth.nativeLoginPending && !auth.isLoggedIn) {
     auth.nativeLoginPending = false;
     void loginExt(true);
   }
@@ -99,7 +100,7 @@ onMounted(() => {
           @click="loginRemoteApp"
         >
           {{ waitingRemote ? "waiting for signer..." : "open signer app" }}
-          <small>Primal, Amber, or any Nostr Connect signer</small>
+          <small>Requires a Nostr Connect (NIP-46) compatible signer</small>
         </button>
 
         <button

@@ -1,8 +1,4 @@
-# TODO(security): pin this base by SHA256 before shipping to production.
-# Resolve with:
-#   docker pull node:22.12.0-alpine
-#   docker inspect --format='{{index .RepoDigests 0}}' node:22.12.0-alpine
-# then replace `node:22.12.0-alpine` below with `node@sha256:<digest>`.
+# Reviewed multi-architecture Node base; keep the default immutable.
 ARG NODE_IMAGE=node:22.12.0-alpine@sha256:51eff88af6dff26f59316b6e356188ffa2c422bd3c3b76f2556a2e7e89d080bd
 
 FROM ${NODE_IMAGE} AS deps
@@ -24,6 +20,16 @@ FROM deps AS build-web
 WORKDIR /app
 COPY apps/web apps/web
 RUN pnpm --filter @gashboard/web build
+
+FROM deps AS test
+WORKDIR /app
+COPY apps/api apps/api
+COPY apps/web apps/web
+COPY nostr-provider.js ./
+RUN pnpm --filter @gashboard/api test \
+ && pnpm --filter @gashboard/api exec tsx --test ../web/tests/*.test.ts \
+ && pnpm typecheck \
+ && pnpm build
 
 FROM ${NODE_IMAGE} AS runtime
 WORKDIR /app

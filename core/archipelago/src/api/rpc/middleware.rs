@@ -49,6 +49,14 @@ pub(super) const CACHEABLE_METHODS: &[&str] = &["system.stats", "federation.list
 /// Sanitize error messages before returning to clients.
 /// Keeps user-facing validation errors but strips internal system details.
 pub(super) fn sanitize_error_message(msg: &str) -> String {
+    // Exact messages only: do not expose appended LND/transport diagnostics.
+    if matches!(
+        msg,
+        "Peer connection timed out; retry before purchasing"
+            | "Peer connection requested but not yet online. Please retry before purchasing."
+    ) {
+        return msg.to_owned();
+    }
     // Allow known validation errors through (these are user-actionable)
     let user_facing_prefixes = [
         "Invalid",

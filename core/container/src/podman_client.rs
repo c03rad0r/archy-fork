@@ -542,6 +542,47 @@ impl PodmanClient {
         .map(|_| ())
     }
 
+    /// Compare actual immutable image IDs through the same local Unix-socket
+    /// engine, never via labels or a possibly different CLI/remote context.
+    /// Does not pull, start, stop, relabel or change either object.
+    pub async fn verify_container_image(
+        &self,
+        container_id: &str,
+        name: &str,
+        expected_reference: &str,
+    ) -> Result<String> {
+        anyhow::ensure!(
+            container_id.len() == 64 && container_id.bytes().all(|b| b.is_ascii_hexdigit()),
+            "Invalid runtime identity"
+        );
+        let reference = crate::image_identity::escaped_reference(expected_reference)?;
+        let deadline = std::time::Duration::from_secs(15);
+        tokio::time::timeout(deadline, async {
+            let expected = self
+                .api_request(
+                    "GET",
+                    &format!("libpod/images/{reference}/json"),
+                    None,
+                    deadline,
+                )
+                .await?;
+            let live = self
+                .api_request(
+                    "GET",
+                    &format!("libpod/containers/{container_id}/json"),
+                    None,
+                    deadline,
+                )
+                .await?;
+            crate::image_identity::verify(container_id, name, &expected, &live)
+        })
+        .await
+        .map_err(|_| anyhow::anyhow!("Installed image verification timed out"))?
+        // Do not propagate inspect payloads (which may contain environment
+        // secrets) or private engine/registry paths in an RPC error.
+        .map_err(|_| anyhow::anyhow!("Installed runtime image could not be verified"))
+    }
+
     pub async fn get_container_status(&self, name: &str) -> Result<ContainerStatus> {
         let data = self
             .api_request(

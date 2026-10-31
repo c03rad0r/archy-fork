@@ -1,6 +1,11 @@
 mod blob;
 mod cdp;
 mod cloud_purchase;
+mod cloud_sources;
+#[cfg(test)]
+mod cloud_browser_tests;
+#[cfg(test)]
+mod terminal_transport_tests;
 mod content;
 mod dwn;
 pub(crate) mod lightning_purchase;
@@ -114,15 +119,28 @@ impl ApiHandler {
         orchestrator: Option<Arc<dyn ContainerOrchestrator>>,
         dev_orchestrator: Option<Arc<DevContainerOrchestrator>>,
     ) -> Result<Self> {
+        Self::new_with_handshake_admission(config, state_manager, metrics_store, orchestrator, dev_orchestrator,
+            crate::nostr_handshake::HandshakeAdmission::default()).await
+    }
+
+    pub(crate) async fn new_with_handshake_admission(
+        config: Config,
+        state_manager: Arc<StateManager>,
+        metrics_store: Arc<MetricsStore>,
+        orchestrator: Option<Arc<dyn ContainerOrchestrator>>,
+        dev_orchestrator: Option<Arc<DevContainerOrchestrator>>,
+        handshake_admission: crate::nostr_handshake::HandshakeAdmission,
+    ) -> Result<Self> {
         let session_store = SessionStore::new().await;
         let rpc_handler = Arc::new(
-            RpcHandler::new(
+            RpcHandler::new_with_handshake_admission(
                 config.clone(),
                 state_manager.clone(),
                 metrics_store.clone(),
                 session_store.clone(),
                 orchestrator,
                 dev_orchestrator,
+                handshake_admission,
             )
             .await?,
         );
@@ -266,10 +284,9 @@ impl ApiHandler {
     /// listener. The app container remains on loopback; peers never receive
     /// its session-gated port directly.
     async fn handle_indeehub_public_catalog(&self) -> Result<Response<hyper::Body>> {
-        let response = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(10))
-            .build()?
+        let response = crate::indeehub_media_transport::local_client()?
             .get("http://127.0.0.1:7778/api/projects/public-catalog")
+            .timeout(std::time::Duration::from_secs(10))
             .header(reqwest::header::ACCEPT, "application/json")
             .send()
             .await;
@@ -291,11 +308,11 @@ impl ApiHandler {
                 hyper::Body::from(r#"{"error":"IndeeHub catalog unavailable"}"#),
             ));
         }
-        let bytes = response.bytes().await?;
-        anyhow::ensure!(
-            bytes.len() <= 8 * 1024 * 1024,
-            "IndeeHub catalog exceeds limit"
-        );
+        let bytes = crate::indeehub_media_transport::bounded_body(
+            response,
+            crate::indeehub_media_transport::MAX_CATALOG_BYTES,
+        )
+        .await?;
         let value: serde_json::Value =
             serde_json::from_slice(&bytes).context("IndeeHub catalog is not valid JSON")?;
         anyhow::ensure!(value.is_array(), "IndeeHub catalog must be an array");
@@ -319,7 +336,7 @@ impl ApiHandler {
                 hyper::Body::from(r#"{"error":"invalid content id"}"#),
             ));
         }
-        let catalog = reqwest::Client::new()
+        let catalog = crate::indeehub_media_transport::local_client()?
             .get("http://127.0.0.1:7778/api/projects/public-catalog")
             .header(reqwest::header::ACCEPT, "application/json")
             .send()
@@ -331,7 +348,13 @@ impl ApiHandler {
                 hyper::Body::from(r#"{"error":"IndeeHub catalog unavailable"}"#),
             ));
         }
-        let listings: serde_json::Value = catalog.json().await?;
+        let listings: serde_json::Value = serde_json::from_slice(
+            &crate::indeehub_media_transport::bounded_body(
+                catalog,
+                crate::indeehub_media_transport::MAX_CATALOG_BYTES,
+            )
+            .await?,
+        )?;
         let listing = listings.as_array().and_then(|items| {
             items
                 .iter()
@@ -351,26 +374,24 @@ impl ApiHandler {
                 hyper::Body::from(r#"{"error":"rental required"}"#),
             ));
         }
-        let upstream = reqwest::Client::new()
+        let upstream = crate::indeehub_media_transport::local_client()?
             .get(format!("http://127.0.0.1:7778/api/contents/{id}/stream"))
             .header(reqwest::header::ACCEPT, "application/json")
             .send()
             .await?;
         let status = upstream.status();
-        let mut value: serde_json::Value = upstream
-            .json()
-            .await
+        let bytes = crate::indeehub_media_transport::bounded_body(
+            upstream,
+            crate::indeehub_media_transport::MAX_MANIFEST_BYTES,
+        )
+        .await?;
+        let value: serde_json::Value = serde_json::from_slice(&bytes)
             .unwrap_or_else(|_| serde_json::json!({"error":"stream unavailable"}));
-        if status.is_success() {
-            let content_id = value.get("id").and_then(|v| v.as_str()).unwrap_or(id);
-            if let Some(file) = value.get("file").and_then(|v| v.as_str()) {
-                if let Some(storage_path) = file.strip_prefix("/storage/") {
-                    value["file"] = serde_json::json!(format!(
-                        "/api/public-indeehub-media/{content_id}/{storage_path}"
-                    ));
-                }
-            }
-        }
+        let value = if status.is_success() {
+            crate::indeehub_media_transport::public_stream_response(&value, id)?
+        } else {
+            serde_json::json!({"error": "stream unavailable"})
+        };
         Ok(Response::builder()
             .status(status)
             .header("Content-Type", "application/json")
@@ -392,23 +413,14 @@ impl ApiHandler {
                 hyper::Body::from("invalid media path"),
             ));
         };
-        let safe_id = !content_id.is_empty()
-            && content_id
-                .chars()
-                .all(|c| c.is_ascii_hexdigit() || c == '-');
-        let safe_object = !object.is_empty()
-            && !object.split('/').any(|part| part == "..")
-            && object
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.'));
-        if !safe_id || !safe_object {
+        if crate::indeehub_media_transport::media_tail(tail).is_err() {
             return Ok(build_response(
                 StatusCode::BAD_REQUEST,
                 "text/plain",
                 hyper::Body::from("invalid media path"),
             ));
         }
-        let upstream = reqwest::Client::new()
+        let upstream = crate::indeehub_media_transport::local_client()?
             .get(format!("http://127.0.0.1:7778/storage/{object}"))
             .send()
             .await?;
@@ -419,34 +431,55 @@ impl ApiHandler {
             .and_then(|v| v.to_str().ok())
             .unwrap_or("application/octet-stream")
             .to_owned();
-        let mut bytes = upstream.bytes().await?.to_vec();
-        if object.ends_with(".m3u8") && status.is_success() {
-            let manifest = String::from_utf8(bytes)?;
-            bytes = manifest
-                .replace(
-                    &format!("/api/contents/{content_id}/key"),
-                    &format!("/api/public-indeehub-key/{content_id}"),
-                )
-                .into_bytes();
-        }
+        let (content_type, typed_manifest) = if status.is_success() {
+            crate::indeehub_media_transport::media_type(&content_type)?
+        } else {
+            ("text/plain".to_owned(), false)
+        };
+        let is_manifest = object.ends_with(".m3u8") || typed_manifest;
+        let content_type = if is_manifest && status.is_success() {
+            "application/vnd.apple.mpegurl".to_owned()
+        } else {
+            content_type
+        };
+        let body = if !status.is_success() {
+            hyper::Body::from("media unavailable")
+        } else if is_manifest {
+            let bytes = crate::indeehub_media_transport::bounded_body(
+                upstream,
+                crate::indeehub_media_transport::MAX_MANIFEST_BYTES,
+            )
+            .await?;
+            hyper::Body::from(crate::indeehub_media_transport::public_manifest(
+                &String::from_utf8(bytes)?,
+                content_id,
+            )?)
+        } else {
+            hyper::Body::wrap_stream(upstream.bytes_stream())
+        };
         Ok(Response::builder()
             .status(status)
             .header("Content-Type", content_type)
+            .header("X-Content-Type-Options", "nosniff")
             .header(
                 "Cache-Control",
-                if object.ends_with(".m3u8") {
+                if is_manifest || !status.is_success() {
                     "no-store"
                 } else {
                     "public, max-age=86400"
                 },
             )
             .header("Access-Control-Allow-Origin", "*")
-            .body(hyper::Body::from(bytes))?)
+            .body(body)?)
     }
 
     /// Fetch the HLS key through IndeeHub's access check. With no forwarded
     /// user credentials, only genuinely free content can succeed here.
-    async fn handle_indeehub_public_key(&self, path: &str) -> Result<Response<hyper::Body>> {
+    async fn handle_indeehub_public_key(
+        &self,
+        path: &str,
+        query: &str,
+    ) -> Result<Response<hyper::Body>> {
         let id = path.strip_prefix("/api/public-indeehub-key/").unwrap_or("");
         if id.is_empty() || !id.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
             return Ok(build_response(
@@ -455,35 +488,42 @@ impl ApiHandler {
                 hyper::Body::from("invalid content id"),
             ));
         }
-        let upstream = reqwest::Client::new()
-            .get(format!("http://127.0.0.1:7778/api/contents/{id}/key"))
+        let suffix = crate::indeehub_media_transport::key_query(query)?;
+        let upstream = crate::indeehub_media_transport::local_client()?
+            .get(format!(
+                "http://127.0.0.1:7778/api/contents/{id}/key{suffix}"
+            ))
             .send()
             .await?;
         let status = upstream.status();
-        let bytes = upstream.bytes().await?;
+        let bytes = if status.is_success() {
+            crate::indeehub_media_transport::bounded_body(
+                upstream,
+                crate::indeehub_media_transport::MAX_KEY_BYTES,
+            )
+            .await?
+        } else {
+            b"key unavailable".to_vec()
+        };
         Ok(Response::builder()
             .status(status)
             .header("Content-Type", "application/octet-stream")
+            .header("X-Content-Type-Options", "nosniff")
             .header("Cache-Control", "no-store")
             .header("Access-Control-Allow-Origin", "*")
             .body(hyper::Body::from(bytes))?)
     }
 
     async fn request_indeehub_peer(&self, onion: &str, path: &str) -> Result<reqwest::Response> {
-        let nodes = crate::federation::load_nodes(&self.config.data_dir)
-            .await
-            .unwrap_or_default();
-        let node = nodes
-            .iter()
-            .find(|node| node.onion == onion)
-            .context("IndeeHub peer is not connected")?;
-        let (response, _transport) =
-            crate::fips::dial::PeerRequest::new(node.fips_npub.as_deref(), &node.onion, path)
-                .service(crate::settings::transport::PeerService::PeerFiles)
-                .timeout(std::time::Duration::from_secs(30))
-                .fips_timeout(std::time::Duration::from_secs(15))
-                .send_get()
-                .await?;
+        let node =
+            crate::federation::load_unique_payment_peer(&self.config.data_dir, onion).await?;
+        let (response, _transport) = crate::indeehub_media_transport::peer_request(
+            node.fips_npub.as_deref(),
+            &node.onion,
+            path,
+        )?
+        .send_get()
+        .await?;
         Ok(response)
     }
 
@@ -511,18 +551,17 @@ impl ApiHandler {
             .request_indeehub_peer(onion, &format!("/api/public-indeehub-stream/{id}"))
             .await?;
         let status = upstream.status();
-        let mut value: serde_json::Value = upstream
-            .json()
-            .await
+        let bytes = crate::indeehub_media_transport::bounded_body(
+            upstream,
+            crate::indeehub_media_transport::MAX_MANIFEST_BYTES,
+        )
+        .await?;
+        let mut value: serde_json::Value = serde_json::from_slice(&bytes)
             .unwrap_or_else(|_| serde_json::json!({"error":"stream unavailable"}));
         if status.is_success() {
-            if let Some(file) = value.get("file").and_then(|v| v.as_str()) {
-                if let Some(remote_path) = file.strip_prefix("/api/public-indeehub-media/") {
-                    value["file"] = serde_json::json!(format!(
-                        "/api/peer-indeehub-media/{onion}/{remote_path}"
-                    ));
-                }
-            }
+            value = crate::indeehub_media_transport::stream_response(&value, onion)?;
+        } else {
+            value = serde_json::json!({"error": "stream unavailable"});
         }
         Ok(Response::builder()
             .status(status)
@@ -550,31 +589,55 @@ impl ApiHandler {
             .and_then(|value| value.to_str().ok())
             .unwrap_or("application/octet-stream")
             .to_owned();
-        let mut bytes = upstream.bytes().await?.to_vec();
-        if remote_path.ends_with(".m3u8") && status.is_success() {
+        let (content_type, typed_manifest) = if status.is_success() {
+            crate::indeehub_media_transport::media_type(&content_type)?
+        } else {
+            ("text/plain".to_owned(), false)
+        };
+        let is_manifest = remote_path.ends_with(".m3u8") || typed_manifest;
+        let content_type = if is_manifest && status.is_success() {
+            "application/vnd.apple.mpegurl".to_owned()
+        } else {
+            content_type
+        };
+        let body = if !status.is_success() {
+            hyper::Body::from("media unavailable")
+        } else if is_manifest {
+            let bytes = crate::indeehub_media_transport::bounded_body(
+                upstream,
+                crate::indeehub_media_transport::MAX_MANIFEST_BYTES,
+            )
+            .await?;
             let manifest = String::from_utf8(bytes)?;
-            bytes = manifest
-                .replace(
-                    "/api/public-indeehub-key/",
-                    &format!("/api/peer-indeehub-key/{onion}/"),
-                )
-                .into_bytes();
-        }
+            let (content_id, _) = crate::indeehub_media_transport::media_tail(remote_path)?;
+            hyper::Body::from(crate::indeehub_media_transport::manifest(
+                &manifest, onion, content_id,
+            )?)
+        } else {
+            // Preserve streaming cancellation/backpressure rather than collecting
+            // an unbounded remote segment or original into process memory.
+            hyper::Body::wrap_stream(upstream.bytes_stream())
+        };
         Ok(Response::builder()
             .status(status)
             .header("Content-Type", content_type)
+            .header("X-Content-Type-Options", "nosniff")
             .header(
                 "Cache-Control",
-                if remote_path.ends_with(".m3u8") {
+                if is_manifest || !status.is_success() {
                     "no-store"
                 } else {
                     "public, max-age=86400"
                 },
             )
-            .body(hyper::Body::from(bytes))?)
+            .body(body)?)
     }
 
-    async fn handle_indeehub_peer_key(&self, path: &str) -> Result<Response<hyper::Body>> {
+    async fn handle_indeehub_peer_key(
+        &self,
+        path: &str,
+        query: &str,
+    ) -> Result<Response<hyper::Body>> {
         let tail = path.strip_prefix("/api/peer-indeehub-key/").unwrap_or("");
         let Some((onion, id)) = tail.split_once('/') else {
             return Ok(build_response(
@@ -583,14 +646,24 @@ impl ApiHandler {
                 hyper::Body::from("invalid peer key"),
             ));
         };
+        let suffix = crate::indeehub_media_transport::key_query(query)?;
         let upstream = self
-            .request_indeehub_peer(onion, &format!("/api/public-indeehub-key/{id}"))
+            .request_indeehub_peer(onion, &format!("/api/public-indeehub-key/{id}{suffix}"))
             .await?;
         let status = upstream.status();
-        let bytes = upstream.bytes().await?;
+        let bytes = if status.is_success() {
+            crate::indeehub_media_transport::bounded_body(
+                upstream,
+                crate::indeehub_media_transport::MAX_KEY_BYTES,
+            )
+            .await?
+        } else {
+            b"key unavailable".to_vec()
+        };
         Ok(Response::builder()
             .status(status)
             .header("Content-Type", "application/octet-stream")
+            .header("X-Content-Type-Options", "nosniff")
             .header("Cache-Control", "no-store")
             .body(hyper::Body::from(bytes))?)
     }
@@ -878,6 +951,28 @@ impl ApiHandler {
             .await;
         }
 
+        if method == Method::POST && crate::lightning_rental_protocol::is_recovery_path(&path) {
+            let seller = crate::identity::did_key_from_pubkey_hex(&self.self_pubkey_hex)?;
+            return crate::lightning_rental_protocol::recover_http_with_refresh(
+                &seller,
+                req,
+                chrono::Utc::now().timestamp(),
+                |binding| async move {
+                    self.rpc_handler
+                        .refresh_registered_rental_invoice(&binding, &binding.buyer_did)
+                        .await
+                },
+            )
+            .await;
+        }
+
+        if method == Method::POST && crate::native_rental_peer::is_path(&path) {
+            return match self.rpc_handler.native_rental_peer_request(req).await {
+                Ok(response) => Ok(response),
+                Err(_) => Ok(build_response(StatusCode::SERVICE_UNAVAILABLE, "application/json", hyper::Body::from("{\"error\":\"Not offered.\"}"))),
+            };
+        }
+
         if method == Method::POST && path == lightning_purchase::ROUTE {
             return self.handle_lightning_purchase(req).await;
         }
@@ -899,7 +994,7 @@ impl ApiHandler {
         if method == Method::POST
             && path.starts_with("/content/registered_")
             && path.contains("/rental/")
-            && (path.ends_with("/prepare") || path.ends_with("/start"))
+            && (path.ends_with("/inspect") || path.ends_with("/prepare") || path.ends_with("/start"))
         {
             return self.handle_rental_control(req).await;
         }
@@ -1028,6 +1123,10 @@ impl ApiHandler {
             // Backup archive download — session-gated. Lives under /api/blob/
             // so the existing nginx `location /api/blob` prefix proxies it on
             // every fleet node without a config change.
+            (Method::GET, p) if p.starts_with("/api/blob/cloud-source/") => {
+                self.handle_cloud_source_stream(p, &headers, req_with_bytes.extensions())
+                    .await
+            }
             (Method::GET, p) if p.starts_with("/api/blob/backup/") => {
                 if !self.is_authenticated(&headers).await {
                     return Ok(Self::unauthorized());
@@ -1177,7 +1276,7 @@ impl ApiHandler {
                 self.handle_indeehub_public_media(p).await
             }
             (Method::GET, p) if p.starts_with("/api/public-indeehub-key/") => {
-                self.handle_indeehub_public_key(p).await
+                self.handle_indeehub_public_key(p, &query_string).await
             }
             (Method::GET, p) if p.starts_with("/api/peer-indeehub-stream/") => {
                 if !self.is_authenticated(&headers).await {
@@ -1195,7 +1294,7 @@ impl ApiHandler {
                 if !self.is_authenticated(&headers).await {
                     return Ok(Self::unauthorized());
                 }
-                self.handle_indeehub_peer_key(p).await
+                self.handle_indeehub_peer_key(p, &query_string).await
             }
 
             (Method::GET, "/api/app-catalog") => {

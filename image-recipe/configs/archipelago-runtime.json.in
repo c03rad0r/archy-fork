@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "runtime_user": "@ORIGINAL_RUNTIME_USER@",
+  "runtime_uid": @ORIGINAL_RUNTIME_UID@,
+  "runtime_gid": @ORIGINAL_RUNTIME_GID@,
+  "manager_uid": @MANAGER_UID@,
+  "manager_gid": @MANAGER_GID@,
+  "authority_uid": @AUTHORITY_UID@,
+  "authority_gid": @AUTHORITY_GID@,
+  "operator_uid": @OPERATOR_UID@,
+  "operator_gid": @OPERATOR_GID@,
+  "home": "@ORIGINAL_HOME@",
+  "home_backing": "@SANITIZED_RUNTIME_HOME@",
+  "runtime_dir": "/run/user/@ORIGINAL_RUNTIME_UID@",
+  "runtime_data_dir": "@ORIGINAL_RUNTIME_DATA_DIR@",
+  "graphroot": "@ORIGINAL_GRAPHROOT@",
+  "subuids": @ORIGINAL_SUBUID_RANGES_JSON@,
+  "subgids": @ORIGINAL_SUBGID_RANGES_JSON@,
+  "user_cgroup": "/user.slice/user-@ORIGINAL_RUNTIME_UID@.slice/user@@ORIGINAL_RUNTIME_UID@.service",
+  "private_parents": ["@MANAGER_BACKING_PARENT@", "@SNAPSHOT_BACKING_PARENT@", "@AUTHORITY_BACKING_PARENT@"]
+}

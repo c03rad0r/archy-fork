@@ -51,6 +51,11 @@ ProtectHome=no
 # PrivateTmp disabled: rootless podman runtime lives in /tmp/podman-run-UID/
 # and must be shared between the service and SSH-created containers
 ReadWritePaths=/var/lib/archipelago /etc/containers /var/lib/containers /run/user /tmp /home/archipelago/.local/share/containers /home/archipelago/.config/containers /etc
+# Provision Work as the account itself during install/update, outside this
+# read-only namespace. Never make the home root writable or chown user data.
+# Missing paths are optional for backend startup, not a terminal fallback.
+# Existing legacy session metadata stays at its original location.
+ReadWritePaths=-/home/archipelago/Work -/home/archipelago/.local/state/archipelago/sessions
 
 # Privilege restriction — NoNewPrivileges=no required for sudo archipelago-wg
 # (WireGuard peer management). Scoped via sudoers to only archipelago-wg.

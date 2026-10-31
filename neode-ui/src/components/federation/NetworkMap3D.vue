@@ -1010,38 +1010,9 @@ function decideRequest(decision: 'approve' | 'reject') {
   const req = activeRequest.value
   if (!req) return
   activeRequest.value = null
-  const rv = reqMap.get(req.id)
-  if (rv && !staticMode) {
-    rv.blinking = false
-    rv.decided = true
-    gsap.killTweensOf(rv)
-    if (decision === 'reject') {
-      // Pop out of existence: a quick swell, then collapse — the dotted
-      // link dies with the node.
-      gsap.timeline()
-        .to(rv, { deathScale: 1.22, duration: 0.14, ease: 'power2.out' })
-        .to(rv, { deathScale: 0.001, p: 0.0001, duration: 0.32, ease: 'back.in(2.4)' })
-    } else {
-      // Join: green burst ring, the point cloud and link morph to the
-      // trusted colour, and the globe glides in from the waiting-room orbit
-      // onto the peer rings.
-      const trusted = motionTokens.color.trusted
-      const burst = el('circle', {
-        r: String(rv.radiusPx), fill: 'none',
-        stroke: trusted, 'stroke-width': '2', opacity: '0.8',
-      })
-      rv.el.appendChild(burst)
-      gsap.to(burst, { attr: { r: rv.radiusPx * 3.2 }, opacity: 0, duration: 0.9, ease: 'sine.out' })
-      rv.outline.removeAttribute('stroke-dasharray')
-      rv.linkEl.removeAttribute('stroke-dasharray')
-      gsap.to(rv.dots.map(d => d.el), { attr: { fill: trusted }, duration: 0.6, ease: motionTokens.ease.inOut })
-      gsap.to([rv.halo, rv.coreGlow], { attr: { fill: trusted }, duration: 0.6, ease: motionTokens.ease.inOut })
-      gsap.to([rv.outline, rv.linkEl], { attr: { stroke: trusted }, duration: 0.6, ease: motionTokens.ease.inOut })
-      gsap.to(rv, { ringRadius: 1, duration: 0.9, ease: motionTokens.ease.inOut, delay: 0.15 })
-    }
-  } else if (rv) {
-    rv.decided = true
-  }
+  // Emit intent only: the parent owns the RPC outcome and ordered refresh.
+  // Reconcile from request/peer props; a refusal must not look like a decision
+  // or promote an approved Observer to Trusted before authoritative readback.
   if (decision === 'approve') emit('approve', req.id)
   else emit('reject', req.id)
 }

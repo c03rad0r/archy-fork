@@ -51,13 +51,16 @@
     >
       <iframe
         ref="iframeRef"
-        :key="refreshKey"
+        :key="JSON.stringify([appId, appUrl, refreshKey])"
         :src="appUrl"
+        :allow="framePermissions"
+        :allowfullscreen="frameAllowsFullscreen"
+        :sandbox="frameSandbox"
         class="w-full h-full border-0 iframe-scrollbar-hide"
         title="App content"
         tabindex="0"
         @load="handleIframeLoad"
-        @error="$emit('iframeError')"
+        @error="handleIframeError"
       />
     </div>
 
@@ -124,16 +127,39 @@
 
 <script setup lang="ts">
 import AppSlowLoadNotice from '@/components/AppSlowLoadNotice.vue'
-import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import type { ElectrsSyncStatus } from '@/composables/useElectrsSync'
 import AppLoadingScreen from '@/components/AppLoadingScreen.vue'
 import { handleImageError } from '@/views/apps/appsConfig'
 
-const props = defineProps<{
+// Preserve the qualified clipboard-write delegation while adding only the
+// caller's verified media policy. Clipboard READ is never delegated here.
+const framePermissions = computed(() => ["clipboard-write 'src'", props.iframePermissions].filter(Boolean).join('; '))
+// Legacy fullscreen attribute must follow the same verified grant as `allow`.
+// Do not turn absence of a catalog permission into a grant to every app.
+const frameAllowsFullscreen = computed(() => framePermissions.value.split(';').some(permission => permission.trim() === "fullscreen 'src'"))
+
+// Same-origin app paths would otherwise share the dashboard's cookies, DOM
+// authority and readable CSRF token. Omitting allow-same-origin forces an
+// opaque origin; cross-origin app ports retain their existing storage model.
+const frameSandbox = computed(() => {
+  try {
+    const url = new URL(props.appUrl, window.location.origin)
+    if (url.origin !== window.location.origin) return undefined
+    return 'allow-scripts allow-forms allow-downloads allow-modals allow-popups allow-popups-to-escape-sandbox'
+  } catch {
+    return ''
+  }
+})
+
+const props = withDefaults(defineProps<{
+  /** Interaction visibility only; hiding must not retire retained audio. */
+  visible?: boolean
   appUrl: string
   appId: string
   appTitle: string
   appIcon: string
+  iframePermissions?: string
   loading: boolean
   iframeBlocked: boolean
   mustOpenNewTab: boolean
@@ -149,7 +175,7 @@ const props = defineProps<{
   // Non-null only for ElectrumX while its index is still building — shows the
   // sync screen and gates the iframe until status flips to "synced".
   electrsSync?: ElectrsSyncStatus | null
-}>()
+}>(), { visible: true })
 
 const emit = defineEmits<{
   iframeLoad: []
@@ -195,20 +221,46 @@ watch(() => props.refreshKey, () => { if (props.loading) startProgress() })
 
 onBeforeUnmount(stopProgress)
 
-function focusIframe() {
-  iframeRef.value?.focus({ preventScroll: true })
+// Retire deferred focus on an observed hide/show, even for the retained frame.
+let focusGeneration = 0
+watch(() => props.visible, () => { focusGeneration++ }, { flush: 'sync' })
+
+function focusCurrentFrame(frame: EventTarget | null, generation = focusGeneration) {
+  if (props.visible && generation === focusGeneration && isCurrentFrame(frame)) {
+    frame.focus({ preventScroll: true })
+  }
 }
 
-async function handleIframeLoad() {
+function focusIframe() {
+  focusCurrentFrame(iframeRef.value)
+}
+
+// The keyed DOM element is the generation token: even a return to the same
+// app/URL/refresh tuple creates a different frame. Never transfer its callbacks.
+function isCurrentFrame(frame: EventTarget | null): frame is HTMLIFrameElement {
+  return frame !== null && frame === iframeRef.value && iframeRef.value.isConnected
+}
+
+async function handleIframeLoad(event: Event) {
+  const frame = event.currentTarget
+  if (!isCurrentFrame(frame)) return
+  const generation = focusGeneration
   emit('iframeLoad')
+  if (!props.visible) return
   await nextTick()
-  requestAnimationFrame(focusIframe)
+  requestAnimationFrame(() => focusCurrentFrame(frame, generation))
+}
+
+function handleIframeError(event: Event) {
+  if (isCurrentFrame(event.currentTarget)) emit('iframeError')
 }
 
 watch(() => [props.appUrl, props.refreshKey, props.iframeBlocked], async () => {
-  if (!props.appUrl || props.iframeBlocked) return
+  if (!props.appUrl || props.iframeBlocked || !props.visible) return
+  const generation = focusGeneration
   await nextTick()
-  requestAnimationFrame(focusIframe)
+  const frame = iframeRef.value
+  requestAnimationFrame(() => focusCurrentFrame(frame, generation))
 }, { immediate: true })
 
 defineExpose({ iframeRef })

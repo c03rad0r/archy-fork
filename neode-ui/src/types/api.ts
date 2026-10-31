@@ -165,6 +165,8 @@ export interface AppCredential {
 export interface AppCredentialsResponse {
   title?: string
   description?: string
+  /** False keeps an external-client card in details without blocking app launch. */
+  prompt_before_launch?: boolean
   credentials: AppCredential[]
 }
 

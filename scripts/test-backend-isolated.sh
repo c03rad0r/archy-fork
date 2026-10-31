@@ -5,6 +5,18 @@ set -euo pipefail
 SCRIPT_REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 REPO=${ARCHY_TEST_REPO:-$SCRIPT_REPO}
 REPO=$(cd "$REPO" && pwd)
+if [[ ${ARCHY_TEST_C01_STARTUP:-0} == 1 && ${ARCHY_TEST_ISOLATOR:-systemd} != systemd ]]; then
+  echo 'C01 startup qualification requires the systemd fixture namespace' >&2; exit 2
+fi
+if [[ -n ${ARCHY_TEST_TERMINAL_FIXTURE:-} ]]; then
+  exec bash "$SCRIPT_REPO/scripts/test-terminal-backend-isolated.sh" "$@"
+fi
+if [[ -n ${ARCHY_TEST_CLOUD_FIXTURE_CONTAINER:-} || ${ARCHY_TEST_CLOUD_COMPILE_ONLY:-0} == 1 ]]; then
+  [[ ${ARCHY_TEST_ISOLATOR:-systemd} == podman ]] || {
+    echo 'Cloud fixture tests require Podman-isolated compilation; host compilation is forbidden' >&2; exit 2;
+  }
+  exec bash "$SCRIPT_REPO/scripts/test-cloud-backend-isolated.sh" "$@"
+fi
 case "${ARCHY_TEST_PACKAGE:-archipelago}" in
   archipelago) test_target=(-p archipelago --bin archipelago) ;;
   archipelago-publishing-tests) test_target=(-p archipelago-publishing-tests --lib) ;;
@@ -72,6 +84,18 @@ fi
   echo 'ARCHY_TEST_ISOLATOR must be systemd or podman' >&2
   exit 2
 }
+test_filesystems='/run:rw /var/lib/archipelago:rw /var/lib/containers:rw /root:rw'
+startup_environment=()
+if [[ ${ARCHY_TEST_C01_STARTUP:-0} == 1 ]]; then
+  [[ -n ${ARCHY_TEST_C01_BINARY:-} && -x $ARCHY_TEST_C01_BINARY ]] || {
+    echo 'C01 startup qualification requires a freshly compiled non-test binary' >&2; exit 2;
+  }
+  startup_binary=$(realpath -- "$ARCHY_TEST_C01_BINARY")
+  # Hide installed configuration/payloads as well as the ordinary test data.
+  # These are disposable fixture mounts, never C01 installation authority.
+  test_filesystems+=' /opt/archipelago:rw /etc/archipelago:rw'
+  startup_environment+=(--setenv=ARCHY_TEST_C01_STARTUP=1 "--setenv=ARCHY_TEST_C01_BINARY=$startup_binary")
+fi
 command -v systemd-run >/dev/null
 command -v unshare >/dev/null
 command -v setpriv >/dev/null
@@ -110,8 +134,10 @@ sudo -n systemd-run --unit="$unit" --wait --pipe --collect \
   --property=PrivateNetwork=yes --property=PrivateTmp=yes --property=PrivateDevices=yes \
   --property=ProtectSystem=strict --property=ProtectHome=read-only \
   --property=NoNewPrivileges=yes \
-  --property='TemporaryFileSystem=/run:rw /var/lib/archipelago:rw /var/lib/containers:rw /root:rw' \
+  --property="TemporaryFileSystem=$test_filesystems" \
   --setenv=ARCHY_TEST_ISOLATED=1 \
+  "--setenv=RUST_MIN_STACK=${RUST_MIN_STACK:-16777216}" \
+  "${startup_environment[@]}" \
   /usr/bin/unshare --pid --fork --mount-proc --kill-child \
   /usr/bin/setpriv --bounding-set=-all,+chown,+dac_override,+fowner,+setuid,+setgid,+kill \
-  "$executable" --test-threads=4 "$@"
+  "$executable" --test-threads="${ARCHY_TEST_THREADS:-4}" "$@"

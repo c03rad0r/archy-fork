@@ -101,9 +101,19 @@ async function checkNeeded(): Promise<boolean> {
   }
   return false
 }
-async function refreshBalance() {
-  try { const result = await rpcClient.call<{ balance_sats: number }>({ method: 'wallet.ecash-balance', timeout: 8000 }); balance.value = Number.isFinite(result.balance_sats) ? result.balance_sats : null }
-  catch { balance.value = null }
+let balanceRequest = 0
+async function refreshBalance(): Promise<number | null> {
+  const request = ++balanceRequest
+  balance.value = null
+  let value: number | null = null
+  try {
+    const result = await rpcClient.call<{ balance_sats: number }>({ method: 'wallet.ecash-balance', timeout: 8000 })
+    value = Number.isFinite(result.balance_sats) ? result.balance_sats : null
+  } catch { /* An outage is unknown, not an empty wallet. */ }
+  // Funding/scan can finish while an earlier balance read is still pending.
+  if (request !== balanceRequest) return null
+  balance.value = value
+  return value
 }
 function choose(choice: Choice) { key.value = ''; replacingKey.value = false; error.value = ''; mode.value = choice; if (choice === 'routstr') void refreshBalance() }
 function close() { key.value = ''; funding.value = false; scanning.value = false; emit('close') }
@@ -130,9 +140,11 @@ async function useLocal() {
   } catch { error.value = 'Could not select local AI. Try again.' }
 }
 async function continueRoutstr() {
-  const [state] = await Promise.all([refresh(), refreshBalance()])
-  if (!state || state.routstr_remaining_sats <= 0) { error.value = 'Set a spending allowance before using Routstr.'; return }
-  if (balance.value === null || balance.value <= 0) { error.value = 'Add ecash to this node before using Routstr.'; return }
+  const [state, currentBalance] = await Promise.all([refresh(), refreshBalance()])
+  if (!state) return // refresh() already reports an outage, not missing setup.
+  if (state.routstr_remaining_sats <= 0) { error.value = 'Set a spending allowance before using Routstr.'; return }
+  if (currentBalance === null) { error.value = 'Could not check the ecash balance. Try again when this node is reachable.'; return }
+  if (currentBalance <= 0) { error.value = 'Add ecash to this node before using Routstr.'; return }
   try {
     await rpcClient.call({ method: 'system.settings.set', params: { key: 'ai_provider', value: JSON.stringify({ provider: 'routstr', openai_model: model.value }) } })
     emit('configured', 'routstr'); close()

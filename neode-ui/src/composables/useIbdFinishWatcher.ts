@@ -78,7 +78,7 @@ export function useIbdFinishWatcher() {
     const lndInstalled = Object.keys(appStore.packages).includes('lnd')
     toast.action(
       lndInstalled
-        ? 'Bitcoin is fully synced — you can now fund your wallet and open your Lightning channel.'
+        ? 'Bitcoin is fully synced — choose inbound liquidity for receiving or fund an outbound Lightning channel for sending.'
         : "Bitcoin is fully synced — next, install Lightning (LND) to get your node's on-chain wallet.",
       {
         label: 'Finish setup',

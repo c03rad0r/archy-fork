@@ -169,9 +169,17 @@ pub async fn outgoing(
     path: &str,
     range: &str,
 ) -> Result<Option<String>> {
-    let peers = crate::federation::load_nodes(data_dir).await?;
-    let Some(peer) = peers.iter().find(|peer| peer.onion == onion) else {
-        return Ok(None);
+    let peer = if path.starts_with("/content/registered_") && path.contains("/rental/") {
+        // Playback handles use the suffix-free route. Resolve the same unique
+        // authenticated binding as checkout; an exact spelling mismatch must
+        // never silently turn a paid rental's GET into an anonymous request.
+        crate::federation::load_unique_payment_peer(data_dir, onion).await?
+    } else {
+        let peers = crate::federation::load_nodes(data_dir).await?;
+        let Some(peer) = peers.into_iter().find(|peer| peer.onion == onion) else {
+            return Ok(None);
+        };
+        peer
     };
     crate::identity::pubkey_bytes_from_did_key(&peer.did)?;
     let identity = crate::identity::NodeIdentity::load_existing(&data_dir.join("identity")).await?;
@@ -375,6 +383,51 @@ mod tests {
                 .unwrap(),
         );
         assert!(incoming(&headers, &audience, "/content/film", 1000).is_err());
+    }
+
+    #[tokio::test]
+    async fn registered_rental_get_proofs_preserve_audience_for_bare_and_suffixed_routes() {
+        let root = tempfile::tempdir().unwrap();
+        let identity = crate::identity::NodeIdentity::load_or_create(&root.path().join("identity")).await.unwrap();
+        let public = hex::encode([7; 32]);
+        let audience = crate::identity::did_key_from_pubkey_hex(&public).unwrap();
+        tokio::fs::create_dir(root.path().join("federation")).await.unwrap();
+        let path = "/content/registered_fixture/rental/11111111-1111-4111-8111-111111111111";
+        for stored in ["seller", "seller.onion"] {
+            let bytes = serde_json::to_vec(&serde_json::json!({"nodes":[{
+                "did":audience,"pubkey":public,"onion":stored,"trust_level":"trusted","added_at":"fixture"
+            }]})).unwrap();
+            tokio::fs::write(root.path().join("federation/nodes.json"), &bytes).await.unwrap();
+            for route in ["seller", "seller.onion"] {
+                let proof = outgoing(root.path(), route, path, "bytes=0-4095").await.unwrap().expect("paid request must carry proof");
+                let mut headers = hyper::HeaderMap::new();
+                headers.insert(HEADER, proof.parse().unwrap());
+                headers.insert("range", "bytes=0-4095".parse().unwrap());
+                assert_eq!(incoming(&headers, &audience, path, chrono::Utc::now().timestamp()).unwrap(), Some(identity.did_key().unwrap()));
+                headers.insert("range", "bytes=4096-8191".parse().unwrap());
+                assert!(incoming(&headers, &audience, path, chrono::Utc::now().timestamp()).is_err());
+            }
+            assert!(outgoing(root.path(), "unknown", path, "").await.is_err());
+            assert!(outgoing(root.path(), "seller.onion.onion", path, "").await.is_err());
+            assert!(outgoing(root.path(), "unknown", "/content/public", "").await.unwrap().is_none());
+            assert_eq!(tokio::fs::read(root.path().join("federation/nodes.json")).await.unwrap(), bytes);
+        }
+    }
+
+    #[tokio::test]
+    async fn registered_rental_get_refuses_ambiguous_and_mismatched_peer_bindings() {
+        let root = tempfile::tempdir().unwrap();
+        tokio::fs::create_dir(root.path().join("federation")).await.unwrap();
+        let public = hex::encode([7; 32]);let did = crate::identity::did_key_from_pubkey_hex(&public).unwrap();
+        let first = serde_json::json!({"did":did,"pubkey":public,"onion":"seller.onion","trust_level":"trusted","added_at":"fixture"});
+        let mut second = first.clone();second["onion"] = "seller".into();
+        for nodes in [vec![first.clone(),second],vec![{let mut row=first.clone();row["pubkey"]=hex::encode([8;32]).into();row}]] {
+            let bytes=serde_json::to_vec(&serde_json::json!({"nodes":nodes})).unwrap();
+            tokio::fs::write(root.path().join("federation/nodes.json"),&bytes).await.unwrap();
+            assert!(outgoing(root.path(),"seller","/content/registered_fixture/rental/original","").await.is_err());
+            assert_eq!(tokio::fs::read(root.path().join("federation/nodes.json")).await.unwrap(),bytes);
+            assert!(!root.path().join("identity").exists());
+        }
     }
 
     #[tokio::test]

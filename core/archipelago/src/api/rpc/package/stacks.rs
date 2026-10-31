@@ -913,7 +913,7 @@ impl RpcHandler {
         )
         .await;
 
-        let db_pass = super::config::read_or_generate_secret("immich-db-password").await;
+        let db_pass = super::config::read_or_generate_secret(&self.config.data_dir, "immich-db-password").await;
 
         let mut postgres_cmd = tokio::process::Command::new("podman");
         postgres_cmd.args([
@@ -1071,7 +1071,7 @@ impl RpcHandler {
         let host_ip = &self.config.host_ip;
 
         // Read or generate btcpay DB password
-        let db_pass = super::config::read_or_generate_secret("btcpay-db-password").await;
+        let db_pass = super::config::read_or_generate_secret(&self.config.data_dir, "btcpay-db-password").await;
 
         let images = [
             &format!("{}/postgres:15.17", REGISTRY),
@@ -1299,8 +1299,8 @@ impl RpcHandler {
 
         install_log("INSTALL START: mempool (stack: mariadb + mempool-api + mempool-web)").await;
 
-        let db_pass = super::config::read_or_generate_secret("mempool-db-password").await;
-        let root_pass = super::config::read_or_generate_secret("mysql-root-db-password").await;
+        let db_pass = super::config::read_or_generate_secret(&self.config.data_dir, "mempool-db-password").await;
+        let root_pass = super::config::read_or_generate_secret(&self.config.data_dir, "mysql-root-db-password").await;
 
         let images = [
             &format!("{}/mariadb:11.4.10", REGISTRY),
@@ -1623,10 +1623,10 @@ impl RpcHandler {
         .await;
 
         // Generate secrets
-        let db_pass = super::config::read_or_generate_secret("indeedhub-db-password").await;
-        let jwt_secret = super::config::read_or_generate_secret("indeedhub-jwt").await;
+        let db_pass = super::config::read_or_generate_secret(&self.config.data_dir, "indeedhub-db-password").await;
+        let jwt_secret = super::config::read_or_generate_secret(&self.config.data_dir, "indeedhub-jwt").await;
         let minio_user = "indeeadmin";
-        let minio_pass = super::config::read_or_generate_secret("indeedhub-minio-password").await;
+        let minio_pass = super::config::read_or_generate_secret(&self.config.data_dir, "indeedhub-minio-password").await;
 
         let tmp_env = [format!("TMPDIR={user_tmp}")];
 

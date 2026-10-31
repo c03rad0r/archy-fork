@@ -1,0 +1,16 @@
+# UNINSTALLED USER unit. -D keeps the server in its own persistent service.
+# Same private /tmp view as the runtime user manager and worker; default socket.
+[Unit]
+Description=Archipelago persistent terminal server
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/tmux -f /etc/archipelago-c01/runtime-tmux.conf -D
+Restart=no
+KillMode=control-group
+TimeoutStopSec=infinity
+SendSIGKILL=no
+UMask=0077
+
+[Install]
+WantedBy=default.target

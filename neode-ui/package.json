@@ -1,7 +1,7 @@
 {
   "name": "neode-ui",
   "private": true,
-  "version": "1.9.1-alpha",
+  "version": "2.0.0-alpha+uat",
   "type": "module",
   "scripts": {
     "start": "./start-dev.sh",
@@ -37,6 +37,7 @@
     "fuse.js": "^7.1.0",
     "gsap": "^3.15.0",
     "leaflet": "^1.9.4",
+    "nostr-tools": "2.23.9",
     "pinia": "^3.0.4",
     "qr-scanner": "^1.4.2",
     "qrcode": "^1.5.4",

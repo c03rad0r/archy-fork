@@ -84,6 +84,7 @@ import { useAppStore } from '../stores/app'
 import { useAppLauncherStore } from '../stores/appLauncher'
 import { dummyApps } from '../utils/dummyApps'
 import { rpcClient } from '@/api/rpc-client'
+import { fetchPackageCredentials } from '@/api/packageCredentials'
 import { useCachedResource } from '@/composables/useCachedResource'
 import type { AppCredentialsResponse } from '@/types/api'
 import BackButton from '@/components/BackButton.vue'
@@ -190,13 +191,7 @@ const bitcoinSynced = computed(() => bitcoinSyncPercent.value >= 99.9)
 const credentialsResource = useCachedResource<AppCredentialsResponse | null>({
   key: `app-details:credentials:${appId.value}`,
   fetcher: async (signal) => {
-    const result = await rpcClient.call<AppCredentialsResponse>({
-      method: 'package.credentials',
-      params: { app_id: packageKey.value },
-      signal,
-      dedup: true,
-      timeout: 5000,
-    })
+    const result = await fetchPackageCredentials(packageKey.value, { signal, timeout: 5000 })
     return resolveAppCredentials(packageKey.value, result)
   },
   ttlMs: 30_000,

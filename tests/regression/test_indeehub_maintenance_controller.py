@@ -34,6 +34,37 @@ class MaintenanceTests(unittest.TestCase):
   changed=members();changed[0]['config_sha256']='d'*64
   with self.assertRaisesRegex(RuntimeError,'terms changed'):self.controller.acquire(changed)
   self.assertEqual(self.calls,[])
+ def test_second_operation_refuses_while_another_maintenance_journal_is_unfinished(self):
+  foreign=str(uuid.uuid4())
+  foreign_path=self.root/'update-transactions'/'indeehub-maintenance'/foreign/'journal.json'
+  module.atomic(foreign_path,{'operation_id':foreign,'phase':'Drained','backup_complete':True})
+  with self.assertRaisesRegex(RuntimeError,'unfinished maintenance operation'):
+   module.Controller(self.root,str(uuid.uuid4()),0,self.command_runner)
+  self.assertEqual(self.calls,[])
+ def test_second_operation_ignores_only_terminal_released_journals_with_matching_runtime_authority(self):
+  foreign=str(uuid.uuid4())
+  foreign_path=self.root/'update-transactions'/'indeehub-maintenance'/foreign/'journal.json'
+  module.atomic(foreign_path,{'operation_id':foreign,'phase':'Released','outcome':'committed'})
+  runtime_path=self.root/'update-transactions'/'supervised'/(foreign+'.json')
+  module.atomic(runtime_path,{'id':foreign,'phase':'Committed'})
+  candidate=module.Controller(self.root,str(uuid.uuid4()),0,self.command_runner)
+  self.assertIsNone(candidate.record)
+  self.assertEqual(self.calls,[])
+ def test_second_operation_refuses_dangling_foreign_journal_symlink(self):
+  foreign=str(uuid.uuid4())
+  operation_path=self.root/'update-transactions'/'indeehub-maintenance'/foreign
+  operation_path.mkdir(parents=True)
+  (operation_path/'journal.json').symlink_to(operation_path/'missing-journal')
+  with self.assertRaisesRegex(RuntimeError,'journal changed'):
+   module.Controller(self.root,str(uuid.uuid4()),0,self.command_runner)
+  self.assertEqual(self.calls,[])
+ def test_second_operation_refuses_terminal_shape_without_runtime_authority(self):
+  foreign=str(uuid.uuid4())
+  foreign_path=self.root/'update-transactions'/'indeehub-maintenance'/foreign/'journal.json'
+  module.atomic(foreign_path,{'operation_id':foreign,'phase':'Released','outcome':'committed'})
+  with self.assertRaisesRegex(RuntimeError,'recovery first'):
+   module.Controller(self.root,str(uuid.uuid4()),0,self.command_runner)
+  self.assertEqual(self.calls,[])
  def test_release_lost_reply_is_idempotent_but_never_removes_foreign_fence(self):
   c=self.controller;c.record={'operation_id':self.operation,'phase':'Released','outcome':'committed'};c.save()
   c.fence.parent.mkdir(parents=True);c.fence.write_text(self.operation)

@@ -541,12 +541,9 @@ async function handleTotpVerify() {
   error.value = null
 
   try {
-    if (useBackupCode.value) {
-      await rpcClient.loginBackup(totpCode.value)
-    } else {
-      await rpcClient.loginTotp(totpCode.value)
-    }
-    await store.completeLoginAfterTotp()
+    await store.completeLoginAfterTotp(() => useBackupCode.value
+      ? rpcClient.loginBackup(totpCode.value)
+      : rpcClient.loginTotp(totpCode.value))
     stopSynthwave()
     whooshAway.value = true
     playLoginSuccessWhoosh()

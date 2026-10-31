@@ -365,7 +365,8 @@ impl RpcHandler {
                 plans,
                 LegacyIndeeMaintenance::new(guard)?,
             )
-            .await?;
+            .await?
+            .with_runtime_data_dir(self.config.runtime_data_dir().to_path_buf());
             let targets = adapter.reviewed_targets(&targets).await?;
             crate::container::supervised_update::execute(guard, package_id, &targets, &adapter)
                 .await
@@ -413,7 +414,8 @@ impl RpcHandler {
             load_reviewed_plans(&self.config.data_dir, package_id)?,
             LegacyIndeeMaintenance::new(guard)?,
         )
-        .await?;
+        .await?
+        .with_runtime_data_dir(self.config.runtime_data_dir().to_path_buf());
         let targets = adapter.reviewed_targets(&catalog).await?;
         for target in &targets {
             let original = adapter.capture(&target.name).await?;

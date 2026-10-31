@@ -1,20 +1,123 @@
 use super::{build_response, ApiHandler};
+pub(crate) use crate::content_lightning::OPERATION_ROUTE as ROUTE;
 use crate::content_lightning::{Binding, Journal, Phase};
 use anyhow::{Context, Result};
 use hyper::{body::HttpBody, Body, Method, Request, Response, StatusCode};
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncReadExt;
-pub(crate) const ROUTE: &str = "/content/lightning/v1/operation";
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Operation {
     pub binding: Binding,
     pub action: String,
 }
+
+#[cfg(test)]
+mod retained_source_tests {
+    use super::*;
+    use crate::content_lightning::{Invoice, InvoiceNode, Status};
+    use crate::content_server::retained_offer_test_support::{self as support, Fixture, Swap, PUBLIC};
+    use std::{path::PathBuf, sync::{Mutex, atomic::{AtomicUsize, Ordering}}};
+
+    #[derive(Default)]
+    struct FakeNode {
+        creates: AtomicUsize,
+        invoice: Mutex<Option<Invoice>>,
+    }
+    impl InvoiceNode for FakeNode {
+        async fn prepare_creation(&self) -> Result<()> { Ok(()) }
+        async fn lookup(&self, _: &str) -> Result<Option<Invoice>> { Ok(self.invoice.lock().unwrap().clone()) }
+        async fn add(&self, binding: &Binding, preimage: &str) -> Result<()> {
+            use sha2::Digest;
+            self.creates.fetch_add(1, Ordering::SeqCst);
+            *self.invoice.lock().unwrap() = Some(Invoice {
+                payment_hash: hex::encode(sha2::Sha256::digest(hex::decode(preimage)?)),
+                bolt11: "synthetic-settled-invoice".into(), price_sats: binding.price_sats,
+                state: "SETTLED".into(), paid_sats: Some(binding.price_sats),
+                paid_msats: Some(binding.price_sats * 1000),
+            });
+            anyhow::bail!("simulated lost AddInvoice reply")
+        }
+        async fn cancel(&self, _: &str) -> Result<()> { panic!("unexpected cancellation") }
+    }
+    struct FakeDriver { manager: PathBuf, node: FakeNode }
+    impl InvoiceDriver for FakeDriver {
+        async fn drive(&self, journal: &Journal, binding: &Binding, cancel: bool) -> Result<Status> {
+            // Inspect the actual retained bytes at the financial boundary,
+            // before permitting even a simulated AddInvoice.
+            let source = journal.seller(binding)?.unwrap().source.unwrap();
+            support::assert_retained(&self.manager, &source.sha256, source.size);
+            crate::content_lightning::drive(journal, binding, &self.node, cancel).await
+        }
+    }
+    #[tokio::test]
+    async fn invoice_boundary_retains_admitted_bytes_and_never_reissues_after_root_swap() {
+        for swap in [Swap::FileBrowserRoot, Swap::RuntimeAncestor] {
+            let fixture = Fixture::new().await;
+            let driver = FakeDriver { manager: fixture.manager.clone(), node: FakeNode::default() };
+            let binding = fixture.binding();
+            let hook = fixture.arm_swap(swap);
+            let create = Operation { binding: binding.clone(), action: "create".into() };
+            let response = fixture.handler.handle_lightning_purchase_with_driver(fixture.request(ROUTE, &create), &driver).await.unwrap();
+            assert!(hook.fired());
+            let status: Status = serde_json::from_slice(&hyper::body::to_bytes(response.into_body()).await.unwrap()).unwrap();
+            assert_eq!(status.state, Phase::Settled);
+            let source = status.source.as_ref().unwrap();
+            fixture.assert_snapshots(&source.sha256, source.size);
+            assert_eq!(driver.node.creates.load(Ordering::SeqCst), 1);
+            fixture.unshare().await;
+            let no_readmission = fixture.forbid_readmission();
+            for action in ["create", "status", "download"] {
+                let operation = Operation { binding: binding.clone(), action: action.into() };
+                let response = fixture.handler.handle_lightning_purchase_with_driver(fixture.request(ROUTE, &operation), &driver).await.unwrap();
+                let bytes = hyper::body::to_bytes(response.into_body()).await.unwrap();
+                if action == "download" { assert_eq!(bytes.as_ref(), PUBLIC.as_slice()); }
+                else { assert_eq!(serde_json::from_slice::<Status>(&bytes).unwrap(), status); }
+            }
+            assert!(!no_readmission.fired());
+            assert_eq!(driver.node.creates.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn changed_admitted_source_refuses_before_invoice_publication_or_dispatch() {
+        let fixture = Fixture::new().await;
+        let driver = FakeDriver { manager: fixture.manager.clone(), node: FakeNode::default() };
+        let path = fixture.runtime.join("filebrowser/node_key");
+        let hook = support::install(&fixture.manager, move || std::fs::write(path, b"changed size").unwrap());
+        let binding = fixture.binding();
+        let operation = Operation { binding: binding.clone(), action: "create".into() };
+        assert!(fixture.handler.handle_lightning_purchase_with_driver(fixture.request(ROUTE, &operation), &driver).await.is_err());
+        assert!(hook.fired());
+        assert_eq!(driver.node.creates.load(Ordering::SeqCst), 0);
+        assert!(Journal::open(&fixture.manager).await.unwrap().seller(&binding).unwrap().is_none());
+        assert!(!fixture.manager.join("content-snapshots").exists());
+    }
+}
+
+// Keep the real financial adapter unchanged; tests inject this last boundary
+// while exercising authentication, source admission, snapshots and publication.
+trait InvoiceDriver {
+    async fn drive(&self, journal: &Journal, binding: &Binding, cancel: bool) -> Result<crate::content_lightning::Status>;
+}
+struct NativeInvoiceDriver<'a>(&'a crate::api::rpc::RpcHandler);
+impl InvoiceDriver for NativeInvoiceDriver<'_> {
+    async fn drive(&self, journal: &Journal, binding: &Binding, cancel: bool) -> Result<crate::content_lightning::Status> {
+        self.0.drive_external_invoice(journal, binding, cancel).await
+    }
+}
 impl ApiHandler {
     pub(super) async fn handle_lightning_purchase(
         &self,
+        request: Request<Body>,
+    ) -> Result<Response<Body>> {
+        self.handle_lightning_purchase_with_driver(request, &NativeInvoiceDriver(&self.rpc_handler)).await
+    }
+
+    async fn handle_lightning_purchase_with_driver<D: InvoiceDriver>(
+        &self,
         mut request: Request<Body>,
+        driver: &D,
     ) -> Result<Response<Body>> {
         anyhow::ensure!(
             request.method() == Method::POST && request.uri().path() == ROUTE,
@@ -84,22 +187,8 @@ impl ApiHandler {
                     && crate::content_server::method_accepted(&item.access, "lightning"),
                 "Invoice price or accepted method changed"
             );
-            crate::content_server::ensure_payment_source_available(&self.config.data_dir, item)
+            let source = crate::content_server::admit_payment_source(&self.config.data_dir, self.config.runtime_data_dir(), item)
                 .await?;
-            let source = crate::content_server::content_file_path(&self.config.data_dir, item);
-            let roots = [
-                self.config.data_dir.join("content/files"),
-                self.config.data_dir.join("filebrowser"),
-            ];
-            let (root, relative) = roots
-                .iter()
-                .find_map(|root| {
-                    source
-                        .strip_prefix(root)
-                        .ok()
-                        .map(|p| (root.clone(), p.to_path_buf()))
-                })
-                .context("Unsupported invoice source root")?;
             let data = self.config.data_dir.clone();
             let id = binding.content_id.clone();
             struct CancelCopy(std::sync::Arc<std::sync::atomic::AtomicBool>);
@@ -115,9 +204,8 @@ impl ApiHandler {
             let snapshot = tokio::task::spawn_blocking(move || {
                 crate::content_snapshot::prepare(
                     &data,
-                    &root,
                     &id,
-                    &relative,
+                    source,
                     &crate::media_registration::Limits {
                         max_bytes: 64 * 1024 * 1024 * 1024,
                         cancelled: &cancelled,
@@ -163,8 +251,8 @@ impl ApiHandler {
         {
             saved.status()
         } else {
-            self.rpc_handler
-                .drive_external_invoice(&journal, binding, operation.action == "cancel")
+            driver
+                .drive(&journal, binding, operation.action == "cancel")
                 .await?
         };
         // The original legacy delivery mechanism remains usable by its hash.

@@ -194,6 +194,23 @@ impl RpcHandler {
             false
         };
 
+        // Read only the owner's bounded authenticated projection. Never read
+        // its protected journal directly and never retain a prior ready state
+        // when this fresh inspection fails.
+        let terminal_workspace = match crate::d09_lifecycle::inspect().await {
+            Ok(status) => status.sanitized_json(),
+            Err(_) => serde_json::json!({
+                "schema_version": 1,
+                "state": "UNKNOWN",
+                "reason": "AUTHENTICATED_INSPECT_UNAVAILABLE",
+                "transaction_id": null,
+                "receiving_backend_sha256": null,
+                "paired_frontend_sha256": null,
+                "service_invocation_id": null,
+                "observed_at": null,
+            }),
+        };
+
         Ok(serde_json::json!({
             "current_version": state.current_version,
             "last_check": state.last_check,
@@ -201,6 +218,7 @@ impl RpcHandler {
             "update_in_progress": state.update_in_progress,
             "rollback_available": state.rollback_available,
             "manifest_mirror": state.manifest_mirror,
+            "terminal_workspace": terminal_workspace,
             "download_progress": if active || completed {
                 Some(serde_json::json!({
                     "bytes_downloaded": downloaded,

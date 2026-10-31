@@ -235,6 +235,43 @@ impl RpcHandler {
         Ok(serde_json::to_value(result)?)
     }
 
+    /// Connect LND to a remote peer without funding a channel.
+    ///
+    /// This is used by inbound-liquidity providers: the local node keeps an
+    /// outbound peer connection alive so the provider can open a channel back
+    /// to a node that may not have a publicly reachable 9735 port.
+    pub(in crate::api::rpc) async fn handle_lnd_connectpeer(
+        &self,
+        params: Option<serde_json::Value>,
+    ) -> Result<serde_json::Value> {
+        let params = params.unwrap_or_default();
+        let pubkey = params
+            .get("pubkey")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| anyhow::anyhow!("Missing 'pubkey' parameter"))?;
+        let address = params
+            .get("address")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| anyhow::anyhow!("Missing 'address' parameter"))?;
+
+        validate_peer(pubkey, address)?;
+        let (client, macaroon_hex) = self.lnd_client().await?;
+        tokio::time::timeout(
+            std::time::Duration::from_secs(55),
+            connect_inbound_peer(
+                &client,
+                LND_REST_BASE_URL,
+                &macaroon_hex,
+                pubkey,
+                address,
+                15,
+            ),
+        )
+        .await
+        .context("Peer connection timed out; retry before purchasing")??;
+        Ok(serde_json::json!({ "connected": true }))
+    }
+
     pub(in crate::api::rpc) async fn handle_lnd_openchannel(
         &self,
         params: Option<serde_json::Value>,
@@ -250,11 +287,7 @@ impl RpcHandler {
             .ok_or_else(|| anyhow::anyhow!("Missing 'amount' parameter (sats)"))?;
 
         // Validate pubkey: must be 66-char hex (compressed secp256k1)
-        if pubkey.len() != 66 || !pubkey.chars().all(|c| c.is_ascii_hexdigit()) {
-            return Err(anyhow::anyhow!(
-                "Invalid pubkey: must be 66-character hex string"
-            ));
-        }
+        validate_pubkey(pubkey)?;
 
         if amount < 20000 {
             return Err(anyhow::anyhow!(
@@ -292,9 +325,7 @@ impl RpcHandler {
         // "peer is not online".
         if let Some(addr) = params.get("address").and_then(|v| v.as_str()) {
             // Validate peer address format (host:port)
-            if addr.len() > 256 || addr.contains('\0') || addr.contains(' ') {
-                return Err(anyhow::anyhow!("Invalid peer address format"));
-            }
+            validate_address(addr)?;
             let connect_body = serde_json::json!({
                 "addr": { "pubkey": pubkey, "host": addr },
                 "perm": false,
@@ -552,6 +583,111 @@ impl RpcHandler {
     }
 }
 
+/// Fixed local REST base in production; injectable only for loopback tests.
+async fn connect_inbound_peer(
+    client: &reqwest::Client,
+    base: &str,
+    macaroon: &str,
+    pubkey: &str,
+    address: &str,
+    attempts: usize,
+) -> Result<()> {
+    validate_peer(pubkey, address)?;
+    let response = client
+        .post(format!("{base}/v1/peers"))
+        .header("Grpc-Metadata-macaroon", macaroon)
+        .json(&serde_json::json!({
+            "addr": { "pubkey": pubkey, "host": address },
+            "perm": true, "timeout": "30"
+        }))
+        .timeout(std::time::Duration::from_secs(35))
+        .send()
+        .await
+        .context("Failed to connect to peer")?;
+    let status = response.status();
+    let body: serde_json::Value = response
+        .json()
+        .await
+        .context("Invalid peer connection response")?;
+    let message = body["message"].as_str().unwrap_or("Unknown error");
+    if !status.is_success() && !message.contains("already connected") {
+        if lnd_still_starting(message) {
+            anyhow::bail!("{LND_STARTING_MSG}");
+        }
+        anyhow::bail!("Failed to connect to peer: {message}");
+    }
+    // perm=true queues a dial; even an 'already connected' response must be
+    // checked against the actual live peer list before purchase handoff.
+    for attempt in 0..attempts {
+        let peers: serde_json::Value = client
+            .get(format!("{base}/v1/peers"))
+            .header("Grpc-Metadata-macaroon", macaroon)
+            .timeout(std::time::Duration::from_secs(3))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        if peers["peers"].as_array().is_some_and(|peers| {
+            peers
+                .iter()
+                .any(|peer| peer["pub_key"].as_str() == Some(pubkey))
+        }) {
+            return Ok(());
+        }
+        if attempt + 1 < attempts {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+    }
+    anyhow::bail!("Peer connection requested but not yet online. Please retry before purchasing.");
+}
+
+fn validate_pubkey(pubkey: &str) -> Result<()> {
+    anyhow::ensure!(
+        pubkey.len() == 66
+            && (pubkey.starts_with("02") || pubkey.starts_with("03"))
+            && pubkey.chars().all(|c| c.is_ascii_hexdigit()),
+        "Invalid pubkey: must be 66-character hex string"
+    );
+    Ok(())
+}
+
+fn validate_address(address: &str) -> Result<()> {
+    anyhow::ensure!(
+        !address.is_empty()
+            && address.len() <= 256
+            && !address.contains('\0')
+            && !address.contains(char::is_whitespace),
+        "Invalid peer address format"
+    );
+    if let Ok(socket) = address.parse::<std::net::SocketAddr>() {
+        anyhow::ensure!(socket.port() != 0, "Invalid peer address port");
+        return Ok(());
+    }
+    let (host, port) = address
+        .rsplit_once(':')
+        .ok_or_else(|| anyhow::anyhow!("Invalid peer address: expected host:port"))?;
+    anyhow::ensure!(
+        port.parse::<u16>().is_ok_and(|port| port != 0)
+            && !host.is_empty()
+            && host.len() <= 253
+            && host.split('.').all(|label| !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'-')),
+        "Invalid peer address format"
+    );
+    Ok(())
+}
+
+fn validate_peer(pubkey: &str, address: &str) -> Result<()> {
+    validate_pubkey(pubkey)?;
+    validate_address(address)
+}
+
 /// LND's CloseChannel REST endpoint takes fee selection as query parameters.
 /// With neither parameter LND uses a lax target; keep legacy clients on our
 /// explicit next-block target rather than silently accepting that default.
@@ -603,6 +739,103 @@ fn close_channel_fee_query(params: &serde_json::Value) -> Result<Vec<(&'static s
 #[cfg(test)]
 mod close_fee_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn inbound_connect_checks_live_peer_without_opening_channel() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for online in [true, false] {
+            let key = format!("02{}", "a".repeat(64));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let peer_key = key.clone();
+            let server = tokio::spawn(async move {
+                for method in ["POST", "GET"] {
+                    let (mut stream, _) = listener.accept().await.unwrap();
+                    let mut request = Vec::new();
+                    loop {
+                        let mut chunk = [0; 4096];
+                        let n = stream.read(&mut chunk).await.unwrap();
+                        assert!(n > 0);
+                        request.extend_from_slice(&chunk[..n]);
+                        let text = String::from_utf8_lossy(&request);
+                        if let Some(end) = text.find("\r\n\r\n") {
+                            let length = text[..end]
+                                .lines()
+                                .find_map(|line| {
+                                    line.to_lowercase()
+                                        .strip_prefix("content-length:")
+                                        .and_then(|v| v.trim().parse::<usize>().ok())
+                                })
+                                .unwrap_or(0);
+                            if request.len() >= end + 4 + length {
+                                break;
+                            }
+                        }
+                    }
+                    let text = String::from_utf8(request).unwrap();
+                    assert!(text.starts_with(&format!("{method} /v1/peers ")));
+                    assert!(text.to_lowercase().contains("grpc-metadata-macaroon: test"));
+                    if method == "POST" {
+                        let body: serde_json::Value =
+                            serde_json::from_str(text.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+                        assert_eq!(body["perm"], true);
+                        assert_eq!(body["addr"]["pubkey"], peer_key);
+                        assert!(body.get("local_funding_amount").is_none());
+                    }
+                    let body = if method == "POST" {
+                        "{}".to_string()
+                    } else if online {
+                        serde_json::json!({"peers":[{"pub_key":peer_key}]}).to_string()
+                    } else {
+                        "{\"peers\":[]}".to_string()
+                    };
+                    stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).as_bytes()).await.unwrap();
+                }
+            });
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            let result = connect_inbound_peer(
+                &client,
+                &format!("http://{addr}"),
+                "test",
+                &key,
+                "45.79.192.236:9735",
+                1,
+            )
+            .await;
+            assert_eq!(result.is_ok(), online);
+            server.await.unwrap();
+        }
+    }
+
+    #[test]
+    fn peer_validation_rejects_malformed_inbound_setup_values() {
+        let key = format!("02{}", "a".repeat(64));
+        assert!(validate_peer(&key, "45.79.192.236:9735").is_ok());
+        assert!(validate_peer("short", "45.79.192.236:9735").is_err());
+        assert!(validate_peer(&key, "").is_err());
+        assert!(validate_peer(&key, "bad host:9735").is_err());
+        for address in [
+            "peer.example:9735",
+            "127.0.0.1:9735",
+            "[::1]:9735",
+            "example.onion:9735",
+        ] {
+            assert!(validate_peer(&key, address).is_ok(), "{address}");
+        }
+        for address in [
+            "peer.example",
+            "peer.example:0",
+            "peer.example:65536",
+            "https://peer.example:9735",
+            "peer.example:9735/path",
+            "bad..example:9735",
+            "peer\u{7}.example:9735",
+        ] {
+            assert!(validate_peer(&key, address).is_err(), "{address}");
+        }
+        assert!(validate_peer(&format!("04{}", "a".repeat(64)), "peer.example:9735").is_err());
+    }
+
     #[test]
     fn close_fee_query_forwards_presets_custom_and_legacy_default() {
         for target in [1, 3, 6, 1008] {

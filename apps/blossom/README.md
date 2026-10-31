@@ -7,13 +7,15 @@ for lifecycle and catalogue acceptance.
 
 ## Package contract
 
-- MIT upstream `hzrd149/blossom-server` 6.4.1, source commit
+- Official multi-architecture Deno `debian-2.9.7` base pinned by manifest
+  digest, plus MIT upstream `hzrd149/blossom-server` 6.4.1, source commit
   `a492dc61c4a581bbd0992546b2aec6f9aa543f75`. The Dockerfile verifies the source
   archive SHA-256 and uses upstream's frozen dependency lock for the server.
 - Manifest-owned local build; the runtime payload must include `docker/blossom`.
   No unpublished registry image is advertised. Initial installation needs access
   to the open-source build dependencies; normal startup uses cached dependencies.
-- Rootless container, read-only root, no capabilities, no new privileges,
+- Rootless container with explicit process UID/GID `1000:1000` (candidate
+  `6.4.1-archy.4`), read-only root, no capabilities, no new privileges,
   explicit `slirp4netns`. Host port 8191 binds IPv4 loopback behind AppGate.
   Keep that private backend binding: any FIPS/IPv6 ingress belongs at the gate.
 - Persistent data and SQLite under `/var/lib/archipelago/blossom/data`.
@@ -40,7 +42,24 @@ asset serving must authorize exact selected hashes; external replication require
 its own explicit content/destination review. An inaccessible local URL is not a
 working public Blossom endpoint.
 
-## Qualification evidence — 2026-10-08
+## Current candidate qualification — 2026-10-21
+
+The disposable `tests/apps/blossom/run-disposable.sh` fixture builds on the
+separately built candidate image. It checks the explicit nonroot user, pinned
+base contract, authenticated protocol negatives, exact bytes, active-content
+headers, retention across container recreation, and authorized deletion (the
+pinned upstream returns HTTP 204). Tests use synthetic keys/data and no external
+network. This is not installed upgrade or physical signer acceptance.
+
+The earlier image inherited a root process user. Before upgrading existing
+installations to `6.4.1-archy.4`, back up and inspect the app's data ownership.
+The manifest now declares `data_uid: 1000:1000`; verify migration preserves the
+SQLite database, blob bytes and ownership records and allows the new process
+to read/write its own data. Do not delete or reset data to fix permissions, and
+do not apply ownership changes to unrelated apps. Installed migration and
+rollback are still required; older evidence below does not qualify this change.
+
+## Historical qualification evidence — 2026-10-08
 
 - Manifest preflight: 16 passed, no warnings. Generated catalogue drift: zero.
 - Candidate built and started on Framework with read-only root and the declared

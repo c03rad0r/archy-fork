@@ -1,5 +1,6 @@
 pub mod bitcoin_simulator;
 pub mod health_monitor;
+mod image_identity;
 pub mod image_verify;
 pub mod manifest;
 pub mod podman_client;

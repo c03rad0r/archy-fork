@@ -1,5 +1,5 @@
 app:
-  id: archipelago-app-starter
+  id: 'archipelago-app-starter'
   name: Archipelago App Starter
   version: 0.1.0
   description: A minimal Archipelago design-system starter with responsive states.
@@ -24,10 +24,9 @@ app:
       bind: 127.0.0.1
       auth: gated
   volumes:
-    - type: bind
-      source: /var/lib/archipelago/archipelago-app-starter
-      target: /data
-      options: [rw]
+    - type: tmpfs
+      target: /tmp
+      options: [rw, nosuid, nodev, size=16m]
   health_check:
     type: http
     endpoint: http://127.0.0.1:8080

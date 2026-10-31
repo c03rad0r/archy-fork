@@ -115,27 +115,57 @@ async fn save_catalog_unlocked(data_dir: &Path, catalog: &ContentCatalog) -> Res
     Ok(())
 }
 
-/// Get the full filesystem path for a content item.
-/// Checks the dedicated content/files/ directory first, then falls back to the
-/// FileBrowser data directory (where users manage files via the web UI).
-pub fn content_file_path(data_dir: &Path, item: &ContentItem) -> PathBuf {
-    // Strip leading slash from filename for path joining
-    let clean_name = item.filename.trim_start_matches('/');
+// Pin every component of the configured root and source directory. In
+// particular, `runtime/filebrowser` itself must not be a replaceable symlink.
+fn open_source_root(path: &Path) -> Result<std::fs::File> {
+    crate::runtime_read::pin_root(path)
+}
 
-    // Primary: dedicated content directory
-    let primary = data_dir.join(CONTENT_DIR).join(clean_name);
-    if primary.exists() {
-        return primary;
+enum SharedAdmission {
+    Readable(std::fs::File),
+    Runtime { root: std::fs::File, path: PathBuf, relative: PathBuf },
+}
+
+/// Resolve one explicit source class and return its admitted descriptor, never
+/// a pathname to reopen after validation. open_cloud_file uses openat2 beneath
+/// the pinned root with NO_SYMLINKS (also excludes magic links), checks the
+/// O_PATH inode is regular, and reopens only that held descriptor for reading.
+fn open_shared_file(data_dir: &Path, runtime_data_dir: &Path, filename: &str) -> Result<SharedAdmission> {
+    let relative = Path::new(filename.trim_start_matches('/'));
+    anyhow::ensure!(!relative.as_os_str().is_empty()
+        && relative.components().all(|part| matches!(part, std::path::Component::Normal(_))),
+        "Invalid shared filename");
+    let open = |root: &Path| {
+        let root = open_source_root(root)?;
+        crate::media_registration::open_cloud_file(&root, relative)
+    };
+    match open(&data_dir.join(CONTENT_DIR)) {
+        Ok(file) => Ok(SharedAdmission::Readable(file)),
+        Err(error) if error.downcast_ref::<std::io::Error>()
+            .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) => {
+                let path = runtime_data_dir.join("filebrowser");
+                let root = open_source_root(&path)?;
+                match crate::media_registration::open_cloud_file(&root, relative) {
+                    Ok(file) => Ok(SharedAdmission::Readable(file)),
+                    Err(error) if error.downcast_ref::<std::io::Error>()
+                        .is_some_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied) =>
+                        Ok(SharedAdmission::Runtime { root, path, relative: relative.to_owned() }),
+                    Err(error) => Err(error),
+                }
+            }
+        Err(error) => Err(error),
     }
+}
 
-    // Fallback: FileBrowser data directory (users share files managed via FileBrowser)
-    let fb_path = data_dir.join("filebrowser").join(clean_name);
-    if fb_path.exists() {
-        return fb_path;
-    }
-
-    // Return primary path even if it doesn't exist (caller checks existence)
-    primary
+pub(crate) async fn open_shared_content(data_dir: &Path, runtime_data_dir: &Path, filename: &str) -> Result<fs::File> {
+    let manager = data_dir.to_path_buf();
+    let runtime = runtime_data_dir.to_path_buf();
+    let filename = filename.to_owned();
+    let file = match tokio::task::spawn_blocking(move || open_shared_file(&manager, &runtime, &filename)).await?? {
+        SharedAdmission::Readable(file) => file,
+        SharedAdmission::Runtime { root, path, relative } => crate::runtime_read::read(root, path, relative).await?,
+    };
+    Ok(fs::File::from_std(file))
 }
 
 pub(crate) fn validate_onchain_payment_price(price_sats: u64) -> Result<()> {
@@ -153,30 +183,82 @@ pub(crate) async fn ensure_payment_source_available(
     data_dir: &Path,
     item: &ContentItem,
 ) -> Result<()> {
-    let path = content_file_path(data_dir, item);
-    let canonical = fs::canonicalize(&path)
-        .await
-        .context("The shared file is currently unavailable; no payment request was created")?;
-    let mut inside_root = false;
-    for root in [data_dir.join(CONTENT_DIR), data_dir.join("filebrowser")] {
-        if let Ok(root) = fs::canonicalize(root).await {
-            inside_root |= canonical.starts_with(root);
-        }
-    }
-    anyhow::ensure!(inside_root, "The shared file is outside the content roots");
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    let file = options
-        .open(&canonical)
-        .await
-        .context("The shared file cannot be opened; no payment request was created")?;
-    let metadata = file.metadata().await?;
-    anyhow::ensure!(metadata.is_file() && metadata.len() > 0 && metadata.len() == item.size_bytes,
-        "The shared file has changed or is unavailable; refresh its catalog before accepting payment");
+    ensure_payment_source_available_with_runtime(data_dir, data_dir, item).await
+}
+
+pub(crate) async fn ensure_payment_source_available_with_runtime(
+    data_dir: &Path,
+    runtime_data_dir: &Path,
+    item: &ContentItem,
+) -> Result<()> {
+    // Readiness-only legacy callers do not create retained snapshots. Retained
+    // offer callers must consume the capability instead of using this wrapper.
+    let _source = admit_payment_source(data_dir, runtime_data_dir, item).await?;
     Ok(())
 }
+
+/// An admitted, read-only source tied to the selected catalog item and inode.
+/// Private fields prevent snapshot callers substituting a pathname or an
+/// independently reopened file after preflight. Not Clone: move it to the worker.
+#[must_use = "Retained offers must consume the admitted source in snapshot preparation"]
+pub(crate) struct AdmittedPaymentSource {
+    file: std::fs::File,
+    content_id: String,
+    relative: PathBuf,
+    stamp: crate::media_registration::SourceStamp,
+}
+
+impl AdmittedPaymentSource {
+    fn new(file: std::fs::File, item: &ContentItem) -> Result<Self> {
+        let stamp = crate::media_registration::SourceStamp::read(&file)?;
+        let metadata = file.metadata()?;
+        anyhow::ensure!(metadata.is_file() && metadata.len() > 0 && metadata.len() == item.size_bytes
+            && crate::media_registration::SourceStamp::read(&file)? == stamp,
+            "The shared file has changed or is unavailable; refresh its catalog before accepting payment");
+        Ok(Self {
+            file,
+            content_id: item.id.clone(),
+            relative: PathBuf::from(item.filename.trim_start_matches('/')),
+            stamp,
+        })
+    }
+
+    pub(crate) fn into_snapshot_parts(self, content_id: &str) -> Result<(std::fs::File, PathBuf, crate::media_registration::SourceStamp)> {
+        anyhow::ensure!(self.content_id == content_id
+            && crate::media_registration::SourceStamp::read(&self.file)? == self.stamp,
+            "Admitted shared source changed before snapshot preparation");
+        Ok((self.file, self.relative, self.stamp))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_test_root(root: &Path, content_id: &str, relative: &Path) -> Result<Self> {
+        let root = open_source_root(root)?;
+        let file = crate::media_registration::open_cloud_file(&root, relative)?;
+        let item = ContentItem {
+            id: content_id.into(), filename: relative.to_str().context("Test filename")?.into(),
+            size_bytes: file.metadata()?.len(), mime_type: String::new(), description: String::new(),
+            access: AccessControl::Free, availability: Availability::Nobody, added_at: String::new(),
+        };
+        Self::new(file, &item)
+    }
+}
+
+pub(crate) async fn admit_payment_source(
+    data_dir: &Path,
+    runtime_data_dir: &Path,
+    item: &ContentItem,
+) -> Result<AdmittedPaymentSource> {
+    let file = open_shared_content(data_dir, runtime_data_dir, &item.filename).await
+        .context("The shared file cannot be opened; no payment request was created")?;
+    let source = AdmittedPaymentSource::new(file.into_std().await, item)?;
+    #[cfg(test)]
+    retained_offer_test_support::after_admission(data_dir);
+    Ok(source)
+}
+
+#[cfg(test)]
+#[path = "retained_offer_test_support.rs"]
+pub(crate) mod retained_offer_test_support;
 
 /// Add a content item to the catalog.
 ///
@@ -350,24 +432,60 @@ pub async fn serve_content(
     range: Option<ByteRange>,
     owner_session: bool,
 ) -> Result<ServeResult> {
-    serve_content_with(
+    serve_content_with_runtime(data_dir, data_dir, id, payment_token, invoice_hash, peer_did, range, owner_session).await
+}
+
+pub(crate) async fn serve_content_with_runtime(
+    data_dir: &Path,
+    runtime_data_dir: &Path,
+    id: &str,
+    payment_token: Option<&str>,
+    invoice_hash: Option<&str>,
+    peer_did: Option<&str>,
+    range: Option<ByteRange>,
+    owner_session: bool,
+) -> Result<ServeResult> {
+    serve_content_with_runtime_verifier(data_dir, runtime_data_dir, id, payment_token,
+        invoice_hash, peer_did, range, owner_session,
+        |token, amount| async move { verify_payment_token(data_dir, &token, amount).await }).await
+}
+
+// Only the payment boundary is injectable here; tests exercise the same source
+// admission and manager-only preparation closure as the HTTP entry point.
+async fn serve_content_with_runtime_verifier<V, VF>(
+    data_dir: &Path,
+    runtime_data_dir: &Path,
+    id: &str,
+    payment_token: Option<&str>,
+    invoice_hash: Option<&str>,
+    peer_did: Option<&str>,
+    range: Option<ByteRange>,
+    owner_session: bool,
+    verify: V,
+) -> Result<ServeResult>
+where
+    V: FnOnce(String, u64) -> VF,
+    VF: std::future::Future<Output = bool>,
+{
+    serve_content_with_roots(
         data_dir,
+        runtime_data_dir,
         id,
         payment_token,
         invoice_hash,
         peer_did,
         range,
         owner_session,
-        |path, range, mime| {
+        |file, range, mime| {
             prepare_content_mode(
                 data_dir,
-                path,
+                file,
                 range,
                 mime,
                 payment_token.is_some() && !owner_session,
             )
         },
-        |token, amount| async move { verify_payment_token(data_dir, &token, amount).await },
+        verify,
     )
     .await
 }
@@ -386,7 +504,28 @@ async fn serve_content_with<R, RF, V, VF>(
     verify: V,
 ) -> Result<ServeResult>
 where
-    R: FnOnce(PathBuf, Option<ByteRange>, String) -> RF,
+    R: FnOnce(fs::File, Option<ByteRange>, String) -> RF,
+    RF: std::future::Future<Output = Result<ServeResult>>,
+    V: FnOnce(String, u64) -> VF,
+    VF: std::future::Future<Output = bool>,
+{
+    serve_content_with_roots(data_dir, data_dir, id, payment_token, invoice_hash, peer_did, range, owner_session, read, verify).await
+}
+
+async fn serve_content_with_roots<R, RF, V, VF>(
+    data_dir: &Path,
+    runtime_data_dir: &Path,
+    id: &str,
+    payment_token: Option<&str>,
+    invoice_hash: Option<&str>,
+    peer_did: Option<&str>,
+    range: Option<ByteRange>,
+    owner_session: bool,
+    read: R,
+    verify: V,
+) -> Result<ServeResult>
+where
+    R: FnOnce(fs::File, Option<ByteRange>, String) -> RF,
     RF: std::future::Future<Output = Result<ServeResult>>,
     V: FnOnce(String, u64) -> VF,
     VF: std::future::Future<Output = bool>,
@@ -425,14 +564,6 @@ where
         });
     }
 
-    let file_path = content_file_path(data_dir, item);
-    if !file_path.exists() {
-        // A disconnected mount, moved file or permission failure is not an
-        // instruction to unshare content or erase its purchase metadata.
-        warn!(content_id = %id, "Shared content is temporarily unavailable; catalog retained");
-        return Ok(ServeResult::Unavailable);
-    }
-
     // Refuse unauthorized viewers before opening or reading any bytes.
     if !owner_session && matches!(item.access, AccessControl::PeersOnly) && !is_known_peer {
         return Ok(ServeResult::Forbidden);
@@ -451,7 +582,14 @@ where
     }
     // Finish all file I/O before consuming bearer payment. Merely opening then
     // reopening after charging still lost payments on read errors or deletion.
-    let prepared = match read(file_path, range, item.mime_type.clone()).await {
+    let file = match open_shared_content(data_dir, runtime_data_dir, &item.filename).await {
+        Ok(file) => file,
+        Err(error) => {
+            warn!(content_id = %id, "Shared content source refused; catalog retained: {error:#}");
+            return Ok(ServeResult::Unavailable);
+        }
+    };
+    let prepared = match read(file, range, item.mime_type.clone()).await {
         Ok(
             result @ (ServeResult::Ok(..) | ServeResult::Partial { .. } | ServeResult::Stream(..)),
         ) => result,
@@ -514,33 +652,21 @@ where
 #[cfg(test)]
 async fn prepare_content(
     data_dir: &Path,
-    path: PathBuf,
+    file: fs::File,
     range: Option<ByteRange>,
     mime: String,
 ) -> Result<ServeResult> {
-    prepare_content_mode(data_dir, path, range, mime, true).await
+    prepare_content_mode(data_dir, file, range, mime, true).await
 }
 
 async fn prepare_content_mode(
-    data_dir: &Path,
-    path: PathBuf,
+    manager_data_dir: &Path,
+    mut file: fs::File,
     range: Option<ByteRange>,
     mime: String,
     snapshot: bool,
 ) -> Result<ServeResult> {
     use tokio::io::AsyncSeekExt;
-    let mut file = match fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(&path)
-        .await
-    {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
-            return prepare_filebrowser_via_userns(data_dir, &path, range, mime).await;
-        }
-        Err(error) => return Err(error).context("Opening shared content"),
-    };
     let metadata = file.metadata().await?;
     anyhow::ensure!(metadata.is_file(), "Shared content is not a regular file");
     let total = metadata.len();
@@ -556,7 +682,7 @@ async fn prepare_content_mode(
         .unwrap_or((0, total));
     file.seek(std::io::SeekFrom::Start(start)).await?;
     if snapshot || length <= 1024 * 1024 {
-        prepare_reader(data_dir, file, length, mime, selected).await
+        prepare_reader(manager_data_dir, file, length, mime, selected).await
     } else {
         Ok(ServeResult::Stream(
             crate::prepared_media::PreparedMedia::direct(file, start, length, mime, selected)
@@ -566,7 +692,7 @@ async fn prepare_content_mode(
 }
 
 async fn prepare_reader<R: tokio::io::AsyncRead + Unpin>(
-    data_dir: &Path,
+    manager_data_dir: &Path,
     mut source: R,
     length: u64,
     mime: String,
@@ -576,7 +702,7 @@ async fn prepare_reader<R: tokio::io::AsyncRead + Unpin>(
     if length > 1024 * 1024 {
         return Ok(ServeResult::Stream(
             crate::prepared_media::PreparedMedia::snapshot(
-                data_dir, source, length, mime, selected,
+                manager_data_dir, source, length, mime, selected,
             )
             .await?,
         ));
@@ -631,81 +757,8 @@ fn slice_prepared_content(
     }
 }
 
-/// Read only an explicitly shared, regular file within FileBrowser storage.
-/// Do not change its mode or grant world-readable access to paid/private data.
-async fn filebrowser_read_path(data_dir: &Path, path: &Path) -> Result<PathBuf> {
-    let root = fs::canonicalize(data_dir.join("filebrowser")).await?;
-    let target = fs::canonicalize(path).await?;
-    anyhow::ensure!(
-        target.starts_with(&root) && target != root,
-        "Shared file is outside Files storage"
-    );
-    anyhow::ensure!(
-        fs::metadata(&target).await?.is_file(),
-        "Shared content is not a regular file"
-    );
-    Ok(target)
-}
-
-async fn prepare_filebrowser_via_userns(
-    data_dir: &Path,
-    path: &Path,
-    range: Option<ByteRange>,
-    mime: String,
-) -> Result<ServeResult> {
-    let path = filebrowser_read_path(data_dir, path).await?;
-    #[cfg(test)]
-    {
-        let _ = (path, range, mime);
-        anyhow::bail!("Files namespace read disabled in unit tests")
-    }
-    #[cfg(not(test))]
-    {
-        let total = fs::metadata(&path).await?.len();
-        let selected = match range {
-            Some(range) => match checked_range(&range, total) {
-                Some((start, end)) => Some((start, end, total)),
-                None => return Ok(ServeResult::RangeNotSatisfiable(total)),
-            },
-            None => None,
-        };
-        let (start, length) = selected
-            .map(|(start, end, _)| (start, end - start + 1))
-            .unwrap_or((0, total));
-        tokio::time::timeout(std::time::Duration::from_secs(900), async {
-            // No shell, no full stdout buffering, and only the selected bytes.
-            let mut input = std::ffi::OsString::from("if=");
-            input.push(&path);
-            let mut child = tokio::process::Command::new("podman")
-                .args([
-                    "unshare",
-                    "dd",
-                    "iflag=skip_bytes,count_bytes,nonblock,nofollow",
-                    "status=none",
-                ])
-                .arg(input)
-                .arg(format!("skip={start}"))
-                .arg(format!("count={length}"))
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::null())
-                .kill_on_drop(true)
-                .spawn()
-                .context("Starting Files namespace read")?;
-            let stdout = child
-                .stdout
-                .take()
-                .context("Missing Files namespace output")?;
-            let result = prepare_reader(data_dir, stdout, length, mime, selected).await?;
-            anyhow::ensure!(
-                child.wait().await?.success(),
-                "Files namespace read failed; no payment was redeemed"
-            );
-            Ok(result)
-        })
-        .await
-        .context("Files namespace read timed out")?
-    }
-}
+// Runtime-owner-only sources arrive as readable descriptors through runtime_read;
+// neither delivery nor snapshot preparation reopens their mutable pathnames.
 
 /// Result of attempting to serve a preview.
 pub enum PreviewResult {
@@ -730,9 +783,8 @@ pub enum PreviewResult {
 /// playable), `Some(false)` if the media data precedes the index (a prefix
 /// will NOT play), or `None` if neither box is found / the file isn't parseable
 /// as ISO-BMFF (caller falls back to the legacy prefix behavior).
-async fn mp4_is_faststart(path: &std::path::Path) -> Option<bool> {
+async fn mp4_is_faststart(f: &mut fs::File) -> Option<bool> {
     use tokio::io::{AsyncReadExt, AsyncSeekExt, SeekFrom};
-    let mut f = tokio::fs::File::open(path).await.ok()?;
     let file_len = f.metadata().await.ok()?.len();
     let mut pos: u64 = 0;
     // Bound the walk so a malformed file can't spin forever.
@@ -780,18 +832,13 @@ async fn mp4_is_faststart(path: &std::path::Path) -> Option<bool> {
 /// For free/peers-only content, returns the full file.
 /// Decode only bounded raster inputs, discard original metadata, then reduce
 /// and blur pixels before encoding a new image. Browser styling is not a gate.
-async fn blurred_image_preview(path: PathBuf) -> Result<Vec<u8>> {
+async fn blurred_image_preview(file: std::fs::File) -> Result<Vec<u8>> {
     static WORKERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
     let permit = WORKERS.try_acquire().context("Preview workers busy")?;
     tokio::task::spawn_blocking(move || {
         use std::io::{Cursor, Read};
-        use std::os::unix::fs::OpenOptionsExt;
         let _permit = permit;
         const MAX_INPUT: u64 = 16 * 1024 * 1024;
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NONBLOCK)
-            .open(path)?;
         let meta = file.metadata()?;
         anyhow::ensure!(
             meta.is_file() && meta.len() <= MAX_INPUT,
@@ -826,6 +873,10 @@ async fn blurred_image_preview(path: PathBuf) -> Result<Vec<u8>> {
 }
 
 pub async fn serve_content_preview(data_dir: &Path, id: &str) -> Result<PreviewResult> {
+    serve_content_preview_with_runtime(data_dir, data_dir, id).await
+}
+
+pub(crate) async fn serve_content_preview_with_runtime(data_dir: &Path, runtime_data_dir: &Path, id: &str) -> Result<PreviewResult> {
     let catalog = load_catalog(data_dir).await?;
     let item = match catalog.items.iter().find(|i| i.id == id) {
         Some(i) => i,
@@ -840,16 +891,16 @@ pub async fn serve_content_preview(data_dir: &Path, id: &str) -> Result<PreviewR
         return Ok(PreviewResult::NotFound);
     }
 
-    let file_path = content_file_path(data_dir, item);
-    if !file_path.exists() {
-        return Ok(PreviewResult::NotFound);
-    }
+    let mut file = match open_shared_content(data_dir, runtime_data_dir, &item.filename).await {
+        Ok(file) => file,
+        Err(_) => return Ok(PreviewResult::PreviewUnavailable),
+    };
 
     match &item.access {
         AccessControl::Paid { .. } => {
             let mime = &item.mime_type;
             if mime.starts_with("image/") {
-                match blurred_image_preview(file_path).await {
+                match blurred_image_preview(file.into_std().await).await {
                     Ok(bytes) => Ok(PreviewResult::BlurPreview(bytes, "image/jpeg".into())),
                     Err(_) => Ok(PreviewResult::PreviewUnavailable),
                 }
@@ -862,10 +913,10 @@ pub async fn serve_content_preview(data_dir: &Path, id: &str) -> Result<PreviewR
                 let is_isobmff = mime == "video/mp4"
                     || mime == "video/quicktime"
                     || matches!(
-                        file_path.extension().and_then(|e| e.to_str()),
+                        Path::new(&item.filename).extension().and_then(|e| e.to_str()),
                         Some("mp4") | Some("m4v") | Some("mov") | Some("m4a")
                     );
-                if is_isobmff && mp4_is_faststart(&file_path).await == Some(false) {
+                if is_isobmff && mp4_is_faststart(&mut file).await == Some(false) {
                     debug!(
                         "Paid {} '{}' is a non-faststart MP4 (moov after mdat) — no playable prefix preview",
                         if mime.starts_with("video/") { "video" } else { "audio" },
@@ -876,7 +927,7 @@ pub async fn serve_content_preview(data_dir: &Path, id: &str) -> Result<PreviewR
 
                 // Never return the whole paid file just to reach a minimum
                 // header size. Bound allocation even for very large videos.
-                let metadata = fs::metadata(&file_path)
+                let metadata = file.metadata()
                     .await
                     .context("Failed to read file metadata")?;
                 let total_size = metadata.len();
@@ -885,10 +936,8 @@ pub async fn serve_content_preview(data_dir: &Path, id: &str) -> Result<PreviewR
                     return Ok(PreviewResult::PreviewUnavailable);
                 }
 
-                use tokio::io::AsyncReadExt;
-                let mut file = tokio::fs::File::open(&file_path)
-                    .await
-                    .context("Failed to open file")?;
+                use tokio::io::{AsyncReadExt, AsyncSeekExt};
+                file.seek(std::io::SeekFrom::Start(0)).await?;
                 let mut buf = vec![0u8; preview_bytes as usize];
                 file.read_exact(&mut buf)
                     .await
@@ -915,7 +964,7 @@ pub async fn serve_content_preview(data_dir: &Path, id: &str) -> Result<PreviewR
         }
         _ => {
             // Only publicly available free content reaches this branch.
-            match prepare_content_mode(data_dir, file_path, None, item.mime_type.clone(), false)
+            match prepare_content_mode(data_dir, file, None, item.mime_type.clone(), false)
                 .await?
             {
                 ServeResult::Ok(bytes, mime) => Ok(PreviewResult::FullContent(bytes, mime)),
@@ -956,6 +1005,10 @@ async fn verify_payment_token(data_dir: &Path, token: &str, required_sats: u64) 
 }
 
 #[cfg(test)]
+#[path = "content_server_root_tests.rs"]
+mod data_root_boundary_tests;
+
+#[cfg(test)]
 mod faststart_tests {
     use super::*;
 
@@ -975,7 +1028,7 @@ mod faststart_tests {
         data.extend(box_hdr(8, b"moov"));
         data.extend(box_hdr(8, b"mdat"));
         tokio::fs::write(&p, &data).await.unwrap();
-        assert_eq!(mp4_is_faststart(&p).await, Some(true));
+        assert_eq!(mp4_is_faststart(&mut fs::File::open(&p).await.unwrap()).await, Some(true));
     }
 
     #[tokio::test]
@@ -989,7 +1042,7 @@ mod faststart_tests {
         data.extend([0u8; 8]);
         data.extend(box_hdr(8, b"moov"));
         tokio::fs::write(&p, &data).await.unwrap();
-        assert_eq!(mp4_is_faststart(&p).await, Some(false));
+        assert_eq!(mp4_is_faststart(&mut fs::File::open(&p).await.unwrap()).await, Some(false));
     }
 }
 
@@ -1608,18 +1661,15 @@ mod paid_read_order_tests {
         fs::set_permissions(&inside, std::fs::Permissions::from_mode(0o640))
             .await
             .unwrap();
-        assert_eq!(
-            filebrowser_read_path(dir.path(), &inside).await.unwrap(),
-            inside
-        );
+        assert!(open_shared_content(dir.path(), dir.path(), "song").await.is_ok());
         assert_eq!(
             fs::metadata(&inside).await.unwrap().permissions().mode() & 0o777,
             0o640
         );
         let outside = dir.path().join("content/files/test.bin");
         symlink(&outside, root.join("escape")).unwrap();
-        for path in [outside, root.join("escape"), root.clone()] {
-            assert!(filebrowser_read_path(dir.path(), &path).await.is_err());
+        for path in ["../content/files/test.bin", "escape", ""] {
+            assert!(open_shared_content(dir.path(), dir.path(), path).await.is_err());
         }
     }
 
@@ -1898,7 +1948,6 @@ mod payment_source_tests {
     }
 }
 
-// Make existing content_file_path pub(crate). Add this method in content_server.
 pub(crate) async fn publish_snapshot_offer(
     data_dir: &Path,
     original: &ContentItem,

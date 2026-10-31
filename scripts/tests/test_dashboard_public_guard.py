@@ -147,7 +147,7 @@ class GuardTests(unittest.TestCase):
         source = (Path(__file__).parents[2] / 'core/archipelago/src/bootstrap.rs').read_text()
         block = source.split('let nginx_src = configs.join("nginx-archipelago.conf");', 1)[1].split('// archipelago-host-secrets-audit', 1)[0]
         self.assertIn('scripts/dashboard-public-guard.py', block)
-        self.assertIn('"--install"', block)
+        self.assertIn('"--install-runtime"', block)
         self.assertNotIn('"install",', block)
 
     def test_rollback_payload_is_protected_idempotently_before_old_binary_can_copy_it(self):
@@ -168,6 +168,103 @@ class GuardTests(unittest.TestCase):
         rollback = source.split('pub async fn rollback_update', 1)[1]
         self.assertLess(rollback.index('"--protect-template"'), rollback.index('host_sudo(&["cp"'))
         self.assertIn('protected.success()', rollback)
+
+
+class RuntimePreservationTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.active = self.root / 'active'
+        self.template = self.root / 'runtime.conf'
+        self.template.write_text(SOURCE)
+        self.calls = []
+
+    def command(self, args, **kwargs):
+        self.calls.append(args)
+        return subprocess.CompletedProcess(args, 0)
+
+    def install(self, command=None):
+        return guard.install_runtime(self.active, self.template, command or self.command, self.root / 'lock')
+
+    def test_fresh_site_installs_guarded_managed_template(self):
+        self.assertTrue(self.install())
+        self.assertEqual(self.active.read_text(), guard.guarded(SOURCE))
+        self.assertEqual(self.template.read_bytes(), self.active.read_bytes())
+        self.assertIn(['systemctl', 'reload', 'nginx'], self.calls)
+
+    def test_recognized_current_template_is_idempotent_without_reload(self):
+        content = guard.guarded(SOURCE)
+        self.active.write_text(content); self.template.write_text(content)
+        self.assertFalse(self.install())
+        self.assertEqual(self.calls, [['nginx', '-t']])
+
+    def test_custom_current_routes_survive_and_old_installer_cannot_revert(self):
+        custom = SOURCE.replace('return 200 "{}";', 'return 200 "current";') + '''
+# retained rental/peer/signer/NPM routing
+server { listen 80; server_name custom.example; location /api/rental-playback/ { return 401; }
+location /api/peer-content/ { return 403; } location /nostr-signer { return 200 "signer"; } }
+'''
+        self.active.write_text(guard.guarded(custom)); before = self.active.read_bytes()
+        self.assertTrue(self.install())
+        self.assertEqual(self.active.read_bytes(), before)
+        self.assertEqual(self.template.read_bytes(), before)
+        self.assertFalse(guard.apply(self.active, self.command, self.root / 'lock', self.template))
+        backups = list(self.root.glob('runtime-template.before-preservation-*'))
+        self.assertEqual(len(backups), 1); self.assertEqual(backups[0].read_text(), SOURCE)
+        self.assertEqual(backups[0].stat().st_mode & 0o777, 0o600)
+
+    def test_security_guard_is_not_skipped_for_custom_site(self):
+        self.active.write_text(SOURCE + '# custom\n')
+        self.install()
+        self.assertEqual(self.active.read_text().count(guard.CHECK), 2)
+        self.assertIn('# custom', self.active.read_text())
+
+    def test_explicit_managed_migration_remains_available(self):
+        self.active.write_text(guard.guarded(SOURCE + '# old managed\n'))
+        self.template.write_text(SOURCE + '# intentional new managed revision\n')
+        self.assertTrue(guard.apply(self.active, self.command, self.root / 'lock', self.template))
+        self.assertIn('# intentional new managed revision', self.active.read_text())
+
+    def test_invalid_active_does_not_use_runtime_as_repair(self):
+        self.active.write_text('server { listen 80; }')
+        with self.assertRaises(ValueError): self.install()
+        self.assertEqual(self.active.read_text(), 'server { listen 80; }')
+        self.assertEqual(self.template.read_text(), SOURCE)
+
+    def test_failed_syntax_or_reload_restores_active_and_retains_runtime(self):
+        for failure in ('nginx', 'systemctl'):
+            with self.subTest(failure=failure):
+                self.active.write_text(SOURCE + '# custom\n'); self.calls = []
+                before = self.active.read_bytes()
+                def command(args, **kwargs):
+                    self.calls.append(args)
+                    fail = args[0] == failure and sum(c[0] == failure for c in self.calls) == 1
+                    return subprocess.CompletedProcess(args, int(fail))
+                with self.assertRaises(RuntimeError): self.install(command)
+                self.assertEqual(self.active.read_bytes(), before)
+                self.assertEqual(self.template.read_text(), SOURCE)
+
+    def test_guarded_but_invalid_nginx_never_enters_rollback_template(self):
+        self.active.write_text(guard.guarded(SOURCE + '\ninvalid_directive;\n'))
+        with self.assertRaises(RuntimeError):
+            self.install(lambda args, **kw: subprocess.CompletedProcess(args, 1))
+        self.assertEqual(self.template.read_text(), SOURCE)
+
+    def test_fresh_failure_removes_only_new_active_file(self):
+        for failure in ('nginx', 'systemctl'):
+            self.calls = []
+            def command(args, **kwargs):
+                self.calls.append(args)
+                fail = args[0] == failure and sum(c[0] == failure for c in self.calls) == 1
+                return subprocess.CompletedProcess(args, int(fail))
+            with self.assertRaises(RuntimeError): self.install(command)
+            self.assertFalse(self.active.exists()); self.assertEqual(self.template.read_text(), SOURCE)
+
+    def test_dangling_enabled_link_is_not_treated_as_fresh_site(self):
+        enabled = self.root / 'sites-enabled/archipelago'; enabled.parent.mkdir()
+        enabled.symlink_to(self.root / 'missing')
+        with self.assertRaises(FileNotFoundError): guard.runtime_dashboard(self.root)
 
 
 if __name__ == '__main__':

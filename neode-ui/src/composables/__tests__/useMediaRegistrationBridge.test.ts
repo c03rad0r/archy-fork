@@ -134,3 +134,60 @@ describe('installed registration origin mapping',()=>{
   expect(installedOriginMatches(actual.origin,`${actual.protocol}//127.0.0.1:7779`)).toBe(false)
  })
 })
+
+describe('native saved-master v2 confirmation boundary',()=>{
+  const binding={version:2,appAudience:intent.appAudience,nodeDid:intent.nodeDid,producer:intent.producer,ownerId:'owner',
+    asset:{projectId:intent.projectId,contentId:'master',file:'projects/project/file/original.mp4',backendScopeId:'backend',revision:{configuration:'config',authority:'owner'}},sha256:'c'.repeat(64),sizeBytes:'4'}
+  const operation={intent,binding,paymentMethods:['cashu']}
+  beforeEach(()=>{rpc.call.mockImplementation(async({method})=>method==='media.registration.context'?{...installed,masterProtocol:'app-master-admission-v2'}:
+    method==='media.master.resolve'?{protocol:'app-master-admission-v2',binding,paymentMethods:['cashu']}:{version:2,binding,registration:{requestId:intent.requestId}})})
+  it('resolves before pricing without approval and requires native confirmation before producing the signed-event template',async()=>{
+    const f=fixture();await f.send('master-resolve',{ownerId:'owner',producer:intent.producer,asset:binding.asset})
+    expect(f.child.postMessage.mock.lastCall![0].result.binding).toEqual(binding);expect(localStorage.length).toBe(0);expect(f.bridge.request.value).toBeNull()
+    await f.send('master-approve',{operation});expect(f.bridge.request.value?.masterOperation).toEqual(operation)
+    expect(f.bridge.phase.value).toBe('select');expect(localStorage.length).toBe(0)
+    expect(rpc.call.mock.calls.some(([v])=>v.method==='media.master.prepare')).toBe(false)
+    f.bridge.approve();const approval=f.child.postMessage.mock.lastCall![0].result
+    expect(approval.operation).toEqual(operation);expect(JSON.parse(approval.event.content).operation).toEqual(operation)
+    expect(approval.event.kind).toBe(27238);expect(f.bridge.phase.value).toBe('signing')
+    const signed={...approval.event,pubkey:intent.producer,id:'d'.repeat(64),sig:'e'.repeat(128)}
+    await f.send('master-submit',{operation,approvalId:approval.approvalId,producerEvent:signed})
+    expect(rpc.call.mock.calls.filter(([v])=>v.method==='media.master.prepare')).toHaveLength(1)
+    expect(f.bridge.request.value).toBeNull()
+  })
+  it.each(['price','source','owner'])('never substitutes changed %s on an approved retry',async field=>{
+    const f=fixture();await f.send('master-approve',{operation});f.bridge.approve();const approval=f.child.postMessage.mock.lastCall![0].result
+    f.bridge.dispose();const next=fixture(),changed=structuredClone(operation)
+    if(field==='price')changed.intent.priceSats=99
+    if(field==='source')changed.binding.asset.contentId='other'
+    if(field==='owner')changed.binding.ownerId='other'
+    await next.send('master-approve',{operation:changed});expect(next.child.postMessage.mock.lastCall![0].error).toBeTruthy()
+    await next.send('master-approve',{operation});expect(next.child.postMessage.mock.lastCall![0].result).toEqual(approval)
+    expect(rpc.call.mock.calls.some(([v])=>v.method==='media.master.prepare')).toBe(false)
+  })
+  it('refuses unsupported host and changed source before native approval',async()=>{
+    const f=fixture();rpc.call.mockResolvedValue(installed);await f.send('master-approve',{operation})
+    expect(f.bridge.request.value).toBeNull();expect(f.child.postMessage.mock.lastCall![0].error).toContain('does not offer')
+    rpc.call.mockImplementation(async({method})=>method==='media.registration.context'?{...installed,masterProtocol:'app-master-admission-v2'}:{binding:{...binding,sha256:'d'.repeat(64)},paymentMethods:['cashu']})
+    await f.send('master-approve',{operation});expect(f.bridge.request.value).toBeNull();expect(localStorage.length).toBe(0)
+  })
+  it('cannot resurrect a cancelled metadata lookup or overlap it with another approval',async()=>{
+    const f=fixture();let release!:(value:unknown)=>void
+    rpc.call.mockImplementationOnce(()=>new Promise(resolve=>{release=resolve}))
+    const work=f.send('master-approve',{operation});expect(f.bridge.isBusy()).toBe(true)
+    await f.send('master-approve',{operation});expect(f.bridge.isBusy()).toBe(true)
+    f.bridge.cancel();release({...installed,masterProtocol:'app-master-admission-v2'});await work
+    expect(f.bridge.request.value).toBeNull();expect(f.bridge.isBusy()).toBe(false)
+  })
+  it('requires actual native proof-version support and binds current verification into explicit approval',async()=>{
+    const f=fixture(),current={...binding,version:3,currentVerification:{kind:'owner-current-source-v1',verificationId:'verification',confirmationId:'confirmation',verifiedAt:1000},uploadCommandId:null,uploadReceiptId:null}
+    await f.send('master-capabilities');expect(f.child.postMessage.mock.lastCall![0].result.proofVersions).toEqual([2])
+    await f.send('master-approve',{operation:{...operation,binding:current}});expect(f.bridge.request.value).toBeNull()
+    rpc.call.mockImplementation(async({method})=>method==='media.registration.context'?{...installed,masterProtocol:'app-master-admission-v2',masterProofVersions:[2,3]}:{binding:current,paymentMethods:['cashu']})
+    await f.send('master-capabilities');expect(f.child.postMessage.mock.lastCall![0].result.proofVersions).toEqual([2,3])
+    await f.send('master-approve',{operation:{...operation,binding:current}});expect(localStorage.length).toBe(0)
+    f.bridge.approve();const approved=f.child.postMessage.mock.lastCall![0].result
+    expect(JSON.parse(approved.event.content).operation.binding.currentVerification.kind).toBe('owner-current-source-v1')
+    expect(JSON.parse(approved.event.content).operation.binding.uploadReceiptId).toBeNull()
+  })
+})

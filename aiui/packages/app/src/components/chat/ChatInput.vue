@@ -154,6 +154,11 @@
       </template>
     </div>
 
+    <p v-if="submitted" role="status" class="mt-2 text-xs text-white/50">
+      Draft kept. Check the conversation before sending again; a failed response
+      does not mean the request was not processed.
+    </p>
+
     <!-- Hidden file input -->
     <input
       ref="fileInputRef"
@@ -179,6 +184,7 @@ const ACCEPTED_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp']
 
 const props = withDefaults(
   defineProps<{
+    submit: (text: string, images: ImageAttachment[]) => Promise<void>
     disabled?: boolean
     streaming?: boolean
     placeholder?: string
@@ -197,7 +203,6 @@ const props = withDefaults(
 const isCodeMode = computed(() => props.activeTab === 'code')
 
 const emit = defineEmits<{
-  send: [text: string, images: ImageAttachment[]]
   extract: [text: string]
   stop: []
   clearReply: []
@@ -210,6 +215,8 @@ const isDragging = ref(false)
 const textareaRef = ref<HTMLTextAreaElement | null>(null)
 const fileInputRef = ref<HTMLInputElement | null>(null)
 const images = ref<ImageAttachment[]>([])
+const submitting = ref(false)
+const submitted = ref(false)
 
 const paletteRef = ref<InstanceType<typeof PromptPalette> | null>(null)
 
@@ -311,19 +318,27 @@ function handleKeydown(e: KeyboardEvent) {
   }
   if (e.key === 'Enter' && !e.shiftKey) {
     e.preventDefault()
+    if (e.repeat) return
     send()
   }
 }
 
-const canSend = computed(() => (text.value.trim().length > 0 || images.value.length > 0) && !props.disabled)
+const canSend = computed(() => (text.value.trim().length > 0 || images.value.length > 0) && !props.disabled && !props.streaming && !submitting.value)
 
-function send() {
+async function send() {
   if (!canSend.value) return
-  emit('send', text.value.trim(), [...images.value])
-  text.value = ''
-  images.value = []
-  hasPasted.value = false
-  nextTick(autoResize)
+  submitting.value = true
+  submitted.value = true
+  // sendMessage resolves on both responses and handled errors. Until its
+  // outcome contract is explicit, do not discard or restore the user's draft.
+  try {
+    await props.submit(text.value.trim(), [...images.value])
+  } catch (err) {
+    // Unexpected consumer failures must also leave the editable draft intact.
+    console.error('[AIUI] Submit did not complete:', err)
+  } finally {
+    submitting.value = false
+  }
 }
 
 function extract() {

@@ -108,6 +108,26 @@ if [ -z "$FRONTEND_ARCHIVE" ]; then
         # node: bootstrap looks for it in the runtime payload, does not find
         # it, and silently installs nothing. There is no error to notice.
         mkdir -p "$RUNTIME_DIR/image-recipe/configs"
+        # D09 preparation travels on the old-updater frontend bridge. Copy the
+        # accepted helper only; never replace a customized backend service unit.
+        # This is payload delivery, not invocation or workspace activation.
+        # Missing source is a packaging error, not an optional runtime asset.
+        cp "$PROJECT_ROOT/image-recipe/configs/prepare-terminal-workspace.sh" \
+            "$RUNTIME_DIR/image-recipe/configs/prepare-terminal-workspace.sh"
+        # The privileged D09 owner is preinstalled by the guarded deployment
+        # lane before this update is admitted.  Carry its exact source and
+        # owned postimage in the immutable payload as rollback/reprovisioning
+        # inputs; bootstrap must not activate them from the managed process.
+        for d09_asset in archipelago-d09-lifecycle.service \
+                         50-d09-lifecycle.conf \
+                         60-terminal-workspace.conf; do
+            test -f "$PROJECT_ROOT/image-recipe/configs/$d09_asset" || {
+                echo "Error: missing D09 lifecycle asset $d09_asset" >&2
+                exit 1
+            }
+            cp "$PROJECT_ROOT/image-recipe/configs/$d09_asset" \
+                "$RUNTIME_DIR/image-recipe/configs/$d09_asset"
+        done
         for unit in archipelago-doctor.service archipelago-doctor.timer \
                     archipelago-host-secrets-audit.service \
                     archipelago-npm-bridge.service archipelago-npm-bridge.timer; do
@@ -233,6 +253,65 @@ else
 fi
 
 if [ -n "$FRONTEND_ARCHIVE" ] && [ -f "$FRONTEND_ARCHIVE" ]; then
+    # Both explicit and automatically assembled archives must deliver the
+    # lifecycle assets. Older updaters carry these via the frontend payload;
+    # hashing an archive alone does not establish that the helpers are inside.
+    python3 - "$FRONTEND_ARCHIVE" "$PROJECT_ROOT" <<'PY'
+import os
+import pathlib
+import stat
+import sys
+import tarfile
+
+paths = (
+    'scripts/ota-crash-guard.sh',
+    'scripts/d09-lifecycle-client.py',
+    'scripts/d09-lifecycle-owner.py',
+    'scripts/provision-d09-lifecycle.py',
+    'scripts/d09_wire.py',
+    'scripts/d09_store.py',
+    'scripts/d09_worker.py',
+    'scripts/d09-wire-schema.json',
+    'image-recipe/configs/prepare-terminal-workspace.sh',
+    'image-recipe/configs/archipelago-d09-lifecycle.service',
+    'image-recipe/configs/50-d09-lifecycle.conf',
+    'image-recipe/configs/60-terminal-workspace.conf',
+)
+expected = {}
+for path in paths:
+    source = pathlib.Path(sys.argv[2]) / path
+    if source.is_symlink():
+        raise SystemExit('Error: lifecycle runtime source must be a regular file')
+    # O_NONBLOCK prevents a substituted FIFO from blocking before fstat.
+    fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as stream:
+        metadata = os.fstat(stream.fileno())
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_size > 1024 * 1024:
+            raise SystemExit('Error: lifecycle runtime source type/size invalid')
+        expected['archipelago-runtime/' + path] = stream.read(1024 * 1024 + 1)
+present = set()
+ancestors = {str(parent) for name in expected for parent in pathlib.PurePosixPath(name).parents}
+seen_ancestors = set()
+with tarfile.open(sys.argv[1], 'r|gz') as archive:
+    for member in archive:
+        name = member.name.removeprefix('./').rstrip('/') or '.'
+        if name != '.' and any(part in ('', '.', '..') for part in name.split('/')):
+            raise SystemExit('Error: noncanonical frontend archive path')
+        if name in ancestors:
+            if name in seen_ancestors or not member.isdir() or member.mode != 0o755:
+                raise SystemExit('Error: lifecycle runtime ancestor type/mode/duplicate mismatch')
+            seen_ancestors.add(name)
+        if name in expected:
+            if name in present or member.mode != 0o644:
+                raise SystemExit('Error: frontend lifecycle runtime asset duplicate/mode mismatch')
+            if not member.isreg() or member.size != len(expected[name]):
+                raise SystemExit('Error: frontend lifecycle runtime asset type/size mismatch')
+            if archive.extractfile(member).read(member.size) != expected[name]:
+                raise SystemExit('Error: frontend lifecycle runtime asset source mismatch')
+            present.add(name)
+if present != set(expected):
+    raise SystemExit('Error: frontend archive missing lifecycle runtime assets')
+PY
     HASH=$(sha256_of "$FRONTEND_ARCHIVE")
     SIZE=$(size_of "$FRONTEND_ARCHIVE")
     ARCHIVE_NAME=$(basename "$FRONTEND_ARCHIVE")

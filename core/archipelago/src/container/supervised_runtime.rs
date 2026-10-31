@@ -521,6 +521,7 @@ pub(crate) async fn recover_before_reconcile(
 
 pub(crate) struct SystemdSupervisor<B> {
     data_dir: PathBuf,
+    runtime_data_dir: PathBuf,
     unit_dir: PathBuf,
     plans: HashMap<String, MigrationPlan>,
     barrier: B,
@@ -541,11 +542,16 @@ impl<B: DrainBarrier> SystemdSupervisor<B> {
             "Quadlet directory ownership changed"
         );
         Ok(Self {
+            runtime_data_dir: data_dir.clone(),
             data_dir,
             unit_dir,
             plans,
             barrier,
         })
+    }
+    pub(crate) fn with_runtime_data_dir(mut self, runtime_data_dir: PathBuf) -> Self {
+        self.runtime_data_dir = runtime_data_dir;
+        self
     }
     /// A reviewed plan may replace a mutable catalog spelling with its exact
     /// locally verified digest, but never select different image bytes.
@@ -744,7 +750,7 @@ impl<B: DrainBarrier> Supervisor for SystemdSupervisor<B> {
         name: &str,
         manifest: &archipelago_container::AppManifest,
     ) -> Result<()> {
-        super::hooks::run_post_install_strict(manifest, name, &self.data_dir).await
+        super::hooks::run_post_install_strict(manifest, name, &self.runtime_data_dir).await
     }
     async fn capture(&self, name: &str) -> Result<Unit> {
         let (path, meta) = self.owned_file(name).await?;
@@ -1127,6 +1133,7 @@ mod tests {
         .unwrap();
         let adapter = SystemdSupervisor {
             data_dir: PathBuf::from("/unused"),
+            runtime_data_dir: PathBuf::from("/unused-runtime"),
             unit_dir: PathBuf::from("/unused"),
             plans: HashMap::from([("movie".into(), plan)]),
             barrier: UnusedBarrier,

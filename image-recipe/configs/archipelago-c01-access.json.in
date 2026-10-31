@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "authorization": "one-qualified-guarded-framework-migration",
+  "inventory_scope": "complete-known-writers-and-copies-no-unresolved-signers",
+  "runtime_sha256": "@EXACT_RUNTIME_JSON_SHA256@",
+  "launch_sha256": "@EXACT_LAUNCH_JSON_SHA256@",
+  "operator": {"name": "archipelago-admin", "uid": 1001, "gid": 1001},
+  "accounts": {
+    "runtime": {"name": "archipelago", "uid": 1000, "gid": 1000},
+    "manager": {"name": "@MANAGER_USER@", "uid": "@MANAGER_UID_INTEGER@", "gid": "@MANAGER_GID_INTEGER@"},
+    "authority": {"name": "@AUTHORITY_USER@", "uid": "@AUTHORITY_UID_INTEGER@", "gid": "@AUTHORITY_GID_INTEGER@"}
+  },
+  "files": "@COMPLETE_FINITE_BEFORE_AFTER_POLICY_MAP@",
+  "trees": "@COMPLETE_EFFECTIVE_POLICY_TREE_SHA256_MAP@",
+  "cohorts": "@EXACT_CGROUP_DEVICE_INODE_PID_STARTTIME_INVENTORY_OPTIONAL_REPLACEMENT_runtime-user-slice@",
+  "copies": "@EXPLICIT_KNOWN_SIGNING_COPY_INODE_DISPOSITIONS@",
+  "preserved": "@ORIGINAL_HOME_GRAPHROOT_DATA_METADATA_INVENTORY@",
+  "restart_units": ["@LEGACY_UNIT@", "user@@MANAGER_UID@.service", "user@@AUTHORITY_UID@.service"],
+  "broker_cgroup": "/sys/fs/cgroup/system.slice/archipelago-runtime-broker.service",
+  "supervisor_cgroup": "/sys/fs/cgroup/system.slice/@SUPERVISOR_UNIT@"
+}

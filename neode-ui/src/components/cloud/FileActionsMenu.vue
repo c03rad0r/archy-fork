@@ -13,7 +13,12 @@
           <p class="file-actions-name" :title="name">{{ name }}</p>
           <template v-if="!confirmDelete">
             <button v-if="canShare" type="button" @click="choose('share')">Share with peers</button>
-            <a v-if="downloadHref" :href="downloadHref" :download="name" @click="close">Download</a>
+            <template v-if="download">
+              <button v-if="!downloading" type="button" @click="startDownload">Download</button>
+              <button v-else type="button" @click="cancelDownload">Cancel download</button>
+              <p v-if="downloadError" role="alert">{{ downloadError }}</p>
+            </template>
+            <a v-else-if="downloadHref" :href="downloadHref" :download="name" @click="close">Download</a>
             <button v-if="canDelete" type="button" class="file-actions-danger" @click="confirmDelete = true">Delete…</button>
             <button type="button" @click="close">Close menu</button>
           </template>
@@ -29,7 +34,7 @@
 </template>
 <script setup lang="ts">
 import { ref, nextTick, watch, onUnmounted } from 'vue'
-defineProps<{ name: string; downloadHref?: string; canShare?: boolean; canDelete?: boolean }>()
+const props = defineProps<{ name: string; downloadHref?: string; download?: (signal: AbortSignal) => Promise<void>; canShare?: boolean; canDelete?: boolean }>()
 const emit = defineEmits<{ share: []; delete: [] }>()
 const trigger = ref<HTMLButtonElement | null>(null)
 const panel = ref<HTMLElement | null>(null)
@@ -37,7 +42,27 @@ const open = ref(false)
 const confirmDelete = ref(false)
 const portalTarget = ref<Element | string>('body')
 const position = ref<Record<string, string>>({})
-function close() { open.value = false; confirmDelete.value = false; trigger.value?.focus() }
+const downloading = ref(false)
+const downloadError = ref('')
+let downloadController: AbortController | null = null
+let disposed = false
+function cancelDownload() { downloadController?.abort() }
+async function startDownload() {
+  if (disposed || !open.value || !props.download || downloading.value) return
+  const controller = new AbortController()
+  downloadController = controller
+  downloading.value = true
+  downloadError.value = ''
+  try {
+    await props.download(controller.signal)
+    if (!controller.signal.aborted) close()
+  } catch (error) {
+    if (!controller.signal.aborted) downloadError.value = error instanceof Error ? error.message : 'Download failed'
+  } finally {
+    if (downloadController === controller) { downloadController = null; downloading.value = false }
+  }
+}
+function close() { cancelDownload(); open.value = false; confirmDelete.value = false; downloadError.value = ''; trigger.value?.focus() }
 async function toggle() {
   if (open.value) { close(); return }
   portalTarget.value = document.fullscreenElement ?? 'body'
@@ -52,6 +77,11 @@ async function toggle() {
   position.value = { width: `${width}px`, left: position.value.left!, top: `${top}px` }
   panel.value?.querySelector<HTMLElement>('button, a')?.focus()
 }
+async function requestDownload() {
+  if (!open.value) await toggle()
+  await startDownload()
+}
+defineExpose({ requestDownload })
 function choose(action: 'share' | 'delete') { close(); if (action === 'share') emit('share'); else emit('delete') }
 function onKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape') { event.preventDefault(); close() }
@@ -66,7 +96,8 @@ watch(confirmDelete, async () => { await nextTick(); panel.value?.querySelector<
 watch(open, visible => {
   window[visible ? 'addEventListener' : 'removeEventListener']('resize', close)
 })
-onUnmounted(() => window.removeEventListener('resize', close))
+watch(() => props.name, close)
+onUnmounted(() => { disposed = true; cancelDownload(); window.removeEventListener('resize', close) })
 </script>
 <style scoped>
 .file-actions { display: inline-flex; flex: none; }

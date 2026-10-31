@@ -74,6 +74,66 @@ beforeEach(() => {
 })
 
 describe('Monitoring disk display', () => {
+  it.each([
+    ['null used', null, 2 * TB, '-- free / 2.0 TB'],
+    ['missing used', undefined, 2 * TB, '-- free / 2.0 TB'],
+    ['non-finite used', NaN, 2 * TB, '-- free / 2.0 TB'],
+    ['negative used', -1, 2 * TB, '-- free / 2.0 TB'],
+    ['used exceeds total', 3 * TB, 2 * TB, '-- free / 2.0 TB'],
+    ['null total', 0, null, '-- free / --'],
+    ['zero total', 0, 0, '-- free / --'],
+    ['non-finite total', 0, Infinity, '-- free / --'],
+  ])('does not invent free capacity for %s', async (_, used, total, expected) => {
+    const original = mockedRpc.call.getMockImplementation()!
+    mockedRpc.call.mockImplementation(async (request) => {
+      const result = await original(request)
+      return request.method === 'system.stats'
+        ? { ...result as object, disk_used_bytes: used, disk_total_bytes: total }
+        : result
+    })
+    const wrapper = mount(Monitoring, {
+      global: {
+        plugins: [createPinia()],
+        stubs: { LineChart: true, ToggleSwitch: true, BackButton: true },
+      },
+    })
+    try {
+      await flushPromises()
+      const card = wrapper.findAll('.monitoring-stat-card')[2]!
+      expect(card.text()).toContain(expected)
+      expect(card.text()).toContain('--%')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it.each([
+    ['empty', 0, '0.0%', '2.0 TB free / 2.0 TB'],
+    ['full', 2 * TB, '100.0%', '0 B free / 2.0 TB'],
+  ])('preserves real zero values for a %s disk', async (_, used, percent, expected) => {
+    const original = mockedRpc.call.getMockImplementation()!
+    mockedRpc.call.mockImplementation(async (request) => {
+      const result = await original(request)
+      return request.method === 'system.stats'
+        ? { ...result as object, disk_used_bytes: used }
+        : result
+    })
+    const wrapper = mount(Monitoring, {
+      global: {
+        plugins: [createPinia()],
+        stubs: { LineChart: true, ToggleSwitch: true, BackButton: true },
+      },
+    })
+    try {
+      await flushPromises()
+      const card = wrapper.findAll('.monitoring-stat-card')[2]!
+      expect(card.text()).toContain(expected)
+      expect(card.text()).toContain(percent)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('shows free capacity with TB units instead of used/total', async () => {
     const wrapper = mount(Monitoring, {
       global: {

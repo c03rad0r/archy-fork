@@ -37,6 +37,16 @@
       </div>
     </div>
 
+    <!-- D09 lifecycle is deliberately separate from generic OTA success. -->
+    <div class="glass-card p-6 mb-6" data-testid="terminal-workspace-lifecycle">
+      <h2 class="text-lg font-semibold text-white mb-2">Terminal workspace activation</h2>
+      <div class="flex items-center gap-2">
+        <div class="w-2 h-2 rounded-full" :class="terminalWorkspaceColor"></div>
+        <p class="text-sm font-medium text-white">{{ terminalWorkspaceLabel }}</p>
+      </div>
+      <p class="text-xs text-white/60 mt-2">{{ terminalWorkspaceReason }}</p>
+    </div>
+
     <!-- Available Update -->
     <div v-if="updateInfo" class="glass-card p-6 mb-6 border border-orange-400/30">
       <div class="flex items-start justify-between mb-4">
@@ -506,6 +516,7 @@
 import { ref, computed, onMounted, reactive } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { rpcClient } from '@/api/rpc-client'
+import { wsClient } from '@/api/websocket'
 import BitcoinFaceAscii from '@/views/discover/BitcoinFaceAscii.vue'
 import BackButton from '@/components/BackButton.vue'
 import ToggleSwitch from '@/components/ToggleSwitch.vue'
@@ -515,6 +526,33 @@ interface UpdateDetail {
   release_date: string
   changelog: string[]
   components: number
+}
+
+interface TerminalWorkspaceStatus {
+  schema_version: number
+  state: string
+  reason: string
+  transaction_id: string | null
+  receiving_backend_sha256: string | null
+  paired_frontend_sha256: string | null
+  service_invocation_id: string | null
+  observed_at: string | null
+}
+
+function checkedWorkspaceStatus(value: TerminalWorkspaceStatus): TerminalWorkspaceStatus {
+  const states = ['UNKNOWN', 'PENDING', 'NO_D09_TRANSACTION', 'CONFLICT', 'READMISSION_REQUIRED', 'NARROW_ACTIVATION_OBSERVED']
+  if (!value || value.schema_version !== 1 || !states.includes(value.state) || typeof value.reason !== 'string') {
+    throw new Error('Malformed terminal workspace status')
+  }
+  if (value.state === 'NARROW_ACTIVATION_OBSERVED') {
+    if (!value.transaction_id || !/^[0-9a-f]{32}$/.test(value.service_invocation_id ?? '') ||
+        !/^[0-9a-f]{64}$/.test(value.receiving_backend_sha256 ?? '') ||
+        !/^[0-9a-f]{64}$/.test(value.paired_frontend_sha256 ?? '') ||
+        !value.observed_at || !Number.isFinite(Date.parse(value.observed_at))) {
+      throw new Error('Missing current-invocation workspace observation')
+    }
+  }
+  return value
 }
 
 type ScheduleValue = 'manual' | 'daily_check' | 'auto_apply'
@@ -541,6 +579,32 @@ const updateInfo = ref<UpdateDetail | null>(null)
 const updateMethod = ref<'git' | 'manifest' | null>(null)
 const rollbackAvailable = ref(false)
 const updateInProgress = ref(false)
+const terminalWorkspace = ref<TerminalWorkspaceStatus>({
+  schema_version: 1,
+  state: 'UNKNOWN',
+  reason: 'NOT_OBSERVED',
+  transaction_id: null,
+  receiving_backend_sha256: null,
+  paired_frontend_sha256: null,
+  service_invocation_id: null,
+  observed_at: null,
+})
+let workspaceRequest = 0
+let workspacePoll: ReturnType<typeof setInterval> | null = null
+const unsubscribeWorkspace = wsClient.onConnectionStateChange((state) => {
+  workspaceRequest++
+  terminalWorkspace.value = { ...terminalWorkspace.value, state: 'UNKNOWN', reason: 'CONNECTION_CHANGED', observed_at: null }
+  if (state === 'connected') void loadStatus()
+})
+const terminalWorkspaceLabel = computed(() => {
+  if (terminalWorkspace.value.state === 'NARROW_ACTIVATION_OBSERVED') return 'Activation observed'
+  if (terminalWorkspace.value.state === 'CONFIG_RESTORED_AWAITING_AUTHORIZED_INVOCATION') return 'Recovery awaiting activation'
+  if (terminalWorkspace.value.state === 'CONFLICT' || terminalWorkspace.value.state === 'READMISSION_REQUIRED') return 'Recovery required'
+  if (terminalWorkspace.value.state === 'NO_D09_TRANSACTION') return 'No pending workspace transaction'
+  return 'Pending verification'
+})
+const terminalWorkspaceReason = computed(() => terminalWorkspace.value.reason || 'UNKNOWN')
+const terminalWorkspaceColor = computed(() => terminalWorkspace.value.state === 'NARROW_ACTIVATION_OBSERVED' ? 'bg-green-400' : terminalWorkspace.value.state === 'CONFLICT' || terminalWorkspace.value.state === 'READMISSION_REQUIRED' ? 'bg-red-400' : 'bg-amber-400')
 const statusMessage = ref('')
 const statusIsError = ref(false)
 const downloadPercent = ref(0)
@@ -856,6 +920,9 @@ function reloadNow() { window.location.reload() }
 import { onBeforeUnmount } from 'vue'
 onBeforeUnmount(() => {
   clearInstallTimers()
+  unsubscribeWorkspace()
+  if (workspacePoll) clearInterval(workspacePoll)
+  workspaceRequest++
 })
 
 const lastCheckDisplay = computed(() => {
@@ -899,6 +966,7 @@ function errorMessage(e: unknown): string {
 }
 
 async function loadStatus() {
+  const request = ++workspaceRequest
   try {
     const res = await rpcClient.call<{
       current_version: string
@@ -907,18 +975,31 @@ async function loadStatus() {
       update_in_progress: boolean
       rollback_available: boolean
       manifest_mirror: string | null
+      terminal_workspace: TerminalWorkspaceStatus
     }>({ method: 'update.status' })
     currentVersion.value = res.current_version
     lastCheck.value = res.last_check
     updateInProgress.value = res.update_in_progress
     rollbackAvailable.value = res.rollback_available
     manifestMirror.value = res.manifest_mirror ?? null
+    if (request === workspaceRequest) terminalWorkspace.value = checkedWorkspaceStatus(res.terminal_workspace)
 
     // Mirror the backend in both directions. The old one-way assignment could
     // set this after a completed download but never clear it after cancellation,
     // leaving the Install button visible until the component remounted.
     downloaded.value = res.update_in_progress
   } catch (e) {
+    if (request !== workspaceRequest) return
+    terminalWorkspace.value = {
+      schema_version: 1,
+      state: 'UNKNOWN',
+      reason: 'STATUS_RPC_FAILED',
+      transaction_id: null,
+      receiving_backend_sha256: null,
+      paired_frontend_sha256: null,
+      service_invocation_id: null,
+      observed_at: null,
+    }
     if (import.meta.env.DEV) console.warn('Failed to load update status', e)
   }
 }
@@ -1159,6 +1240,7 @@ async function setSchedule(value: ScheduleValue) {
 }
 
 onMounted(async () => {
+  workspacePoll = setInterval(() => { void loadStatus() }, 10000)
   await Promise.all([loadStatus(), loadSchedule(), loadMirrors(), loadSource(), checkForUpdates()])
   // If a download was already running when the user navigated here
   // (or refreshed), pick up the progress bar where it is and keep

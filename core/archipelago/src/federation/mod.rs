@@ -4,7 +4,15 @@
 //! Trust is bilateral — both sides must agree. Federated nodes periodically
 //! sync container status, health metrics, and availability.
 
+// C01 primitives: registration is not activation or durable authority.
+pub(crate) mod clock_fence;
+pub(crate) mod platform_clock;
+// This protected-store implementation is Linux descriptor-relative.
+#[cfg(target_os = "linux")]
+pub(crate) mod protected_storage;
+
 pub(crate) mod handshake_delivery;
+pub(crate) mod correlated_membership;
 mod invites;
 pub mod pending;
 mod storage;
@@ -25,6 +33,9 @@ pub use storage::{
     record_sync_result, remove_node, save_nodes, set_trust_level, update_node,
 };
 pub(crate) use storage::{load_invites, load_node_identities};
+pub(crate) use storage::commit_correlated_invite;
+pub(crate) use storage::commit_approver_membership;
+pub(crate) use storage::reconcile_correlated_membership;
 pub(crate) use storage::{load_unique_payment_peer, load_unique_payment_peer_by_did};
 pub use sync::{build_local_state, deploy_to_peer, sync_with_peer, sync_with_peer_by_did};
 pub use types::{AppStatus, FederatedNode, NodeStateSnapshot, TrustLevel, TrustSource};

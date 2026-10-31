@@ -312,8 +312,29 @@ class Controller:
         require(str(uuid.UUID(operation))==operation,'Invalid operation UUID')
         self.root=self.data/'update-transactions'/'indeehub-maintenance'/operation
         self.path=self.root/'journal.json';self.fence=self.data/'app-maintenance'/'indeedhub'
+        self.require_no_foreign_unfinished_operation()
         self.record=json.loads(self.path.read_text()) if self.path.exists() else None
         if self.record:require(self.record['operation_id']==operation,'Maintenance journal changed')
+    def require_no_foreign_unfinished_operation(self):
+        maintenance_root=self.root.parent
+        if not maintenance_root.exists():return
+        require(maintenance_root.is_dir() and not maintenance_root.is_symlink(),'Maintenance journal root changed')
+        for entry in maintenance_root.iterdir():
+            if entry.name==self.operation:continue
+            require(entry.is_dir() and not entry.is_symlink(),'Foreign maintenance operation path changed')
+            journal=entry/'journal.json'
+            if not os.path.lexists(journal):continue
+            require(journal.is_file() and not journal.is_symlink(),'Foreign maintenance journal changed')
+            try:record=json.loads(journal.read_text())
+            except (OSError,json.JSONDecodeError) as error:raise RuntimeError('Foreign maintenance journal is unreadable') from error
+            require(isinstance(record,dict) and record.get('operation_id')==entry.name,'Foreign maintenance journal identity changed')
+            outcome=record.get('outcome')
+            require(record.get('phase')=='Released' and outcome in ('committed','restored','aborted'),'Another unfinished maintenance operation requires recovery first')
+            runtime=self.data/'update-transactions'/'supervised'/(entry.name+'.json')
+            require(runtime.is_file() and not runtime.is_symlink(),'Another unfinished maintenance operation requires recovery first')
+            try:authority=json.loads(runtime.read_text())
+            except (OSError,json.JSONDecodeError) as error:raise RuntimeError('Another unfinished maintenance operation requires recovery first') from error
+            require(isinstance(authority,dict) and authority.get('id')==entry.name and authority.get('phase')=={'committed':'Committed','restored':'Restored','aborted':'Restored'}[outcome],'Another unfinished maintenance operation requires recovery first')
     def save(self): atomic(self.path,self.record)
     def save_failure(self, action, error):
         # The native adapter deliberately withholds stderr from public errors.

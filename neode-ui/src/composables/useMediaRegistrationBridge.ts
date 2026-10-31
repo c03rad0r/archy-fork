@@ -2,6 +2,7 @@ import { ref, shallowRef } from 'vue'
 import { secureUuid } from '@/utils/secureUuid'
 import { rpcClient } from '@/api/rpc-client'
 import { appPortIsGateFronted } from '@/views/appSession/appSessionConfig'
+import { useMasterRegistrationBridge, type MasterOperation } from './useMasterRegistrationBridge'
 
 export const REGISTRATION_SCOPE = 'archipelago.media-registration.approval.v1'
 export interface RegistrationIntent {
@@ -10,7 +11,7 @@ export interface RegistrationIntent {
   createdAt: number; expiresAt: number
 }
 export interface CloudSelection { relative_path: string; payment_methods: string[] }
-export interface RegistrationRequest { intent: RegistrationIntent; selection?: CloudSelection; resolution?: boolean }
+export interface RegistrationRequest { intent: RegistrationIntent; selection?: CloudSelection; resolution?: boolean; masterOperation?:MasterOperation }
 interface SavedApproval { version: 1; intent: RegistrationIntent; selection: CloudSelection; approvalId: string; event: Record<string, unknown> }
 const approvalKey = (intent: RegistrationIntent) => `archipelago:media-approval:${intent.requestId}`
 function savedApproval(intent: RegistrationIntent): SavedApproval | null {
@@ -69,6 +70,7 @@ export function useMediaRegistrationBridge(context: FrameContext) {
   const phase = ref<'select' | 'resolve' | 'signing' | 'preparing'>('select')
   const error = ref('')
   let pending: Pending | null = null, disposed = false, generation = 0, validating = 0
+  const master=useMasterRegistrationBridge(context,{request,phase,error},()=>pending!==null||validating>0)
   function current(item: Pending): boolean {
     if (disposed || item.generation !== generation || item.source !== context.frameWindow() || context.appId() !== 'indeedhub') return false
     try { return new URL(context.appUrl(), window.location.origin).origin === item.origin } catch { return false }
@@ -88,12 +90,15 @@ export function useMediaRegistrationBridge(context: FrameContext) {
       ...(failure ? { error: failure } : { result }) }, item.origin)
   }
   function cancel() {
+    if(master.isBusy())master.cancel()
     if (pending) reply(pending, undefined, phase.value === 'preparing'
       ? 'Preparation may still be running. Resume this same registration.' : 'Cloud selection cancelled.')
     generation++
     pending = null; request.value = null; error.value = ''; phase.value = 'select'
   }
-  function approve(selection: CloudSelection) {
+  function approve(selection?: CloudSelection) {
+    if(master.hasPending()){master.approve();return}
+    if(!selection)return
     if (!pending || phase.value !== 'select' || !current(pending)) return
     if (!selection.relative_path || selection.relative_path.startsWith('/')
       || selection.relative_path.split('/').some(p => !p || p === '.' || p === '..')
@@ -114,6 +119,7 @@ export function useMediaRegistrationBridge(context: FrameContext) {
     } catch (cause) { error.value = cause instanceof Error ? cause.message : 'Cloud approval could not be saved.' }
   }
   function approveResolution() {
+    if(master.hasPending()){master.approve();return}
     if (!pending || pending.mode !== 'resolve' || phase.value !== 'resolve' || !current(pending)) return
     const approved = { intent: pending.intent, approvalId: secureUuid(), event: {
       kind: 27237, created_at: Math.floor(Date.now() / 1000), tags: [['d', 'archipelago.media-registration.resolution.v1']],
@@ -135,10 +141,13 @@ export function useMediaRegistrationBridge(context: FrameContext) {
     const id = event.data.id
     if (typeof id !== 'string' || !/^[0-9a-f-]{36}$/.test(id)) return
     if (context.consentBusy?.()) { source.postMessage({ type: 'archipelago-media-registration-response', id, error: 'Finish the other native confirmation first.' }, origin); return }
+    if(typeof event.data.action==='string' && event.data.action.startsWith('master-') && await master.handle(event))return
+    if(master.isBusy()){source.postMessage({type:'archipelago-media-registration-response',id,error:'Finish the original master preparation first.'},origin);return}
     let size = Infinity
     try { size = JSON.stringify(event.data).length } catch { return }
     if (size > 32768) return
     const item: Pending = { generation, source, origin, requestId: id, intent: event.data.intent }
+    const owner = pending
     validating++
     try {
       if (event.data.action === 'complete') {
@@ -218,9 +227,10 @@ export function useMediaRegistrationBridge(context: FrameContext) {
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : 'Registration was not confirmed. Resume the same operation.'
       reply(item, undefined, message)
-      if (pending?.requestId === id) { error.value = message; phase.value = 'signing' }
+      // A reused request ID does not own a replacement admitted after this handler.
+      if (pending && pending === owner && pending.requestId === id && current(item)) { error.value = message; phase.value = 'signing' }
     } finally { validating-- }
   }
   function dispose() { cancel(); disposed = true }
-  return { isBusy: () => pending !== null || validating > 0, request, phase, error, handle, approve, approveResolution, cancel, dispose }
+  return { isBusy: () => pending !== null || validating > 0 || master.isBusy(), request, phase, error, handle, approve, approveResolution, cancel, dispose }
 }

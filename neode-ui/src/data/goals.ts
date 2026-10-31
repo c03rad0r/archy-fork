@@ -1,21 +1,23 @@
 import type { GoalDefinition, GoalStep } from '@/types/goals'
 
-/** Zeus (Olympus LSP) channel size limits, in sats */
+/** Olympus channel limits, in sats. Self-funded and purchased-inbound
+ * channels are different products and must not be presented as equivalent. */
 export const ZEUS_CHANNEL_MIN_SATS = 150_000
 export const ZEUS_CHANNEL_MAX_SATS = 1_500_000
+export const ZEUS_INBOUND_MIN_SATS = 100_000
+export const ZEUS_INBOUND_MAX_SATS = 10_000_000
 
 export const ZEUS_ICON = '/assets/img/app-icons/zeus.webp'
 
 /**
- * Shared "fund the bitcoin wallet" step used by every Lightning goal. Gated on
- * the blockchain being fully synced (IBD) — the wizard shows a live sync timer
- * until then, and a "Fund Wallet" receive flow after.
+ * Shared liquidity choice used by every Lightning goal. Inbound bypasses the
+ * wallet deposit. Self-funding is gated on IBD with the existing sync timer.
  */
 const FUND_WALLET_STEP: GoalStep = {
   id: 'fund-wallet',
-  title: 'Fund Your Bitcoin Wallet',
+  title: 'Choose Inbound or Fund Your Wallet',
   description:
-    "Send bitcoin to your node's on-chain wallet so it can open a Lightning channel. Zeus channels: minimum 150,000 · maximum 1,500,000 on-chain sats required. Funding unlocks once your node finishes syncing the blockchain.",
+    "Need to receive first? You can buy an inbound channel from Olympus without funding this wallet. Or send bitcoin to your node's on-chain wallet to fund an outbound channel for sending. Wallet funding unlocks once the blockchain is synced.",
   action: 'fund',
   isAutomatic: false,
   icon: '/assets/img/app-icons/bitcoin-knots.webp',
@@ -108,9 +110,9 @@ export const GOALS: GoalDefinition[] = [
       { ...FUND_WALLET_STEP },
       {
         id: 'open-zeus-channel',
-        title: 'Open a Channel with Zeus',
+        title: 'Set Up Your First Channel',
         description:
-          'Open a channel with Zeus Olympus node and start sending and receiving Lightning payments. Minimum 150,000 · maximum 1,500,000 on-chain sats required.',
+          'Review your liquidity and finish opening the right channel: purchased inbound capacity for receiving, or a locally funded outbound channel for sending.',
         action: 'configure',
         isAutomatic: false,
         icon: ZEUS_ICON,
@@ -163,9 +165,9 @@ export const GOALS: GoalDefinition[] = [
       { ...FUND_WALLET_STEP },
       {
         id: 'open-channel',
-        title: 'Open a Channel with Zeus',
+        title: 'Set Up Your First Channel',
         description:
-          'Open a channel with Zeus Olympus node and start sending and receiving Lightning payments. Minimum 150,000 · maximum 1,500,000 on-chain sats required.',
+          'Review your liquidity and finish opening the right channel: purchased inbound capacity for receiving, or a locally funded outbound channel for sending.',
         action: 'configure',
         isAutomatic: false,
         icon: ZEUS_ICON,
@@ -239,7 +241,7 @@ export const GOALS: GoalDefinition[] = [
         id: 'open-channels',
         title: 'Open Payment Channels',
         description:
-          'Open channels with well-connected nodes to start routing payments. A great first channel is Zeus Olympus (minimum 150,000 · maximum 1,500,000 on-chain sats) — it also puts your node in your pocket. More channels means more routing opportunities.',
+          'Choose purchased inbound liquidity for receiving or fund outbound channels for sending. A balanced routing node eventually needs liquidity in both directions and more than one well-connected peer.',
         action: 'configure',
         isAutomatic: false,
         icon: ZEUS_ICON,
@@ -247,8 +249,8 @@ export const GOALS: GoalDefinition[] = [
       },
       {
         id: 'verify-routing',
-        title: 'Verify Node is Routing',
-        description: 'Check that your node is visible on the network and ready to route payments.',
+        title: 'Verify Routing Readiness',
+        description: 'Check for active channels to different peers and liquidity in both directions. This checks prerequisites, not whether a payment has actually routed or whether routing fees will be earned.',
         action: 'verify',
         isAutomatic: true,
       },
@@ -301,7 +303,7 @@ export const GOALS: GoalDefinition[] = [
   },
   {
     id: 'create-identity',
-    title: 'Create My Identity',
+    title: 'Create another Identity',
     subtitle: 'Sovereign digital identity with DID and Nostr',
     icon: 'identity',
     category: 'identity',

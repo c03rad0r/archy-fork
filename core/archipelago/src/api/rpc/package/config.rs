@@ -44,6 +44,7 @@ fn safe_dynamic_arg(value: &str) -> bool {
 }
 
 async fn dynamic_app_config(
+    data_dir: &std::path::Path,
     app_id: &str,
 ) -> Option<(
     Vec<String>,
@@ -55,7 +56,7 @@ async fn dynamic_app_config(
     if is_platform_managed_app(app_id) {
         return None;
     }
-    let config_path = format!("/var/lib/archipelago/app-configs/{}.json", app_id);
+    let config_path = data_dir.join("app-configs").join(format!("{}.json", app_id));
     let data = tokio::fs::read_to_string(&config_path).await.ok()?;
     let cfg = serde_json::from_str::<serde_json::Value>(&data).ok()?;
     let string_array = |key: &str| -> Vec<String> {
@@ -663,16 +664,16 @@ pub(super) fn get_data_dirs_for_app(package_id: &str) -> Vec<String> {
 
 /// Read a secret from /var/lib/archipelago/secrets/{name}.
 /// Falls back to the provided default if the file doesn't exist.
-fn read_secret(name: &str, default: &str) -> String {
-    let path = format!("/var/lib/archipelago/secrets/{}", name);
+fn read_secret(data_dir: &std::path::Path, name: &str, default: &str) -> String {
+    let path = data_dir.join("secrets").join(name);
     std::fs::read_to_string(&path)
         .map(|s| s.trim().to_string())
         .unwrap_or_else(|_| default.to_string())
 }
 
 /// Read a secret or generate and persist a random one if it doesn't exist.
-pub(super) async fn read_or_generate_secret(name: &str) -> String {
-    let path = format!("/var/lib/archipelago/secrets/{}", name);
+pub(super) async fn read_or_generate_secret(data_dir: &std::path::Path, name: &str) -> String {
+    let path = data_dir.join("secrets").join(name);
     if let Ok(val) = tokio::fs::read_to_string(&path).await {
         let trimmed = val.trim().to_string();
         if !trimmed.is_empty() {
@@ -683,22 +684,22 @@ pub(super) async fn read_or_generate_secret(name: &str) -> String {
     let mut buf = [0u8; 24];
     rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut buf);
     let secret = hex::encode(buf);
-    let _ = tokio::fs::create_dir_all("/var/lib/archipelago/secrets").await;
+    let _ = tokio::fs::create_dir_all(data_dir.join("secrets")).await;
     let _ = tokio::fs::write(&path, &secret).await;
     secret
 }
 
 /// Read the node-level Nostr secret key (hex) for identity-aware apps.
 /// Returns empty string if not yet generated.
-fn read_nostr_secret_hex() -> String {
-    std::fs::read_to_string("/var/lib/archipelago/identity/nostr_secret")
+fn read_nostr_secret_hex(data_dir: &std::path::Path) -> String {
+    std::fs::read_to_string(data_dir.join("identity/nostr_secret"))
         .map(|s| s.trim().to_string())
         .unwrap_or_default()
 }
 
 /// Read the node-level Nostr public key (hex).
-fn read_nostr_pubkey_hex() -> String {
-    std::fs::read_to_string("/var/lib/archipelago/identity/nostr_pub")
+fn read_nostr_pubkey_hex(data_dir: &std::path::Path) -> String {
+    std::fs::read_to_string(data_dir.join("identity/nostr_pub"))
         .map(|s| s.trim().to_string())
         .unwrap_or_default()
 }
@@ -706,6 +707,7 @@ fn read_nostr_pubkey_hex() -> String {
 /// Get app-specific configuration
 /// Returns: (ports, volumes, env_vars, custom_command, custom_args)
 pub(super) async fn get_app_config(
+    config: &crate::config::Config,
     app_id: &str,
     host_ip: &str,
     allocator: &mut PortAllocator,
@@ -718,11 +720,15 @@ pub(super) async fn get_app_config(
     Option<String>,
     Option<Vec<String>>,
 )> {
-    if let Some(config) = dynamic_app_config(app_id).await {
-        return Ok(config);
+    if let Some(mut saved) = dynamic_app_config(&config.data_dir, app_id).await {
+        resolve_volume_roots(&mut saved.1, config.runtime_data_dir())?;
+        return Ok(saved);
     }
 
-    Ok(match app_id {
+    let read_secret = |name, default| read_secret(&config.data_dir, name, default);
+    let read_nostr_secret_hex = || read_nostr_secret_hex(&config.data_dir);
+    let read_nostr_pubkey_hex = || read_nostr_pubkey_hex(&config.data_dir);
+    let mut resolved = match app_id {
         "homeassistant" | "home-assistant" => (
             vec!["8123:8123".to_string()],
             vec!["/var/lib/archipelago/home-assistant:/config".to_string()],
@@ -1035,7 +1041,9 @@ pub(super) async fn get_app_config(
                 .allocate_or_get("nginx-proxy-manager-https", 8444, 443)
                 .await
                 .unwrap_or(8444);
-            (
+            // These are observed runtime mounts, not raw catalog templates.
+            // Preserve them exactly even when they share the legacy prefix.
+            return Ok((
                 vec![
                     format!("127.0.0.1:{}:81", admin_port),
                     format!("127.0.0.1:{}:80", http_port),
@@ -1045,7 +1053,7 @@ pub(super) async fn get_app_config(
                 vec![],
                 None,
                 None,
-            )
+            ));
         }
         "portainer" => (
             vec!["9000:9000".to_string()],
@@ -1116,9 +1124,9 @@ pub(super) async fn get_app_config(
             // own credential; a node that can't obtain one fails this install
             // outright (propagated via `?`) rather than start an
             // unauthenticated/default-credentialed gateway.
-            let gateway_secrets_dir = std::path::Path::new("/var/lib/archipelago/secrets");
-            crate::container::secrets::ensure_gateway_credential(gateway_secrets_dir)?;
-            let fedi_hash = crate::container::secrets::gateway_bcrypt_hash(gateway_secrets_dir)?;
+            let gateway_secrets_dir = config.data_dir.join("secrets");
+            crate::container::secrets::ensure_gateway_credential(&gateway_secrets_dir)?;
+            let fedi_hash = crate::container::secrets::gateway_bcrypt_hash(&gateway_secrets_dir)?;
             (
                 vec!["8176:8176".to_string(), "9737:9737".to_string()],
                 vec!["/var/lib/archipelago/fedimint-gateway:/data".to_string()],
@@ -1219,7 +1227,7 @@ pub(super) async fn get_app_config(
             )
         }
         "botfights" => {
-            let jwt_secret = read_or_generate_secret("botfights-jwt").await;
+            let jwt_secret = read_or_generate_secret(&config.data_dir, "botfights-jwt").await;
             (
                 vec!["9100:9100".to_string()],
                 vec!["/var/lib/archipelago/botfights:/app/server/data".to_string()],
@@ -1262,5 +1270,79 @@ pub(super) async fn get_app_config(
             tracing::warn!("No catalog runtime config found for app: {} — using minimal defaults", app_id);
             (vec![], vec![], vec![], None, None)
         }
-    })
+    };
+    resolve_volume_roots(&mut resolved.1, config.runtime_data_dir())?;
+    Ok(resolved)
+}
+
+fn resolve_volume_roots(volumes: &mut [String], root: &std::path::Path) -> Result<()> {
+    for volume in volumes {
+        if let Some((source, target_and_options)) = volume.split_once(':') {
+            *volume = format!("{}:{}", crate::container::data_manager::resolve_declared_runtime_path(root, source)?.display(), target_and_options);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod data_root_split_tests {
+    use super::*;
+
+    #[test]
+    fn fixed_cleanup_table_cannot_select_nested_runtime_root_or_siblings() {
+        use std::path::Path;
+        validate_app_id("runtime-view").unwrap();
+        let root = Path::new("/var/lib/archipelago/runtime-view");
+        let templates = get_data_dirs_for_app("runtime-view");
+        let targets = templates.iter().map(|template|
+            crate::container::data_manager::app_cleanup_target(root, Path::new("/srv/manager"), template))
+            .collect::<Result<Vec<_>>>().unwrap();
+        assert_eq!(targets, vec![root.join("runtime-view")]);
+        assert!(!targets.contains(&root.to_path_buf()));
+        assert!(!targets.contains(&root.join("lnd")));
+        for template in get_data_dirs_for_app("btcpay-server") {
+            let target = crate::container::data_manager::app_cleanup_target(root, Path::new("/srv/manager"), &template).unwrap();
+            assert!(target.starts_with(root));
+            assert_ne!(target, root);
+        }
+    }
+
+    #[tokio::test]
+    async fn repeated_saved_config_loads_resolve_colliding_raw_path_once() {
+        let manager = tempfile::tempdir().unwrap();
+        let root = std::path::Path::new("/var/lib/archipelago/runtime-view");
+        let config = crate::config::Config { data_dir: manager.path().to_owned(),
+            runtime_data_dir: Some(root.to_owned()), ..crate::config::Config::default() };
+        tokio::fs::create_dir(manager.path().join("app-configs")).await.unwrap();
+        let path = manager.path().join("app-configs/runtime-view.json");
+        let raw = serde_json::json!({"volumes":["/var/lib/archipelago/runtime-view:/data:ro"]}).to_string();
+        tokio::fs::write(&path, &raw).await.unwrap();
+        let mut allocator = PortAllocator::new(manager.path()).await.unwrap();
+        for _ in 0..2 {
+            let (_, volumes, _, _, _) = get_app_config(&config, "runtime-view", "127.0.0.1", &mut allocator, "", "").await.unwrap();
+            assert_eq!(volumes, vec![format!("{}:/data:ro", root.join("runtime-view").display())]);
+        }
+        assert_eq!(tokio::fs::read_to_string(path).await.unwrap(), raw);
+    }
+
+    #[tokio::test]
+    async fn saved_configuration_remains_private_while_volumes_use_runtime_root() {
+        let manager = tempfile::tempdir().unwrap();
+        let runtime = tempfile::tempdir().unwrap();
+        let config = crate::config::Config {
+            data_dir: manager.path().to_owned(),
+            runtime_data_dir: Some(runtime.path().to_owned()),
+            ..crate::config::Config::default()
+        };
+        tokio::fs::create_dir(manager.path().join("app-configs")).await.unwrap();
+        tokio::fs::write(manager.path().join("app-configs/example.json"), serde_json::json!({
+            "volumes": ["/var/lib/archipelago/example:/data:ro", "/opt/external:/external"],
+            "ports": ["1234:80"], "env": []
+        }).to_string()).await.unwrap();
+        let mut allocator = PortAllocator::new(manager.path()).await.unwrap();
+        let (_, volumes, _, _, _) = get_app_config(&config, "example", "127.0.0.1", &mut allocator, "", "").await.unwrap();
+        assert_eq!(volumes, vec![format!("{}:/data:ro", runtime.path().join("example").display()), "/opt/external:/external".to_string()]);
+        assert!(!runtime.path().join("app-configs").exists());
+        assert!(manager.path().join("app-configs/example.json").exists());
+    }
 }

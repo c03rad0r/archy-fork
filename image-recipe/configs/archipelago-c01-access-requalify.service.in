@@ -1,0 +1,27 @@
+# UNINSTALLED, explicit OFFLINE operation; never an automatic boot reset.
+# All managed/runtime principals and former owner/consumer cohorts must already
+# have retired. Preserves prior operation history and rechecks current controls.
+[Unit]
+Description=Offline C01 access-owner lifetime requalification
+After=local-fs.target
+Conflicts=archipelago-c01-access.service
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/usr/bin/python3 -I -S /usr/lib/archipelago/c01_access.py requalify
+Environment=PYTHONDONTWRITEBYTECODE=1
+Delegate=yes
+DelegateSubgroup=supervisor
+UMask=0077
+Restart=no
+KillMode=mixed
+SendSIGKILL=no
+TimeoutStartSec=infinity
+TimeoutStopSec=infinity
+TasksMax=64
+MemoryMax=256M
+MemorySwapMax=0
+CPUQuota=100%
+LimitCORE=0

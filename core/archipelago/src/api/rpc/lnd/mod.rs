@@ -6,6 +6,11 @@ mod info;
 mod macaroons;
 pub(super) mod onchain_purchase;
 mod payments;
+pub(crate) mod rental_payment;
+mod rental_checkout;
+mod rental_buyer_checkout;
+mod rental_invoice;
+mod rental_network;
 mod seed_backup;
 mod wallet;
 
@@ -37,6 +42,9 @@ pub(super) struct LndAmount {
 /// permissions), then fall back to `sudo cat` — mirroring the pattern
 /// already used for Tor hidden-service hostnames.
 pub(crate) async fn read_lnd_admin_macaroon() -> Result<Vec<u8>> {
+    if crate::host_access::installed() {
+        return crate::host_access::read_lnd_admin_macaroon().await;
+    }
     match tokio::fs::read(LND_ADMIN_MACAROON_PATH).await {
         Ok(bytes) => Ok(bytes),
         Err(direct_err) => {

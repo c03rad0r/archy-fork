@@ -1,5 +1,8 @@
 // Narrow packaging changes against the pinned upstream source. Fail instead of
 // silently losing the bridge or re-enabling automatic deletion after an update.
+import { patchUploadWorker } from './upload-worker-patch.ts';
+const workerPath = '/app/src/workers/upload-worker.ts';
+await Deno.writeTextFile(workerPath, patchUploadWorker(await Deno.readTextFile(workerPath)));
 const mainPath = '/app/main.ts';
 let main = await Deno.readTextFile(mainPath);
 const prune = 'const pruneEnabled = config.storage.rules.length > 0 ||\n  config.storage.removeWhenNoOwners;';

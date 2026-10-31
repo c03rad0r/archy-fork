@@ -118,6 +118,59 @@ async fn load_encryption_key(data_dir: &Path) -> Result<[u8; 32]> {
     Ok(key)
 }
 
+/// Cloud records are new and have no plaintext or unmarked legacy format.
+/// Keep their encryption domain distinct from verifiable credentials and bind
+/// the expected connection inside authenticated plaintext at the caller.
+const CLOUD_MAGIC: &[u8] = b"ARCHYCLOUD1";
+async fn cloud_encryption_key(data_dir: &Path) -> Result<zeroize::Zeroizing<[u8; 32]>> {
+    use tokio::io::AsyncReadExt;
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    let file = options
+        .open(data_dir.join("identity").join("node_key"))
+        .await
+        .context("Reading node key for Cloud credential encryption")?;
+    let metadata = file.metadata().await?;
+    anyhow::ensure!(
+        metadata.is_file() && metadata.len() == 32,
+        "Invalid node key length or type"
+    );
+    let mut key_bytes = zeroize::Zeroizing::new(Vec::new());
+    file.take(33).read_to_end(&mut key_bytes).await?;
+    anyhow::ensure!(key_bytes.len() == 32, "Invalid node key length");
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(b"archipelago-cloud-source-store-v1");
+    hasher.update(key_bytes.as_slice());
+    let mut key = zeroize::Zeroizing::new([0u8; 32]);
+    key.copy_from_slice(&hasher.finalize());
+    Ok(key)
+}
+
+pub(crate) async fn seal_cloud_secret(data_dir: &Path, plaintext: &[u8]) -> Result<Vec<u8>> {
+    let key = cloud_encryption_key(data_dir).await?;
+    let encrypted = encrypt_credentials(plaintext, &key)?;
+    let mut output = Vec::with_capacity(CLOUD_MAGIC.len() + encrypted.len());
+    output.extend_from_slice(CLOUD_MAGIC);
+    output.extend_from_slice(&encrypted);
+    Ok(output)
+}
+
+pub(crate) async fn open_cloud_secret(
+    data_dir: &Path,
+    record: &[u8],
+) -> Result<zeroize::Zeroizing<Vec<u8>>> {
+    let ciphertext = record
+        .strip_prefix(CLOUD_MAGIC)
+        .context("Unsupported or unencrypted Cloud credential record")?;
+    let key = cloud_encryption_key(data_dir).await?;
+    Ok(zeroize::Zeroizing::new(decrypt_credentials(
+        ciphertext, &key,
+    )?))
+}
+
 fn encrypt_credentials(data: &[u8], key: &[u8; 32]) -> Result<Vec<u8>> {
     // KEY-05: the nonce names `OsRng` and is inspected before use. Nonce reuse
     // under ChaCha20-Poly1305 recovers the keystream and forges the Poly1305 tag,
@@ -215,6 +268,32 @@ mod tests {
                 credential_status: None,
             }],
         }
+    }
+
+    #[tokio::test]
+    async fn cloud_records_use_separate_key_domain_and_never_accept_legacy_formats() {
+        let dir = test_dir_with_node_key();
+        let sealed = seal_cloud_secret(dir.path(), b"synthetic-cloud-token")
+            .await
+            .unwrap();
+        assert_eq!(
+            open_cloud_secret(dir.path(), &sealed)
+                .await
+                .unwrap()
+                .as_slice(),
+            b"synthetic-cloud-token"
+        );
+        let body = sealed.strip_prefix(CLOUD_MAGIC).unwrap();
+        let vc_key = load_encryption_key(dir.path()).await.unwrap();
+        assert!(decrypt_credentials(body, &vc_key).is_err());
+        assert!(open_cloud_secret(dir.path(), body).await.is_err());
+        assert!(open_cloud_secret(dir.path(), br#"{"key":"plaintext"}"#)
+            .await
+            .is_err());
+        let second = seal_cloud_secret(dir.path(), b"synthetic-cloud-token")
+            .await
+            .unwrap();
+        assert_ne!(sealed, second);
     }
 
     #[tokio::test]

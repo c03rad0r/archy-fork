@@ -114,4 +114,49 @@ describe('LineChart', () => {
     })
     expect(wrapper.exists()).toBe(true)
   })
+
+  it('does not hide later data when the first dataset is empty', () => {
+    const wrapper = shallowMount(LineChart, {
+      props: { datasets: [{ label: 'Empty', data: [], color: '#fff' }, ...sampleDatasets] },
+    })
+    expect(mockContext.fillText).not.toHaveBeenCalledWith('No data yet', expect.any(Number), expect.any(Number))
+    expect(mockContext.fill).toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('redraws when only the y-axis limit changes', async () => {
+    const wrapper = shallowMount(LineChart, { props: { datasets: sampleDatasets, yMax: 100 } })
+    vi.clearAllMocks()
+    await wrapper.setProps({ yMax: 200 })
+    expect(mockContext.clearRect).toHaveBeenCalled()
+    expect(mockContext.fillText).toHaveBeenCalledWith('200', expect.any(Number), expect.any(Number))
+    wrapper.unmount()
+  })
+
+  it('redraws when only grid visibility changes', async () => {
+    const wrapper = shallowMount(LineChart, { props: { datasets: sampleDatasets, showGrid: true } })
+    vi.clearAllMocks()
+    await wrapper.setProps({ showGrid: false })
+    expect(mockContext.clearRect).toHaveBeenCalled()
+    expect(mockContext.fillText).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('retains scaled canvas dimensions after Vue patches width and height', async () => {
+    const previous = Object.getOwnPropertyDescriptor(window, 'devicePixelRatio')
+    Object.defineProperty(window, 'devicePixelRatio', { value: 2, configurable: true })
+    const wrapper = shallowMount(LineChart, { props: { datasets: sampleDatasets } })
+    try {
+      vi.clearAllMocks()
+      await wrapper.setProps({ width: 500, height: 240 })
+      const canvas = wrapper.find('canvas').element
+      expect(canvas.width).toBe(1000)
+      expect(canvas.height).toBe(480)
+      expect(mockContext.fill).toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+      if (previous) Object.defineProperty(window, 'devicePixelRatio', previous)
+      else Reflect.deleteProperty(window, 'devicePixelRatio')
+    }
+  })
 })

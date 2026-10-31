@@ -150,6 +150,27 @@ pub(crate) async fn patch_indeedhub_nostr_provider() {
         return;
     }
 
+    // The merged storage root does not represent the running container's bind
+    // mounts. Inspect its actual mounted index through Podman's copier, just
+    // like the nginx config below, or a managed bundled provider looks absent
+    // and startup injects a second (unscoped) signer into every page.
+    let index_path = format!("{tmp_dir}/index.html");
+    let index_copy = tokio::process::Command::new("podman")
+        .args(["cp", "indeedhub:/usr/share/nginx/html/index.html", &index_path])
+        .output()
+        .await;
+    let provider_is_bundled = match index_copy {
+        Ok(out) if out.status.success() => tokio::fs::read_to_string(&index_path)
+            .await.ok().map(|html| html.contains("src=\"/nostr-provider.js")),
+        _ => None,
+    };
+    let _ = tokio::fs::remove_file(&index_path).await;
+    let Some(provider_is_bundled) = provider_is_bundled else {
+        let _ = tokio::fs::remove_dir(&tmp_dir).await;
+        tracing::warn!("IndeeHub signer reconciliation could not inspect the mounted index; retaining current configuration");
+        return;
+    };
+
     let mount_out = tokio::process::Command::new("podman")
         .args(["unshare", "podman", "mount", "indeedhub"])
         .output()
@@ -171,12 +192,9 @@ pub(crate) async fn patch_indeedhub_nostr_provider() {
 
     let provider_src = "/opt/archipelago/web-ui/nostr-provider.js";
     let provider_dest = format!("{container_root}/usr/share/nginx/html/nostr-provider.js");
-    let provider_is_bundled =
-        tokio::fs::read_to_string(format!("{container_root}/usr/share/nginx/html/index.html"))
-            .await
-            .map(|html| html.contains("src=\"/nostr-provider.js"))
-            .unwrap_or(false);
-    let provider_copied = tokio::fs::metadata(provider_src).await.is_ok()
+    // A bundled provider belongs to the reviewed app artifact. Keep its bytes
+    // paired with that app rather than overwriting an unrelated overlay inode.
+    let provider_copied = provider_is_bundled || (tokio::fs::metadata(provider_src).await.is_ok()
         && tokio::process::Command::new("podman")
             .args([
                 "unshare",
@@ -189,7 +207,7 @@ pub(crate) async fn patch_indeedhub_nostr_provider() {
             .output()
             .await
             .map(|out| out.status.success())
-            .unwrap_or(false);
+            .unwrap_or(false));
 
     let copy_out = tokio::process::Command::new("podman")
         .args(["cp", "indeedhub:/etc/nginx/conf.d/default.conf", &tmp_path])
@@ -326,9 +344,9 @@ impl RpcHandler {
         // Save dynamic app config if provided by frontend (from remote catalog)
         // This allows new apps to be installed without hardcoding config in Rust.
         if let Some(config) = params.get("containerConfig") {
-            let config_dir = "/var/lib/archipelago/app-configs";
-            let _ = tokio::fs::create_dir_all(config_dir).await;
-            let config_path = format!("{}/{}.json", config_dir, package_id);
+            let config_dir = self.config.data_dir.join("app-configs");
+            let _ = tokio::fs::create_dir_all(&config_dir).await;
+            let config_path = config_dir.join(format!("{}.json", package_id));
             if let Err(e) = tokio::fs::write(&config_path, config.to_string()).await {
                 tracing::warn!("Failed to save dynamic config for {}: {}", package_id, e);
             } else {
@@ -650,6 +668,7 @@ impl RpcHandler {
         let (mut ports, mut volumes, env_vars, custom_command, mut custom_args) = {
             let mut allocator = self.port_allocator.lock().await;
             get_app_config(
+                &self.config,
                 package_id,
                 &self.config.host_ip,
                 &mut allocator,
@@ -665,9 +684,7 @@ impl RpcHandler {
             // ensure_gateway_credential above, so the secret is guaranteed to
             // exist here; re-reading it (rather than threading the value
             // through) keeps one canonical read site in container::secrets.
-            let fedi_hash = crate::container::secrets::gateway_bcrypt_hash(std::path::Path::new(
-                "/var/lib/archipelago/secrets",
-            ))?;
+            let fedi_hash = crate::container::secrets::gateway_bcrypt_hash(&self.config.data_dir.join("secrets"))?;
             configure_fedimint_lnd(
                 &self.config.host_ip,
                 &mut ports,
@@ -778,7 +795,7 @@ impl RpcHandler {
         // Create data directories (mkdir only — chown happens AFTER config files are written)
         for volume in &volumes {
             if let Some(host_path) = volume.split(':').next() {
-                if host_path.starts_with("/var/lib/archipelago/") {
+                if std::path::Path::new(host_path).starts_with(self.config.runtime_data_dir()) {
                     if let Err(e) = std::fs::create_dir_all(host_path) {
                         tracing::warn!("Failed to create directory {}: {}", host_path, e);
                     }
@@ -1468,7 +1485,7 @@ impl RpcHandler {
 
         for volume in volumes {
             if let Some(host_path) = volume.split(':').next() {
-                if host_path.starts_with("/var/lib/archipelago/") {
+                if std::path::Path::new(host_path).starts_with(self.config.runtime_data_dir()) {
                     debug!("Creating directory: {} (owner: {})", host_path, uid_str);
 
                     // Create directory directly (service has ReadWritePaths access).
@@ -1527,8 +1544,8 @@ impl RpcHandler {
 
     /// Write LND config file with Bitcoin RPC credentials.
     async fn write_lnd_conf(&self, rpc_user: &str, rpc_pass: &str) -> Result<()> {
-        let lnd_dir = "/var/lib/archipelago/lnd";
-        let conf_path = format!("{}/lnd.conf", lnd_dir);
+        let lnd_dir = self.config.runtime_data_dir().join("lnd");
+        let conf_path = lnd_dir.join("lnd.conf");
 
         // Don't overwrite existing config (user may have customized it)
         if tokio::fs::try_exists(&conf_path).await.unwrap_or(false) {
@@ -1852,9 +1869,9 @@ autopilot.active=false\n",
     }
 
     pub(in crate::api::rpc) async fn handle_filebrowser_token(&self) -> Result<serde_json::Value> {
-        let credentials = crate::container::filebrowser::cloud_credentials(std::path::Path::new(
-            "/var/lib/archipelago/secrets/filebrowser",
-        ))
+        let credentials = crate::container::filebrowser::cloud_credentials(
+            &self.config.data_dir.join("secrets/filebrowser"),
+        )
         .await?;
 
         let client = reqwest::Client::builder()
@@ -1893,9 +1910,32 @@ autopilot.active=false\n",
             .unwrap_or_default();
         super::validation::validate_app_id(app_id)?;
 
+        if app_id == "qortal" {
+            // Fixed platform-selected file, not arbitrary manifest credentials.
+            // A catalogue/disk entry alone does not establish installation.
+            let orchestrator = self
+                .orchestrator
+                .as_ref()
+                .context("Managed Qortal runtime is unavailable")?;
+            anyhow::ensure!(
+                orchestrator.knows_app("qortal").await,
+                "Managed Qortal runtime is unavailable"
+            );
+            let status = orchestrator
+                .status("qortal")
+                .await
+                .context("Managed Qortal runtime is unavailable")?;
+            super::qortal_credentials::validate_runtime(&status)?;
+            let data_dir = self.config.data_dir.clone();
+            let key =
+                tokio::task::spawn_blocking(move || super::qortal_credentials::read_key(&data_dir))
+                    .await??;
+            return Ok(super::qortal_credentials::card(key));
+        }
+
         if app_id == "filebrowser" {
             let credentials = crate::container::filebrowser::cloud_credentials(
-                std::path::Path::new("/var/lib/archipelago/secrets/filebrowser"),
+                &self.config.data_dir.join("secrets/filebrowser"),
             )
             .await?;
             return Ok(serde_json::json!({

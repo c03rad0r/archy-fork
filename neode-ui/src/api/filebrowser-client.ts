@@ -181,11 +181,14 @@ class FileBrowserClient {
    * Use this for img/video/audio src attributes and download links.
    * For large files (video/audio), prefer streamUrl() instead.
    */
-  async fetchBlobUrl(path: string): Promise<string> {
+  async fetchBlobUrl(path: string, signal?: AbortSignal): Promise<string> {
     const safePath = sanitizePath(path)
-    const res = await this.authedFetch(`${this.baseUrl}/api/raw${encodeFilePath(safePath)}`)
+    // Refuse app-gate/login redirects, but preserve genuine HTML file bytes.
+    const res = await this.authedFetch(`${this.baseUrl}/api/raw${encodeFilePath(safePath)}`, { redirect: 'error', signal })
+    if (res.redirected) throw new Error('File download redirected away from the authenticated file route')
     if (!res.ok) throw new Error(`Failed to fetch file: ${res.status}`)
     const blob = await res.blob()
+    signal?.throwIfAborted()
     return URL.createObjectURL(blob)
   }
 
@@ -214,16 +217,17 @@ class FileBrowserClient {
   /**
    * Trigger a file download using header-based auth (no token in URL).
    */
-  async downloadFile(path: string): Promise<void> {
-    const blobUrl = await this.fetchBlobUrl(path)
-    const filename = path.split('/').pop() || 'download'
-    const a = document.createElement('a')
-    a.href = blobUrl
-    a.download = filename
-    document.body.appendChild(a)
-    a.click()
-    document.body.removeChild(a)
-    URL.revokeObjectURL(blobUrl)
+  async downloadFile(path: string, signal?: AbortSignal): Promise<void> {
+    const blobUrl = await this.fetchBlobUrl(path, signal)
+    try {
+      signal?.throwIfAborted()
+      const filename = path.split('/').pop() || 'download'
+      const a = document.createElement('a')
+      a.href = blobUrl
+      a.download = filename
+      document.body.appendChild(a)
+      try { a.click() } finally { a.remove() }
+    } finally { URL.revokeObjectURL(blobUrl) }
   }
 
   async upload(dirPath: string, file: File, options?: ResumableUploadOptions & { resumable?: boolean }): Promise<void> {

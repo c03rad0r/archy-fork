@@ -135,7 +135,7 @@ pub(crate) fn reserve_until(
     }
     let newly_reserved = if existing.is_some() { 0 } else { additional };
     let mut stored = 0u64;
-    for name in ["content-snapshots", "media-registration"] {
+    for name in ["content-snapshots", "media-registration", "app-master-cache"] {
         match io::open_at(&data, name, libc::O_RDONLY | libc::O_DIRECTORY, 0) {
             Ok(directory) => {
                 stored = stored

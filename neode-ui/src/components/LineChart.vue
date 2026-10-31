@@ -57,7 +57,7 @@ function draw() {
   // Clear
   ctx.clearRect(0, 0, w, h)
 
-  if (!props.datasets.length || !props.datasets[0]?.data.length) {
+  if (!props.datasets.some(dataset => dataset.data.length > 0)) {
     ctx.fillStyle = 'rgba(255,255,255,0.3)'
     ctx.font = '12px system-ui'
     ctx.textAlign = 'center'
@@ -156,9 +156,10 @@ function formatValue(val: number): string {
 }
 
 watch(
-  () => [props.datasets, props.labels, props.width, props.height],
+  () => [props.datasets, props.labels, props.width, props.height, props.yMax, props.showGrid],
   () => draw(),
-  { deep: true },
+  // Canvas dimension attributes reset its drawing state; paint after Vue patches them.
+  { deep: true, flush: 'post' },
 )
 
 onMounted(() => {

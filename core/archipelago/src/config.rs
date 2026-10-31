@@ -41,7 +41,12 @@ impl BitcoinSimulation {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
+    /// Private manager identity, credentials, and durable control-plane state.
     pub data_dir: PathBuf,
+    /// Existing container/app filesystem root, in this process's namespace.
+    /// Omitted on legacy nodes: follows `data_dir`, including overrides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_data_dir: Option<PathBuf>,
     pub bind_host: String,
     pub bind_port: u16,
     pub log_level: String,
@@ -88,6 +93,49 @@ impl Config {
     }
 
     pub async fn load() -> Result<Self> {
+        Self::load_with_binding(None).await
+    }
+
+    pub(crate) async fn load_bound(data_dir: &Path) -> Result<Self> {
+        let _ = data_dir;
+        anyhow::bail!("C01 requires an authenticated runtime data directory binding")
+    }
+
+    /// Both paths must come from the authenticated supervisor grant, after its
+    /// namespace/capability checks. Configuration/environment is not authority.
+    pub(crate) async fn load_bound_roots(data_dir: &Path, runtime_data_dir: &Path) -> Result<Self> {
+        Self::load_with_binding(Some((data_dir, runtime_data_dir))).await
+    }
+
+    pub fn runtime_data_dir(&self) -> &Path {
+        self.runtime_data_dir.as_deref().unwrap_or(&self.data_dir)
+    }
+
+    fn validate_launch_binding(&self, data_dir: &Path, runtime_data_dir: &Path) -> Result<()> {
+        anyhow::ensure!(!self.dev_mode, "C01 requires production configuration");
+        anyhow::ensure!(self.data_dir == data_dir && data_dir.is_absolute(),
+            "C01 configured data directory differs from supervisor");
+        anyhow::ensure!(data_dir.is_dir() && data_dir.canonicalize()? == data_dir,
+            "C01 configured data directory must remain canonical");
+        anyhow::ensure!(self.runtime_data_dir.as_deref() == Some(runtime_data_dir)
+            && runtime_data_dir.is_absolute(),
+            "C01 configured runtime data directory differs from supervisor or is implicit");
+        anyhow::ensure!(runtime_data_dir.is_dir() && runtime_data_dir.canonicalize()? == runtime_data_dir,
+            "C01 configured runtime data directory must remain canonical");
+        anyhow::ensure!(!runtime_data_dir.starts_with(data_dir) && !data_dir.starts_with(runtime_data_dir),
+            "C01 manager and runtime data directories must be separate trees");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let manager = std::fs::metadata(data_dir)?;
+            let runtime = std::fs::metadata(runtime_data_dir)?;
+            anyhow::ensure!((manager.dev(), manager.ino()) != (runtime.dev(), runtime.ino()),
+                "C01 manager and runtime data directories alias the same inode");
+        }
+        Ok(())
+    }
+
+    async fn load_with_binding(expected_roots: Option<(&Path, &Path)>) -> Result<Self> {
         // Default configuration
         let mut config = Self::default();
 
@@ -124,6 +172,9 @@ impl Config {
         // Override with environment variables
         if let Ok(data_dir) = std::env::var("ARCHIPELAGO_DATA_DIR") {
             config.data_dir = PathBuf::from(data_dir);
+        }
+        if let Some(data_dir) = std::env::var_os("ARCHIPELAGO_RUNTIME_DATA_DIR") {
+            config.runtime_data_dir = Some(PathBuf::from(data_dir));
         }
 
         if let Ok(bind) = std::env::var("ARCHIPELAGO_BIND") {
@@ -199,6 +250,12 @@ impl Config {
             }
         }
 
+        // Validate the authenticated supervisor path before any process probe
+        // or directory creation. A mismatching configured path is never created.
+        if let Some((data_dir, runtime_data_dir)) = expected_roots {
+            config.validate_launch_binding(data_dir, runtime_data_dir)?;
+        }
+
         // Host IP for container env vars (detect if not set)
         if let Ok(ip) = std::env::var("ARCHIPELAGO_HOST_IP") {
             config.host_ip = ip;
@@ -209,9 +266,14 @@ impl Config {
         }
 
         // Ensure data directory exists
-        fs::create_dir_all(&config.data_dir)
-            .await
-            .context("Failed to create data directory")?;
+        if expected_roots.is_none() {
+            fs::create_dir_all(&config.data_dir)
+                .await
+                .context("Failed to create data directory")?;
+            fs::create_dir_all(config.runtime_data_dir())
+                .await
+                .context("Failed to create runtime data directory")?;
+        }
 
         // Ensure dev data directory exists if in dev mode
         if config.dev_mode {
@@ -228,6 +290,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             data_dir: PathBuf::from("/var/lib/archipelago"),
+            runtime_data_dir: None,
             bind_host: "127.0.0.1".to_string(),
             bind_port: 5678,
             log_level: "info".to_string(),
@@ -269,6 +332,74 @@ fn parse_truthy_env(raw: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn protected_configuration_requires_exact_existing_production_path() {
+        let root = tempfile::tempdir().unwrap();
+        let canonical = root.path().canonicalize().unwrap();
+        let runtime = tempfile::tempdir().unwrap();
+        let runtime = runtime.path().canonicalize().unwrap();
+        let mut config = Config { data_dir: canonical.clone(), runtime_data_dir: Some(runtime.clone()), ..Config::default() };
+        assert!(config.validate_launch_binding(&canonical, &runtime).is_ok());
+        config.dev_mode = true;
+        assert!(config.validate_launch_binding(&canonical, &runtime).is_err());
+        config.dev_mode = false;
+        config.data_dir = canonical.join("must-not-be-created");
+        assert!(config.validate_launch_binding(&canonical, &runtime).is_err());
+        assert!(!config.data_dir.exists());
+        assert!(config.validate_launch_binding(&config.data_dir, &runtime).is_err());
+        assert!(!config.data_dir.exists());
+        let alias = canonical.join("alias");
+        std::os::unix::fs::symlink(&canonical, &alias).unwrap();
+        config.data_dir = alias.clone();
+        assert!(config.validate_launch_binding(&alias, &runtime).is_err());
+    }
+
+    #[test]
+    fn runtime_root_legacy_default_tracks_manager_overrides() {
+        let mut config = Config::default();
+        config.data_dir = PathBuf::from("/legacy-data");
+        assert_eq!(config.runtime_data_dir(), config.data_dir);
+        let serialized = serde_json::to_value(&config).unwrap();
+        assert!(serialized.get("runtime_data_dir").is_none());
+        let mut restored: Config = serde_json::from_value(serialized).unwrap();
+        assert_eq!(restored.runtime_data_dir(), Path::new("/legacy-data"));
+        restored.runtime_data_dir = Some(PathBuf::from("/original-container-data"));
+        let restored: Config = toml::from_str(&toml::to_string(&restored).unwrap()).unwrap();
+        assert_eq!(restored.runtime_data_dir(), Path::new("/original-container-data"));
+        assert_eq!(restored.data_dir, Path::new("/legacy-data"));
+    }
+
+    #[test]
+    fn protected_runtime_root_rejects_implicit_mismatch_alias_and_nested_paths() {
+        let root = tempfile::tempdir().unwrap();
+        let manager = root.path().join("manager");
+        let runtime = root.path().join("runtime");
+        std::fs::create_dir(&manager).unwrap();
+        std::fs::create_dir(&runtime).unwrap();
+        let manager = manager.canonicalize().unwrap();
+        let runtime = runtime.canonicalize().unwrap();
+        let mut config = Config { data_dir: manager.clone(), ..Config::default() };
+        assert!(config.validate_launch_binding(&manager, &runtime).is_err());
+        for invalid in [manager.clone(), manager.join("nested"), root.path().to_owned(),
+            runtime.join("missing"), PathBuf::from("relative")] {
+            config.runtime_data_dir = Some(invalid.clone());
+            assert!(config.validate_launch_binding(&manager, &invalid).is_err());
+        }
+        assert!(!runtime.join("missing").exists());
+        let alias = root.path().join("alias");
+        std::os::unix::fs::symlink(&runtime, &alias).unwrap();
+        config.runtime_data_dir = Some(alias.clone());
+        assert!(config.validate_launch_binding(&manager, &alias).is_err());
+        config.runtime_data_dir = Some(runtime.clone());
+        assert!(config.validate_launch_binding(&manager, &alias).is_err());
+        assert!(config.validate_launch_binding(&manager, &runtime).is_ok());
+    }
+
+    #[tokio::test]
+    async fn protected_single_root_loader_fails_closed_before_wiring() {
+        assert!(Config::load_bound(Path::new("/must-not-create-manager")).await.is_err());
+    }
 
     #[test]
     fn test_default_config_values() {

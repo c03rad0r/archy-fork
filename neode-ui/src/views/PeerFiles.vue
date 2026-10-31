@@ -866,10 +866,27 @@ const cashuRecoveryRequired = ref(false)
 const cashuRecoveryError = ref(false)
 const hasBlockingCashuPurchase = computed(() => cashuRecoveryRequired.value || cashuRecoveryError.value)
 let cashuLookup: Promise<void> = Promise.resolve()
+const CASHU_RECOVERY_ERROR = 'The Cashu purchase outcome could not be confirmed. Recover the original attempt before choosing another payment method.'
+const CASHU_CANCELLATION_ERROR = 'Cancellation has not been confirmed. Recover the original purchase before trying another payment.'
+const INVOICE_RECOVERY_ERROR = 'The Lightning outcome could not be confirmed. Recover the original invoice before trying another payment.'
+const ONCHAIN_RECOVERY_ERROR = 'The on-chain outcome could not be confirmed. Recover the original operation; do not pay again or try another method.'
+async function customerPaymentRpc<T>(options: Parameters<typeof rpcClient.call>[0], message: string): Promise<T> {
+  try { return await rpcClient.call<T>(options) }
+  catch { throw new Error(message) }
+}
+function cashuCustomerRpc<T>(options: Parameters<typeof rpcClient.call>[0], message = CASHU_RECOVERY_ERROR): Promise<T> {
+  return customerPaymentRpc<T>(options, message)
+}
+function invoiceCustomerRpc<T>(options: Parameters<typeof rpcClient.call>[0], message = INVOICE_RECOVERY_ERROR): Promise<T> {
+  return customerPaymentRpc<T>(options, message)
+}
+function onchainCustomerRpc<T>(options: Parameters<typeof rpcClient.call>[0], message = ONCHAIN_RECOVERY_ERROR): Promise<T> {
+  return customerPaymentRpc<T>(options, message)
+}
 async function lookupCashuPurchase(onion: string, item: CatalogItem, generation: number) {
   const selected = () => paymentGeneration.value === generation && activePaymentMatches(onion, item.id)
   try {
-    const state = await rpcClient.call<{attempts?: Array<{operation_id?: string;state?: string}>}>({method:'content.payment-status',params:{onion,content_id:item.id},timeout:15000})
+    const state = await cashuCustomerRpc<{attempts?: Array<{operation_id?: string;state?: string}>}>({method:'content.payment-status',params:{onion,content_id:item.id},timeout:15000})
     if (!Array.isArray(state?.attempts)) throw new Error('Could not verify saved purchases; recover the original payment before choosing another method.')
     if (selected() && state.attempts.some(attempt => attempt.state !== 'cancelled_unspent')) {
       cashuRecoveryRequired.value=true
@@ -882,7 +899,7 @@ async function lookupCashuPurchase(onion: string, item: CatalogItem, generation:
 async function lookupNodeInvoice(onion:string,item:CatalogItem,generation:number) {
   const selected=()=>paymentGeneration.value===generation&&activePaymentMatches(onion,item.id)
   try {
-    const result=await rpcClient.call<{attempt:null|{operation_id:string;price_sats:number;external_exposure:boolean;native_failed?:boolean;native_succeeded?:boolean;status:null|{payment_hash:string;bolt11:string|null;state:string;can_switch_method:boolean}}}>({method:'content.invoice-attempt',params:{onion,content_id:item.id},timeout:15000})
+    const result=await invoiceCustomerRpc<{attempt:null|{operation_id:string;price_sats:number;external_exposure:boolean;native_failed?:boolean;native_succeeded?:boolean;status:null|{payment_hash:string;bolt11:string|null;state:string;can_switch_method:boolean}}}>({method:'content.invoice-attempt',params:{onion,content_id:item.id},timeout:15000})
     if(!selected())return
     if(!Object.prototype.hasOwnProperty.call(result,'attempt'))throw Error('Could not verify saved invoice operations')
     const attempt=result.attempt;if(!attempt)return
@@ -998,7 +1015,7 @@ async function recoverFailedLightningAttempt(onion: string, id: string, receipt:
     if (result?.status === 'pending' || result?.status === 'in_flight') return 'pending'
   } catch { /* unavailable/unknown is still recoverable, never permission to pay again */ }
   try {
-    const result = await rpcClient.call<InvoiceLifecycle>({
+    const result = await invoiceCustomerRpc<InvoiceLifecycle>({
       method: receipt.operation_id ? 'content.invoice-recover' : 'content.invoice-status', params: receipt.operation_id ? { onion, content_id: id, operation_id: receipt.operation_id } : { onion, content_id: id, payment_hash: receipt.payment_hash }, timeout: 15000,
     })
     if (keepCanceledInvoice(onion, id, receipt, result, selected)) return 'failed'
@@ -1359,7 +1376,7 @@ function selectQrTab(tab: 'onchain' | 'lightning') {
 async function lookupOnchainPurchase(onion: string, item: CatalogItem, generation: number) {
   const selected=()=>generation===paymentGeneration.value && activePaymentMatches(onion,item.id)
   try {
-    const result=await rpcClient.call<{attempt?:unknown}>({method:'content.onchain-attempt',params:{onion,content_id:item.id},timeout:15000,maxRetries:1})
+    const result=await onchainCustomerRpc<{attempt?:unknown}>({method:'content.onchain-attempt',params:{onion,content_id:item.id},timeout:15000,maxRetries:1})
     if(!selected()) return
     if(!result || !Object.prototype.hasOwnProperty.call(result,'attempt')) throw Error('Could not verify original on-chain operation; do not pay again')
     onchainAttempt.value=result.attempt===null?null:parseOnchainAttempt(result.attempt)
@@ -1371,7 +1388,7 @@ async function cancelOriginalOnchain() {
   if(!item||!onion||!original||paymentActionBusy.value)return
   const operation=paymentOperations.begin('onchain-cancel',onion,item.id);if(!operation)return
   try {
-    const result=parseOnchainAttempt(await rpcClient.call({method:'content.onchain-cancel',params:{onion,content_id:item.id,operation_id:original.operation_id},timeout:60000,maxRetries:1}))
+    const result=parseOnchainAttempt(await onchainCustomerRpc({method:'content.onchain-cancel',params:{onion,content_id:item.id,operation_id:original.operation_id},timeout:60000,maxRetries:1}, 'On-chain cancellation could not be confirmed. Recover the original operation before trying another payment.'))
     if(result.operation_id!==original.operation_id || !result.retired_unallocated || !result.can_switch_method)throw Error('Seller has not confirmed that no address was allocated. Keep the original operation.')
     if(!paymentOperations.selected(operation))return
     onchainAttempt.value=null;onchainLookupError.value=false;lnError.value='Unallocated on-chain request canceled. You can choose another method.'
@@ -1386,7 +1403,7 @@ async function loadOnchainQr() {
   onchainWaiting.value=true;onchainError.value=''
   try {
     if(onchainLookupError.value) throw Error('Recover original on-chain state before displaying another address')
-    const result=await rpcClient.call<unknown>({method:'content.onchain-expose',params:{onion,content_id:item.id,price_sats:onchainAttempt.value?.price_sats ?? getItemPrice(item.access),...(onchainAttempt.value?{operation_id:onchainAttempt.value.operation_id}:{})},timeout:60000,maxRetries:1})
+    const result=await onchainCustomerRpc<unknown>({method:'content.onchain-expose',params:{onion,content_id:item.id,price_sats:onchainAttempt.value?.price_sats ?? getItemPrice(item.access),...(onchainAttempt.value?{operation_id:onchainAttempt.value.operation_id}:{})},timeout:60000,maxRetries:1})
     const attempt=parseOnchainAttempt(result)
     if(!onchainAttempt.value && attempt.price_sats!==getItemPrice(item.access))throw Error('The seller changed the payment amount; do not pay')
     if(!paymentOperations.selected(operation))return
@@ -1429,7 +1446,7 @@ async function payOnchain() {
     if(attempt?.paid){await recoverOnchainDownload(item,onion,attempt,paymentGeneration.value);return}
     if(attempt?.external_exposure) {polling=true;void pollOnchain(attempt.operation_id);return}
     if(!attempt || attempt.phase==='address_requested') {
-      attempt=parseOnchainAttempt(await rpcClient.call({method:'content.onchain-create',params:{onion,content_id:item.id,price_sats:attempt?.price_sats ?? getItemPrice(item.access),...(attempt?{operation_id:attempt.operation_id}:{})},timeout:60000,maxRetries:1}))
+      attempt=parseOnchainAttempt(await onchainCustomerRpc({method:'content.onchain-create',params:{onion,content_id:item.id,price_sats:attempt?.price_sats ?? getItemPrice(item.access),...(attempt?{operation_id:attempt.operation_id}:{})},timeout:60000,maxRetries:1}))
       if(!onchainAttempt.value && attempt.price_sats!==getItemPrice(item.access))throw Error('The seller changed the payment amount; do not pay')
       if(!selected())return
       onchainAttempt.value=attempt.retired_unallocated?null:attempt
@@ -1444,7 +1461,7 @@ async function payOnchain() {
       return // A separate click confirms the actual saved fee and transaction.
     }
     if(!selected())return
-    attempt=parseOnchainAttempt(await rpcClient.call({method:'content.onchain-pay',params:{onion,content_id:item.id,operation_id:attempt.operation_id,template_sha256:attempt.template_sha256,plan_sha256:attempt.plan_sha256},timeout:120000,maxRetries:1}))
+    attempt=parseOnchainAttempt(await onchainCustomerRpc({method:'content.onchain-pay',params:{onion,content_id:item.id,operation_id:attempt.operation_id,template_sha256:attempt.template_sha256,plan_sha256:attempt.plan_sha256},timeout:120000,maxRetries:1}))
     if(!selected())return
     onchainAttempt.value=attempt.retired_unallocated?null:attempt;if(attempt.retired_unallocated)return;polling=true;void pollOnchain(attempt.operation_id)
   }catch(error){if(selected())lnError.value=error instanceof Error?error.message:'Original on-chain result is unresolved; do not pay again'}
@@ -1453,7 +1470,7 @@ async function payOnchain() {
 type OnchainPollScope={item:CatalogItem;onion:string;operationId:string;generation:number}
 function onchainScopeSelected(scope:OnchainPollScope){return paymentGeneration.value===scope.generation&&activePaymentMatches(scope.onion,scope.item.id)}
 async function recoverOnchainDownload(item:CatalogItem,onion:string,attempt:OnchainAttempt,generation:number) {
-  const dl=await rpcClient.call<{owned?:boolean;owned_content_id?:string;mime_type?:string}>({method:'content.onchain-download',params:{onion,content_id:item.id,operation_id:attempt.operation_id},timeout:960000,maxRetries:1})
+  const dl=await onchainCustomerRpc<{owned?:boolean;owned_content_id?:string;mime_type?:string}>({method:'content.onchain-download',params:{onion,content_id:item.id,operation_id:attempt.operation_id},timeout:960000,maxRetries:1})
   if(generation!==paymentGeneration.value||!activePaymentMatches(onion,item.id))return
   onchainPaying.value=false
   if(dl.owned===true)openPurchased(item,undefined,dl.mime_type,onion,dl.owned_content_id)
@@ -1465,7 +1482,7 @@ async function pollOnchain(operationId:string,original?:OnchainPollScope) {
   const scope=original||{item,onion,operationId,generation:paymentGeneration.value}
   if(!onchainScopeSelected(scope))return
   try {
-    const attempt=parseOnchainAttempt(await rpcClient.call({method:'content.onchain-recover',params:{onion,content_id:item.id,operation_id:scope.operationId},timeout:60000,maxRetries:1}))
+    const attempt=parseOnchainAttempt(await onchainCustomerRpc({method:'content.onchain-recover',params:{onion,content_id:item.id,operation_id:scope.operationId},timeout:60000,maxRetries:1}))
     if(!onchainScopeSelected(scope))return
     onchainAttempt.value=attempt.retired_unallocated?null:attempt
     if(attempt.retired_unallocated){onchainPaying.value=false;return}
@@ -1578,7 +1595,7 @@ async function requestCashuPurchase(item: CatalogItem, onion: string, operation:
   // supply consent or authorize a newly selected payment.
   const quote = unreadable ? null : saved?.quote || (selected() ? cashuQuote.value : null)
   if (confirm && quote) keepCashuAttempt(onion, item.id, quote, true)
-  const result = await rpcClient.call<CashuPurchaseReply>({
+  const result = await cashuCustomerRpc<CashuPurchaseReply>({
     method: 'content.purchase',
     params: { onion, content_id: item.id, filename: item.filename,
       max_wallet_debit: confirm && quote ? quote.wallet_debit_sats : Number.MAX_SAFE_INTEGER,
@@ -1603,7 +1620,7 @@ async function requestCashuPurchase(item: CatalogItem, onion: string, operation:
     if (selected()) { cashuQuote.value = null; cashuRecoveryRequired.value = false; cashuRecoveryError.value = false; payMode.value = 'choose' }
     return
   }
-  throw new Error(result?.error || 'The original Cashu purchase is not confirmed yet. Retry recovers it; do not pay using another method.')
+  throw new Error('The original Cashu purchase is not confirmed yet. Retry recovers it; do not pay again or choose another method.')
 }
 async function selectEcashBackend(backend: EcashBackend) {
   if (!ecashPlan.value || paymentActionBusy.value) return
@@ -1622,8 +1639,8 @@ async function cancelCashuPurchase() {
   const operation = paymentOperations.begin('cashu-cancel', onion, item.id)
   if (!operation) return
   try {
-    const result = await rpcClient.call<{state?: string;operation_id?: string}>({ method:'content.cancel-purchase',
-      params:{onion,operation_id:quote.operation_id}, timeout:60000,maxRetries:1 })
+    const result = await cashuCustomerRpc<{state?: string;operation_id?: string}>({ method:'content.cancel-purchase',
+      params:{onion,operation_id:quote.operation_id}, timeout:60000,maxRetries:1 }, CASHU_CANCELLATION_ERROR)
     if (result?.state !== 'cancelled_unspent' || result.operation_id !== quote.operation_id) throw new Error('Cancellation is not confirmed. Recover the original purchase before paying another way.')
     clearCashuAttempt(onion,item.id)
     if (paymentOperations.selected(operation)) {
@@ -1668,10 +1685,10 @@ async function payWithInvoice() {
   try {
     const saved = readReceipt(onion, item.id)
     const res = saved?.operation_id && saved.state !== 'failed'
-      ? await rpcClient.call<LightningReceipt & {paid?:boolean;error?:string}>({method:'content.invoice-recover',params:{onion,content_id:item.id,operation_id:saved.operation_id,external_exposure:true},timeout:45000,maxRetries:1})
-      : (saved?.state === 'failed' ? null : saved) || await rpcClient.call<LightningReceipt & {paid?:boolean;error?:string}>({method:'content.invoice-create',params:{onion,content_id:item.id,price_sats:getItemPrice(item.access),external_exposure:true},timeout:45000,maxRetries:1})
+      ? await invoiceCustomerRpc<LightningReceipt & {paid?:boolean;error?:string}>({method:'content.invoice-recover',params:{onion,content_id:item.id,operation_id:saved.operation_id,external_exposure:true},timeout:45000,maxRetries:1})
+      : (saved?.state === 'failed' ? null : saved) || await invoiceCustomerRpc<LightningReceipt & {paid?:boolean;error?:string}>({method:'content.invoice-create',params:{onion,content_id:item.id,price_sats:getItemPrice(item.access),external_exposure:true},timeout:45000,maxRetries:1})
     if (paymentOperations.selected(operation) && res?.operation_id) invoiceOperationId.value=res.operation_id
-    if (!res?.bolt11 || !res?.payment_hash) throw new Error(res && 'error' in res && typeof res.error === 'string' ? res.error : 'The seller could not recover the original invoice.')
+    if (!res?.bolt11 || !res?.payment_hash) throw new Error('The original invoice could not be recovered. Keep this saved attempt and do not pay again.')
     const receipt = keepReceipt(onion,item.id,{...saved,...res,origin:'external',external_exposure:true,state:saved?.state==='succeeded'||('paid' in res && res.paid===true)?'succeeded':'pending'},()=>paymentOperations.selected(operation))
     // Preserve this request even if the modal closed; never expose it in a new modal.
     if (!paymentOperations.selected(operation)) return
@@ -1700,8 +1717,8 @@ async function retryNativeLightning() {
   const operation=paymentOperations.begin('native-retry',onion,item.id);if(!operation)return
   const selected=()=>paymentOperations.selected(operation)
   try {
-    const result=await rpcClient.call<LightningReceipt & {paid?:boolean;error?:string}>({method:'content.invoice-retry-native',params:{onion,content_id:item.id,operation_id:original.operation_id,price_sats:original.price_sats},timeout:45000,maxRetries:1})
-    if(!result.operation_id||!result.payment_hash||result.operation_id===original.operation_id||result.price_sats!==original.price_sats)throw Error(result.error||'The replacement invoice is saved but still needs recovery; no new payment sent')
+    const result=await invoiceCustomerRpc<LightningReceipt & {paid?:boolean;error?:string}>({method:'content.invoice-retry-native',params:{onion,content_id:item.id,operation_id:original.operation_id,price_sats:original.price_sats},timeout:45000,maxRetries:1})
+    if(!result.operation_id||!result.payment_hash||result.operation_id===original.operation_id||result.price_sats!==original.price_sats)throw Error('The replacement invoice is saved but still needs recovery; no new payment was sent.')
     const kept=keepReceipt(onion,item.id,{...result,origin:result.external_exposure?'external':'native',external_exposure:result.external_exposure??false,state:result.paid?'succeeded':'pending'},selected,original.operation_id)
     if(!selected()||kept.operation_id!==result.operation_id)return
     if(kept.external_exposure){lnError.value='The replacement invoice was already opened in another wallet. Recover or cancel that invoice first.';return}
@@ -1722,7 +1739,7 @@ async function recoverOriginalInvoice() {
   if(!item||!onion||!id||paymentActionBusy.value)return
   const operation=paymentOperations.begin('invoice-recovery',onion,item.id);if(!operation)return
   try {
-    await rpcClient.call({method:'content.invoice-create',params:{onion,content_id:item.id,operation_id:id,external_exposure:false},timeout:45000,maxRetries:1})
+    await invoiceCustomerRpc({method:'content.invoice-create',params:{onion,content_id:item.id,operation_id:id,external_exposure:false},timeout:45000,maxRetries:1})
     if(paymentOperations.selected(operation))await lookupNodeInvoice(onion,item,operation.generation)
   }catch(error){if(paymentOperations.selected(operation))lnError.value=error instanceof Error?error.message:'Could not recover the original invoice; no payment sent'}
   finally{paymentOperations.finish(operation)}
@@ -1735,7 +1752,7 @@ async function cancelExternalInvoice() {
   const operation=paymentOperations.begin('invoice-cancel',onion,item.id);if(!operation)return
   const selected=()=>paymentOperations.selected(operation)
   try {
-    const result=await rpcClient.call<InvoiceLifecycle>({method:'content.invoice-cancel',params:{onion,content_id:item.id,operation_id:receipt.operation_id},timeout:45000,maxRetries:1})
+    const result=await invoiceCustomerRpc<InvoiceLifecycle>({method:'content.invoice-cancel',params:{onion,content_id:item.id,operation_id:receipt.operation_id},timeout:45000,maxRetries:1}, 'Invoice cancellation could not be confirmed. Recover the original invoice before trying another payment.')
     if(keepCanceledInvoice(onion,item.id,receipt,result,selected)){if(selected()){invoiceData.value=null;invoiceQr.value='';payMode.value='choose'}}
     else if(result.paid===true){keepReceipt(onion,item.id,{...receipt,state:'succeeded'},selected);if(selected())lnError.value='This invoice settled before cancellation. Recover its paid file.'}
     else if(selected())lnError.value='Cancellation is not confirmed. Recover this original invoice before choosing another payment method.'
@@ -1772,10 +1789,10 @@ async function payWithLightning() {
     }
     if (!selected()) return
     if (!inv || inv.state === 'failed') {
-      const result = await rpcClient.call<{ bolt11?: string; payment_hash?: string; operation_id?: string; external_exposure?: boolean; price_sats?: number; paid?: boolean; state?: string; error?: string }>({
+      const result = await invoiceCustomerRpc<{ bolt11?: string; payment_hash?: string; operation_id?: string; external_exposure?: boolean; price_sats?: number; paid?: boolean; state?: string; error?: string }>({
         method: 'content.invoice-create', params: { onion, content_id: item.id, price_sats: getItemPrice(item.access), external_exposure:false }, timeout: 45000, maxRetries: 1,
       })
-      if (!result?.operation_id || !result.payment_hash) throw new Error(result?.error || 'The original invoice operation needs recovery.')
+      if (!result?.operation_id || !result.payment_hash) throw new Error('The original invoice operation needs recovery. No new payment was confirmed.')
       if (!selected()) return
       if(result.price_sats!==undefined && result.price_sats!==getItemPrice(item.access) && result.paid!==true)throw Error('The original invoice has different terms. Review its saved price before paying.')
       inv = { operation_id: result.operation_id, origin:'native', external_exposure:result.external_exposure ?? false, payment_hash:result.payment_hash, price_sats:result.price_sats ?? getItemPrice(item.access), state:result.paid===true?'succeeded':'pending' }
@@ -1788,14 +1805,14 @@ async function payWithLightning() {
       if(pay.status!=='succeeded'){if(selected())lnError.value='The original payment is still unresolved. Retry recovers it without sending again.';return}
       inv={...inv,state:'succeeded'};keepReceipt(onion,item.id,inv,selected)
     }
-    const dl = await rpcClient.call<{ data?: string; owned?: boolean; owned_content_id?: string; mime_type?: string; error?: string }>({
+    const dl = await invoiceCustomerRpc<{ data?: string; owned?: boolean; owned_content_id?: string; mime_type?: string; error?: string }>({
       method: inv.operation_id ? 'content.invoice-download' : 'content.download-peer-invoice',
       params: inv.operation_id ? {onion,content_id:item.id,operation_id:inv.operation_id} : { onion, content_id: item.id, payment_hash: inv.payment_hash, filename: item.filename, price_sats: inv.price_sats, cache_only: true },
       timeout: 960000,
     })
     if (!selected()) return
     if (dl?.data !== undefined || dl?.owned === true) openPurchased(item, dl.data, dl.mime_type, onion)
-    else lnError.value = dl?.error || 'Download unavailable. Retry uses this payment without sending more sats.'
+    else lnError.value = 'Download unavailable. Retry uses this payment without sending more sats.'
   } catch (e: unknown) {
     if (inv && inv.state !== 'failed' && inv.state !== 'succeeded' && await recoverFailedLightningAttempt(onion, item.id, inv, selected) === 'failed') return
     if (selected()) lnError.value = (e instanceof Error ? e.message : 'Payment or download could not be confirmed') + ' Retry checks the saved payment; do not pay again.'
@@ -1824,7 +1841,7 @@ async function pollInvoice(scope: InvoicePollScope) {
   if (!invoiceScopeSelected(scope)) return
   const { item, onion, invoice: inv } = scope
   try {
-    const res = await rpcClient.call<InvoiceLifecycle>({
+    const res = await invoiceCustomerRpc<InvoiceLifecycle>({
       method: inv.operation_id ? 'content.invoice-recover' : 'content.invoice-status',
       params: inv.operation_id ? {onion,content_id:item.id,operation_id:inv.operation_id} : { onion, content_id: item.id, payment_hash: inv.payment_hash, filename: item.filename, price_sats: inv.price_sats, cache_only: true }, timeout: 30000,
     })
@@ -1838,13 +1855,13 @@ async function pollInvoice(scope: InvoicePollScope) {
     }
     if (res?.paid === true) {
       localStorage.setItem(receiptKey(onion, item.id), JSON.stringify({ ...inv, state: 'succeeded' }))
-      const dl = await rpcClient.call<{ data?: string; owned?: boolean; owned_content_id?: string; mime_type?: string; error?: string }>({
+      const dl = await invoiceCustomerRpc<{ data?: string; owned?: boolean; owned_content_id?: string; mime_type?: string; error?: string }>({
         method: inv.operation_id ? 'content.invoice-download' : 'content.download-peer-invoice',
         params: inv.operation_id ? {onion,content_id:item.id,operation_id:inv.operation_id} : { onion, content_id: item.id, payment_hash: inv.payment_hash, filename: item.filename, price_sats: inv.price_sats, cache_only: true }, timeout: 960000, maxRetries: 1,
       })
       if (!invoiceScopeSelected(scope)) return
       if (dl?.data !== undefined || dl?.owned === true) openPurchased(item, dl.data, dl.mime_type, onion, dl.owned_content_id)
-      else invoiceError.value = dl?.error || 'Payment is confirmed; delivery is still recoverable with this invoice.'
+      else invoiceError.value = 'Payment is confirmed; delivery is still recoverable with this invoice.'
       return
     }
   } catch { /* A transient status failure never permits a new payment. */ }

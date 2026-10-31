@@ -87,6 +87,8 @@ impl EndpointRateLimiter {
         limits.insert("lnd.bump-quote".to_string(), (30, 60));
         limits.insert("lnd.payinvoice".to_string(), (10, 300));
         limits.insert("lnd.openchannel".to_string(), (3, 300));
+        // Peer preparation performs bounded network I/O, but never spends.
+        limits.insert("lnd.connectpeer".to_string(), (6, 60));
         limits.insert("lnd.closechannel".to_string(), (3, 300));
         limits.insert("lnd.create-psbt".to_string(), (5, 300));
         limits.insert("lnd.finalize-psbt".to_string(), (5, 300));
@@ -244,6 +246,22 @@ impl EndpointRateLimiter {
         let entry = requests.entry(key).or_default();
         entry.retain(|t| now.duration_since(*t).as_secs() < window);
         entry.len() < max_req
+    }
+
+    /// Atomically admit and record a privileged operation, including concurrent callers.
+    pub async fn admit(&self, method: &str, ip: IpAddr) -> bool {
+        let Some(&(max_req, window)) = self.limits.get(method) else {
+            return true;
+        };
+        let mut requests = self.requests.write().await;
+        let entry = requests.entry((method.to_owned(), ip)).or_default();
+        let now = Instant::now();
+        entry.retain(|t| now.duration_since(*t).as_secs() < window);
+        if entry.len() >= max_req {
+            return false;
+        }
+        entry.push(now);
+        true
     }
 
     /// Record a request for rate limiting purposes.

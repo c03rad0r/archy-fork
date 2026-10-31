@@ -1,0 +1,124 @@
+{
+  "app": {
+    "id": "podsteadr",
+    "name": "Podsteadr fixture",
+    "version": "1.0.0-fixture.1",
+    "description": "Fixture-only integration review candidate; not an approved managed installation.",
+    "category": "media",
+    "container_name": "podsteadr-app",
+    "container": {
+      "image": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "pull_policy": "never",
+      "network": "podsteadr-fixture-net",
+      "network_aliases": [
+        "podsteadr-app"
+      ],
+      "data_uid": "1000:1000",
+      "derived_env": [
+        {
+          "key": "PODSTEADR_ADMIN_PUBKEYS",
+          "template": "{{NODE_IDENTITY_PUBKEYS}}"
+        }
+      ]
+    },
+    "dependencies": [
+      {
+        "storage": "2Gi"
+      },
+      {
+        "app_id": "podsteadr-mediamtx"
+      },
+      {
+        "app_id": "podsteadr-blossom"
+      }
+    ],
+    "resources": {
+      "cpu_limit": 1,
+      "memory_limit": "512Mi",
+      "disk_limit": "2Gi"
+    },
+    "security": {
+      "capabilities": [],
+      "readonly_root": true,
+      "no_new_privileges": true,
+      "network_policy": "isolated"
+    },
+    "volumes": [
+      {
+        "type": "tmpfs",
+        "target": "/tmp",
+        "options": [
+          "rw",
+          "nosuid",
+          "nodev",
+          "size=64m"
+        ]
+      },
+      {
+        "type": "bind",
+        "source": "/var/lib/archipelago/fixture-podsteadr-test/app",
+        "target": "/data",
+        "options": [
+          "rw"
+        ]
+      },
+      {
+        "type": "bind",
+        "source": "/var/lib/archipelago/fixture-podsteadr-test/recordings",
+        "target": "/recordings",
+        "options": [
+          "ro"
+        ]
+      }
+    ],
+    "environment": [
+      "NODE_ENV=production",
+      "PORT=8095",
+      "DATA_DIR=/data",
+      "RECORDINGS_DIR=/recordings",
+      "PUBLIC_URL=http://127.0.0.1:8095",
+      "MEDIAMTX_API_URL=http://mediamtx:9997",
+      "MEDIAMTX_RTMP_PUBLIC=rtmp://127.0.0.1:1935",
+      "MEDIAMTX_WHIP_PUBLIC=http://127.0.0.1:8889",
+      "MEDIAMTX_HLS_PUBLIC=http://127.0.0.1:8890",
+      "BLOSSOM_URL_DEFAULT=http://127.0.0.1:8098",
+      "BLOSSOM_URL_INTERNAL=http://blossom:3000",
+      "NOSTR_RELAYS=",
+      "CASHU_MINT_URL_DEFAULT=http://127.0.0.1:9996"
+    ],
+    "metadata": {
+      "author": "Archipelago",
+      "license": "MIT",
+      "tags": [
+        "fixture-only"
+      ]
+    },
+    "ports": [
+      {
+        "host": 8095,
+        "container": 8095,
+        "protocol": "tcp",
+        "bind": "127.0.0.1",
+        "auth": "none",
+        "auth_rationale": "Disposable loopback-only fixture; application protocol authentication remains mandatory. Not approved public exposure."
+      }
+    ],
+    "health_check": {
+      "type": "http",
+      "endpoint": "http://127.0.0.1:8095",
+      "path": "/api/health",
+      "interval": "30s",
+      "timeout": "5s",
+      "retries": 3
+    },
+    "interfaces": {
+      "main": {
+        "name": "Fixture UI",
+        "type": "ui",
+        "port": 8095,
+        "protocol": "http",
+        "path": "/"
+      }
+    }
+  }
+}

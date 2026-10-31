@@ -17,6 +17,18 @@ use anyhow::Result;
 use archipelago_container::ContainerStatus;
 use async_trait::async_trait;
 
+/// Effective installation plus read-only local-engine image evidence. This is
+/// produced by trusted orchestration code, never deserialized from an RPC.
+pub struct InstalledRuntimeBinding {
+    pub(crate) manifest: archipelago_container::manifest::AppManifest,
+    pub(crate) runtime: ContainerStatus,
+    pub(crate) image_id: String,
+    // Retained through adapter admission so managed recreation cannot race
+    // the identity check and credential-bearing request. None is fixture-only.
+    pub(crate) lease: Option<std::sync::Arc<tokio::sync::OwnedMutexGuard<()>>>,
+    pub(crate) lifecycle_lease: Option<std::sync::Arc<std::fs::File>>,
+}
+
 /// Lifecycle + query operations every orchestrator exposes to the RPC layer.
 #[async_trait]
 pub trait ContainerOrchestrator: Send + Sync {
@@ -75,6 +87,12 @@ pub trait ContainerOrchestrator: Send + Sync {
 
     /// Current state of a single container.
     async fn status(&self, app_id: &str) -> Result<ContainerStatus>;
+
+    /// Read-only installed service binding. Consumers must validate the returned
+    /// manifest against actual runtime ports/state before using any endpoint.
+    async fn installed_runtime_binding(&self, _app_id: &str) -> Result<InstalledRuntimeBinding> {
+        anyhow::bail!("Installed runtime binding is unavailable")
+    }
 
     /// All containers this orchestrator knows about.
     async fn list(&self) -> Result<Vec<ContainerStatus>>;

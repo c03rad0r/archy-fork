@@ -571,22 +571,28 @@ impl RpcHandler {
         if !preserve_data {
             self.set_uninstall_stage(package_id, "Removing app data")
                 .await;
-            let data_dirs = get_data_dirs_for_app(package_id);
+            // Resolve only raw entries from the fixed cleanup table. Validate
+            // every target before allowing any removal command to run.
+            let data_dirs = get_data_dirs_for_app(package_id).iter().map(|path|
+                crate::container::data_manager::app_cleanup_target(
+                    self.config.runtime_data_dir(), &self.config.data_dir, path))
+                .collect::<Result<Vec<_>>>()?;
             for dir in &data_dirs {
-                tracing::info!("Uninstall {}: removing data {}", package_id, dir);
+                tracing::info!("Uninstall {}: removing data {}", package_id, dir.display());
                 let rm_out = tokio::process::Command::new("sudo")
-                    .args(["rm", "-rf", dir])
+                    .args(["rm", "-rf", "--"])
+                    .arg(dir)
                     .output()
                     .await;
                 match rm_out {
                     Ok(o) if !o.status.success() => {
                         let stderr = String::from_utf8_lossy(&o.stderr);
-                        let msg = format!("Failed to remove data {}: {}", dir, stderr.trim());
+                        let msg = format!("Failed to remove data {}: {}", dir.display(), stderr.trim());
                         tracing::error!("Uninstall {}: {}", package_id, msg);
                         cleanup_errors.push(msg);
                     }
                     Err(e) => {
-                        let msg = format!("Failed to remove data {}: {}", dir, e);
+                        let msg = format!("Failed to remove data {}: {}", dir.display(), e);
                         tracing::error!("Uninstall {}: {}", package_id, msg);
                         cleanup_errors.push(msg);
                     }

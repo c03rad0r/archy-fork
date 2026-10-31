@@ -19,8 +19,9 @@
             </span>
             <p class="lightbox-title" :title="currentItem?.name">{{ currentItem?.name }}</p>
           </div>
-          <FileActionsMenu v-if="currentItem && (fileActions || downloadUrl)" :name="currentItem.name"
-            :download-href="downloadUrl?.(currentItem.path)" :can-share="fileActions" :can-delete="fileActions"
+          <FileActionsMenu v-if="currentItem && (fileActions || downloadUrl || downloadFile)" :key="currentItem.path" :name="currentItem.name"
+            :download="downloadFile ? signal => downloadFile!(currentItem!.path, signal) : undefined"
+            :download-href="downloadFile ? undefined : downloadUrl?.(currentItem.path)" :can-share="fileActions" :can-delete="fileActions"
             @share="emit('share', currentItem!); close()" @delete="emit('delete', currentItem!); close()" />
           <div class="lightbox-actions">
             <button class="lightbox-btn" :aria-label="expanded ? 'Exit fullscreen' : 'Fullscreen'"
@@ -155,6 +156,7 @@ const props = defineProps<{
   fetchBlobUrl: (path: string) => Promise<string>
   streamUrl?: (path: string) => Promise<string>
   downloadUrl?: (path: string) => string
+  downloadFile?: (path: string, signal?: AbortSignal) => Promise<void>
   fileActions?: boolean
 }>()
 

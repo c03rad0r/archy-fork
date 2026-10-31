@@ -3904,6 +3904,10 @@ app.post('/rpc/v1', (req, res) => {
         })
       }
 
+      case 'lnd.connectpeer': {
+        // Never hand a mock node identity to a real paid-liquidity portal.
+        return res.json({ error: { code: -32000, message: 'Demo node: live peer connections and channel purchases are disabled. Use the isolated Lightning preview to explore the purchase dialog.' } })
+      }
       case 'lnd.openchannel': {
         return res.json({
           result: {

@@ -1308,6 +1308,37 @@ pub struct AdoptionReport {
     pub adopted: Vec<String>,
 }
 
+/// Extract an approved reference from a saved renderer-owned recipe. The local
+/// engine must still resolve and compare immutable IDs before it is usable.
+fn frozen_unit_image(body: &str, name: &str) -> Result<String> {
+    let mut section = "";
+    let mut image = None;
+    for line in body.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            section = line;
+        }
+        if section == "[Container]" {
+            if let Some(value) = line.strip_prefix("Image=") {
+                image = Some(value.to_string());
+            }
+        }
+    }
+    let image = image.context("Frozen installed image is missing")?;
+    // Apply the same ambiguity/name/include/continuation restrictions as the
+    // reviewed runtime recovery recipe, not a permissive ad-hoc INI parser.
+    super::supervised_update::pin_body(body, name, &image)?;
+    anyhow::ensure!(
+        !image.is_empty()
+            && image.len() <= 1024
+            && image
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"/:._-@".contains(&b)),
+        "Frozen installed image reference is invalid"
+    );
+    Ok(image)
+}
+
 /// Decouple the app image from the shipped manifest: prefer the remote app
 /// catalog when it covers this app with a same-repo image, and let a
 /// runner-pinned version win over the catalog default so "install/switch to
@@ -1501,6 +1532,8 @@ pub struct ProdContainerOrchestrator {
     runtime: Arc<dyn ContainerRuntimeTrait>,
     manifests_dir: PathBuf,
     data_dir: PathBuf,
+    /// App files/volumes only; never identity or lifecycle decisions.
+    runtime_data_dir: PathBuf,
     state: Arc<RwLock<OrchestratorState>>,
     /// Where the bitcoin-ui pre-start hook reads its secret from and
     /// writes the rendered nginx.conf to. Configurable so tests can
@@ -1587,11 +1620,22 @@ impl ProdContainerOrchestrator {
             runtime,
             manifests_dir,
             data_dir: config.data_dir.clone(),
+            runtime_data_dir: config.runtime_data_dir().to_path_buf(),
             state: Arc::new(RwLock::new(OrchestratorState::new())),
-            bitcoin_ui_paths: bitcoin_ui::RenderPaths::default(),
-            filebrowser_paths: filebrowser::EnsurePaths::default(),
-            lnd_paths: lnd::EnsurePaths::default(),
-            secrets_dir: PathBuf::from("/var/lib/archipelago/secrets"),
+            bitcoin_ui_paths: bitcoin_ui::RenderPaths {
+                secret_path: config.data_dir.join("secrets/bitcoin-rpc-password"),
+                rendered_path: config.runtime_data_dir().join("bitcoin-ui/nginx.conf"),
+            },
+            filebrowser_paths: filebrowser::EnsurePaths {
+                srv_root: config.runtime_data_dir().join("filebrowser"),
+                data_dir: config.runtime_data_dir().join("filebrowser-data"),
+                config_path: config.runtime_data_dir().join("filebrowser-data/.filebrowser.json"),
+            },
+            lnd_paths: lnd::EnsurePaths {
+                data_dir: config.runtime_data_dir().join("lnd"),
+                conf_path: config.runtime_data_dir().join("lnd/lnd.conf"),
+            },
+            secrets_dir: config.data_dir.join("secrets"),
             use_quadlet_backends: config.use_quadlet_backends,
             env_secret_cache: Mutex::new(HashMap::new()),
             credential_rotated: Mutex::new(HashSet::new()),
@@ -1610,6 +1654,7 @@ impl ProdContainerOrchestrator {
             runtime,
             manifests_dir,
             data_dir: PathBuf::from("/var/lib/archipelago"),
+            runtime_data_dir: PathBuf::from("/var/lib/archipelago"),
             state: Arc::new(RwLock::new(OrchestratorState::new())),
             bitcoin_ui_paths: bitcoin_ui::RenderPaths::default(),
             filebrowser_paths: filebrowser::EnsurePaths::default(),
@@ -1648,6 +1693,10 @@ impl ProdContainerOrchestrator {
 
     pub fn data_dir(&self) -> &std::path::Path {
         &self.data_dir
+    }
+
+    pub fn runtime_data_dir(&self) -> &std::path::Path {
+        &self.runtime_data_dir
     }
 
     #[cfg(test)]
@@ -2446,7 +2495,7 @@ impl ProdContainerOrchestrator {
             }
         }
 
-        let mut resolved_manifest = lm.manifest.clone();
+        let mut resolved_manifest = super::data_manager::resolve_runtime_paths(&lm.manifest, &self.runtime_data_dir)?;
         self.resolve_dynamic_env(&mut resolved_manifest).await?;
         let name = compute_container_name(&lm.manifest);
 
@@ -3096,7 +3145,7 @@ impl ProdContainerOrchestrator {
     async fn install_fresh_with_pin(&self, lm: &LoadedManifest, pinned: bool) -> Result<()> {
         anyhow::ensure!(super::supervised_update::installed_unit(&self.data_dir, &compute_container_name(&lm.manifest))?.is_none(), "Reviewed managed runtime is missing; restore its saved unit/image explicitly instead of recreating from the current catalog");
         self.ensure_app_secrets(&lm.manifest.app.id).await?;
-        let mut resolved_manifest = lm.manifest.clone();
+        let mut resolved_manifest = super::data_manager::resolve_runtime_paths(&lm.manifest, &self.runtime_data_dir)?;
         self.resolve_dynamic_env(&mut resolved_manifest).await?;
         if !pinned {
             resolve_catalog_image(&mut resolved_manifest);
@@ -3259,11 +3308,11 @@ impl ProdContainerOrchestrator {
             crate::container::hooks::run_post_install_strict(
                 &resolved_manifest,
                 &name,
-                &self.data_dir,
+                &self.runtime_data_dir,
             )
             .await?;
         } else {
-            crate::container::hooks::run_post_install(&resolved_manifest, &name, &self.data_dir)
+            crate::container::hooks::run_post_install(&resolved_manifest, &name, &self.runtime_data_dir)
                 .await;
         }
         if uses_pasta_network(&resolved_manifest) {
@@ -3314,7 +3363,7 @@ impl ProdContainerOrchestrator {
         }
 
         match app_id {
-            "lnd" => lnd::ensure_wallet_initialized()
+            "lnd" => lnd::ensure_wallet_initialized_at(&self.data_dir, &self.runtime_data_dir)
                 .await
                 .context("lnd post-start: ensure wallet initialized"),
             _ => Ok(()),
@@ -3365,7 +3414,9 @@ impl ProdContainerOrchestrator {
     }
 
     async fn ensure_grafana_dirs(&self) -> Result<()> {
-        let dir = "/var/lib/archipelago/grafana";
+        let dir = self.runtime_data_dir.join("grafana");
+        let dir = dir.to_string_lossy();
+        let dir = dir.as_ref();
         let mkdir = host_sudo(&["mkdir", "-p", dir])
             .await
             .context("mkdir grafana data dir")?;
@@ -3455,7 +3506,7 @@ impl ProdContainerOrchestrator {
         );
         // Resolve active persistent mounts before the old inspect record is
         // removed. NPM may use a legacy or operator-selected data directory.
-        let mut resolved = lm.manifest.clone();
+        let mut resolved = super::data_manager::resolve_runtime_paths(&lm.manifest, &self.runtime_data_dir)?;
         self.resolve_dynamic_env(&mut resolved).await?;
         self.backup_runtime_change(name, &resolved).await?;
         // Stop+remove the old container record. Volumes survive (host
@@ -3539,13 +3590,17 @@ impl ProdContainerOrchestrator {
             .with_context(|| format!("read existing quadlet for {name}"))?;
         let restart_required = quadlet::contains_stale_health_gate(&old_body);
 
-        let mut resolved = lm.manifest.clone();
+        let mut resolved = super::data_manager::resolve_runtime_paths(&lm.manifest, &self.runtime_data_dir)?;
         self.resolve_dynamic_env(&mut resolved).await?;
         // Same catalog/pinned-version image resolution the installer applies, so
         // the drift re-render doesn't revert a pinned version back to the
         // manifest's shipped `:latest` tag on the next reconcile tick.
         resolve_catalog_image(&mut resolved);
-        let unit = quadlet::QuadletUnit::from_manifest(&resolved, name);
+        let mut unit = quadlet::QuadletUnit::from_manifest(&resolved, name);
+        // An older renderer omitted IEC memory limits and tmpfs mounts. Merely
+        // upgrading the manager is not permission to recreate installed apps.
+        // Explicit app updates use install_via_quadlet and the complete renderer.
+        unit.adopt_legacy_resource_omissions(&old_body);
         let new_body = unit.render();
         let restart_for_port_change = quadlet::publish_ports_changed(&old_body, &new_body);
         let restart_for_network_alias_change =
@@ -3553,6 +3608,8 @@ impl ProdContainerOrchestrator {
         let restart_for_exec_change = quadlet::exec_changed(&old_body, &new_body);
         let restart_for_health_change = quadlet::health_cmd_changed(&old_body, &new_body);
         let restart_for_security_change = quadlet::security_changed(&old_body, &new_body);
+        let restart_for_resource_change =
+            quadlet::resource_limits_and_tmpfs_changed(&old_body, &new_body);
         let restart_for_managed_override =
             quadlet::redundant_managed_network_override(&unit, &unit_dir)
                 .await?
@@ -3563,7 +3620,8 @@ impl ProdContainerOrchestrator {
             || restart_for_network_alias_change
             || restart_for_exec_change
             || restart_for_health_change
-            || restart_for_security_change;
+            || restart_for_security_change
+            || restart_for_resource_change;
         // Record the obligation BEFORE replacing the unit. A failed reload or
         // restart must not become a no-op on the next tick just because the
         // generated file already matches the manifest.
@@ -3619,7 +3677,7 @@ impl ProdContainerOrchestrator {
         };
 
         for dep in dependencies {
-            let mut resolved = dep.manifest.clone();
+            let mut resolved = super::data_manager::resolve_runtime_paths(&dep.manifest, &self.runtime_data_dir)?;
             self.resolve_dynamic_env(&mut resolved).await?;
             let name = compute_container_name(&dep.manifest);
             if self.runtime.get_container_status(&name).await.is_err() {
@@ -3848,7 +3906,9 @@ impl ProdContainerOrchestrator {
                 // generic running-container ownership sweep can't catch this:
                 // fmcd exits within seconds, so it's never Running when the
                 // sweep probes.)
-                let dir = "/var/lib/archipelago/fmcd";
+                let dir = self.runtime_data_dir.join("fmcd");
+                let dir = dir.to_string_lossy();
+                let dir = dir.as_ref();
                 let mkdir = host_sudo(&["mkdir", "-p", dir])
                     .await
                     .with_context(|| format!("mkdir {dir}"))?;
@@ -3877,9 +3937,11 @@ impl ProdContainerOrchestrator {
 
     async fn ensure_btcpay_stack_dirs(&self) -> Result<()> {
         for dir in [
-            "/var/lib/archipelago/btcpay/Main",
-            "/var/lib/archipelago/nbxplorer/Main",
+            self.runtime_data_dir.join("btcpay/Main"),
+            self.runtime_data_dir.join("nbxplorer/Main"),
         ] {
+            let dir = dir.to_string_lossy();
+            let dir = dir.as_ref();
             let status = host_sudo(&["mkdir", "-p", dir])
                 .await
                 .with_context(|| format!("mkdir {dir}"))?;
@@ -3896,21 +3958,23 @@ impl ProdContainerOrchestrator {
         // skips when the ownership is already right, and tolerates a chown that
         // fails on an already-correct tree.
         for dir in [
-            "/var/lib/archipelago/btcpay",
-            "/var/lib/archipelago/nbxplorer",
+            self.runtime_data_dir.join("btcpay"),
+            self.runtime_data_dir.join("nbxplorer"),
         ] {
-            repair_dir_ownership(dir, "1000:1000").await?;
+            repair_dir_ownership(&dir.to_string_lossy(), "1000:1000").await?;
         }
 
-        repair_dir_ownership("/var/lib/archipelago/postgres-btcpay", "100998:100998").await?;
+        repair_dir_ownership(&self.runtime_data_dir.join("postgres-btcpay").to_string_lossy(), "100998:100998").await?;
         Ok(())
     }
 
     async fn ensure_fedimint_dirs(&self) -> Result<()> {
         for dir in [
-            "/var/lib/archipelago/fedimint",
-            "/var/lib/archipelago/fedimint-gateway",
+            self.runtime_data_dir.join("fedimint"),
+            self.runtime_data_dir.join("fedimint-gateway"),
         ] {
+            let dir = dir.to_string_lossy();
+            let dir = dir.as_ref();
             let mkdir = host_sudo(&["mkdir", "-p", dir])
                 .await
                 .with_context(|| format!("mkdir {dir}"))?;
@@ -4086,11 +4150,11 @@ impl ProdContainerOrchestrator {
         }
     }
 
-    async fn detect_disk_gb() -> u64 {
-        let target = if Path::new("/var/lib/archipelago").exists() {
-            "/var/lib/archipelago"
+    async fn detect_disk_gb(&self) -> u64 {
+        let target = if self.runtime_data_dir.exists() {
+            self.runtime_data_dir.as_path()
         } else {
-            "/"
+            Path::new("/")
         };
         let output = match tokio::process::Command::new("df")
             .arg("-k")
@@ -4125,7 +4189,7 @@ impl ProdContainerOrchestrator {
         }
         #[allow(unreachable_code)]
         {
-            Self::detect_disk_gb().await
+            self.detect_disk_gb().await
         }
     }
 
@@ -4150,7 +4214,7 @@ impl ProdContainerOrchestrator {
             // `optional` secret_env — btcpay must still start when LND is
             // absent or the derivation fails, so log-and-continue.
             if let Err(e) =
-                crate::container::lnd::ensure_btcpay_lnd_connection_secret(&self.secrets_dir).await
+                crate::container::lnd::ensure_btcpay_lnd_connection_secret_at(&self.secrets_dir, &self.runtime_data_dir).await
             {
                 tracing::warn!(error = %e, "btcpay-lnd-connection secret not generated; btcpay will run without the internal LND node");
             }
@@ -4236,6 +4300,8 @@ impl ProdContainerOrchestrator {
                 .await?
                 .apply(manifest)?;
         }
+        // Paths were resolved once from the raw LoadedManifest by the caller.
+        // NPM's observed mounts above are already runtime paths; preserve them.
         // Idempotency guard: partitioning already ran on this instance.
         // Re-running would re-taint against an environment that no longer
         // contains the composite entries and silently drop them. Callers
@@ -4448,7 +4514,7 @@ impl ProdContainerOrchestrator {
         }
         match crate::container::migration_backup::snapshot(
             manifest,
-            &self.data_dir,
+            &self.runtime_data_dir,
             previous_unit.as_deref(),
         )
         .await
@@ -5440,7 +5506,7 @@ impl ContainerOrchestrator for ProdContainerOrchestrator {
         let _guard = lock.lock().await;
         self.ensure_app_secrets(app_id).await?;
         let name = compute_container_name(&lm.manifest);
-        let mut resolved_manifest = lm.manifest.clone();
+        let mut resolved_manifest = super::data_manager::resolve_runtime_paths(&lm.manifest, &self.runtime_data_dir)?;
         self.resolve_dynamic_env(&mut resolved_manifest).await?;
 
         let service = format!("{name}.service");
@@ -5695,6 +5761,75 @@ impl ContainerOrchestrator for ProdContainerOrchestrator {
         self.runtime.get_container_status(&name).await
     }
 
+    async fn installed_runtime_binding(
+        &self,
+        app_id: &str,
+    ) -> Result<super::traits::InstalledRuntimeBinding> {
+        let lock = self.app_lock(app_id).await;
+        let lease = Arc::new(lock.lock_owned().await);
+        let lifecycle_lease = Arc::new(super::update_transaction::read_lease(&self.data_dir)?);
+        let loaded = self.loaded(app_id).await?;
+        let name = compute_container_name(&loaded.manifest);
+        anyhow::ensure!(
+            !super::update_transaction::is_held(&self.data_dir, &name)?,
+            "Cloud source runtime is awaiting update recovery"
+        );
+        anyhow::ensure!(
+            super::staged_update::load(&self.data_dir, app_id)
+                .await?
+                .is_none(),
+            "Cloud source has an incomplete staged update"
+        );
+        // Recovery's frozen recipe wins over a newer mutable catalog. Otherwise
+        // honor the installed digest manifest, then the install/reconcile pin
+        // resolver. Never derive accepted image authority from the live label.
+        let mut manifest = if let Some((body, _)) =
+            super::supervised_update::installed_unit(&self.data_dir, &name)?
+        {
+            let mut frozen = loaded.manifest.clone();
+            frozen.app.container.build = None;
+            frozen.app.container.image = Some(frozen_unit_image(&body, &name)?);
+            frozen
+        } else if let Some(frozen) =
+            super::staged_update::expected_installed_manifest(&self.data_dir, app_id).await?
+        {
+            frozen
+        } else {
+            let mut resolved = loaded.manifest.clone();
+            resolve_catalog_image(&mut resolved);
+            resolved
+        };
+        anyhow::ensure!(
+            manifest.app.container.build.is_none(),
+            "Cloud source build identity is not attested"
+        );
+        anyhow::ensure!(
+            compute_container_name(&manifest) == name,
+            "Cloud source installed name changed"
+        );
+        let expected = manifest
+            .app
+            .container
+            .image
+            .as_deref()
+            .context("Cloud source image is unavailable")?;
+        let runtime = self.runtime.get_container_status(&name).await?;
+        let image_id = self
+            .runtime
+            .verify_container_image(&runtime.id, &name, expected)
+            .await?;
+        // Preserve the approved immutable ID in the returned effective manifest
+        // as well as the binding. This does not rewrite any operator/catalog file.
+        manifest.app.container.image = Some(image_id.clone());
+        Ok(super::traits::InstalledRuntimeBinding {
+            manifest,
+            runtime,
+            image_id,
+            lease: Some(lease),
+            lifecycle_lease: Some(lifecycle_lease),
+        })
+    }
+
     async fn list(&self) -> Result<Vec<ContainerStatus>> {
         // Intersect runtime containers with our known manifests' expected names.
         let all = self.runtime.list_containers().await?;
@@ -5800,6 +5935,7 @@ fn command_argv_drifted(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::container::staged_update;
     use archipelago_container::BuildConfig;
     use async_trait::async_trait;
     use std::sync::Mutex as StdMutex;
@@ -5860,6 +5996,43 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn data_root_split_keeps_app_files_and_manager_decisions_separate() {
+        use std::os::unix::fs::MetadataExt;
+        let manager = tempfile::tempdir().unwrap();
+        let runtime = tempfile::tempdir().unwrap();
+        let config = Config {
+            data_dir: manager.path().to_owned(),
+            runtime_data_dir: Some(runtime.path().to_owned()),
+            container_runtime: ConfigContainerRuntime::Podman,
+            ..Config::default()
+        };
+        let orch = ProdContainerOrchestrator::new(config).await.unwrap();
+        let wallet = runtime.path().join("lnd/wallet.db");
+        tokio::fs::create_dir_all(wallet.parent().unwrap()).await.unwrap();
+        tokio::fs::write(&wallet, b"existing wallet bytes").await.unwrap();
+        let before = std::fs::metadata(&wallet).unwrap();
+        crate::crash_recovery::mark_user_uninstalled(manager.path(), "example").await;
+        assert!(crate::crash_recovery::load_user_uninstalled(orch.data_dir()).await.contains("example"));
+        assert!(!runtime.path().join("user-uninstalled.json").exists());
+        assert_eq!(orch.secrets_dir, manager.path().join("secrets"));
+        assert_eq!(orch.bitcoin_ui_paths.secret_path, manager.path().join("secrets/bitcoin-rpc-password"));
+        assert_eq!(orch.lnd_paths.data_dir, runtime.path().join("lnd"));
+        assert_eq!(orch.filebrowser_paths.srv_root, runtime.path().join("filebrowser"));
+        let raw = AppManifest::parse(include_str!("../../../../apps/gitea/manifest.yml")).unwrap();
+        let manifest = super::super::data_manager::resolve_runtime_paths(&raw, orch.runtime_data_dir()).unwrap();
+        orch.ensure_manifest_files(&manifest).await.unwrap();
+        assert!(runtime.path().join("gitea/data/gitea/conf/app.ini").exists());
+        assert!(!manager.path().join("gitea").exists());
+        let unit = quadlet::QuadletUnit::from_manifest(&manifest, "gitea").render();
+        assert!(unit.contains(runtime.path().to_str().unwrap()));
+        assert!(!unit.contains(manager.path().to_str().unwrap()));
+        let after = std::fs::metadata(&wallet).unwrap();
+        assert_eq!((before.dev(), before.ino(), before.uid(), before.gid(), before.mode()),
+            (after.dev(), after.ino(), after.uid(), after.gid(), after.mode()));
+        assert_eq!(tokio::fs::read(wallet).await.unwrap(), b"existing wallet bytes");
     }
 
     #[test]
@@ -6226,6 +6399,9 @@ mod tests {
         /// container_name -> ContainerState. Absence = "doesn't exist".
         containers: StdMutex<HashMap<String, ContainerState>>,
         running_images: StdMutex<HashMap<String, String>>,
+        // Independent synthetic engine evidence, not container image labels.
+        verified_images: StdMutex<HashMap<String, String>>,
+        running_image_ids: StdMutex<HashMap<String, String>>,
         /// container_name -> Podman health status.
         health: StdMutex<HashMap<String, String>>,
         /// image_ref -> present. Absence = "not present in local storage".
@@ -6344,6 +6520,35 @@ mod tests {
             self.record(format!("remove_container:{name}"));
             self.containers.lock().unwrap().remove(name);
             Ok(())
+        }
+        async fn verify_container_image(
+            &self,
+            id: &str,
+            name: &str,
+            expected: &str,
+        ) -> Result<String> {
+            self.record(format!("verify_image:{name}:{expected}"));
+            anyhow::ensure!(
+                id == format!("id-{name}")
+                    && self.containers.lock().unwrap().get(name) == Some(&ContainerState::Running),
+                "Runtime changed"
+            );
+            let selected = self
+                .verified_images
+                .lock()
+                .unwrap()
+                .get(expected)
+                .cloned()
+                .context("Unknown accepted image")?;
+            let actual = self
+                .running_image_ids
+                .lock()
+                .unwrap()
+                .get(name)
+                .cloned()
+                .context("Unknown actual image")?;
+            anyhow::ensure!(selected == actual, "Image bytes differ");
+            Ok(actual)
         }
         async fn get_container_status(&self, name: &str) -> Result<ContainerStatus> {
             self.record(format!("get_container_status:{name}"));
@@ -6645,6 +6850,188 @@ app:
         orch.set_bitcoin_ui_paths(test_bitcoin_ui_paths());
         orch.set_filebrowser_paths(test_filebrowser_paths());
         orch
+    }
+
+    // Observe a completed fixture pass after the production try-lock's bounded
+    // transient refusal. Parallel helper forks can retain a CLOEXEC descriptor
+    // until exec; do not weaken lifecycle exclusion or ignore other failures.
+    async fn fixture_reconcile_when_idle(orch: &ProdContainerOrchestrator) -> ReconcileReport {
+        for _ in 0..100 {
+            let report = orch.reconcile_existing().await;
+            if report.failures.len() != 1
+                || report.failures[0].0 != "update-recovery"
+                || report.failures[0].1 != "An app lifecycle operation is active; retry when it completes"
+            {
+                return report;
+            }
+            assert!(report.actions.is_empty(), "busy admission must precede lifecycle actions");
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        panic!("fixture lifecycle ownership remained busy beyond the bounded wait");
+    }
+
+    async fn cloud_binding_fixture() -> (Arc<MockRuntime>, ProdContainerOrchestrator, String, String)
+    {
+        let rt = Arc::new(MockRuntime::default());
+        let orch = orch_with(rt.clone()).await;
+        let manifest = pull_manifest("cloud-proof", "source:accepted");
+        let name = compute_container_name(&manifest);
+        orch.insert_manifest_for_test(manifest, PathBuf::from("/synthetic"))
+            .await;
+        let image = format!("sha256:{}", "a".repeat(64));
+        rt.set_state(&name, ContainerState::Running);
+        rt.running_images
+            .lock()
+            .unwrap()
+            .insert(name.clone(), "source:accepted".into());
+        rt.verified_images
+            .lock()
+            .unwrap()
+            .insert("source:accepted".into(), image.clone());
+        rt.running_image_ids
+            .lock()
+            .unwrap()
+            .insert(name.clone(), image.clone());
+        (rt, orch, name, image)
+    }
+
+    #[tokio::test]
+    async fn cloud_binding_checks_image_bytes_and_retains_lifecycle_lease() {
+        let (rt, orch, name, image) = cloud_binding_fixture().await;
+        let binding = orch.installed_runtime_binding("cloud-proof").await.unwrap();
+        assert_eq!(binding.image_id, image);
+        assert_eq!(
+            binding.manifest.app.container.image.as_deref(),
+            Some(image.as_str())
+        );
+        let lock = orch.app_lock("cloud-proof").await;
+        assert!(lock.try_lock().is_err());
+        assert!(super::super::update_transaction::Guard::acquire(&orch.data_dir).is_err());
+        drop(binding);
+        assert!(lock.try_lock().is_ok());
+        assert!(super::super::update_transaction::Guard::acquire(&orch.data_dir).is_ok());
+        rt.running_image_ids
+            .lock()
+            .unwrap()
+            .insert(name.clone(), format!("sha256:{}", "b".repeat(64)));
+        // A matching declared label does not authorize different actual bytes.
+        assert!(orch.installed_runtime_binding("cloud-proof").await.is_err());
+        assert_eq!(
+            rt.running_images.lock().unwrap().get(&name).unwrap(),
+            "source:accepted"
+        );
+        rt.running_image_ids
+            .lock()
+            .unwrap()
+            .insert(name.clone(), image);
+        rt.running_images
+            .lock()
+            .unwrap()
+            .insert(name, "a-different-tag-for-the-same-bytes".into());
+        assert!(orch.installed_runtime_binding("cloud-proof").await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn cloud_binding_honors_installed_digest_and_refuses_pending_update() {
+        let (rt, orch, name, _) = cloud_binding_fixture().await;
+        let reference = format!("registry.example/source@sha256:{}", "b".repeat(64));
+        let image = format!("sha256:{}", "c".repeat(64));
+        let record = staged_update::StagedUpdate {
+            manifest: pull_manifest("cloud-proof", &reference),
+            manifest_dir: PathBuf::from("/synthetic"),
+            ready: true,
+        };
+        staged_update::save_installed(&orch.data_dir, &record)
+            .await
+            .unwrap();
+        rt.verified_images
+            .lock()
+            .unwrap()
+            .insert(reference.clone(), image.clone());
+        rt.running_image_ids
+            .lock()
+            .unwrap()
+            .insert(name.clone(), image.clone());
+        assert_eq!(
+            orch.installed_runtime_binding("cloud-proof")
+                .await
+                .unwrap()
+                .image_id,
+            image
+        );
+        assert!(rt
+            .calls()
+            .contains(&format!("verify_image:{name}:{reference}")));
+        staged_update::save(&orch.data_dir, &record).await.unwrap();
+        let before = rt.calls();
+        assert!(orch.installed_runtime_binding("cloud-proof").await.is_err());
+        assert_eq!(rt.calls(), before);
+        staged_update::clear(&orch.data_dir, "cloud-proof")
+            .await
+            .unwrap();
+        let holds = orch.data_dir.join("update-transactions/holds");
+        std::fs::create_dir_all(&holds).unwrap();
+        std::fs::write(holds.join(&name), uuid::Uuid::new_v4().to_string()).unwrap();
+        assert!(orch.installed_runtime_binding("cloud-proof").await.is_err());
+        assert_eq!(rt.calls(), before);
+    }
+
+    #[tokio::test]
+    async fn cloud_binding_prefers_frozen_unit_over_manifest_and_catalog() {
+        let (rt, orch, name, _) = cloud_binding_fixture().await;
+        let reference = format!("registry.example/source@sha256:{}", "b".repeat(64));
+        staged_update::save_installed(
+            &orch.data_dir,
+            &staged_update::StagedUpdate {
+                manifest: pull_manifest("cloud-proof", &reference),
+                manifest_dir: PathBuf::from("/synthetic"),
+                ready: true,
+            },
+        )
+        .await
+        .unwrap();
+        let image = format!("sha256:{}", "c".repeat(64));
+        let directory = orch.data_dir.join("update-transactions/installed-units");
+        std::fs::create_dir_all(&directory).unwrap();
+        let body = format!("[Container]\nContainerName={name}\nImage={image}\n");
+        std::fs::write(directory.join(format!("{name}.json")),serde_json::to_vec(&serde_json::json!({
+            "schema":1,"operation":uuid::Uuid::new_v4().to_string(),"name":name,"body":body,"mode":0o600
+        })).unwrap()).unwrap();
+        rt.verified_images
+            .lock()
+            .unwrap()
+            .insert(image.clone(), image.clone());
+        rt.running_image_ids
+            .lock()
+            .unwrap()
+            .insert(name.clone(), image.clone());
+        assert_eq!(
+            orch.installed_runtime_binding("cloud-proof")
+                .await
+                .unwrap()
+                .image_id,
+            image
+        );
+        assert!(rt.calls().contains(&format!("verify_image:{name}:{image}")));
+    }
+
+    #[test]
+    fn cloud_frozen_reference_rejects_ambiguous_or_external_unit_configuration() {
+        let valid = "[Container]\nContainerName=cloud-proof\nImage=source:accepted\n";
+        assert_eq!(
+            frozen_unit_image(valid, "cloud-proof").unwrap(),
+            "source:accepted"
+        );
+        for body in [
+            valid.replace("source:accepted", "$UNAPPROVED"),
+            valid.replace("source:accepted", "%i"),
+            valid.replace("cloud-proof", "other"),
+            format!("{valid}Image=other\n"),
+            format!("{valid}EnvFile=/synthetic\n"),
+            format!("{valid}.include /synthetic\n"),
+        ] {
+            assert!(frozen_unit_image(&body, "cloud-proof").is_err());
+        }
     }
 
     #[tokio::test]
@@ -7243,6 +7630,28 @@ app:
                 manifest.app.environment
             );
         }
+    }
+
+    #[tokio::test]
+    async fn repeated_env_resolution_does_not_remap_nested_runtime_paths() {
+        let rt = Arc::new(MockRuntime::default());
+        let mut orch = orch_with(rt).await;
+        orch.runtime_data_dir = PathBuf::from("/var/lib/archipelago/runtime-view");
+        let mut raw = pull_manifest("runtime-view", "fixture:1");
+        raw.app.volumes.push(archipelago_container::manifest::Volume {
+            source: "/var/lib/archipelago/runtime-view".into(),
+            target: "/data".into(),
+            volume_type: "bind".into(),
+            options: vec![],
+            tmpfs_options: None,
+        });
+        let mut resolved = super::super::data_manager::resolve_runtime_paths(&raw, &orch.runtime_data_dir).unwrap();
+        let expected = orch.runtime_data_dir.join("runtime-view").to_string_lossy().into_owned();
+        for _ in 0..2 {
+            orch.resolve_dynamic_env(&mut resolved).await.unwrap();
+            assert_eq!(resolved.app.volumes[0].source, expected);
+        }
+        assert_eq!(raw.app.volumes[0].source, "/var/lib/archipelago/runtime-view");
     }
 
     const NODE_IDENTITY_PUBKEYS_YAML: &str = "app:\n  id: wildbloom-node\n  name: wildbloom-node\n  version: 1.0.0\n  container:\n    image: x:1\n    derived_env:\n      - key: WILDBLOOM_ALLOW_PUBKEYS\n        template: \"{{NODE_IDENTITY_PUBKEYS}}\"\n";
@@ -8369,6 +8778,21 @@ app:
         *rt.fail_pull.lock().unwrap() = Some("registry unreachable".into());
         let mut orch = orch_with(rt.clone()).await;
         orch.set_disk_gb_for_test(2000);
+        // This fixture used to depend on unrelated tests populating the default
+        // RPC secret. Keep both the secret and LND's atomic config writer local.
+        let fixture = tempfile::tempdir().unwrap();
+        let secrets = fixture.path().join("secrets");
+        std::fs::create_dir_all(&secrets).unwrap();
+        std::fs::write(
+            secrets.join("bitcoin-rpc-password"),
+            "fixture-rpc-password\n",
+        )
+        .unwrap();
+        orch.set_secrets_dir(secrets);
+        orch.set_lnd_paths(lnd::EnsurePaths {
+            data_dir: fixture.path().join("lnd"),
+            conf_path: fixture.path().join("lnd/lnd.conf"),
+        });
         for id in ["unrelated", "lnd", "bitcoin-knots"] {
             orch.insert_manifest_for_test(
                 pull_manifest(id, &format!("docker.io/example/{id}:1")),
@@ -8379,14 +8803,15 @@ app:
         let report = orch.reconcile_all().await;
         assert!(report.failures.iter().any(|(id, _)| id == "unrelated"));
         let calls = rt.calls();
+        eprintln!("wallet ordering report={report:?}; calls={calls:?}");
         let bitcoin = calls
             .iter()
             .position(|c| c == "start_container:bitcoin-knots")
-            .unwrap();
+            .unwrap_or_else(|| panic!("Bitcoin not started: report={report:?}; calls={calls:?}"));
         let lnd = calls
             .iter()
             .position(|c| c == "start_container:lnd")
-            .unwrap();
+            .unwrap_or_else(|| panic!("LND not started: report={report:?}; calls={calls:?}"));
         let pull = calls
             .iter()
             .position(|c| c.starts_with("pull_image:"))
@@ -8395,6 +8820,139 @@ app:
             bitcoin < lnd && lnd < pull,
             "wallet startup was delayed by unrelated recovery: {calls:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn installed_quadlet_reconcile_preserves_legacy_runtime_matrix() {
+        let units = tempfile::tempdir().unwrap();
+        quadlet::TEST_UNIT_DIR
+            .scope(units.path().to_path_buf(), installed_quadlet_matrix())
+            .await;
+    }
+
+    async fn installed_quadlet_matrix() {
+        use sha2::{Digest, Sha256};
+        // Exercise the real adoption/reconcile/sync/write path, not a model of
+        // its drift predicate. Unique names isolate the shared test unit root.
+        for (app_id, memory) in [("bitcoin-knots", "8Gi"), ("lnd", "1Gi"), ("gitea", "256Mi")] {
+            for modern in [false, true] {
+                for case in [
+                    "running",
+                    "stopped",
+                    "restarting",
+                    "removed",
+                    "recover-exited",
+                    "legacy-unmanaged",
+                ] {
+                    let fixture = tempfile::tempdir().unwrap();
+                    let name = format!(
+                        "native-{}-{app_id}",
+                        fixture
+                            .path()
+                            .file_name()
+                            .unwrap()
+                            .to_str()
+                            .unwrap()
+                            .trim_start_matches('.')
+                    );
+                    let rt = Arc::new(MockRuntime::default());
+                    let mut orch = orch_with(rt.clone()).await;
+                    orch.set_disk_gb_for_test(2000);
+                    orch.use_quadlet_backends = case != "legacy-unmanaged";
+                    orch.set_bitcoin_host_for_test("bitcoin-knots");
+                    let secrets = fixture.path().join("secrets");
+                    std::fs::create_dir_all(&secrets).unwrap();
+                    std::fs::write(secrets.join("bitcoin-rpc-password"), "fixture-password\n")
+                        .unwrap();
+                    orch.set_secrets_dir(secrets);
+                    let paths = lnd::EnsurePaths {
+                        data_dir: fixture.path().join("lnd"),
+                        conf_path: fixture.path().join("lnd/lnd.conf"),
+                    };
+                    lnd::ensure_config(&paths, "fixture-password", "bitcoin-knots")
+                        .await
+                        .unwrap();
+                    orch.set_lnd_paths(paths);
+                    let image = format!("localhost/native-preservation@sha256:{}", "a".repeat(64));
+                    let manifest = AppManifest::parse(&format!(
+                        "app:\n  id: {app_id}\n  name: Installed\n  version: 1.0.0\n  container_name: {name}\n  container:\n    image: {image}\n  resources:\n    memory_limit: {memory}\n  volumes:\n    - type: tmpfs\n      target: /scratch\n      tmpfs_options: rw,size=16m\n"
+                    )).unwrap();
+                    let mut installed = quadlet::QuadletUnit::from_manifest(&manifest, &name);
+                    if !modern {
+                        installed.memory_mb = None;
+                        installed
+                            .extra_podman_args
+                            .retain(|arg| !arg.starts_with("--tmpfs="));
+                    }
+                    let dir = quadlet::unit_dir().await.unwrap();
+                    let path = dir.join(installed.unit_filename());
+                    let before = installed.render().into_bytes();
+                    if orch.use_quadlet_backends {
+                        std::fs::write(&path, &before).unwrap();
+                    }
+                    match case {
+                        "removed" => {
+                            crate::crash_recovery::mark_user_uninstalled(&orch.data_dir, app_id)
+                                .await
+                        }
+                        "stopped" => {
+                            rt.set_state(&name, ContainerState::Exited);
+                            crate::crash_recovery::mark_user_stopped(&orch.data_dir, app_id).await;
+                        }
+                        "restarting" => {
+                            rt.set_state(&name, ContainerState::Unknown("restarting".into()))
+                        }
+                        "recover-exited" => rt.set_state(&name, ContainerState::Exited),
+                        _ => rt.set_state(&name, ContainerState::Running),
+                    }
+                    orch.insert_manifest_for_test(manifest, fixture.path().to_path_buf())
+                        .await;
+                    orch.adopt_existing().await.unwrap();
+                    for _ in 0..2 {
+                        let report = fixture_reconcile_when_idle(&orch).await;
+                        assert!(
+                            report.failures.is_empty(),
+                            "{app_id}/{case}/{modern}: {report:?}; {:?}",
+                            rt.calls()
+                        );
+                        if orch.use_quadlet_backends {
+                            assert_eq!(
+                                Sha256::digest(&before),
+                                Sha256::digest(std::fs::read(&path).unwrap()),
+                                "{app_id}/{case}/{modern}"
+                            );
+                            assert!(!path.with_extension("restart-pending").exists());
+                        } else {
+                            assert!(!path.exists());
+                        }
+                    }
+                    let calls = rt.calls();
+                    assert!(
+                        !calls.iter().any(|c| [
+                            "create_container:",
+                            "remove_container:",
+                            "stop_container:",
+                            "pull_image:"
+                        ]
+                        .iter()
+                        .any(|prefix| c.starts_with(prefix))),
+                        "{app_id}/{case}/{modern}: {calls:?}"
+                    );
+                    let starts = calls
+                        .iter()
+                        .filter(|c| c.starts_with("start_container:"))
+                        .count();
+                    assert_eq!(
+                        starts,
+                        usize::from(case == "recover-exited"),
+                        "{app_id}/{case}/{modern}: {calls:?}"
+                    );
+                    if path.exists() {
+                        std::fs::remove_file(path).unwrap();
+                    }
+                }
+            }
+        }
     }
 
     #[tokio::test]
@@ -8477,7 +9035,8 @@ app:
             assert_eq!(
                 report.actions,
                 vec![("bitcoin-knots".to_string(), ReconcileAction::Installed)],
-                "expected a recreate attempt within the attempt budget"
+                "expected a recreate attempt within the attempt budget: {report:?}; {:?}",
+                rt.calls()
             );
             last_report = Some(report);
         }
@@ -8733,7 +9292,7 @@ app:
         crate::crash_recovery::save_container_snapshot_for_test(&orch.data_dir, &refs).await;
         // Repeated passes must leave lifecycle ownership with companion.rs.
         for pass in 0..3 {
-            let report = orch.reconcile_existing().await;
+            let report = fixture_reconcile_when_idle(&orch).await;
             if pass == 0 {
                 assert_eq!(report.actions.len(), companions.len());
             }
@@ -8741,7 +9300,7 @@ app:
                 .actions
                 .iter()
                 .all(|(_, action)| *action == ReconcileAction::Left("absent".into())));
-            assert!(report.failures.is_empty());
+            assert!(report.failures.is_empty(), "{report:?}; {:?}", rt.calls());
         }
         let calls = rt.calls();
         for operation in [

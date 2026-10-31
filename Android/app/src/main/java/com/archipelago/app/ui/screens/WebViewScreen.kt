@@ -11,6 +11,7 @@ import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -405,16 +406,52 @@ private fun injectSafeAreaVars(view: WebView) {
  *    elements the SPA mounts after load.
  *  Idempotent; runs on start (early, so content never flashes under the bar)
  *  and finish (after the app rewrites head; layout exists for sampling). */
-private fun injectTopInset(view: WebView) {
-    val insets = view.rootWindowInsets ?: return
+private fun injectTopInset(view: WebView, deliveredInsets: android.view.WindowInsets? = view.rootWindowInsets) {
+    val insets = deliveredInsets ?: return
     val density = view.resources.displayMetrics.density
     val compatibleInsets = androidx.core.view.WindowInsetsCompat.toWindowInsetsCompat(insets, view)
     val sat = (compatibleInsets.getInsets(androidx.core.view.WindowInsetsCompat.Type.statusBars()).top / density).toInt()
-    if (sat <= 0) return
     view.evaluateJavascript(
         """
         (function() {
             var SAT = $sat;
+            document.documentElement.style.setProperty('--safe-area-top', SAT + 'px');
+            // Retire the previous observer and its pending callback before
+            // replacing its captured inset. Restore only values we still own.
+            if (window.__archyInsetCleanup) window.__archyInsetCleanup();
+            if (SAT <= 0) return;
+            var active = true, pending = null, changes = [], marked = [];
+            var ownedStyle = null, ownedCss = null;
+            window.__archyInsetCleanup = function() {
+                active = false;
+                if (pending !== null) clearTimeout(pending);
+                if (window.__archyInsetObserver) {
+                    window.__archyInsetObserver.disconnect();
+                    window.__archyInsetObserver = null;
+                }
+                for (var i = changes.length - 1; i >= 0; i--) {
+                    var c = changes[i];
+                    if (c.el.style.getPropertyValue(c.name) === c.applied &&
+                        c.el.style.getPropertyPriority(c.name) === 'important') {
+                        if (c.value) c.el.style.setProperty(c.name, c.value, c.priority);
+                        else c.el.style.removeProperty(c.name);
+                    }
+                }
+                for (var i = 0; i < marked.length; i++) {
+                    var m = marked[i];
+                    if (m.el.getAttribute('data-archy-inset') === '1') {
+                        if (m.value === null) m.el.removeAttribute('data-archy-inset');
+                        else m.el.setAttribute('data-archy-inset', m.value);
+                    }
+                }
+                if (ownedStyle && ownedStyle.textContent === ownedCss) ownedStyle.remove();
+                window.__archyInsetCleanup = null;
+            };
+            function setOwned(el, name, value) {
+                changes.push({el: el, name: name, value: el.style.getPropertyValue(name),
+                    priority: el.style.getPropertyPriority(name), applied: value});
+                el.style.setProperty(name, value, 'important');
+            }
             var CLEAR = 'rgba(0, 0, 0, 0)';
             function styleEl() {
                 var s = document.getElementById('archy-top-inset');
@@ -423,6 +460,7 @@ private fun injectTopInset(view: WebView) {
                     s.id = 'archy-top-inset';
                     (document.head || document.documentElement).appendChild(s);
                 }
+                ownedStyle = s;
                 return s;
             }
             // Effective rendered background at the top of the viewport: from
@@ -443,24 +481,19 @@ private fun injectTopInset(view: WebView) {
                 return '';
             }
             function apply() {
-                // IndeeHub's browse hero is an image, not a body background.
-                // Padding the body puts a solid strip above the image; let the
-                // hero start at the display edge while push() keeps its fixed
-                // header below the status icons. Other routes keep the normal
-                // content inset.
-                var imageHero = location.port === '7778' &&
-                    (location.pathname === '/' || location.pathname === '/browse') &&
-                    !!document.querySelector('section img');
                 var bodyBg = document.body
                     ? getComputedStyle(document.body).backgroundColor : '';
                 var eff = effectiveTopBg();
                 // Repaint body only when its declared background is not what
                 // the page actually renders at the top (or paints nothing).
-                var fix = !imageHero && eff && eff !== bodyBg
+                var fix = eff && eff !== bodyBg
                     ? 'background-color:' + eff + ' !important;' : '';
-                styleEl().textContent =
-                    'body{padding-top:' + (imageHero ? 0 : SAT) + 'px !important;' +
+                var css =
+                    'body{padding-top:' + SAT + 'px !important;' +
                     'box-sizing:border-box !important;' + fix + '}';
+                var s = styleEl();
+                if (s.textContent !== css) s.textContent = css;
+                ownedCss = css;
             }
             function push(el) {
                 if (el.dataset.archyInset) return;
@@ -471,11 +504,12 @@ private fun injectTopInset(view: WebView) {
                 // offsetHeight ignores enter-animation transforms.
                 if (el.offsetHeight >= window.innerHeight - SAT - 1) {
                     var pt = parseFloat(cs.paddingTop) || 0;
-                    el.style.setProperty('padding-top', (pt + SAT) + 'px', 'important');
-                    el.style.setProperty('box-sizing', 'border-box', 'important');
+                    setOwned(el, 'padding-top', (pt + SAT) + 'px');
+                    setOwned(el, 'box-sizing', 'border-box');
                 } else {
-                    el.style.setProperty('top', (top + SAT) + 'px', 'important');
+                    setOwned(el, 'top', (top + SAT) + 'px');
                 }
+                marked.push({el: el, value: el.getAttribute('data-archy-inset')});
                 el.dataset.archyInset = '1';
             }
             function sweep() {
@@ -494,7 +528,9 @@ private fun injectTopInset(view: WebView) {
                     if (queued) return;
                     queued = true;
                     var wait = Math.max(0, 250 - (Date.now() - last));
-                    setTimeout(function() {
+                    pending = setTimeout(function() {
+                        if (!active) return;
+                        pending = null;
                         queued = false;
                         last = Date.now();
                         var before = document.querySelectorAll('[data-archy-inset]').length;
@@ -1193,6 +1229,30 @@ fun WebViewScreen(
                                 }
                             }
 
+                            // Public node addresses can accept TCP while the management
+                            // guard returns HTTP 404. That is not onReceivedError.
+                            override fun onReceivedHttpError(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                                errorResponse: WebResourceResponse?,
+                            ) {
+                                if (view == null || request?.isForMainFrame != true ||
+                                    errorResponse?.statusCode != 404 || triedMeshFallback
+                                ) return
+                                val mesh = meshFallbackUrl ?: return
+                                val target = meshHttpFallbackUrl(
+                                    serverUrl, mesh, request.url.toString(),
+                                ) ?: return
+                                triedMeshFallback = true
+                                isLoading = true
+                                StartUrlCache.put(
+                                    appContext,
+                                    StartUrlCache.key(serverUrl, meshFallbackUrl),
+                                    mesh,
+                                )
+                                view.loadUrl(target)
+                            }
+
                             // Node apps (e.g. NetBird) terminate TLS with a
                             // self-signed cert — the dashboard needs a secure
                             // context for OIDC/window.crypto.subtle (#15). The
@@ -1704,6 +1764,20 @@ private fun InAppBrowser(
                         // served over plain HTTP too — same dead-clipboard trap.
                         addClipboardBridge()
                         val appBrowserView = this
+                        // The page may finish before attachment. Refresh when
+                        // real insets arrive, including rotation/fullscreen zero.
+                        var lastAppTopInset: Pair<Int, Float>? = null
+                        setOnApplyWindowInsetsListener { v, insets ->
+                            val top = androidx.core.view.WindowInsetsCompat
+                                .toWindowInsetsCompat(insets, v)
+                                .getInsets(androidx.core.view.WindowInsetsCompat.Type.statusBars()).top
+                            val insetKey = top to v.resources.displayMetrics.density
+                            if (lastAppTopInset != insetKey) {
+                                lastAppTopInset = insetKey
+                                injectTopInset(v as WebView, insets)
+                            }
+                            v.onApplyWindowInsets(insets)
+                        }
                         addJavascriptInterface(
                             object {
                                 @android.webkit.JavascriptInterface

@@ -62,6 +62,19 @@ describe('mobile media viewer', () => {
     expect(document.querySelector('img')?.getAttribute('src')).toBe('blob:second')
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:stale')
   })
+  it('routes viewer download through the authenticated callback and aborts on item change', async () => {
+    let signal!: AbortSignal
+    const downloadFile = vi.fn((_path: string, s: AbortSignal) => { signal = s; return new Promise<void>((_resolve, reject) => s.addEventListener('abort', () => reject(new DOMException('Cancelled', 'AbortError')))) })
+    await viewer({ downloadFile, downloadUrl: () => '/unsafe-raw-link' })
+    button('Actions for first.jpg').click(); await flushPromises()
+    expect(document.querySelector('.file-actions-panel a')).toBeNull()
+    const download = Array.from(document.querySelectorAll<HTMLButtonElement>('.file-actions-panel button')).find(b => b.textContent === 'Download')!
+    download.click(); await flushPromises()
+    expect(downloadFile).toHaveBeenCalledWith('/first.jpg', expect.any(AbortSignal))
+    button('Next file').click(); await flushPromises()
+    expect(signal.aborted).toBe(true)
+    expect(button('Actions for second.jpg')).toBeTruthy()
+  })
   it('restores focus and page scrolling after closing', async () => {
     const origin = document.createElement('button'); document.body.append(origin); origin.focus()
     document.body.style.overflow = 'auto'

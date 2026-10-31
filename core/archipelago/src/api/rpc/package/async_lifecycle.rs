@@ -152,7 +152,7 @@ impl RpcHandler {
                     if let Some(gate) = e.downcast_ref::<super::dependencies::DependencyGateError>()
                     {
                         if !left_container {
-                            remove_dynamic_app_config(&package_id_spawn).await;
+                            remove_dynamic_app_config(&handler.config.data_dir, &package_id_spawn).await;
                         }
                         remove_entry_with_notification(
                             &handler,
@@ -170,7 +170,7 @@ impl RpcHandler {
                     // it). Remove the saved config + entry and surface the
                     // failure as a notification, exactly like the gate case.
                     if !left_container {
-                        remove_dynamic_app_config(&package_id_spawn).await;
+                        remove_dynamic_app_config(&handler.config.data_dir, &package_id_spawn).await;
                         remove_entry_with_notification(
                             &handler,
                             &package_id_spawn,
@@ -467,8 +467,8 @@ async fn failed_install_left_container(handler: &RpcHandler, package_id: &str) -
 /// write in install.rs). Only called when the app has no container — for an
 /// existing install (retry/upgrade) the file is still the app's live runtime
 /// config and must be kept.
-async fn remove_dynamic_app_config(package_id: &str) {
-    let config_path = format!("/var/lib/archipelago/app-configs/{}.json", package_id);
+async fn remove_dynamic_app_config(data_dir: &std::path::Path, package_id: &str) {
+    let config_path = data_dir.join("app-configs").join(format!("{}.json", package_id));
     match tokio::fs::remove_file(&config_path).await {
         Ok(()) => info!(
             "Removed dynamic app config for {} after failed install (no container)",

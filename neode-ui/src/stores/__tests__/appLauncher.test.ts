@@ -123,10 +123,21 @@ describe('legacy overlay native signer lifecycle', () => {
 });
 
 describe('useAppLauncherStore', () => {
+  const credentialCapability = 'fixture-one-use-capability'
+
+  function mockCredentialSuccess(response: Record<string, unknown>) {
+    mockRpcCall
+      .mockResolvedValueOnce({ capability: credentialCapability, expires_in_ms: 30_000 })
+      .mockResolvedValueOnce(response)
+  }
+
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.clearAllMocks()
-    mockRpcCall.mockResolvedValue({ credentials: [] })
+    mockRpcCall.mockReset()
+    mockRpcCall.mockImplementation(async request => request.method === 'package.credentials-authorize'
+      ? { capability: credentialCapability, expires_in_ms: 30_000 }
+      : { credentials: [] })
     __setSignedCatalogForTests(SIGNED as never)
     // Default to HTTP to avoid proxy rewriting
     Object.defineProperty(window, 'location', {
@@ -139,6 +150,35 @@ describe('useAppLauncherStore', () => {
       writable: true,
       configurable: true,
     })
+  })
+
+  it('retains a verified video app across panel close and return without audio opt-in', () => {
+    const id = 'video-fixture'
+    __setSignedCatalogForTests({ apps: { [id]: { version: '1', manifest: { app: { id,
+      metadata: { launch: { video_pip: 'archipelago-video-v1', requires_host_frame: true } },
+    } } } } })
+    useAppStore().data = { 'package-data': { [id]: { state: 'running', 'ui-ready': true, manifest: { id, version: '1' } } } } as never
+    const launcher = useAppLauncherStore()
+    launcher.openSession(id, { skipCredentialPrompt: true })
+    expect(launcher.mediaAppId).toBe(id)
+    launcher.closePanel()
+    expect(launcher.panelAppId).toBeNull()
+    expect(launcher.mediaAppId).toBe(id)
+    launcher.openSession(id, { skipCredentialPrompt: true })
+    expect(launcher.panelAppId).toBe(id)
+    expect(launcher.mediaAppId).toBe(id)
+    expect(launcher.mediaIsVideo).toBe(true)
+    __setSignedCatalogForTests({ apps: {} })
+    launcher.closePanel()
+    // Return/close UI remains identifiable even after capability revocation;
+    // retaining the frame is not a new grant of native or capture permissions.
+    expect(launcher.mediaIsVideo).toBe(true)
+    launcher.openSession(id, { skipCredentialPrompt: true })
+    expect(launcher.panelAppId).toBe(id)
+    expect(launcher.mediaAppId).toBe(id)
+    launcher.closePanel(); launcher.mediaAppId = null
+    launcher.openSession(id, { skipCredentialPrompt: true, basicFrameOnly: true })
+    expect(launcher.mediaAppId).toBeNull()
   })
 
   it.each(['active', 'closed', 'superseded', 'reopened'])('binds late media retention to the original launch: %s', state => {
@@ -247,7 +287,11 @@ describe('useAppLauncherStore', () => {
       delete (window as any).ArchipelagoNative
     })
 
-    it('shows credentials before handing an app to the native WebView', async () => {
+    it('shows server-provided credentials before handing an app to the native WebView', async () => {
+      mockCredentialSuccess({
+        title: 'Managed credentials',
+        credentials: [{ label: 'Password', value: 'synthetic-managed-value', sensitive: true }],
+      })
       const store = useAppLauncherStore()
       store.openSession('filebrowser')
       await vi.waitFor(() => expect(store.credentialPrompt.loading).toBe(false))
@@ -258,6 +302,22 @@ describe('useAppLauncherStore', () => {
       expect(store.panelAppId).toBeNull()
       expect(store.isOpen).toBe(false)
       expect(mockWindowOpen).not.toHaveBeenCalled()
+      expect(mockRpcCall).toHaveBeenNthCalledWith(1, {
+        method: 'package.credentials-authorize',
+        params: { app_id: 'filebrowser' },
+        timeout: 5000,
+        maxRetries: 1,
+        dedup: false,
+        signal: undefined,
+      })
+      expect(mockRpcCall).toHaveBeenNthCalledWith(2, {
+        method: 'package.credentials',
+        params: { app_id: 'filebrowser', capability: credentialCapability },
+        timeout: 5000,
+        maxRetries: 1,
+        dedup: false,
+        signal: undefined,
+      })
     })
 
     it('openSession carries deep-link paths into the WebView URL', () => {
@@ -285,13 +345,14 @@ describe('useAppLauncherStore', () => {
     })
   })
 
-  it('routes known port apps to full-page session after the credential gate', async () => {
+  it('routes known port apps without inventing credentials when none are available', async () => {
     const store = useAppLauncherStore()
 
     // Port 8083 maps to /app/filebrowser/ — should route to session
     store.open({ url: 'http://192.0.2.10:8083', title: 'FileBrowser' })
     await vi.waitFor(() => expect(store.credentialPrompt.loading).toBe(false))
-    store.continueCredentialLaunch()
+    expect(store.credentialPrompt.show).toBe(false)
+    expect(store.credentialPrompt.credentials).toEqual([])
 
     // Default panel mode: sets panelAppId, doesn't open overlay
     expect(store.isOpen).toBe(false)
@@ -300,7 +361,7 @@ describe('useAppLauncherStore', () => {
   })
 
   it('shows DATUM generated credentials before opening its embedded UI', async () => {
-    mockRpcCall.mockResolvedValueOnce({
+    mockCredentialSuccess({
       title: 'DATUM Gateway login',
       credentials: [{ label: 'Password', value: 'fixture-only-password', sensitive: true }],
     })
@@ -313,10 +374,16 @@ describe('useAppLauncherStore', () => {
     expect(mockWindowOpen).not.toHaveBeenCalled()
     store.continueCredentialLaunch()
     expect(store.panelAppId).toBe('datum')
+    expect(mockRpcCall).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      method: 'package.credentials-authorize', params: { app_id: 'datum' },
+    }))
+    expect(mockRpcCall).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      method: 'package.credentials', params: { app_id: 'datum', capability: credentialCapability },
+    }))
   })
 
   it('gates a Home-style Portainer launch until its first-run token is shown', async () => {
-    mockRpcCall.mockResolvedValueOnce({
+    mockCredentialSuccess({
       title: 'Portainer first-run token',
       description: 'Use this token to create the administrator account.',
       credentials: [{ label: 'Token', value: 'test-token', sensitive: true }],
@@ -336,6 +403,45 @@ describe('useAppLauncherStore', () => {
       '_blank',
       'noopener,noreferrer',
     )
+    expect(mockRpcCall).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      method: 'package.credentials-authorize', params: { app_id: 'portainer' },
+    }))
+    expect(mockRpcCall).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      method: 'package.credentials', params: { app_id: 'portainer', capability: credentialCapability },
+    }))
+  })
+
+  it('continues File Browser without a prompt when credential mint is refused', async () => {
+    mockRpcCall.mockRejectedValueOnce(new Error('Credential mint refused'))
+    const store = useAppLauncherStore()
+
+    store.openSession('filebrowser')
+    await vi.waitFor(() => expect(store.credentialPrompt.loading).toBe(false))
+
+    expect(store.credentialPrompt.show).toBe(false)
+    expect(store.credentialPrompt.credentials).toEqual([])
+    expect(store.panelAppId).toBe('filebrowser')
+    expect(mockRpcCall).toHaveBeenCalledTimes(1)
+    expect(mockRpcCall).toHaveBeenCalledWith(expect.objectContaining({
+      method: 'package.credentials-authorize', params: { app_id: 'filebrowser' },
+    }))
+  })
+
+  it('continues Portainer without a prompt when credential redemption is refused', async () => {
+    mockRpcCall
+      .mockResolvedValueOnce({ capability: credentialCapability, expires_in_ms: 30_000 })
+      .mockRejectedValueOnce(new Error('Credential redemption refused'))
+    const store = useAppLauncherStore()
+
+    store.openSession('portainer')
+    await vi.waitFor(() => expect(store.credentialPrompt.loading).toBe(false))
+
+    expect(store.credentialPrompt.show).toBe(false)
+    expect(store.credentialPrompt.credentials).toEqual([])
+    expect(mockWindowOpen).toHaveBeenCalledWith(expect.stringContaining(':9000'), '_blank', 'noopener,noreferrer')
+    expect(mockRpcCall).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      method: 'package.credentials', params: { app_id: 'portainer', capability: credentialCapability },
+    }))
   })
 
   it('uses the store-driven panel on mobile (no route change, no background swap)', () => {
@@ -614,7 +720,7 @@ describe('useAppLauncherStore', () => {
     expect(mockPush).not.toHaveBeenCalled()
   })
 
-  it('routes HTTPS same-host apps via session view after the credential gate', async () => {
+  it('routes HTTPS same-host apps without inventing credentials when none are available', async () => {
     Object.defineProperty(window, 'location', {
       value: { origin: 'https://192.0.2.10', protocol: 'https:', hostname: '192.0.2.10' },
       writable: true,
@@ -624,7 +730,8 @@ describe('useAppLauncherStore', () => {
 
     store.open({ url: 'http://192.0.2.10:8083', title: 'FileBrowser' })
     await vi.waitFor(() => expect(store.credentialPrompt.loading).toBe(false))
-    store.continueCredentialLaunch()
+    expect(store.credentialPrompt.show).toBe(false)
+    expect(store.credentialPrompt.credentials).toEqual([])
 
     // Known port — routes to session (panel mode by default)
     expect(store.isOpen).toBe(false)

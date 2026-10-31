@@ -1,25 +1,11 @@
 import type { AppCredentialsResponse } from '@/types/api'
 
-const FALLBACK_CREDENTIALS: Record<string, AppCredentialsResponse> = {
-  filebrowser: {
-    title: 'File Browser credentials',
-    description: 'Use these credentials when File Browser asks you to sign in.',
-    credentials: [
-      { label: 'Username', value: 'admin' },
-      { label: 'Password', value: 'admin', sensitive: true },
-    ],
-  },
-  photoprism: {
-    title: 'PhotoPrism credentials',
-    description: 'Use these credentials when PhotoPrism asks you to sign in.',
-    credentials: [
-      { label: 'Username', value: 'admin' },
-      { label: 'Password', value: 'archipelago', sensitive: true },
-    ],
-  },
+/** Missing credentials are unknown, not proof that an app uses factory defaults. */
+export function resolveAppCredentials(_appId: string, response?: AppCredentialsResponse | null): AppCredentialsResponse | null {
+  return response?.credentials?.length ? response : null
 }
 
-export function resolveAppCredentials(appId: string, response?: AppCredentialsResponse | null): AppCredentialsResponse | null {
-  if (response?.credentials?.length) return response
-  return FALLBACK_CREDENTIALS[appId] ?? null
+/** Only an explicit false suppresses the launch prompt, not the details card. */
+export function shouldPromptBeforeLaunch(credentials: AppCredentialsResponse): boolean {
+  return credentials.prompt_before_launch !== false
 }

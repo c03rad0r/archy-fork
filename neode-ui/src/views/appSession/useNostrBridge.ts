@@ -35,11 +35,21 @@ const CONSENT_METHODS = new Set([
 function senderMatches(expectedUrl: string, senderOrigin: string): boolean {
   try {
     const expected = new URL(expectedUrl, window.location.origin)
+    // LP-CRED-01 same-origin app frames deliberately have an opaque origin.
+    // The caller also requires event.source === the exact mounted frame, so
+    // accepting `null` here does not broaden authority to another window.
+    if (senderOrigin === 'null') return expected.origin === window.location.origin
     const sender = new URL(senderOrigin)
     return expected.hostname === sender.hostname && expected.port === sender.port
   } catch {
     return false
   }
+}
+
+function replyOrigin(origin: string): string {
+  // postMessage cannot target an opaque origin by spelling "null"; the exact
+  // frame-window equality above is the security boundary for this reply.
+  return origin === 'null' ? '*' : origin
 }
 
 export function useNostrBridge(
@@ -128,12 +138,12 @@ export function useNostrBridge(
     ) return
 
     if (disposed) {
-      source.postMessage({ type: 'nostr-response', id, error: 'App session closed.' }, event.origin)
+      source.postMessage({ type: 'nostr-response', id, error: 'App session closed.' }, replyOrigin(event.origin))
       return
     }
     if (scope.appId !== options.appId() || scope.identityId !== (getStoredIdentity()?.id || null)
       || scope.session !== sessionGeneration) {
-      source.postMessage({ type: 'nostr-response', id, error: 'App or identity changed. Please retry.' }, event.origin)
+      source.postMessage({ type: 'nostr-response', id, error: 'App or identity changed. Please retry.' }, replyOrigin(event.origin))
       return
     }
     const requestedSession = sessionGeneration
@@ -198,13 +208,13 @@ export function useNostrBridge(
         throw new Error(`Unsupported NIP-07 method: ${method}`)
       }
       if (!stillCurrent()) throw new Error('App or identity changed. Please retry.')
-      source.postMessage({ type: 'nostr-response', id, result }, origin)
+      source.postMessage({ type: 'nostr-response', id, result }, replyOrigin(origin))
       if (prompted) presentationComplete = finishConsentSuccess()
     } catch (err) {
       source.postMessage({
         type: 'nostr-response', id,
         error: err instanceof Error ? err.message : 'Unknown error',
-      }, origin)
+      }, replyOrigin(origin))
       if (prompted && showConsent.value) finishConsentError(err)
     }
   }
@@ -230,7 +240,7 @@ export function useNostrBridge(
       || !senderMatches(options.appUrl(), event.origin)) return Promise.resolve()
     if (disposed || requests.length >= 16) {
       (event.source as Window).postMessage({ type: 'nostr-response', id: event.data.id,
-        error: disposed ? 'App session closed.' : 'Too many signing requests. Please retry.' }, event.origin)
+        error: disposed ? 'App session closed.' : 'Too many signing requests. Please retry.' }, replyOrigin(event.origin))
       return Promise.resolve()
     }
     return new Promise(resolve => {
@@ -246,7 +256,7 @@ export function useNostrBridge(
     for (const next of requests.splice(0)) {
       try {
         (next.event.source as Window)?.postMessage({ type: 'nostr-response', id: next.event.data.id,
-          error: 'App session closed.' }, next.event.origin)
+          error: 'App session closed.' }, replyOrigin(next.event.origin))
       } catch { /* frame already removed */ }
       next.resolve()
     }

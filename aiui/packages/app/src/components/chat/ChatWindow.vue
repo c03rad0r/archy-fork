@@ -136,7 +136,7 @@
       :placeholder="activeTab === 'code' ? 'Code...' : isStreaming ? 'Waiting for response...' : 'Message AIUI...'"
       :active-tab="activeTab"
       :reply-to="replyTo"
-      @send="handleSend"
+      :submit="handleSend"
       @extract="handleExtract"
       @stop="handleStop"
       @clear-reply="clearReply"
@@ -443,7 +443,7 @@ async function handleSend(text: string, images: ImageAttachment[] = []) {
   if (replyTo.value) {
     const quoteLine = replyTo.value.excerpt.split('\n').map(l => `> ${l}`).join('\n')
     finalText = `${quoteLine}\n\n${text}`
-    clearReply()
+    // Keep the quote with the draft: sendMessage has no acceptance result.
   }
 
   // Comparison mode: stream to both models simultaneously

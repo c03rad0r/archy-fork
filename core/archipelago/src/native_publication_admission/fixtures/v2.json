@@ -1,0 +1,121 @@
+{
+  "description": "PUBLIC TEST SEEDS ONLY. No real node/user keys or financial authority.",
+  "testSeedHex": "0707070707070707070707070707070707070707070707070707070707070707",
+  "buyerTestSeedHex": "4242424242424242424242424242424242424242424242424242424242424242",
+  "pin": {
+    "publicKey": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+    "nodeDid": "did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z",
+    "appAudience": "fixture-indeehub"
+  },
+  "creation": {
+    "version": 2,
+    "binding": {
+      "id": "00000000-0000-4000-8000-000000000002",
+      "buyer_did": "did:key:z6MkghLt1e8m1fmANsdJJco3aCLV8Xnigr5UWwC3u5iZFPd3",
+      "seller_did": "did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z",
+      "content_id": "registered_00000000-0000-4000-8000-000000000001",
+      "price_sats": 15,
+      "rental": {
+        "version": 1,
+        "content_sha256": "bbe573fdac96c464b67257a97c8667713c124c80927c01bab75b7178f4c0a661",
+        "content_size": 23,
+        "terms_sha256": "ee01f0a031192bd1f707a3102e88375afabd04c5b662f0c442ff0f50b4b3f034",
+        "viewing_seconds": 3600
+      }
+    },
+    "network": "regtest",
+    "prepared_payment_hash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "publication_event_id": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+  },
+  "creationPreimageUtf8": "[\"archipelago.indeehub.publication-creation.v2\",{\"version\":2,\"binding\":{\"id\":\"00000000-0000-4000-8000-000000000002\",\"buyer_did\":\"did:key:z6MkghLt1e8m1fmANsdJJco3aCLV8Xnigr5UWwC3u5iZFPd3\",\"seller_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"content_id\":\"registered_00000000-0000-4000-8000-000000000001\",\"price_sats\":15,\"rental\":{\"version\":1,\"content_sha256\":\"bbe573fdac96c464b67257a97c8667713c124c80927c01bab75b7178f4c0a661\",\"content_size\":23,\"terms_sha256\":\"ee01f0a031192bd1f707a3102e88375afabd04c5b662f0c442ff0f50b4b3f034\",\"viewing_seconds\":3600}},\"network\":\"regtest\",\"prepared_payment_hash\":\"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\",\"publication_event_id\":\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\"}]",
+  "receiptCanonical": "[\"archipelago.indeehub.media-registration.v1\",\"00000000-0000-4000-8000-000000000001\",\"abababababababababababababababababababababababababababababababab\",\"fixture-indeehub\",\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"fixture-project\",\"registered_00000000-0000-4000-8000-000000000001\",\"bbe573fdac96c464b67257a97c8667713c124c80927c01bab75b7178f4c0a661\",\"23\",15,3600,[\"cashu\",\"lightning\",\"lightning-cashu\"],1000,1600,\"ca558c8a31d76e44311718e5905e234815a7f35efc863c6ca2d4fccaa7f919acc557119b95ca3a8646ebb455ff9bfa0e7214bbf4e86bc6772a8a40f237250403\"]",
+  "canonicalIntent": "[\"archipelago.indeehub.native-lightning-admission.v1\",\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"fixture-indeehub\",\"00000000-0000-4000-8000-000000000002\",\"did:key:z6MkghLt1e8m1fmANsdJJco3aCLV8Xnigr5UWwC3u5iZFPd3\",\"a388495d9dcde05871f7d20fe654c71c73a519642ebe5cbc4cd55923c08c58a6\",\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"[\\\"archipelago.indeehub.media-registration.v1\\\",\\\"00000000-0000-4000-8000-000000000001\\\",\\\"abababababababababababababababababababababababababababababababab\\\",\\\"fixture-indeehub\\\",\\\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\\\",\\\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\\\",\\\"fixture-project\\\",\\\"registered_00000000-0000-4000-8000-000000000001\\\",\\\"bbe573fdac96c464b67257a97c8667713c124c80927c01bab75b7178f4c0a661\\\",\\\"23\\\",15,3600,[\\\"cashu\\\",\\\"lightning\\\",\\\"lightning-cashu\\\"],1000,1600,\\\"ca558c8a31d76e44311718e5905e234815a7f35efc863c6ca2d4fccaa7f919acc557119b95ca3a8646ebb455ff9bfa0e7214bbf4e86bc6772a8a40f237250403\\\"]\"]",
+  "proofPreimageUtf8": "[\"archipelago.indeehub.native-lightning-admission.request.v1\",\"admit\",1200,\"dededededededededededededededededededededededededededededededede\",\"[\\\"archipelago.indeehub.native-lightning-admission.v1\\\",\\\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\\\",\\\"fixture-indeehub\\\",\\\"00000000-0000-4000-8000-000000000002\\\",\\\"did:key:z6MkghLt1e8m1fmANsdJJco3aCLV8Xnigr5UWwC3u5iZFPd3\\\",\\\"a388495d9dcde05871f7d20fe654c71c73a519642ebe5cbc4cd55923c08c58a6\\\",\\\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\\\",\\\"[\\\\\\\"archipelago.indeehub.media-registration.v1\\\\\\\",\\\\\\\"00000000-0000-4000-8000-000000000001\\\\\\\",\\\\\\\"abababababababababababababababababababababababababababababababab\\\\\\\",\\\\\\\"fixture-indeehub\\\\\\\",\\\\\\\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\\\\\\\",\\\\\\\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\\\\\\\",\\\\\\\"fixture-project\\\\\\\",\\\\\\\"registered_00000000-0000-4000-8000-000000000001\\\\\\\",\\\\\\\"bbe573fdac96c464b67257a97c8667713c124c80927c01bab75b7178f4c0a661\\\\\\\",\\\\\\\"23\\\\\\\",15,3600,[\\\\\\\"cashu\\\\\\\",\\\\\\\"lightning\\\\\\\",\\\\\\\"lightning-cashu\\\\\\\"],1000,1600,\\\\\\\"ca558c8a31d76e44311718e5905e234815a7f35efc863c6ca2d4fccaa7f919acc557119b95ca3a8646ebb455ff9bfa0e7214bbf4e86bc6772a8a40f237250403\\\\\\\"]\\\"]\"]",
+  "proof": {
+    "version": 1,
+    "action": "admit",
+    "issuedAt": 1200,
+    "nonce": "dededededededededededededededededededededededededededededededede",
+    "intent": {
+      "version": 1,
+      "operationId": "00000000-0000-4000-8000-000000000002",
+      "buyerPublicKey": "2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12",
+      "bindingSha256": "a388495d9dcde05871f7d20fe654c71c73a519642ebe5cbc4cd55923c08c58a6",
+      "publicationEventId": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "receipt": {
+        "version": 1,
+        "requestId": "00000000-0000-4000-8000-000000000001",
+        "nonce": "abababababababababababababababababababababababababababababababab",
+        "appAudience": "fixture-indeehub",
+        "nodeDid": "did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z",
+        "producer": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+        "projectId": "fixture-project",
+        "priceSats": 15,
+        "viewingSeconds": 3600,
+        "expiresAt": 1600,
+        "contentId": "registered_00000000-0000-4000-8000-000000000001",
+        "sha256": "bbe573fdac96c464b67257a97c8667713c124c80927c01bab75b7178f4c0a661",
+        "sizeBytes": "23",
+        "paymentMethods": [
+          "cashu",
+          "lightning",
+          "lightning-cashu"
+        ],
+        "issuedAt": 1000,
+        "signature": "ca558c8a31d76e44311718e5905e234815a7f35efc863c6ca2d4fccaa7f919acc557119b95ca3a8646ebb455ff9bfa0e7214bbf4e86bc6772a8a40f237250403"
+      }
+    },
+    "signature": "cc39804f2d2d8f22880b661f425567b712ff1c0dc322f6ee1bc752acc497549ada2c6731c5050a1a7b8f78700aa5cb391f2ddcf823e0d89f6b0f030b783e1106"
+  },
+  "requestSha256": "ac31ce0e9fd974aa960bf086d06b7e14cf908e3bbfddef64b91ab4c43f0bff7c",
+  "lookupProof": {
+    "version": 1,
+    "action": "lookup",
+    "issuedAt": 1300,
+    "nonce": "dfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdf",
+    "intent": {
+      "version": 1,
+      "operationId": "00000000-0000-4000-8000-000000000002",
+      "buyerPublicKey": "2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12",
+      "bindingSha256": "a388495d9dcde05871f7d20fe654c71c73a519642ebe5cbc4cd55923c08c58a6",
+      "publicationEventId": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "receipt": {
+        "version": 1,
+        "requestId": "00000000-0000-4000-8000-000000000001",
+        "nonce": "abababababababababababababababababababababababababababababababab",
+        "appAudience": "fixture-indeehub",
+        "nodeDid": "did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z",
+        "producer": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+        "projectId": "fixture-project",
+        "priceSats": 15,
+        "viewingSeconds": 3600,
+        "expiresAt": 1600,
+        "contentId": "registered_00000000-0000-4000-8000-000000000001",
+        "sha256": "bbe573fdac96c464b67257a97c8667713c124c80927c01bab75b7178f4c0a661",
+        "sizeBytes": "23",
+        "paymentMethods": [
+          "cashu",
+          "lightning",
+          "lightning-cashu"
+        ],
+        "issuedAt": 1000,
+        "signature": "ca558c8a31d76e44311718e5905e234815a7f35efc863c6ca2d4fccaa7f919acc557119b95ca3a8646ebb455ff9bfa0e7214bbf4e86bc6772a8a40f237250403"
+      }
+    },
+    "signature": "a6cd980973e40c43f4d1a45e41a2fbcd8ddf26bc9d419c0bd3e92b8a895423046ad154f9fb4b931a325b354ab098e6282b8ca439cea783f3d5b884da6b750908"
+  },
+  "lookupPreimageUtf8": "[\"archipelago.indeehub.native-lightning-admission.request.v1\",\"lookup\",1300,\"dfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdf\",\"[\\\"archipelago.indeehub.native-lightning-admission.v1\\\",\\\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\\\",\\\"fixture-indeehub\\\",\\\"00000000-0000-4000-8000-000000000002\\\",\\\"did:key:z6MkghLt1e8m1fmANsdJJco3aCLV8Xnigr5UWwC3u5iZFPd3\\\",\\\"a388495d9dcde05871f7d20fe654c71c73a519642ebe5cbc4cd55923c08c58a6\\\",\\\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\\\",\\\"[\\\\\\\"archipelago.indeehub.media-registration.v1\\\\\\\",\\\\\\\"00000000-0000-4000-8000-000000000001\\\\\\\",\\\\\\\"abababababababababababababababababababababababababababababababab\\\\\\\",\\\\\\\"fixture-indeehub\\\\\\\",\\\\\\\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\\\\\\\",\\\\\\\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\\\\\\\",\\\\\\\"fixture-project\\\\\\\",\\\\\\\"registered_00000000-0000-4000-8000-000000000001\\\\\\\",\\\\\\\"bbe573fdac96c464b67257a97c8667713c124c80927c01bab75b7178f4c0a661\\\\\\\",\\\\\\\"23\\\\\\\",15,3600,[\\\\\\\"cashu\\\\\\\",\\\\\\\"lightning\\\\\\\",\\\\\\\"lightning-cashu\\\\\\\"],1000,1600,\\\\\\\"ca558c8a31d76e44311718e5905e234815a7f35efc863c6ca2d4fccaa7f919acc557119b95ca3a8646ebb455ff9bfa0e7214bbf4e86bc6772a8a40f237250403\\\\\\\"]\\\"]\"]",
+  "lookupRequestSha256": "26c7ed014fbfcf6d0ab1f464d0d6669e259146d7eb9330ecac029c9481fe2b73",
+  "appResponseTestSeedHex": "4343434343434343434343434343434343434343434343434343434343434343",
+  "appResponsePublicKey": "22fc297792f0b6ffc0bfcfdb7edb0c0aa14e025a365ec0e342e86e3829cb74b6",
+  "responsePreimageUtf8": "[\"archipelago.indeehub.native-lightning-admission.response.v1\",1301,\"26c7ed014fbfcf6d0ab1f464d0d6669e259146d7eb9330ecac029c9481fe2b73\",\"[\\\"absent\\\"]\"]",
+  "response": {
+    "version": 1,
+    "issuedAt": 1301,
+    "requestSha256": "26c7ed014fbfcf6d0ab1f464d0d6669e259146d7eb9330ecac029c9481fe2b73",
+    "result": {
+      "state": "absent"
+    },
+    "signature": "a31cdba2a0d55104c0a3b2785543fba8fb59d1775e7c17c6a055ab40c6bfe6ffd42ff162cffb2db1b5a69b66669b1362004c37b5ffab0bb6035d5f3691636f0e"
+  }
+}

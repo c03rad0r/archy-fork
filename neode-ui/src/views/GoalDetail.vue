@@ -101,6 +101,12 @@
 
                   <!-- Fund the bitcoin wallet: IBD-gated, with live sync timer -->
                   <div v-else-if="step.action === 'fund'" class="space-y-3">
+                    <div class="p-4 rounded-lg bg-orange-500/10 border border-orange-400/25">
+                      <h4 class="text-white/90 text-sm font-semibold mb-1">Receive first: buy inbound liquidity</h4>
+                      <p class="text-white/60 text-xs leading-relaxed mb-3">Olympus funds the channel; you pay a quoted lease fee, which can be paid from another Lightning wallet. You do not need to deposit the channel capacity into this wallet. Review the price and term before paying.</p>
+                      <button @click="chooseInbound(step)" class="glass-button glass-button-warning px-4 py-2 rounded-lg text-sm">Choose inbound channel</button>
+                    </div>
+                    <p class="text-white/70 text-sm font-medium">Or fund your own outbound channel for sending</p>
                     <div v-if="!bitcoinSynced" class="p-3 rounded-lg bg-orange-500/10 border border-orange-500/20">
                       <div class="flex items-center justify-between gap-3 mb-1.5">
                         <span class="text-xs text-white/75">Bitcoin is syncing — funding unlocks when it finishes</span>
@@ -125,7 +131,7 @@
                             <BalanceAmount :sats="walletOnchainSats" label="on-chain balance" />
                           </span>
                         </div>
-                        <p class="text-xs text-white/45 mt-1">Minimum 150,000 · maximum 1,500,000 on-chain sats required.</p>
+                        <p class="text-xs text-white/45 mt-1">Self-funded Olympus channel capacity: 150,000–1,500,000 sats, plus transaction fees and any LND wallet reserve.</p>
                       </div>
                       <div class="flex flex-wrap gap-2">
                         <button
@@ -153,6 +159,13 @@
                     v-else-if="step.id === 'connect-justworks-payments'"
                     @connected="completeVerifyStep(step)"
                   />
+                  <div v-else-if="isChannelStep(step.id) || step.id === 'verify-routing'" class="space-y-3">
+                    <div class="flex flex-wrap gap-2">
+                      <button @click="openConfigureStep(step)" class="glass-button px-4 py-2 rounded-lg text-sm">Manage channels</button>
+                      <button @click="verifyChannels(step)" :disabled="checkingChannels" class="glass-button px-4 py-2 rounded-lg text-sm">{{ checkingChannels ? 'Checking…' : 'Check channels and continue' }}</button>
+                    </div>
+                    <p v-if="channelCheckError" role="status" class="text-amber-200 text-sm">{{ channelCheckError }}</p>
+                  </div>
                   <button
                     v-else-if="step.action === 'configure'"
                     @click="openConfigureStep(step)"
@@ -213,7 +226,7 @@
     <!-- Fund-wallet receive modal (on-chain address + QR, Zeus limits noted) -->
     <ReceiveBitcoinModal
       :show="showFundModal"
-      note="Fund your Lightning channel: minimum 150,000 · maximum 1,500,000 on-chain sats required."
+      note="For a self-funded Olympus channel, deposit your chosen 150,000–1,500,000 sat capacity plus transaction fees and any LND wallet reserve. Inbound purchases do not require this deposit."
       auto-generate
       @close="showFundModal = false"
     />
@@ -243,6 +256,7 @@ import { useAppLauncherStore } from '@/stores/appLauncher'
 import { getGoalById, ZEUS_CHANNEL_MIN_SATS } from '@/data/goals'
 import type { GoalStep } from '@/types/goals'
 import { goalStepRouteOverride } from './goals/goalStepActions'
+import { isChannelStep, lightningSetupError, type SetupChannel } from './goals/lightningCompletion'
 import BackButton from '@/components/BackButton.vue'
 import ReceiveBitcoinModal from '@/components/ReceiveBitcoinModal.vue'
 import { rpcClient } from '@/api/rpc-client'
@@ -413,7 +427,7 @@ async function installApp(step: GoalStep) {
 
 function openConfigureStep(step: GoalStep) {
   ensureGoalStarted()
-  if (step.completion !== 'app') goalStore.completeStep(goalId.value, step.id)
+  if (step.completion !== 'app' && !isChannelStep(step.id) && step.id !== 'verify-routing') goalStore.completeStep(goalId.value, step.id)
   const override = goalStepRouteOverride(step)
   if (override) {
     // Internal screens (channels, web5, settings) — tag where we came from so
@@ -427,7 +441,27 @@ function openConfigureStep(step: GoalStep) {
   }
 }
 
+const checkingChannels = ref(false)
+const channelCheckError = ref('')
+async function verifyChannels(step: GoalStep) {
+  if (checkingChannels.value) return
+  const id = goalId.value
+  checkingChannels.value = true
+  channelCheckError.value = ''
+  try {
+    const result = await rpcClient.call<{ channels: SetupChannel[] }>({ method: 'lnd.listchannels', timeout: 15000, maxRetries: 1 })
+    if (goalId.value !== id) return
+    const problem = lightningSetupError(id, result.channels ?? [])
+    if (problem) { channelCheckError.value = problem; return }
+    ensureGoalStarted()
+    goalStore.completeStep(id, step.id)
+  } catch (error) {
+    channelCheckError.value = error instanceof Error ? error.message : 'Unable to verify channels. Try again.'
+  } finally { checkingChannels.value = false }
+}
+
 function completeVerifyStep(step: GoalStep) {
+  if (step.id === 'verify-routing') { void verifyChannels(step); return }
   ensureGoalStarted()
   goalStore.completeStep(goalId.value, step.id)
 }
@@ -492,6 +526,13 @@ onUnmounted(() => {
   if (releaseSync) { releaseSync(); releaseSync = null }
   if (balanceTimer) { clearInterval(balanceTimer); balanceTimer = null }
 })
+
+function chooseInbound(step: GoalStep) {
+  // This completes the funding *choice*, not a purchase or channel opening.
+  ensureGoalStarted()
+  goalStore.completeStep(goalId.value, step.id)
+  router.push({ path: '/dashboard/apps/lnd/channels', query: { from: 'goal', goal: goalId.value } })
+}
 
 function completeFundStep(step: GoalStep) {
   ensureGoalStarted()

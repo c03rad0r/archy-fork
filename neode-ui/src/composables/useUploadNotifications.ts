@@ -15,7 +15,7 @@ export function useUploadNotifications() {
     const message = task.error
       ? `Upload failed · ${task.completed}/${task.count} saved: ${task.error}`
       : task.cancelled
-        ? `Upload stopped · ${task.completed}/${task.count} saved`
+        ? `Upload stopped · ${task.saveUncertain ? `Save uncertain; check ${task.destination} · ` : ''}${task.completed}/${task.count} confirmed saved`
         : `Upload complete · ${task.count === 1 ? task.filename : `${task.count} files`}`
     toast.action(message, {
       label: 'View upload',

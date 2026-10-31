@@ -450,12 +450,6 @@ impl RpcHandler {
 
     pub(super) async fn handle_wallet_networking_profits(&self) -> Result<serde_json::Value> {
         let summary = profits::get_networking_profits(&self.config.data_dir).await?;
-        Ok(serde_json::json!({
-            "total_sats": summary.total_sats,
-            "content_sales_sats": summary.content_sales_sats,
-            "routing_fees_sats": summary.routing_fees_sats,
-            "streaming_revenue_sats": summary.streaming_revenue_sats,
-            "recent": summary.recent,
-        }))
+        Ok(serde_json::to_value(summary)?)
     }
 }

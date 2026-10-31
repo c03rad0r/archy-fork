@@ -105,7 +105,7 @@
       </Transition>
       <Transition name="panel-slide">
       <div v-if="appLauncher.mediaAppId" v-show="appLauncher.panelAppId === appLauncher.mediaAppId" class="app-panel-container">
-        <AppSession :key="appLauncher.mediaAppId" :app-id-prop="appLauncher.mediaAppId" :suspended="appLauncher.panelAppId !== appLauncher.mediaAppId" @close="appLauncher.closePanel()" />
+        <AppSession :key="appLauncher.mediaAppId" :app-id-prop="appLauncher.mediaAppId" :visible="appLauncher.panelAppId === appLauncher.mediaAppId" @close="appLauncher.closePanel()" />
       </div>
       </Transition>
     </main>

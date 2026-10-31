@@ -42,6 +42,7 @@ const emptyStats = (): SystemStatsSnapshot => ({
 export const useHomeStatusStore = defineStore('homeStatus', () => {
   const stats = reactive<SystemStatsSnapshot>(emptyStats())
   const systemLoadState = ref<LoadState>('idle')
+  const systemRefreshFailed = ref(false)
   const bitcoinLoadState = ref<LoadState>('idle')
   // True when we're showing a retained (last-known) bitcoin value because the
   // latest poll failed transiently — the UI renders an "Updating…" badge so the
@@ -76,7 +77,12 @@ export const useHomeStatusStore = defineStore('homeStatus', () => {
   const bitcoinKnown = computed(() => stats.bitcoinAvailable !== null)
   const vpnKnown = computed(() => vpnStatus.value.connected !== null)
 
+  // Polling and other mounted consumers may overlap. Only the newest request
+  // owns both the displayed snapshot and its refresh-failure disclosure.
+  let systemRefreshGeneration = 0
+
   async function refreshSystemStats() {
+    const generation = ++systemRefreshGeneration
     systemLoadState.value = systemLoadState.value === 'ready' ? 'ready' : 'loading'
     try {
       const res = await rpcClient.call<{
@@ -92,6 +98,7 @@ export const useHomeStatusStore = defineStore('homeStatus', () => {
       // Disk capacity must be live: persisted/deduplicated snapshots can keep
       // showing the pre-cleanup volume for minutes after files are removed.
       }>({ method: 'system.stats', dedup: false })
+      if (generation !== systemRefreshGeneration) return
       stats.cpuPercent = res.cpu_usage_percent
       stats.memUsed = res.mem_used_bytes
       stats.memTotal = res.mem_total_bytes
@@ -105,7 +112,10 @@ export const useHomeStatusStore = defineStore('homeStatus', () => {
       stats.loadAvg15 = res.load_avg_15 ?? 0
       systemLoadState.value = 'ready'
       lastSystemRefreshAt.value = Date.now()
+      systemRefreshFailed.value = false
     } catch {
+      if (generation !== systemRefreshGeneration) return
+      systemRefreshFailed.value = true
       systemLoadState.value = stats.uptimeSecs > 0 ? 'ready' : 'error'
     }
   }
@@ -231,6 +241,7 @@ export const useHomeStatusStore = defineStore('homeStatus', () => {
   return {
     stats,
     systemLoadState,
+    systemRefreshFailed,
     bitcoinLoadState,
     bitcoinStale,
     vpnLoadState,

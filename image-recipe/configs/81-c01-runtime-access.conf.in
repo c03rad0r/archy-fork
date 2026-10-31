@@ -1,0 +1,21 @@
+# UNINSTALLED additional user@1000.service drop-in, composed with 80-runtime-user.
+# The network namespace must have qualified routing and finite IPC forwarding.
+# Hiding the system bus without replacing required host operations is NOT UAT.
+[Service]
+# user@.service's host-view PAM cleanup child cannot meet the runtime boundary.
+# This specific manager has no login/PAM session. user-runtime-dir@1000.service
+# must provision /run/user/1000; systemd supplies User/Group and the 80 drop-in
+# supplies HOME. Qualify the real manager/Podman lifecycle before installing.
+PAMName=
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+UMask=0077
+KeyringMode=private
+NetworkNamespacePath=/run/netns/archipelago-runtime
+InaccessiblePaths=-/usr/bin/sudo -/usr/bin/pkexec -/usr/bin/su -/usr/bin/doas
+InaccessiblePaths=-/usr/bin/chsh -/usr/bin/chfn -/usr/bin/passwd -/usr/bin/crontab -/usr/bin/at
+InaccessiblePaths=-/run/dbus -/run/systemd/private -/run/sudo -/run/polkit-1
+InaccessiblePaths=/root /home/archipelago-admin @MANAGER_PARENT@ @SNAPSHOT_PARENT@ @AUTHORITY_PARENT@
+# ProtectHome=tmpfs and curated HOME binding are supplied by the 80 drop-in.
+# Keep newuidmap/newgidmap functional: do not blanket NoNewPrivileges=yes on the
+# original UID's rootless Podman user manager. Effective sudo/polkit/SSH/account
+# policy is installed by the reviewed transition, not granted by this drop-in.

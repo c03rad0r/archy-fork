@@ -1,15 +1,96 @@
 use super::{build_response, ApiHandler};
+pub(crate) use crate::content_onchain::OPERATION_ROUTE as ROUTE;
 use crate::{content_lightning::Binding, content_onchain_seller::Journal};
 use anyhow::{Context, Result};
 use hyper::{body::HttpBody, Body, Method, Request, Response, StatusCode};
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncReadExt;
-pub(crate) const ROUTE: &str = "/content/onchain/v1/operation";
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Operation {
     pub binding: Binding,
     pub action: String,
+}
+
+#[cfg(test)]
+mod retained_source_tests {
+    use super::*;
+    use crate::content_onchain::{ChainNetwork};
+    use crate::content_onchain_seller::{Allocation, Record, Wallet};
+    use crate::content_server::retained_offer_test_support::{self as support, Fixture, Swap, PUBLIC};
+    use std::{path::PathBuf, sync::atomic::{AtomicUsize, Ordering}};
+
+    struct FakeWallet { manager: PathBuf, networks: AtomicUsize, allocations: AtomicUsize }
+    impl Wallet for FakeWallet {
+        async fn network(&self) -> Result<ChainNetwork> {
+            self.networks.fetch_add(1, Ordering::SeqCst);
+            support::assert_retained(&self.manager, &support::public_hash(), PUBLIC.len() as u64);
+            Ok(ChainNetwork::Regtest)
+        }
+        async fn preflight(&self, _: ChainNetwork) -> Result<()> {
+            support::assert_retained(&self.manager, &support::public_hash(), PUBLIC.len() as u64);
+            Ok(())
+        }
+        async fn allocate(&self) -> Result<String> {
+            // Check actual retained media BEFORE the financial boundary.
+            support::assert_retained(&self.manager, &support::public_hash(), PUBLIC.len() as u64);
+            self.allocations.fetch_add(1, Ordering::SeqCst);
+            let mut script = vec![0, 20];
+            script.extend([17u8; 20]);
+            Ok(bitcoin::Address::from_script(&bitcoin::ScriptBuf::from_bytes(script), bitcoin::Network::Regtest)?.to_string())
+        }
+        async fn received(&self, _: &str, _: u64) -> Result<bool> { Ok(true) }
+    }
+    #[tokio::test]
+    async fn address_boundary_retains_admitted_bytes_and_recovery_never_reallocates() {
+        for swap in [Swap::FileBrowserRoot, Swap::RuntimeAncestor] {
+            let fixture = Fixture::new().await;
+            let wallet = FakeWallet { manager: fixture.manager.clone(), networks: AtomicUsize::new(0), allocations: AtomicUsize::new(0) };
+            let binding = fixture.binding();
+            let hook = fixture.arm_swap(swap);
+            let offer = Operation { binding: binding.clone(), action: "offer".into() };
+            let response = fixture.handler.handle_onchain_purchase_with_wallet(fixture.request(ROUTE, &offer), &wallet).await.unwrap();
+            assert!(hook.fired());
+            let offered: Record = serde_json::from_slice(&hyper::body::to_bytes(response.into_body()).await.unwrap()).unwrap();
+            assert_eq!(offered.allocation, Allocation::Prepared);
+            assert_eq!(wallet.allocations.load(Ordering::SeqCst), 0);
+            fixture.assert_snapshots(&offered.source.sha256, offered.source.size);
+            let allocate = Operation { binding: binding.clone(), action: "allocate".into() };
+            let response = fixture.handler.handle_onchain_purchase_with_wallet(fixture.request(ROUTE, &allocate), &wallet).await.unwrap();
+            let allocated: Record = serde_json::from_slice(&hyper::body::to_bytes(response.into_body()).await.unwrap()).unwrap();
+            assert!(allocated.paid);
+            assert!(matches!(&allocated.allocation, Allocation::Ready { .. }));
+            assert_eq!(wallet.allocations.load(Ordering::SeqCst), 1);
+            fixture.unshare().await;
+            let no_readmission = fixture.forbid_readmission();
+            for action in ["offer", "allocate", "status", "download"] {
+                let operation = Operation { binding: binding.clone(), action: action.into() };
+                let response = fixture.handler.handle_onchain_purchase_with_wallet(fixture.request(ROUTE, &operation), &wallet).await.unwrap();
+                let bytes = hyper::body::to_bytes(response.into_body()).await.unwrap();
+                if action == "download" { assert_eq!(bytes.as_ref(), PUBLIC.as_slice()); }
+                else { assert_eq!(serde_json::from_slice::<Record>(&bytes).unwrap(), allocated); }
+            }
+            assert!(!no_readmission.fired());
+            assert_eq!(wallet.networks.load(Ordering::SeqCst), 1);
+            assert_eq!(wallet.allocations.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn changed_admitted_source_refuses_before_offer_or_wallet_boundary() {
+        let fixture = Fixture::new().await;
+        let wallet = FakeWallet { manager: fixture.manager.clone(), networks: AtomicUsize::new(0), allocations: AtomicUsize::new(0) };
+        let path = fixture.runtime.join("filebrowser/node_key");
+        let hook = support::install(&fixture.manager, move || std::fs::write(path, b"changed size").unwrap());
+        let binding = fixture.binding();
+        let operation = Operation { binding: binding.clone(), action: "offer".into() };
+        assert!(fixture.handler.handle_onchain_purchase_with_wallet(fixture.request(ROUTE, &operation), &wallet).await.is_err());
+        assert!(hook.fired());
+        assert_eq!(wallet.networks.load(Ordering::SeqCst), 0);
+        assert_eq!(wallet.allocations.load(Ordering::SeqCst), 0);
+        assert!(Journal::open(&fixture.manager).await.unwrap().load(&binding).unwrap().is_none());
+        assert!(!fixture.manager.join("content-snapshots").exists());
+    }
 }
 // Load wallet credentials only after authenticated request validation reaches a
 // wallet operation. Tests inject the same typed boundary without live services.
@@ -129,22 +210,8 @@ impl ApiHandler {
                     && crate::content_server::method_accepted(&item.access, "onchain"),
                 "On-chain purchase price or accepted method changed"
             );
-            crate::content_server::ensure_payment_source_available(&self.config.data_dir, item)
+            let source = crate::content_server::admit_payment_source(&self.config.data_dir, self.config.runtime_data_dir(), item)
                 .await?;
-            let source = crate::content_server::content_file_path(&self.config.data_dir, item);
-            let roots = [
-                self.config.data_dir.join("content/files"),
-                self.config.data_dir.join("filebrowser"),
-            ];
-            let (root, relative) = roots
-                .iter()
-                .find_map(|root| {
-                    source
-                        .strip_prefix(root)
-                        .ok()
-                        .map(|p| (root.clone(), p.to_path_buf()))
-                })
-                .context("Unsupported on-chain purchase source root")?;
             let data = self.config.data_dir.clone();
             let id = binding.content_id.clone();
             struct CancelCopy(std::sync::Arc<std::sync::atomic::AtomicBool>);
@@ -160,9 +227,8 @@ impl ApiHandler {
             let snapshot = tokio::task::spawn_blocking(move || {
                 crate::content_snapshot::prepare(
                     &data,
-                    &root,
                     &id,
-                    &relative,
+                    source,
                     &crate::media_registration::Limits {
                         max_bytes: 64 * 1024 * 1024 * 1024,
                         cancelled: &cancelled,
@@ -374,6 +440,7 @@ mod tests {
                 seller_did: self.seller.clone(),
                 content_id: "file".into(),
                 price_sats: 546,
+                rental: None,
             }
         }
         async fn send(
@@ -531,9 +598,8 @@ mod tests {
         let cancelled = std::sync::atomic::AtomicBool::new(false);
         let snapshot = crate::content_snapshot::prepare(
             server.data.path(),
-            &root,
             &binding.content_id,
-            std::path::Path::new("original.txt"),
+            crate::content_server::AdmittedPaymentSource::from_test_root(&root, &binding.content_id, std::path::Path::new("original.txt")).unwrap(),
             &crate::media_registration::Limits {
                 max_bytes: 1024,
                 cancelled: &cancelled,

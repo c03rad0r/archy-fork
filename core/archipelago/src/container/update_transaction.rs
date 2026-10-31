@@ -71,6 +71,39 @@ pub(crate) trait Runtime: Sync {
     fn healthy(&self, id: &str) -> impl Future<Output = Result<bool>> + Send;
 }
 
+fn open_lifecycle_file(data: &Path) -> Result<(std::fs::File, PathBuf)> {
+    let root = data.join("update-transactions");
+    match std::fs::DirBuilder::new().mode(0o700).create(&root) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e.into()),
+    }
+    anyhow::ensure!(
+        !std::fs::symlink_metadata(&root)?.file_type().is_symlink(),
+        "Update journal directory is a symlink"
+    );
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(root.join("lock"))?;
+    Ok((file, root))
+}
+
+/// Cooperative read lease: allows simultaneous source readers but excludes
+/// lifecycle writers, including supervised updates in another process. It does
+/// not grant journal mutation methods and cannot constrain host administrators.
+pub(crate) fn read_lease(data: &Path) -> Result<std::fs::File> {
+    let (file, _) = open_lifecycle_file(data)?;
+    anyhow::ensure!(
+        unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } == 0,
+        "An app lifecycle operation is active; retry when it completes"
+    );
+    Ok(file)
+}
+
 pub(crate) struct Guard {
     _file: std::fs::File,
     root: PathBuf,
@@ -83,23 +116,7 @@ impl Guard {
         &self.root
     }
     pub(crate) fn acquire(data: &Path) -> Result<Self> {
-        let root = data.join("update-transactions");
-        match std::fs::DirBuilder::new().mode(0o700).create(&root) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e.into()),
-        }
-        anyhow::ensure!(
-            !std::fs::symlink_metadata(&root)?.file_type().is_symlink(),
-            "Update journal directory is a symlink"
-        );
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(root.join("lock"))?;
+        let (file, root) = open_lifecycle_file(data)?;
         anyhow::ensure!(
             unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0,
             "An app lifecycle operation is active; retry when it completes"
@@ -847,6 +864,21 @@ mod tests {
         atomic::{AtomicBool, AtomicUsize, Ordering},
         Mutex,
     };
+    #[test]
+    fn source_read_leases_share_admission_but_exclude_lifecycle_writers() {
+        let root = tempfile::tempdir().unwrap();
+        let first = read_lease(root.path()).unwrap();
+        let second = read_lease(root.path()).unwrap();
+        assert!(Guard::acquire(root.path()).is_err());
+        drop(first);
+        assert!(Guard::acquire(root.path()).is_err());
+        drop(second);
+        let writer = Guard::acquire(root.path()).unwrap();
+        assert!(read_lease(root.path()).is_err());
+        drop(writer);
+        assert!(read_lease(root.path()).is_ok());
+    }
+
     fn launch_fixture(id: &str) -> (serde_json::Value, serde_json::Value) {
         let row = serde_json::json!({"Id":id,"Config":{"Hostname":&id[..12],"Env":[format!("HOSTNAME={}",&id[..12]),"A=one","B=two=three"]}});
         let config = serde_json::json!({"env":row["Config"]["Env"],"mounts":[{"Source":"/original","Destination":"/data","RW":true}],"command":["node","dist/main"],"entrypoint":["entry.sh"],"user":"1000","network":"indeehub"});

@@ -1,16 +1,15 @@
-FROM node:22-alpine AS build
+FROM docker.io/library/node@sha256:db9a3a15e8e8e2adbaf1e1c3d93dfb04c2e294bdd027490addb2391b8e61cc6a AS build
 WORKDIR /src
-COPY package.json vite.config.ts index.html ./
+COPY package.json package-lock.json vite.config.ts index.html ./
 COPY src ./src
-RUN npm install --ignore-scripts && npm run build
+RUN npm ci --ignore-scripts && npm run build
 
-FROM nginx:1.27-alpine
+FROM docker.io/library/nginx@sha256:62223d644fa234c3a1cc785ee14242ec47a77364226f1c811d2f669f96dc2ac8
 COPY --from=build /src/dist /usr/share/nginx/html
-COPY <<'EOF' /etc/nginx/conf.d/default.conf
-server {
-  listen 8080;
-  root /usr/share/nginx/html;
-  index index.html;
-  location / { try_files $uri $uri/ /index.html; }
-}
-EOF
+COPY nginx.conf /etc/nginx/nginx.conf
+USER 101:101
+EXPOSE 8080
+# Bypass upstream entrypoint scripts that modify configuration on startup.
+# The manifest supplies the only writable scratch path; no host data is needed.
+ENTRYPOINT ["nginx", "-g", "daemon off;"]
+CMD []

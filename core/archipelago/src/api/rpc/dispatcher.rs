@@ -84,6 +84,15 @@ impl RpcHandler {
             "package.set-config" => self.clone().handle_package_set_config(params).await,
             "package.credentials" => self.handle_package_credentials(params).await,
             "app.filebrowser-token" => self.handle_filebrowser_token().await,
+            "cloud.sources.list"
+            | "cloud.sources.connect"
+            | "cloud.sources.browse"
+            | "cloud.sources.disconnect"
+            | "cloud.sources.prepare-stream"
+            | "cloud.sources.release-stream" => {
+                self.handle_cloud_sources(method, params, session_token)
+                    .await
+            }
 
             // Bundled app management (for pre-loaded container images)
             "bundled-app-start" => self.handle_bundled_app_start(params).await,
@@ -147,6 +156,7 @@ impl RpcHandler {
             "lnd.getinfo" => self.handle_lnd_getinfo().await,
             "lnd.listchannels" => self.handle_lnd_listchannels().await,
             "lnd.closedchannels" => self.handle_lnd_closedchannels().await,
+            "lnd.connectpeer" => self.handle_lnd_connectpeer(params).await,
             "lnd.openchannel" => self.handle_lnd_openchannel(params).await,
             "lnd.closechannel" => self.handle_lnd_closechannel(params).await,
             "lnd.newaddress" => self.handle_lnd_newaddress().await,
@@ -360,6 +370,8 @@ impl RpcHandler {
             "content.playback-start" => self.handle_playback_start(params, session_token).await,
             "content.playback-status" => self.handle_playback_status(params, session_token).await,
             "content.rental-purchase" => self.handle_content_rental_purchase(params).await,
+            "content.native-rental-checkout" => self.handle_native_rental_checkout(params).await,
+            "content.native-rental-inspect" => self.handle_native_rental_inspect(params, session_token).await,
             "content.onchain-cancel" => self.handle_onchain_operation(params, "cancel").await,
             "content.onchain-attempt" => self.handle_onchain_operation(params, "lookup").await,
             "content.onchain-create" => self.handle_onchain_operation(params, "create").await,
@@ -384,6 +396,11 @@ impl RpcHandler {
                 self.handle_media_registration_context(params.unwrap_or_default())
                     .await
             }
+            "media.master.resolve" => {
+                self.handle_app_master_resolve(params.unwrap_or_default()).await
+            }
+            "media.master.prepare" => self.handle_app_master_registration(params.unwrap_or_default(),false).await,
+            "media.master.recover" => self.handle_app_master_registration(params.unwrap_or_default(),true).await,
             "media.registration.prepare" => {
                 self.handle_media_registration_prepare(params.unwrap_or_default())
                     .await

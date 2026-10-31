@@ -76,7 +76,11 @@ export function buildApp() {
       res.status(503).type("application/javascript").send("/* Archipelago signer is not installed. */");
       return;
     }
-    res.type("application/javascript").send("if (!window.nostr) {\n" + fs.readFileSync(provider, "utf8") + "\n}");
+    // The installed host provider may predate Gashboard's ownership marker.
+    // Capture the exact provider synchronously, before a late extension can
+    // replace window.nostr. This preserves native selection on existing nodes.
+    res.type("application/javascript").send("if (!window.nostr) {\n" + fs.readFileSync(provider, "utf8") +
+      "\nif (window.archipelagoNostr && window.nostr) { window.archipelagoNostr.provider = window.nostr; }\n}");
   });
   // Unknown API paths must never become a successful HTML SPA response.
   app.use("/api", (_req, res) => { res.status(404).json({ error: { code: "not_found" } }); });

@@ -11,12 +11,19 @@ import AppDetails from '../AppDetails.vue'
 import MarketplaceAppDetails from '../MarketplaceAppDetails.vue'
 import OpenWrtGateway from '../server/OpenWrtGateway.vue'
 import { rpcClient } from '@/api/rpc-client'
+import { fetchPackageCredentials } from '@/api/packageCredentials'
 
 vi.mock('@/api/rpc-client', () => ({
   rpcClient: {
     call: vi.fn(),
     getPackageVersions: vi.fn(),
   },
+}))
+vi.mock('@/api/packageCredentials', () => ({
+  fetchPackageCredentials: vi.fn(async (appId: string) => {
+    const { rpcClient } = await import('@/api/rpc-client')
+    return rpcClient.call({ method: 'package.credentials', params: { app_id: appId } })
+  }),
 }))
 
 let currentRouteParams: Record<string, string> = {}
@@ -197,6 +204,20 @@ describe('AppDetails.vue — per-item cached resources (bitcoin sync + credentia
     expect(credentialCallCount).toBe(2)
   })
 
+  it('keeps an external-client card visible in details when launch prompting is false', async () => {
+    const pinia = createPinia()
+    vi.mocked(rpcClient.call).mockImplementation((req: { method: string }) => Promise.resolve(
+      req.method === 'package.credentials'
+        ? { title: 'Connect Qortal Hub', prompt_before_launch: false,
+            credentials: [{ label: 'API key', value: 'synthetic-external-client-key', sensitive: true }] }
+        : {},
+    ))
+    const wrapper = mountAppDetails('qortal', { qortal: makePkg() }, pinia)
+    await flushPromises()
+    expect(wrapper.text()).toContain('synthetic-external-client-key')
+    wrapper.unmount()
+  })
+
   it('a rejected background refresh keeps the previously rendered credentials on screen', async () => {
     const pinia = createPinia()
     vi.useFakeTimers({ shouldAdvanceTime: true })
@@ -243,7 +264,7 @@ describe('AppDetails.vue — per-item cached resources (bitcoin sync + credentia
     // Both fetchers must already be in flight before either resolves —
     // proof neither loader awaited the other.
     expect(calledMethods).toContain('bitcoin.getinfo')
-    expect(calledMethods).toContain('package.credentials')
+    expect(fetchPackageCredentials).toHaveBeenCalledWith('mempool-electrs', expect.any(Object))
 
     bitcoinDeferred.resolve({ block_height: 800000, sync_progress: 1 })
     credsDeferred.resolve({ credentials: [] })

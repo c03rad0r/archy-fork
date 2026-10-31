@@ -55,13 +55,13 @@ fn hash(bytes: &[u8]) -> String {
 }
 
 /// Only callers holding a catalog item selected from this node's owner-managed
-/// catalog may call this. Paths are confined to the supplied configured root.
+/// catalog may call this. Consume the SAME source capability admitted during
+/// preflight; there is deliberately no source-root/path reopening interface.
 /// max_total_bytes counts incomplete files too; failed quotes cannot fill disk.
 pub(crate) fn prepare(
     data_dir: &Path,
-    cloud_root: &Path,
     content_id: &str,
-    relative: &Path,
+    admitted: crate::content_server::AdmittedPaymentSource,
     limits: &Limits<'_>,
     max_total_bytes: u64,
     minimum_free_bytes: u64,
@@ -75,13 +75,13 @@ pub(crate) fn prepare(
                 .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c)),
         "Invalid shared content identity"
     );
+    let (mut source, relative, source_stamp) = admitted.into_snapshot_parts(content_id)?;
     let data = io::open_directory(&data_dir.canonicalize()?)?;
     let root = io::private_directory(&data, "content-snapshots")?;
     // One copy admission decision at a time also makes quota accounting exact.
     io::lock_operation(&root, limits, Instant::now() + Duration::from_secs(30))?;
-    let cloud = io::open_directory(&cloud_root.canonicalize()?)?;
-    let mut source = io::open_cloud_file(&cloud, relative)?;
-    let source_stamp = SourceStamp::read(&source)?;
+    anyhow::ensure!(SourceStamp::read(&source)? == source_stamp,
+        "Admitted shared source changed while waiting for snapshot storage");
     let size = source.metadata()?.len();
     anyhow::ensure!(
         size > 0 && size <= limits.max_bytes,
@@ -290,6 +290,31 @@ impl Drop for Temporary<'_> {
 mod tests {
     use super::*;
     use std::{io::Read, sync::atomic::AtomicBool};
+
+    fn prepare_fixture(
+        data: &Path, cloud: &Path, id: &str, relative: &Path, limits: &Limits<'_>,
+        max_total: u64, minimum_free: u64, progress: impl FnMut(u64) -> Result<()>,
+    ) -> Result<Snapshot> {
+        let source = crate::content_server::AdmittedPaymentSource::from_test_root(cloud, id, relative)?;
+        super::prepare(data, id, source, limits, max_total, minimum_free, progress)
+    }
+
+    #[test]
+    fn admitted_source_cannot_be_rebound_or_changed_before_worker_copy() {
+        let data = tempfile::tempdir().unwrap();
+        let cloud = tempfile::tempdir().unwrap();
+        let path = cloud.path().join("film");
+        std::fs::write(&path, b"approved").unwrap();
+        let cancelled = AtomicBool::new(false);
+        let limits = Limits { max_bytes: 1024, cancelled: &cancelled };
+        let source = crate::content_server::AdmittedPaymentSource::from_test_root(cloud.path(), "film", Path::new("film")).unwrap();
+        assert!(super::prepare(data.path(), "another-share", source, &limits, 1024 * 1024, 0, |_| Ok(())).is_err());
+        assert!(!data.path().join("content-snapshots").exists());
+        let source = crate::content_server::AdmittedPaymentSource::from_test_root(cloud.path(), "film", Path::new("film")).unwrap();
+        std::fs::write(&path, b"changed source length").unwrap();
+        assert!(super::prepare(data.path(), "film", source, &limits, 1024 * 1024, 0, |_| Ok(())).is_err());
+        assert!(!data.path().join("content-snapshots").exists());
+    }
     #[test]
     fn quotes_reuse_one_version_and_accepted_bytes_survive_source_replacement() {
         let data = tempfile::tempdir().unwrap();
@@ -300,7 +325,7 @@ mod tests {
             max_bytes: 1024,
             cancelled: &cancelled,
         };
-        let first = prepare(
+        let first = prepare_fixture(
             data.path(),
             cloud.path(),
             "film",
@@ -312,7 +337,7 @@ mod tests {
         )
         .unwrap();
         let mut copied = 0;
-        let replay = prepare(
+        let replay = prepare_fixture(
             data.path(),
             cloud.path(),
             "film",
@@ -329,7 +354,7 @@ mod tests {
         assert_eq!(replay.key, first.key);
         assert_eq!(copied, 0, "a new buyer quote must not recopy the file");
         std::fs::write(cloud.path().join("film.mp4"), b"new movie").unwrap();
-        let next = prepare(
+        let next = prepare_fixture(
             data.path(),
             cloud.path(),
             "film",
@@ -359,7 +384,7 @@ mod tests {
             max_bytes: 200000,
             cancelled: &cancelled,
         };
-        assert!(prepare(
+        assert!(prepare_fixture(
             data.path(),
             cloud.path(),
             "film",
@@ -370,7 +395,7 @@ mod tests {
             |_| Ok(())
         )
         .is_err());
-        assert!(prepare(
+        assert!(prepare_fixture(
             data.path(),
             cloud.path(),
             "film",
@@ -385,7 +410,7 @@ mod tests {
         )
         .is_err());
         cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
-        assert!(prepare(
+        assert!(prepare_fixture(
             data.path(),
             cloud.path(),
             "film",
@@ -407,7 +432,7 @@ mod tests {
             max_bytes: 1024,
             cancelled: &cancelled,
         };
-        let first = prepare(
+        let first = prepare_fixture(
             data.path(),
             cloud.path(),
             "film",
@@ -426,7 +451,7 @@ mod tests {
                 .join("snapshot.json"),
         )
         .unwrap();
-        let restored = prepare(
+        let restored = prepare_fixture(
             data.path(),
             cloud.path(),
             "film",
