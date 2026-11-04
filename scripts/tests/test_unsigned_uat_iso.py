@@ -77,12 +77,22 @@ class UATTests(unittest.TestCase):
             uat.compare_payload(self.image, self.staged)
 
     def receipt(self):
-        result = {'schema': 'archipelago-unsigned-uat-input-v2',
+        result = {'schema': 'archipelago-unsigned-uat-input-v3',
                   'qualification': 'qualified-for-unsigned-uat', 'reviewed_by': 'fixture reviewer'}
         for name in (*uat.ARTIFACTS, 'evidence'):
             path = self.root / name
             path.write_text('synthetic input ' + name)
             result[name] = {'path': str(path), 'sha256': uat.sha(path)}
+        archive = self.root / 'kernel.deb'
+        archive.write_bytes(b'fixture archive')
+        pin = dict(architecture='amd64', package='linux-image-6.12.113+deb13-amd64',
+                   version='6.12.113-1', source='linux-signed-amd64',
+                   archive_sha256=uat.sha(archive), vmlinuz_sha256=uat.payload.digest(b'kernel'))
+        payload = self.root / 'kernel-payload.json'
+        payload.write_text(json.dumps({**pin, 'origin': 'Debian',
+            'files': {'/boot/vmlinuz-6.12.113+deb13-amd64': pin['vmlinuz_sha256']}}))
+        result['kernel'] = {'pin': pin, **{key: {'path': str(path), 'sha256': uat.sha(path)}
+            for key, path in [('archive', archive), ('payload_receipt', payload), ('evidence', payload)]}}
         return result
 
     def test_qualification_and_artifact_binding(self):

@@ -17,6 +17,7 @@ import tarfile
 
 import release_payload as payload
 import uat_oci
+import uat_kernel
 
 
 def sha(path):
@@ -49,12 +50,13 @@ ARTIFACTS = ('backend', 'frontend', 'reticulum', 'rnodeconf', 'esptool',
 
 
 def inputs(receipt):
-    if receipt.get('schema') != 'archipelago-unsigned-uat-input-v2':
+    if receipt.get('schema') != 'archipelago-unsigned-uat-input-v3':
         raise ValueError('not an unsigned UAT input receipt')
     if receipt.get('qualification') != 'qualified-for-unsigned-uat':
         raise ValueError('candidate not qualified for unsigned UAT')
     if not receipt.get('reviewed_by'):
         raise ValueError('qualification reviewer required')
+    kernel_inputs(receipt['kernel'])
     result = {}
     for name in (*ARTIFACTS, 'evidence'):
         item = receipt[name]
@@ -63,6 +65,21 @@ def inputs(receipt):
             raise ValueError(f'input hash/path mismatch: {name}')
         result[name] = path
     return result
+
+
+def kernel_inputs(kernel):
+    if set(kernel) != {'pin', 'archive', 'payload_receipt', 'evidence'}:
+        raise ValueError('exact UAT kernel input/provenance fields required')
+    uat_kernel.validate(kernel['pin'], 'amd64')
+    for key in ('archive', 'payload_receipt', 'evidence'):
+        ref = kernel[key]
+        path = Path(ref['path'])
+        if not path.is_absolute() or sha(path) != ref['sha256']:
+            raise ValueError('kernel input hash/path mismatch: ' + key)
+    if kernel['archive']['sha256'] != kernel['pin']['archive_sha256']:
+        raise ValueError('qualified kernel archive differs from pin')
+    uat_kernel.check_receipt(json.loads(Path(kernel['payload_receipt']['path']).read_text()), kernel['pin'])
+    return kernel['pin']
 
 
 def tree(root):
@@ -124,8 +141,10 @@ def run(command, root, log, env=None):
                        stdout=stream, stderr=subprocess.STDOUT, check=True)
 
 
-def kernel_tar(path, security):
+def kernel_tar(path, security, pin=None, qualified_payload=None):
     """Verify every kernel receipt byte without extracting rootfs links/devices."""
+    if pin is not None:
+        uat_kernel.check_tar(path, pin)
     with tarfile.open(path) as archive:
         members = {}
         for member in archive:
@@ -141,7 +160,7 @@ def kernel_tar(path, security):
             if not member.isfile():
                 raise ValueError('kernel receipt must be regular')
             receipt = json.load(archive.extractfile(member))
-            validate_kernel_receipt(receipt, security)
+            validate_kernel_receipt(receipt, security, pin, qualified_payload)
             for name, expected in receipt['files'].items():
                 key = name.lstrip('/')
                 actual = members.get(key)
@@ -157,7 +176,11 @@ def kernel_tar(path, security):
         return [m.name for m in receipts]
 
 
-def validate_kernel_receipt(receipt, security):
+def validate_kernel_receipt(receipt, security, pin=None, qualified_payload=None):
+    if pin is not None:
+        uat_kernel.check_receipt(receipt, pin)
+    if qualified_payload is not None and receipt.get('files') != qualified_payload.get('files'):
+        raise ValueError('kernel file declaration differs from qualified archive payload receipt')
     if security.assess(receipt)['status'] != 'fixed-package':
         raise ValueError('kernel is not a known fixed Debian package')
     release = receipt['package'].removeprefix('linux-image-')
@@ -187,6 +210,8 @@ def build(root, receipt_path, out):
         raise ValueError('invalid candidate version')
     source_tree = source(root, commit, version)
     paths = inputs(receipt)
+    pin = kernel_inputs(receipt['kernel'])
+    qualified_payload = json.loads(Path(receipt['kernel']['payload_receipt']['path']).read_text())
     payload.check_native(paths['backend'])
     payload.check_archive(root, paths['frontend'], version, commit)
     companion = companion_identity(root)
@@ -198,6 +223,11 @@ def build(root, receipt_path, out):
     out.mkdir(exist_ok=False)
     staged = out / 'candidate'
     staged.mkdir()
+    (staged / 'kernel-pin.json').write_text(json.dumps(pin, sort_keys=True) + '\n')
+    for key in ('archive', 'payload_receipt', 'evidence'):
+        shutil.copyfile(receipt['kernel'][key]['path'], staged / ('kernel-' + key))
+        if sha(staged / ('kernel-' + key)) != receipt['kernel'][key]['sha256']:
+            raise ValueError('kernel input changed during copy')
     for name, path in paths.items():
         shutil.copyfile(path, staged / name)
         if sha(staged / name) != receipt[name]['sha256']:
@@ -230,7 +260,8 @@ def build(root, receipt_path, out):
          'ARCH=x86_64', 'RC=1', f'ARCHIPELAGO_BIN={staged / "backend"}',
          f'ARCHIPELAGO_WEB_UI={web}', f'ARCHY_RETICULUM_DAEMON={staged / "reticulum"}',
          f'ARCHY_RNODECONF={staged / "rnodeconf"}', f'ARCHY_ESPTOOL={staged / "esptool"}',
-         'bash', 'image-recipe/build-debian-iso.sh', '--unsigned-uat-oci', oci_bundle], checkout, out / 'build.log', env)
+         'bash', 'image-recipe/build-debian-iso.sh', '--unsigned-uat-oci', oci_bundle,
+         '--uat-kernel', staged / 'kernel-pin.json'], checkout, out / 'build.log', env)
     isos = list((checkout / 'image-recipe/results').glob('*.iso'))
     if len(isos) != 1:
         raise ValueError('expected exactly one newly built ISO in fresh checkout')
@@ -245,19 +276,26 @@ def build(root, receipt_path, out):
     spec = importlib.util.spec_from_file_location('kernel_security', checkout / 'scripts/kernel-security.py')
     security = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(security)
-    rootfs_receipts = kernel_tar(extracted / 'archipelago/rootfs.tar', security)
+    rootfs_receipts = kernel_tar(extracted / 'archipelago/rootfs.tar', security, pin, qualified_payload)
     live = out / 'live'
     run(['unsquashfs', '-processors', '2', '-d', live, extracted / 'live/filesystem.squashfs'], checkout, out / 'squashfs.log', env)
     kernels = []
     for path in (live / 'var/lib/archipelago/kernel-security').glob('*.json'):
         item = json.loads(path.read_text())
-        validate_kernel_receipt(item, security)
+        validate_kernel_receipt(item, security, pin, qualified_payload)
         security.verify_receipt(item, item, live)
         image = '/boot/vmlinuz-' + item['package'].removeprefix('linux-image-')
         if item['files'][image] == sha(extracted / 'live/vmlinuz'):
             kernels.append(item)
     if len(kernels) != 1:
         raise ValueError('live ISO boot kernel lacks unique fixed package provenance')
+    binding_path = live / 'var/lib/archipelago/uat-kernel/boot-binding.json'
+    binding = json.loads(binding_path.read_text())
+    if (binding.get('pin') != pin or binding.get('release') != uat_kernel.validate(pin)
+            or sha(extracted / 'live/vmlinuz') != pin['vmlinuz_sha256']
+            or sha(extracted / 'live/initrd.img') != binding['initrd_sha256']):
+        raise ValueError('ISO boot image/initrd differs from exact qualified kernel binding')
+    uat_kernel.check_initrd(extracted / 'live/initrd.img', binding['release'])
     for mode in ('bios', 'uefi'):
         work = out / mode
         work.mkdir()
@@ -275,6 +313,11 @@ def build(root, receipt_path, out):
     if source(root, commit, version) != source_tree or source(checkout, commit, version) != source_tree:
         raise ValueError('source changed during build')
     inputs(receipt)
+    for key in ('archive', 'payload_receipt', 'evidence'):
+        if sha(staged / ('kernel-' + key)) != receipt['kernel'][key]['sha256']:
+            raise ValueError('staged kernel input changed')
+    if uat_kernel.read(staged / 'kernel-pin.json') != pin:
+        raise ValueError('staged kernel pin changed')
     for name in (*ARTIFACTS, 'evidence'):
         if sha(staged / name) != receipt[name]['sha256']:
             raise ValueError(f'staged input changed during build: {name}')
@@ -285,12 +328,13 @@ def build(root, receipt_path, out):
     if iso_hash != built_hash or sha(receipt_path) != receipt_hash:
         raise ValueError('ISO or qualification changed during verification')
     (out / (iso.name + '.sha256')).write_text(f'{iso_hash}  {iso.name}\n')
-    result = dict(schema='archipelago-unsigned-uat-result-v1', status='unsigned-uat-artifact-checks-passed',
+    result = dict(schema='archipelago-unsigned-uat-result-v2', status='unsigned-uat-artifact-checks-passed',
                   source_commit=commit, source_tree=source_tree, version=version,
                   qualification_sha256=receipt_hash, inputs=receipt, companion=companion,
                   oci_bundle_sha256=oci_hash, oci_import='deferred until admitted runtime storage is available',
                   iso={'name': iso.name, 'sha256': iso_hash, 'size': iso.stat().st_size},
                   live_kernel=kernels[0], rootfs_kernel_receipts=rootfs_receipts,
+                  qualified_kernel=pin, live_boot_binding=binding,
                   logs={p.name: sha(p) for p in out.glob('*.log')},
                   serial_logs={mode: sha(out / mode / 'archipelago-qemu-serial.log') for mode in ('bios', 'uefi')},
                   pending=['Framework deployment/UAT', 'Yaya deployment/UAT', 'physical ISO install/UAT',

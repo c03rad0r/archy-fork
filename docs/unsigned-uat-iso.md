@@ -43,7 +43,7 @@ real retained evidence (`sha256sum`), never copy an earlier candidate's hashes.
 
 ```json
 {
-  "schema": "archipelago-unsigned-uat-input-v2",
+  "schema": "archipelago-unsigned-uat-input-v3",
   "qualification": "qualified-for-unsigned-uat",
   "reviewed_by": "<qualification owner / review reference>",
   "source_commit": "<full 40-character frozen commit>",
@@ -64,7 +64,20 @@ real retained evidence (`sha256sum`), never copy an earlier candidate's hashes.
     "metadata_sha256": "<actual Companion JSON hash>",
     "certificate_sha256": "<actual verified certificate hash>"
   },
-  "evidence": {"path": "<absolute path>", "sha256": "<actual hash>"}
+  "evidence": {"path": "<absolute path>", "sha256": "<actual hash>"},
+  "kernel": {
+    "pin": {
+      "architecture": "amd64",
+      "package": "linux-image-6.12.113+deb13-amd64",
+      "version": "6.12.113-1",
+      "source": "linux-signed-amd64",
+      "archive_sha256": "<qualified Debian archive SHA256>",
+      "vmlinuz_sha256": "<qualified vmlinuz SHA256>"
+    },
+    "archive": {"path": "<absolute .deb path>", "sha256": "<same archive hash>"},
+    "payload_receipt": {"path": "<absolute kernel payload receipt path>", "sha256": "<receipt hash>"},
+    "evidence": {"path": "<absolute qualification/provenance evidence path>", "sha256": "<evidence hash>"}
+  }
 }
 ```
 
@@ -95,8 +108,56 @@ systemd-run --user --scope -p CPUQuota=200% -p MemoryMax=8G -p MemorySwapMax=0 \
 
 Use the actual verified `versionCode` too; 58 above is the currently qualified
 Companion, not a permanent version allowance. The complete `companion` object
-must equal SDK-verified source identity plus the metadata hash. V1 input receipts
-are refused because they did not bind the local OCI and exact Companion identity.
+must equal SDK-verified source identity plus the metadata hash. V1 and V2 input
+receipts are refused: V3 additionally requires the exact qualified kernel binding.
+The current x86-64 UAT wrapper requires amd64; it cannot default a missing pin.
+
+## Exact qualified kernel contract
+
+`kernel.pin` has exactly the six keys shown above. Package, Debian version and
+signed source must agree with the architecture. Archive/payload/evidence paths
+must be absolute regular files with matching hashes; the payload receipt's
+package/version/source/archive and vmlinuz hashes must match the pin. Supply the
+real retained qualification evidence; this unsigned receipt is not itself a Debian
+signature or operator install approval. The `.deb` is retained and hash-bound as
+an input, not installed as a fallback that bypasses current authenticated indexes.
+
+The UAT wrapper passes a canonical pin file by explicit `--uat-kernel FILE` CLI,
+paired with `--unsigned-uat-oci`. The archived builder clears ambient UAT pin
+variables and refuses incomplete/duplicate/invalid CLI pins before build mutation.
+Generic signed builds without these options keep the existing CVE floor policy.
+
+For UAT, both the target rootfs and live installer:
+
+- run normal authenticated `apt-get update`, then require the exact version,
+  architecture, Debian origin/source and archive hash in those current indexes;
+- apply a specific positive pin for the one qualified package/version, negative
+  pins for its other versions and **all other linux-image packages**, including
+  generic metapackages; APT simulation must select no other kernel;
+- install the versioned package with `=VERSION`, never the generic metapackage;
+  UAT debootstrap omits the kernel altogether until the policy is in place;
+- keep that policy through recommends and full-upgrade, verify final installed
+  package set, selected `/vmlinuz` and `/initrd.img` links, kernel bytes, module
+  release and actual initramfs contents; retain authenticated package provenance
+  and `boot-binding.json` hashes after generation;
+- retain APT package record, plan and signed InRelease files with original dates.
+  No GPG/hash/Date/Valid-Until check is disabled, no unsigned mirror is used, and
+  missing exact versions fail rather than substituting a newer fixed kernel.
+
+The exact pin bytes and validation helper enter the rootfs recipe identity.
+Every reused UAT rootfs tar is additionally checked for exact dpkg/package/receipt,
+all receipt payload hashes, selected links, initrd hash and its module contents;
+a copied stamp cannot authorize a stale cache. The final extracted ISO repeats
+target/live exact binding, checks `/live/vmlinuz` and `/live/initrd.img`, and both
+BIOS/UEFI logs must identify the matching kernel build. `.115` can remain a known
+fixed generic kernel while failing a candidate whose qualified profile is `.113`.
+The extracted target and live receipt file maps must also equal the supplied
+qualified archive payload map (4,254 regular files for the current `.113` package),
+so a changed module plus a rewritten local receipt cannot qualify itself.
+
+`UNSIGNED-UAT.json` output schema is now `archipelago-unsigned-uat-result-v2`, with
+`qualified_kernel` and `live_boot_binding`. Physical install acceptance follows
+test-ISO delivery; it is not a prerequisite for building this unsigned test ISO.
 
 The output directory must be new and outside source. Failures retain logs and
 intermediates there; **absence of `UNSIGNED-UAT.json` means no successful UAT
@@ -224,7 +285,10 @@ receipts and boot-log strings test validation only. They do not establish Debian
 APT authentication, candidate ISO smoke/boot, installed-node or operator UAT.
 
 Additional focused suite: `PYTHONPATH=scripts/tests python3 -B -m unittest -v
-test_uat_oci test_unsigned_uat_iso`, under the same resource/lock wrapper.
+test_uat_kernel test_uat_oci test_unsigned_uat_iso test_kernel_security`, under the
+same resource/lock wrapper. Kernel tests use real APT policy evaluation, actual
+cpio/initramfs inspection, cached tar payload tampering, builder CLI execution and
+rendered rootfs/executed debootstrap argument checks; these are not full ISO boots.
 `scripts/tests/qualify_uat_oci.py --evidence E --output /tmp/opencode/NEW-RUN`
 verifies the real archive and SDK-verified Companion, carries the real bytes
 through a nonbootable ISO and offline target staging, then uses the same image
