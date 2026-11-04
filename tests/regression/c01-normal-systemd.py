@@ -85,6 +85,10 @@ def main():
     record('native-runtime-derivation.json',{'unchanged_native_elf':True,'captured_public_stack':bool(stack),
                                           'dependency_overrides':derivation})
     native_boundary('c01-managed-v6', 'app-v6-missing-fd12', 'required Tor lifecycle FD12 missing')
+    native_boundary('c01-managed-v7', 'app-v7-missing-fd14', 'required v7 radio FD14 missing')
+    native_boundary('c01-managed-v7', 'app-v7-missing-fd12', 'required Tor lifecycle FD12 missing', slots=(14,))
+    native_boundary('c01-managed-v7', 'app-v7-missing-fd11', 'required network settings FD11 missing', slots=(12,14))
+    native_boundary('c01-managed-v7', 'app-v7-missing-fd10', 'required D09 FD10 missing', slots=(11,12,14))
     native_boundary('c01-managed-v6', 'app-v6-missing-fd11', 'required network settings FD11 missing', slots=(12,))
     native_boundary('c01-managed-v6', 'app-v6-missing-fd10', 'required D09 FD10 missing', slots=(11, 12))
     native_boundary('c01-managed-v6', 'app-v6-foreign-descriptors', 'D09 FD10 type/passcred', slots=(10, 11, 12))

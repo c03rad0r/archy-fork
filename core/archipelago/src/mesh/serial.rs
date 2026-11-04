@@ -29,7 +29,7 @@ const APP_NAME: &str = "Archipelago";
 
 /// Async Meshcore device handle.
 pub struct MeshcoreDevice {
-    port: serial2_tokio::SerialPort,
+    port: super::owned_serial::RadioPort,
     read_buf: Vec<u8>,
     pub node_id: Option<u32>,
     pub advert_name: Option<String>,
@@ -41,19 +41,21 @@ impl MeshcoreDevice {
     /// Open a serial port and verify it's a Meshcore device.
     pub async fn open(path: &str) -> Result<Self> {
         // Check device exists before trying to open (better error message)
-        match tokio::fs::metadata(path).await {
-            Ok(meta) => {
-                debug!(path = %path, permissions = ?meta.permissions(), "Device node exists");
-            }
-            Err(e) => {
-                anyhow::bail!(
+        if !crate::host_access::installed() {
+            match tokio::fs::metadata(path).await {
+                Ok(meta) => {
+                    debug!(path = %path, permissions = ?meta.permissions(), "Device node exists");
+                }
+                Err(e) => {
+                    anyhow::bail!(
                     "Serial device {} not accessible: {} (check PrivateDevices in systemd, or USB connection)",
                     path, e
                 );
+                }
             }
         }
 
-        let port = serial2_tokio::SerialPort::open(path, BAUD_RATE).context(format!(
+        let port = super::owned_serial::RadioPort::open(path, BAUD_RATE).context(format!(
             "Failed to open serial port {} (permission denied? device busy?)",
             path
         ))?;
@@ -595,6 +597,11 @@ fn likely_non_mesh_serial_device(path: &str) -> bool {
 /// (Independently re-discovered and fixed on main 2026-07-26 — both sides
 /// of the 2026-07-28 merge carried an equivalent implementation.)
 pub async fn detect_serial_devices() -> Vec<String> {
+    if crate::host_access::installed() {
+        return super::owned_serial::inventory()
+            .map(|i| vec![i.path])
+            .unwrap_or_default();
+    }
     let mut devices = Vec::new();
     let mut seen_real_paths = std::collections::HashSet::new();
     for path in serial_candidate_paths().await {

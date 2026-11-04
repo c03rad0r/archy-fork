@@ -1,0 +1,39 @@
+[Unit]
+Description=Externally appointed Archipelago serial capability owner
+ConditionPathExists=/etc/archipelago-c01/radio.json
+Before=archipelago.service
+After=archipelago-runtime-broker.service
+Requires=archipelago-runtime-broker.service
+
+[Service]
+Type=notify
+NotifyAccess=main
+WatchdogSec=10
+ExecStart=/usr/local/bin/archipelago radio-owner-v1
+ExecStopPost=/usr/local/bin/archipelago radio-retire-v1
+Restart=no
+RuntimeDirectory=archipelago-radio
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+StateDirectory=archipelago-radio-work
+StateDirectoryMode=0700
+UMask=0077
+KillMode=control-group
+TimeoutStopSec=30
+CPUQuota=200%
+MemoryMax=512M
+MemorySwapMax=0
+TasksMax=64
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+# HOME is granted via its appointed directory FD; deployment must supply an
+# exact BindPaths/ReadWritePaths drop-in for that retained store, never /home.
+ReadWritePaths=/run/archipelago-radio /sys/fs/cgroup
+# Exact DeviceAllow and retained HOME binding are externally appointed drop-ins.
+DevicePolicy=closed
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

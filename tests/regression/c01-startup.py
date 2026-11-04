@@ -120,6 +120,7 @@ with tempfile.TemporaryDirectory(prefix='c01-startup-') as temporary:
         # Older ABI refusal is not evidence for later storage/path/proxy checks.
         # Current FD10/11/12 probes live in c01-normal-systemd.py.
         ('current-missing-fd12', 'c01-managed-v6', False, 'required Tor lifecycle FD12 missing'),
+        ('radio-v7-missing-fd14', 'c01-managed-v7', False, 'required v7 radio FD14 missing'),
         ('obsolete-v3', 'c01-managed-v3', False, 'obsolete protected application ABI'),
         ('obsolete-v4', 'c01-managed-v4', False, 'obsolete protected application ABI'),
         ('obsolete-v5', 'c01-managed-v5', False, 'obsolete protected application ABI'),

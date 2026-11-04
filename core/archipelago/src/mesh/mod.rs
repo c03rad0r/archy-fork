@@ -19,6 +19,7 @@ pub mod reticulum;
 pub mod rnode_settings;
 pub mod scheduler;
 pub mod serial;
+pub(crate) mod owned_serial;
 pub mod session;
 pub mod steganography;
 pub mod types;

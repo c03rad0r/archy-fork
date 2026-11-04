@@ -13,8 +13,14 @@ import stat
 import subprocess
 import sys
 
+OWNED_PATH = None
+
 
 def serial_target(path):
+    if OWNED_PATH is not None:
+        if path != OWNED_PATH:
+            raise ValueError("Serial target differs from appointment")
+        return path
     target = os.path.realpath(path)
     if not re.fullmatch(r"/dev/tty(?:USB|ACM)[0-9]+", target):
         raise ValueError("Expected a USB serial tty")
@@ -42,11 +48,37 @@ def verified_state(node, board):
 
 def invoke(upstream, args):
     sys.argv = ["archy-rnodeconf", *args]
+    original = subprocess.call
+    def call(argv, *pos, **kw):
+        if OWNED_PATH is not None:
+            kw['pass_fds'] = (3, 4, 8)
+        return original(packaged_flasher(argv), *pos, **kw)
+    subprocess.call = call
     try:
         upstream.main()
         return 0
     except SystemExit as exc:
         return 0 if exc.code is None else exc.code
+    finally:
+        subprocess.call = original
+
+
+def packaged_flasher(args):
+    """Replace upstream's downloaded Python runner with our frozen flasher.
+
+    Keep upstream's board-specific offsets and reset flags. Never execute the
+    downloaded esptool.py or an interpreter selected from HOME/PATH/environment.
+    The fresh child remains inside the runtime owner's existing job cgroup.
+    """
+    if (isinstance(args, (list, tuple)) and len(args) > 2
+            and args[0] == sys.executable and isinstance(args[1], str)
+            and os.path.basename(args[1]) == "esptool.py"):
+        prefix = [sys.executable]
+        if not getattr(sys, "frozen", False):
+            prefix.append(os.path.abspath(__file__))
+        mode = ["--archy-owned-esptool", OWNED_PATH] if OWNED_PATH is not None else ["--archy-esptool"]
+        return [*prefix, *mode, *args[2:]]
+    return args
 
 
 def install(upstream, path):
@@ -71,11 +103,50 @@ def install(upstream, path):
 
 
 def main():
+    global OWNED_PATH
     args = sys.argv[1:]
+    owned_keys = False
+    if args[:1] in (["--archy-owned"], ["--archy-owned-esptool"]):
+        from archy_owned_serial import install as adopt_serial
+        if args[0] == "--archy-owned":
+            if len(args) != 5 or args[1] not in ("install", "verify", "capabilities"):
+                raise ValueError("Invalid owned radio invocation")
+            _, action, path, board, nonce = args
+            owned_keys = action != 'capabilities'
+            OWNED_PATH = path
+            adopt_serial(path)
+            args = (["--archy-install", path] if action == "install" else
+                    ["--archy-verify", path, board, nonce] if action == "verify" else
+                    ["--archy-capabilities"])
+        else:
+            OWNED_PATH = args[1]
+            adopt_serial(OWNED_PATH)
+            args = ["--archy-esptool", *args[2:]]
+    if args[:1] == ["--archy-esptool"]:
+        import esptool
+        sys.argv = ["archy-esptool", *args[1:]]
+        esptool._main()
+        return
     if args == ["--archy-capabilities"]:
+        # Exercise packaged resources as well as the JSON dispatch. A binary
+        # missing its ESP32-S3 stub must fail before listener shutdown.
+        from esptool.loader import StubFlasher
+        stub = StubFlasher("ESP32-S3")
+        if not stub.text or not stub.text_start or not stub.entry:
+            raise ValueError("Packaged ESP32-S3 flashing stub is incomplete")
+        if OWNED_PATH is not None:
+            # Qualify the real frozen descendant and its inherited TTY/HOME/
+            # extraction FDs without sending any bytes or modem controls.
+            output = subprocess.run(packaged_flasher([sys.executable, 'esptool.py', 'version']),
+                                    pass_fds=(3, 4, 8), capture_output=True, timeout=20, check=True)
+            if b'4.8.1' not in output.stdout:
+                raise ValueError('Owned packaged flasher version differs')
         print('{"contract":1}')
         return
     from RNS.Utilities import rnodeconf as upstream
+    if owned_keys:
+        from archy_owned_keys import install as bind_keys
+        bind_keys(upstream)
     if len(args) == 2 and args[0] == "--archy-install":
         install(upstream, serial_target(args[1]))
     elif len(args) == 4 and args[0] == "--archy-verify":

@@ -157,7 +157,8 @@ def _write_rns_config(
 class ReticulumDaemon:
     def __init__(self, args):
         self.args = args
-        self.seed = self._read_seed(Path(args.identity_key))
+        self.owned_identity = getattr(args, 'owned_identity', None)
+        self.seed = None if self.owned_identity is not None else self._read_seed(Path(args.identity_key))
         self.loop = asyncio.new_event_loop()
         asyncio.set_event_loop(self.loop)
         self.clients: set[asyncio.StreamWriter] = set()
@@ -165,7 +166,13 @@ class ReticulumDaemon:
         self.router = None
         self.delivery_destination = None
         self.identity = None
-        self.dest_hash_hex = lxmf_destination_hash(self.seed).hex()
+        if self.owned_identity is not None:
+            import RNS
+            identity = RNS.Identity(create_keys=False)
+            identity.load_private_key(self.owned_identity)
+            self.dest_hash_hex = RNS.Destination.hash(identity, 'lxmf', 'delivery').hex()
+        else:
+            self.dest_hash_hex = lxmf_destination_hash(self.seed).hex()
         # Resource transfer (large binary payloads over a dedicated Link, separate
         # from LXMF delivery — see module docstring). Keyed by the peer's *resource*
         # destination hash (bytes), not their LXMF delivery hash.
@@ -204,7 +211,11 @@ class ReticulumDaemon:
             enable_transport=self.args.enable_transport,
         )
         self.reticulum = RNS.Reticulum(configdir=str(configdir))
-        self.identity = load_identity(self.seed)
+        if self.owned_identity is not None:
+            self.identity = RNS.Identity(create_keys=False)
+            self.identity.load_private_key(self.owned_identity)
+        else:
+            self.identity = load_identity(self.seed)
 
         storagepath = str(configdir / "lxmf")
         Path(storagepath).mkdir(parents=True, exist_ok=True)
@@ -621,6 +632,14 @@ class ReticulumDaemon:
                                    "detail": str(e)})
 
     async def serve(self):
+        if self.owned_identity is not None:
+            import socket
+            channel = socket.socket(fileno=6)
+            channel.setblocking(False)
+            reader, writer = await asyncio.open_connection(sock=channel, limit=16*1024*1024)
+            self.announce()
+            await self._handle_client(reader, writer)
+            return
         sock_path = self.args.socket
         if os.path.exists(sock_path):
             os.unlink(sock_path)
@@ -770,7 +789,26 @@ def _install_parent_death_signal() -> None:
 
 def main(argv=None) -> int:
     _install_parent_death_signal()
-    args = _parse_args(argv if argv is not None else sys.argv[1:])
+    arguments = argv if argv is not None else sys.argv[1:]
+    if arguments == ['--archy-owned-daemon']:
+        import fcntl
+        from archy_owned_serial import install as adopt_serial
+        seals = fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL
+        if fcntl.fcntl(5, fcntl.F_GET_SEALS) & seals != seals:
+            raise ValueError('Sealed radio daemon configuration required')
+        raw = os.read(5, 16385)
+        if len(raw) > 16384: raise ValueError('Radio daemon configuration bound')
+        config = json.loads(raw)
+        adopt_serial(config['path'])
+        args = _parse_args(['--identity-key', '/dev/null', '--serial-port', config['path'], '--enable-transport'])
+        args.owned_identity = bytes.fromhex(config['identity'])
+        if len(args.owned_identity) != 64: raise ValueError('Derived radio identity length')
+        args.display_name = config['display_name']
+        args.archy_ed_pubkey_hex = config['ed_pub']; args.archy_x25519_pubkey_hex = config['x_pub']
+        for key, value in config['rf'].items():
+            setattr(args, {'spreading_factor':'spreadingfactor','coding_rate':'codingrate'}.get(key,key), value)
+    else:
+        args = _parse_args(arguments)
 
     if args.serial_port and (args.tcp_listen or args.tcp_connect):
         raise SystemExit(
@@ -822,7 +860,7 @@ def main(argv=None) -> int:
     except RuntimeError:
         pass  # loop.stop() during serve_forever
     finally:
-        if os.path.exists(args.socket):
+        if not getattr(args, 'owned_identity', None) and os.path.exists(args.socket):
             os.unlink(args.socket)
     return 0
 

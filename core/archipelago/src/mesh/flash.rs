@@ -101,6 +101,7 @@ async fn wait_for_radio(
 
 #[derive(Debug, PartialEq, Eq)]
 struct RadioIdentity {
+    appointment: Option<super::owned_serial::Inventory>,
     target: PathBuf,
     inode: u64,
     device: u64,
@@ -117,6 +118,20 @@ impl RadioIdentity {
     }
 
     async fn resolve(path: &str) -> Result<Self> {
+        if crate::host_access::installed() {
+            let info = super::owned_serial::inventory()?;
+            anyhow::ensure!(info.path == path, "Radio differs from external appointment");
+            return Ok(Self {
+                target: path.into(),
+                inode: info.identity[1],
+                device: info.identity[2],
+                created: (
+                    (info.identity[3] / 1_000_000_000) as i64,
+                    (info.identity[3] % 1_000_000_000) as i64,
+                ),
+                appointment: Some(info),
+            });
+        }
         use std::os::unix::fs::{FileTypeExt, MetadataExt};
         let target = tokio::fs::canonicalize(path)
             .await
@@ -136,6 +151,7 @@ impl RadioIdentity {
             "Radio is not a character device"
         );
         Ok(Self {
+            appointment: None,
             target,
             inode: m.ino(),
             device: m.rdev(),
@@ -181,6 +197,11 @@ const PORT_FREE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10
 /// returns (task abort is a request, not an instant guarantee the OS-level
 /// resource is gone yet).
 async fn wait_for_port_free(path: &str) -> Result<()> {
+    if crate::host_access::installed() {
+        // The actual exclusive admission is Session::acquire below; a transient
+        // open/close cannot establish serial exclusion and is not attempted.
+        return RadioIdentity::resolve(path).await.map(|_| ());
+    }
     let deadline = tokio::time::Instant::now() + PORT_FREE_TIMEOUT;
     loop {
         match serial2_tokio::SerialPort::open(path, 115200) {
@@ -561,6 +582,7 @@ pub async fn start_flash_job(
             &path,
             prepared_image.as_deref(),
             &bg_job,
+            identity.appointment.as_ref(),
         );
         tokio::pin!(flash);
         let result = match tokio::time::timeout(MAX_JOB_DURATION, &mut flash).await {
@@ -677,7 +699,19 @@ async fn run_flash(
     path: &str,
     prepared_image: Option<&Path>,
     job: &Arc<FlashJob>,
+    appointment: Option<&super::owned_serial::Inventory>,
 ) -> Result<()> {
+    if crate::host_access::installed() {
+        return run_owned_flash(
+            board,
+            family,
+            data_dir,
+            prepared_image,
+            job,
+            appointment.context("Protected serial appointment missing")?,
+        )
+        .await;
+    }
     match family {
         DeviceType::Meshtastic | DeviceType::Meshcore => {
             let image = prepared_image.context("Firmware was not prepared before serial access")?;
@@ -692,6 +726,123 @@ async fn run_flash(
         }
         DeviceType::Unknown => anyhow::bail!("Pick a firmware family before flashing"),
     }
+}
+
+async fn owned_tool(
+    session: &super::owned_serial::Session,
+    args: serde_json::Value,
+    job: &Arc<FlashJob>,
+    limit: Option<std::time::Duration>,
+) -> Result<String> {
+    session.request("run", args).await?;
+    let began = tokio::time::Instant::now();
+    let mut cancelled = false;
+    let mut previous = String::new();
+    loop {
+        if !cancelled && limit.is_some_and(|limit| began.elapsed() > limit) {
+            session.request("cancel", serde_json::json!({})).await?;
+            cancelled = true;
+        }
+        let value = session.request("poll", serde_json::json!({})).await?;
+        let output = value["output"].as_str().unwrap_or("");
+        if !output.is_empty() && output != previous {
+            job.push_log(output.to_string()).await;
+            previous = output.to_string();
+        }
+        if value["done"] == true {
+            let result = &value["result"];
+            let output = result["output"].as_str().unwrap_or("").to_owned();
+            anyhow::ensure!(
+                !cancelled && result["code"] == 0,
+                "Owned radio helper failed or timed out after descendant retirement: {output}"
+            );
+            return Ok(output);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
+async fn run_owned_flash(
+    board: FlashBoard,
+    family: DeviceType,
+    data_dir: &Path,
+    image: Option<&Path>,
+    job: &Arc<FlashJob>,
+    info: &super::owned_serial::Inventory,
+) -> Result<()> {
+    let board_name = match board {
+        FlashBoard::HeltecV3 => "heltecv3",
+        FlashBoard::HeltecV4 => "heltecv4",
+    };
+    anyhow::ensure!(
+        info.board == board_name,
+        "Selected model differs from externally appointed board"
+    );
+    let session = super::owned_serial::Session::acquire_wait(info).await?;
+    let region = super::load_config(data_dir).await?.lora_region;
+    let band = rnodeconf_band_menu_number(region.as_deref());
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
+    let args = |action: &str| serde_json::json!({"action":action,"board":board_name,"band":band,"nonce":nonce});
+    if family == DeviceType::Reticulum {
+        job.set_stage(FlashStage::Autoinstalling).await;
+        owned_tool(&session, args("install"), job, None).await?;
+        job.set_stage(FlashStage::Verifying).await;
+        tokio::time::sleep(POST_FLASH_SETTLE_DELAY).await;
+        let output = owned_tool(
+            &session,
+            args("verify"),
+            job,
+            Some(std::time::Duration::from_secs(30)),
+        )
+        .await?;
+        let receipt = output
+            .lines()
+            .rev()
+            .find(|line| line.starts_with('{'))
+            .context("Missing owned RNode receipt")?;
+        validate_rnode_receipt(receipt.as_bytes(), &info.path, board_name, &nonce)?;
+    } else {
+        anyhow::ensure!(
+            matches!(family, DeviceType::Meshcore | DeviceType::Meshtastic),
+            "Unknown radio firmware family"
+        );
+        use sha2::{Digest, Sha256};
+        let bytes = tokio::fs::read(image.context("Prepared image missing")?).await?;
+        anyhow::ensure!(
+            !bytes.is_empty() && bytes.len() <= 16 * 1024 * 1024,
+            "Radio image size bound"
+        );
+        session.request("image", serde_json::json!({"size":bytes.len(),"sha256":hex::encode(Sha256::digest(&bytes))})).await?;
+        for chunk in bytes.chunks(4096) {
+            session
+                .request(
+                    "image-chunk",
+                    serde_json::json!({"data":hex::encode(chunk)}),
+                )
+                .await?;
+        }
+        job.set_stage(FlashStage::Writing).await;
+        match owned_tool(&session, args("write"), job, None).await {
+            Ok(_) => {}
+            Err(first) if retryable_flash_error(&first) => {
+                anyhow::ensure!(
+                    super::owned_serial::inventory()? == *info,
+                    "Radio appointment changed before retry"
+                );
+                job.push_log(format!(
+                    "Retrying the same owned radio FD at 115200 baud: {first:#}"
+                ))
+                .await;
+                owned_tool(&session, args("write-slow"), job, None).await?;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    anyhow::ensure!(
+        super::owned_serial::inventory()? == *info,
+        "Radio appointment changed during flashing"
+    );
+    Ok(())
 }
 
 // ─── MeshCore / Meshtastic: esptool ─────────────────────────────────────
@@ -1009,6 +1160,11 @@ fn esptool_global_args<'a>(path: &'a str, baud: Option<&'a str>) -> Vec<&'a str>
 }
 
 fn esptool_executable() -> Result<PathBuf> {
+    if crate::host_access::installed() {
+        // The protected manager cannot inspect the runtime's PATH or execute
+        // these bytes locally. The owner performs the packaged self-check.
+        return Ok(PathBuf::from("/usr/local/bin/archy-esptool"));
+    }
     let mut candidates = vec![PathBuf::from("/usr/local/bin/archy-esptool")];
     if let Some(paths) = std::env::var_os("PATH") {
         for directory in std::env::split_paths(&paths) {
@@ -1036,7 +1192,7 @@ async fn preflight_esptool() -> Result<PathBuf> {
 }
 
 async fn check_esptool(executable: &Path) -> Result<()> {
-    let mut command = Command::new(executable);
+    let mut command = radio_tool_command(executable)?;
     command
         .arg(
             if executable
@@ -1082,7 +1238,7 @@ async fn esptool_with_retry(path: &str, subcommand: &[&str], job: &Arc<FlashJob>
     let identity = RadioIdentity::resolve(path).await?;
     let executable = preflight_esptool().await?;
     identity.check(path).await?;
-    let mut cmd = Command::new(&executable);
+    let mut cmd = radio_tool_command(&executable)?;
     cmd.args(esptool_global_args(path, None));
     cmd.args(subcommand);
     match run_streamed(cmd, None, job).await {
@@ -1093,7 +1249,7 @@ async fn esptool_with_retry(path: &str, subcommand: &[&str], job: &Arc<FlashJob>
                 "First attempt failed ({first_err:#}); retrying once at {ESPTOOL_FALLBACK_BAUD} baud"
             ))
             .await;
-            let mut retry = Command::new(&executable);
+            let mut retry = radio_tool_command(&executable)?;
             retry.args(esptool_global_args(path, Some(ESPTOOL_FALLBACK_BAUD)));
             retry.args(subcommand);
             run_streamed(retry, None, job)
@@ -1107,8 +1263,36 @@ async fn esptool_with_retry(path: &str, subcommand: &[&str], job: &Arc<FlashJob>
 // ─── Reticulum/RNode: archy-rnodeconf ───────────────────────────────────
 
 fn rnodeconf_bin() -> String {
+    if crate::host_access::installed() {
+        return "/usr/local/bin/archy-rnodeconf".to_string();
+    }
     std::env::var("ARCHY_RNODECONF_BIN")
         .unwrap_or_else(|_| "/usr/local/bin/archy-rnodeconf".to_string())
+}
+
+/// Use the pinned relay inode admitted by C01, never a local interpreter or
+/// absolute helper exec under the manager's credentials. The independent owner
+/// retains the job/cgroup through descendant retirement and supplies its HOME.
+/// This command builder grants no serial access; serial appointment and its
+/// lifetime must be provided independently before a protected flash can run.
+fn radio_tool_command(executable: &Path) -> Result<Command> {
+    radio_tool_command_for(executable, crate::host_access::installed())
+}
+
+fn radio_tool_command_for(executable: &Path, protected: bool) -> Result<Command> {
+    if !protected {
+        return Ok(Command::new(executable));
+    }
+    anyhow::ensure!(
+        matches!(
+            executable.to_str(),
+            Some("/usr/local/bin/archy-rnodeconf" | "/usr/local/bin/archy-esptool")
+        ),
+        "Protected radio operation requires a packaged helper"
+    );
+    let mut command = Command::new("/run/archipelago-c01/bin/archipelago-runtime-proxy");
+    command.arg("--").arg(executable).current_dir("/");
+    Ok(command)
 }
 
 /// True when `name` resolves to an executable on PATH.
@@ -1176,7 +1360,7 @@ async fn rnodeconf_autoinstall(
     job.set_stage(FlashStage::Autoinstalling).await;
     let bin = rnodeconf_bin();
     let identity = RadioIdentity::resolve(path).await?;
-    let mut cmd = Command::new(&bin);
+    let mut cmd = radio_tool_command(Path::new(&bin))?;
     cmd.args(["--archy-install", path]).env("TERM", "dumb");
     let stdin = format!(
         "{}\n\n{}\ny\n",
@@ -1194,7 +1378,7 @@ async fn rnodeconf_autoinstall(
         FlashBoard::HeltecV3 => "heltecv3",
         FlashBoard::HeltecV4 => "heltecv4",
     };
-    let mut cmd = Command::new(&bin);
+    let mut cmd = radio_tool_command(Path::new(&bin))?;
     cmd.args(["--archy-verify", path, board, &nonce]);
     let output = bounded_tool_output(cmd)
         .await
@@ -1267,7 +1451,7 @@ async fn bounded_tool_output_with_timeout(
 }
 
 async fn preflight_rnodeconf() -> Result<()> {
-    let mut cmd = Command::new(rnodeconf_bin());
+    let mut cmd = radio_tool_command(Path::new(&rnodeconf_bin()))?;
     cmd.arg("--archy-capabilities");
     let output = bounded_tool_output(cmd).await?;
     let value: serde_json::Value = serde_json::from_slice(&output.stdout)
@@ -1384,6 +1568,29 @@ async fn run_streamed(mut cmd: Command, stdin: Option<Vec<u8>>, job: &Arc<FlashJ
 #[cfg(test)]
 mod flashing_regression_tests {
     use super::*;
+
+    #[test]
+    fn protected_helpers_use_only_pinned_relay_and_fixed_runtime_programs() {
+        for executable in [
+            "/usr/local/bin/archy-rnodeconf",
+            "/usr/local/bin/archy-esptool",
+        ] {
+            let command = radio_tool_command_for(Path::new(executable), true).unwrap();
+            let command = command.as_std();
+            assert_eq!(
+                command.get_program(),
+                "/run/archipelago-c01/bin/archipelago-runtime-proxy"
+            );
+            assert_eq!(
+                command.get_args().collect::<Vec<_>>(),
+                vec!["--", executable]
+            );
+            assert_eq!(command.get_current_dir(), Some(Path::new("/")));
+        }
+        for executable in ["esptool", "/tmp/archy-rnodeconf", "/bin/sh"] {
+            assert!(radio_tool_command_for(Path::new(executable), true).is_err());
+        }
+    }
 
     #[tokio::test]
     async fn verification_timeout_terminates_forked_serial_worker_too() {

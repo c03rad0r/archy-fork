@@ -80,6 +80,8 @@ const MODULES: &[(&str, &str)] = &[
         include_str!("../../../scripts/c01_tor_watch.py"),
     ),
     ("c01_tor", include_str!("../../../scripts/c01_tor.py")),
+    ("c01_radio", include_str!("../../../scripts/c01_radio.py")),
+    ("c01_radio_owner", include_str!("../../../scripts/c01_radio_owner.py")),
     (
         "c01_access_policy",
         include_str!("../../../scripts/c01_access_policy.py"),
@@ -157,6 +159,14 @@ fn protected_tree(path: &Path) -> Result<()> {
 
 pub(crate) fn run() -> Result<()> {
     run_role(false, false, None)
+}
+
+pub(crate) fn run_radio() -> Result<()> {
+    run_role(false, false, Some("radio-owner"))
+}
+
+pub(crate) fn retire_radio() -> Result<()> {
+    run_role(false, false, Some("radio-retire"))
 }
 
 pub(crate) fn run_network_settings() -> Result<()> {
@@ -277,7 +287,11 @@ fn run_role(network_settings: bool, observe_nts: bool, power: Option<&str>) -> R
                 serde_json::to_string(name)?, serde_json::to_string(text)?));
         }
         if let Some(operation) = power {
-            if operation == "epoch-probe" {
+            if operation == "radio-owner" {
+                source.push_str("sys.modules['c01_radio_owner'].main()\n");
+            } else if operation == "radio-retire" {
+                source.push_str("sys.modules['c01_radio_owner'].retire_main()\n");
+            } else if operation == "epoch-probe" {
                 source.push_str("sys.modules['c01_provision'].run(inspect=True,epoch_mode='recover',wait_for_power=True)\n");
             } else {
                 source.push_str(&format!(

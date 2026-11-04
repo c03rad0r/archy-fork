@@ -130,6 +130,15 @@ print(found[0])
 PY
 )
 [[ -x "$executable" ]]
+radio_fixture=()
+test_command=("$executable" --test-threads="${ARCHY_TEST_THREADS:-4}" "$@")
+if [[ ${ARCHY_TEST_RADIO_OWNER:-0} == 1 ]]; then
+  test_filesystems+=' /var/lib/archipelago-radio-work:rw,size=256M,mode=700'
+  radio_fixture=(--property=ReadWritePaths=/sys/fs/cgroup
+    "--property=BindReadOnlyPaths=$executable:/opt/radio-test-client"
+    --setenv=ARCHY_RADIO_FIXTURE=1 --setenv=ARCHY_RADIO_CLIENT=/opt/radio-test-client)
+  test_command=(/usr/bin/python3 -B "$REPO/tests/regression/radio-owner.py")
+fi
 unit="archy-isolated-tests-$(date +%s)-$$"
 sudo -n systemd-run --unit="$unit" --wait --pipe --collect \
   --property=CPUQuota=200% --property=MemoryMax=8G --property=MemorySwapMax=0 \
@@ -143,6 +152,7 @@ sudo -n systemd-run --unit="$unit" --wait --pipe --collect \
   --setenv=ARCHY_TOR_OWNER_FIXTURE=1 \
   "--setenv=RUST_MIN_STACK=${RUST_MIN_STACK:-16777216}" \
   "${startup_environment[@]}" \
+  "${radio_fixture[@]}" \
   /usr/bin/unshare --pid --fork --mount-proc --kill-child \
   /usr/bin/setpriv --bounding-set=-all,+chown,+dac_override,+fowner,+setuid,+setgid,+kill \
-  "$executable" --test-threads="${ARCHY_TEST_THREADS:-4}" "$@"
+  "${test_command[@]}"

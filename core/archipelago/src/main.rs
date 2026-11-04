@@ -162,6 +162,12 @@ fn main() -> Result<()> {
     if std::env::args().nth(1).as_deref() == Some("runtime-read-v1") {
         return runtime_read::run_reader();
     }
+    if std::env::args().nth(1).as_deref() == Some("radio-owner-v1") {
+        return c01_supervisor::run_radio();
+    }
+    if std::env::args().nth(1).as_deref() == Some("radio-retire-v1") {
+        return c01_supervisor::retire_radio();
+    }
     if std::env::args().nth(1).as_deref() == Some("c01-supervisor-v3") {
         return c01_supervisor::run();
     }
@@ -259,7 +265,7 @@ async fn run(c01_application: Option<c01_launcher::ApplicationLaunch>) -> Result
             println!("  -h, --help     Print this help and exit");
             return Ok(());
         }
-        Some("c01-managed-v6") | None => {}
+        Some("c01-managed-v6" | "c01-managed-v7") | None => {}
         Some(other) => {
             eprintln!("archipelago: unknown command or option '{other}' (see --help)");
             std::process::exit(2);

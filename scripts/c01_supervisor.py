@@ -24,6 +24,7 @@ import c01_host_watch as host_watch
 import c01_network_settings_owner as network_settings
 import c01_network_settings_watch as network_settings_watch
 import c01_tor
+import c01_radio
 import c01_nts as nts
 import c01_recovery as recovery
 import c01_views as views
@@ -804,6 +805,8 @@ def launch(owner, prepared, app, authority, qualification):
     settings_listener.settimeout(1)
     journal = network_settings.open_journal()
     tor_listener = c01_tor.listener()
+    radio_channel = c01_radio.connect()
+    radio_pid = None
     tor_address = tor_listener.getsockname()
     tor_dirs = c01_tor.capabilities(prepared.runtime)
     for fd in tor_dirs:
@@ -843,7 +846,8 @@ def launch(owner, prepared, app, authority, qualification):
             prepared.role_views(app, 'application', runtime_view)
         finally:
             runtime_view.close()
-        close_except({control.fileno(), prepared.executable, prepared.keys['application'], prepared.proxy})
+        close_except({control.fileno(), prepared.executable, prepared.keys['application'], prepared.proxy} |
+                     ({radio_channel.fileno()} if radio_channel is not None else set()))
         lifecycle.drop_credentials(app.pw_uid, app.pw_gid, parent)
         clock = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
         clock.connect(authority_address)
@@ -858,17 +862,22 @@ def launch(owner, prepared, app, authority, qualification):
         packet(control, b'CONNECTED')
         d09 = c01_d09.receive_child(control, parent, setup_end)
         c01_d09.wait_exec(control, parent, setup_end)
-        native(prepared.executable, 'c01-managed-v6', {3: control.fileno(), 4: clock.fileno(),
+        native(prepared.executable, 'c01-managed-v7' if radio_channel is not None else 'c01-managed-v6', {3: control.fileno(), 4: clock.fileno(),
             6: host.fileno(), 8: prepared.proxy, 9: prepared.keys['application'], 10: d09,
-            11: settings.fileno(), 12: tor.fileno()}, env)
+            11: settings.fileno(), 12: tor.fileno(),
+            **({14: radio_channel.fileno()} if radio_channel is not None else {})}, env)
 
     try:
         authority_child_record = children.spawn('authority', authority_child, prepared.fds)
         owner.authority_record = authority_child_record
         owner.authority_credentials = (authority_child_record.pid, authority.pw_uid, authority.pw_gid)
         owner.wait(authority_child_record, b'LISTENING', authority.pw_uid, authority.pw_gid, setup_end)
-        application = children.spawn('application', application_child, prepared.fds)
+        application = children.spawn('application', application_child,
+                                     c01_radio.application_fds(prepared.fds, radio_channel))
         owner.wait(application, b'CONNECTED', app.pw_uid, app.pw_gid, setup_end)
+        if radio_channel is not None:
+            radio_pid = c01_radio.bind(radio_channel, application.pid, app.pw_uid, app.pw_gid)
+            radio_channel.close()
         d09_session, d09_fd = c01_d09.register(owner, application.pid, setup_end)
         try:
             c01_d09.send_child(application.channel, d09_session, d09_fd)
@@ -943,7 +952,8 @@ def launch(owner, prepared, app, authority, qualification):
         packet(collector.channel, b'RELEASE')
         packet(application.channel, b'EXEC')
         packet(application.channel, {**common, 'role': 'application', 'process_id': application.pid,
-            'version': 6, 'd09_session': d09_session, 'network_settings_pid': settings_worker.pid,
+            'version': 7 if radio_pid is not None else 6, 'radio_owner_pid': radio_pid,
+            'd09_session': d09_session, 'network_settings_pid': settings_worker.pid,
             'tor_owner_pid': tor_worker.pid,
             'runtime_data_dir': value['runtime_data_dir'], 'store_dir': str(BASE / 'snapshot'),
             'key_file': key_binding(prepared.keys['application']), 'peer': authority_peer, 'admin': None,
@@ -987,6 +997,7 @@ def launch(owner, prepared, app, authority, qualification):
         listener.close()
         settings_listener.close()
         tor_listener.close()
+        if radio_channel is not None: radio_channel.close()
         os.close(journal)
 
 

@@ -14,6 +14,10 @@ def self_test():
 
 
 if __name__ == '__main__':
+    if sys.argv[1:2] == ['--archy-owned']:
+        from archy_owned_serial import install
+        install(sys.argv[2])
+        sys.argv = [sys.argv[0], *sys.argv[3:]]
     if sys.argv[1:] == ['--archy-self-test']:
         self_test()
     else:

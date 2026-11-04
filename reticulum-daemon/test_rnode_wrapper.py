@@ -10,6 +10,94 @@ import archy_rnodeconf as wrapper
 
 
 class WrapperTests(unittest.TestCase):
+    def test_owned_daemon_keeps_destination_without_reading_node_seed(self):
+        import asyncio
+        from reticulum_daemon import ReticulumDaemon
+        from archy_rns_identity import rns_private_blob, lxmf_destination_hash
+        seed=bytes(range(32))
+        with patch.object(ReticulumDaemon,'_read_seed',side_effect=AssertionError('node seed must not enter helper')):
+            daemon=ReticulumDaemon(SimpleNamespace(owned_identity=rns_private_blob(seed)))
+        try:
+            self.assertIsNone(daemon.seed)
+            self.assertEqual(daemon.dest_hash_hex,lxmf_destination_hash(seed).hex())
+        finally:
+            daemon.loop.close();asyncio.set_event_loop(None)
+
+    def test_retained_keys_are_sealed_read_only_snapshot_not_live_path_reads(self):
+        import builtins
+        import fcntl
+        import json
+        from pathlib import Path
+        import archy_owned_keys
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root/'firmware').mkdir(); (root/'trusted_keys').mkdir()
+            signing = root/'firmware/signing.key'
+            signing.write_bytes(b'live-path-must-not-be-used')
+            snapshot = {'firmware/signing.key': b'original-signing-key'.hex(),
+                        'firmware/device.key': b'original-device-key'.hex(),
+                        'trusted_keys/retained.pubkey': b'original-trust'.hex()}
+            fd = os.memfd_create('fixture-keys', os.MFD_ALLOW_SEALING)
+            os.write(fd,json.dumps(snapshot).encode()); os.lseek(fd,0,0)
+            fcntl.fcntl(fd,fcntl.F_ADD_SEALS,fcntl.F_SEAL_WRITE|fcntl.F_SEAL_GROW|fcntl.F_SEAL_SHRINK|fcntl.F_SEAL_SEAL)
+            originals = builtins.open, os.path.isfile, os.listdir
+            try:
+                archy_owned_keys.install(SimpleNamespace(CNF_DIR=str(root),TK_DIR=str(root/'trusted_keys')),fd)
+                with open(signing,'rb') as key: self.assertEqual(key.read(),b'original-signing-key')
+                self.assertTrue(os.path.isfile(root/'firmware/device.key'))
+                with self.assertRaises(ValueError): open(signing,'wb')
+                self.assertEqual(os.listdir(root/'trusted_keys'),['retained.pubkey'])
+            finally:
+                builtins.open, os.path.isfile, os.listdir = originals
+                os.close(fd)
+            self.assertEqual(signing.read_bytes(),b'live-path-must-not-be-used')
+
+    def test_owned_serial_uses_same_open_description_without_path_open(self):
+        import fcntl
+        import termios
+        import serial
+        import serial.tools.list_ports
+        import archy_owned_serial
+        master, slave = os.openpty()
+        fcntl.ioctl(slave, termios.TIOCEXCL)
+        original, ports = serial.Serial, serial.tools.list_ports.comports
+        try:
+            archy_owned_serial.install('/dev/ttyUSB-does-not-exist', slave)
+            with patch.object(os, 'open', side_effect=AssertionError('pathname reopen forbidden')):
+                port = serial.Serial('/dev/ttyUSB-does-not-exist', 115200, timeout=.2)
+                self.assertEqual(os.fstat(port.fd).st_ino, os.fstat(slave).st_ino)
+                port.write(b'owned-fd')
+                self.assertEqual(os.read(master, 8), b'owned-fd')
+                os.write(master, b'reply')
+                self.assertEqual(port.read(5), b'reply')
+                with self.assertRaises(serial.SerialException):
+                    serial.Serial('/dev/null', 115200)
+                port.close()
+            self.assertTrue(os.isatty(slave), 'borrower close must retain appointment')
+        finally:
+            serial.Serial, serial.tools.list_ports.comports = original, ports
+            os.close(master); os.close(slave)
+
+    def test_owned_serial_refuses_nonexclusive_and_non_tty_fds(self):
+        import archy_owned_serial
+        master, slave = os.openpty()
+        try:
+            with self.assertRaises(ValueError): archy_owned_serial.install('/dev/ttyUSB0', slave)
+            with tempfile.TemporaryFile() as file:
+                with self.assertRaises(ValueError): archy_owned_serial.install('/dev/ttyUSB0', file.fileno())
+        finally:
+            os.close(master); os.close(slave)
+
+    def test_frozen_writer_uses_itself_not_downloaded_python(self):
+        import sys
+        args = [sys.executable, "/cache/release/esptool.py", "--chip", "esp32s3",
+                "write_flash", "0x0", "/cache/firmware.bin"]
+        with patch.object(sys, "frozen", True, create=True):
+            self.assertEqual(wrapper.packaged_flasher(args),
+                             [sys.executable, "--archy-esptool", *args[2:]])
+        for other in (["python3", "other.py"], ["unzip", "archive.zip"]):
+            self.assertEqual(wrapper.packaged_flasher(other), other)
+
     def test_exit_zero_without_writer_is_failure(self):
         for message in ("Could not find specified port", "Device signature validated", "RNode did not respond"):
             def main():
