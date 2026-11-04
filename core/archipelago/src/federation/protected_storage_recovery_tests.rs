@@ -19,7 +19,10 @@ impl ProbeGuard {
     fn start(fail: Option<&'static str>) -> Self {
         PROBE.with(|probe| {
             assert!(probe.borrow().is_none());
-            *probe.borrow_mut() = Some(Probe { fail, ..Probe::default() });
+            *probe.borrow_mut() = Some(Probe {
+                fail,
+                ..Probe::default()
+            });
         });
         Self
     }
@@ -53,10 +56,16 @@ pub(super) fn event(name: &'static str) -> Result<()> {
     })
 }
 
-struct RecordingFence { value: Option<Anchor> }
+struct RecordingFence {
+    value: Option<Anchor>,
+}
 impl Fence for RecordingFence {
-    fn preflight(&mut self, _: &Anchor) -> Result<()> { Ok(()) }
-    fn load(&mut self) -> Result<Option<Anchor>> { Ok(self.value.clone()) }
+    fn preflight(&mut self, _: &Anchor) -> Result<()> {
+        Ok(())
+    }
+    fn load(&mut self) -> Result<Option<Anchor>> {
+        Ok(self.value.clone())
+    }
     fn compare_and_advance(&mut self, old: Option<&Anchor>, next: &Anchor) -> Result<()> {
         event("fence-cas")?;
         ensure!(self.value.as_ref() == old, "test CAS mismatch");
@@ -65,7 +74,12 @@ impl Fence for RecordingFence {
     }
 }
 fn empty() -> Snapshot {
-    Snapshot { known: vec![], payloads: vec![], unknown: vec![], metadata: serde_json::json!({}) }
+    Snapshot {
+        known: vec![],
+        payloads: vec![],
+        unknown: vec![],
+        metadata: serde_json::json!({}),
+    }
 }
 fn fixture() -> (tempfile::TempDir, RecordingFence, ProtectedStore) {
     let dir = tempfile::tempdir().unwrap();
@@ -87,15 +101,26 @@ fn interrupted_write(cut: &'static str) -> (tempfile::TempDir, RecordingFence, A
     let expected = match cut {
         "write-complete" => vec!["write-complete"],
         "write-target-sync" => vec!["write-complete", "write-target-sync"],
-        "write-directory-sync" => vec!["write-complete", "write-target-sync", "write-target-synced", "write-directory-sync"],
+        "write-directory-sync" => vec![
+            "write-complete",
+            "write-target-sync",
+            "write-target-synced",
+            "write-directory-sync",
+        ],
         _ => panic!("unknown write cut"),
     };
     assert_eq!(probe.events(), expected);
     assert_eq!(fence.value, old);
     assert!(store.prepare(empty(), 21).is_err());
     assert_eq!(std::fs::read(dir.path().join(slot(&next))).unwrap(), bytes);
-    let control: Control = serde_json::from_slice(&crate::storage_crypto::open(
-        &read_file(&store.dir, CONTROL, CONTROL_ONE).unwrap(), &[7; 32]).unwrap()).unwrap();
+    let control: Control = serde_json::from_slice(
+        &crate::storage_crypto::open(
+            &read_file(&store.dir, CONTROL, CONTROL_ONE).unwrap(),
+            &[7; 32],
+        )
+        .unwrap(),
+    )
+    .unwrap();
     assert_eq!(control.current, old);
     assert_eq!(control.next, Some(next.clone()));
     drop(probe);
@@ -103,18 +128,32 @@ fn interrupted_write(cut: &'static str) -> (tempfile::TempDir, RecordingFence, A
     (dir, fence, next)
 }
 fn success_events() -> Vec<&'static str> {
-    vec!["recovery-authenticated", "recovery-target-sync", "recovery-target-synced",
-        "recovery-directory-sync", "recovery-directory-synced", "recovery-bound",
-        "fence-cas", "recovery-finalize", "recovery-finalized"]
+    vec![
+        "recovery-authenticated",
+        "recovery-target-sync",
+        "recovery-target-synced",
+        "recovery-directory-sync",
+        "recovery-directory-synced",
+        "recovery-bound",
+        "fence-cas",
+        "recovery-finalize",
+        "recovery-finalized",
+    ]
 }
 
 #[test]
 fn r1_complete_write_and_sync_failures_reopen_in_exact_order() {
-    for cut in ["write-complete", "write-target-sync", "write-directory-sync"] {
+    for cut in [
+        "write-complete",
+        "write-target-sync",
+        "write-directory-sync",
+    ] {
         for already_next in [false, true] {
             let (dir, mut fence, next) = interrupted_write(cut);
             // Explicit model of already-next authority, NOT durable fence proof.
-            if already_next { fence.value = Some(next.clone()); }
+            if already_next {
+                fence.value = Some(next.clone());
+            }
             let probe = ProbeGuard::start(None);
             let (store, _) = ProtectedStore::recover(dir.path(), [7; 32], &mut fence).unwrap();
             assert_eq!(probe.events(), success_events());
@@ -133,13 +172,17 @@ fn r1_recovery_sync_errors_preserve_intent_and_authority_on_repeated_reopen() {
     for failed_sync in ["recovery-target-sync", "recovery-directory-sync"] {
         for already_next in [false, true] {
             let (dir, mut fence, next) = interrupted_write("write-complete");
-            if already_next { fence.value = Some(next.clone()); }
+            if already_next {
+                fence.value = Some(next.clone());
+            }
             let authority = fence.value.clone();
             let intent = std::fs::read(dir.path().join(CONTROL)).unwrap();
             let target = std::fs::read(dir.path().join(slot(&next))).unwrap();
             for _ in 0..2 {
                 let probe = ProbeGuard::start(Some(failed_sync));
-                let error = ProtectedStore::recover(dir.path(), [7; 32], &mut fence).err().unwrap();
+                let error = ProtectedStore::recover(dir.path(), [7; 32], &mut fence)
+                    .err()
+                    .unwrap();
                 assert!(error.to_string().contains(failed_sync));
                 let all = success_events();
                 let cut = all.iter().position(|event| *event == failed_sync).unwrap();
@@ -161,15 +204,21 @@ fn r1_recovery_sync_errors_preserve_intent_and_authority_on_repeated_reopen() {
 fn r1_identical_ciphertext_replacement_is_not_the_synced_inode() {
     for already_next in [false, true] {
         let (dir, mut fence, next) = interrupted_write("write-complete");
-        if already_next { fence.value = Some(next.clone()); }
+        if already_next {
+            fence.value = Some(next.clone());
+        }
         let authority = fence.value.clone();
         let intent = std::fs::read(dir.path().join(CONTROL)).unwrap();
         let target = dir.path().join(slot(&next));
         let bytes = std::fs::read(&target).unwrap();
         let probe = ProbeGuard::start(None);
         PROBE.with(|probe| probe.borrow_mut().as_mut().unwrap().replace = Some((target, bytes)));
-        let error = ProtectedStore::recover(dir.path(), [7; 32], &mut fence).err().unwrap();
-        assert!(error.to_string().contains("recovery target identity changed"));
+        let error = ProtectedStore::recover(dir.path(), [7; 32], &mut fence)
+            .err()
+            .unwrap();
+        assert!(error
+            .to_string()
+            .contains("recovery target identity changed"));
         assert!(!probe.events().contains(&"fence-cas"));
         assert!(!probe.events().contains(&"recovery-finalize"));
         assert_eq!(fence.value, authority);
@@ -181,7 +230,9 @@ fn r1_identical_ciphertext_replacement_is_not_the_synced_inode() {
 fn r1_unauthenticated_target_never_reaches_recovery_sync_or_cas() {
     for already_next in [false, true] {
         let (dir, mut fence, next) = interrupted_write("write-complete");
-        if already_next { fence.value = Some(next.clone()); }
+        if already_next {
+            fence.value = Some(next.clone());
+        }
         let authority = fence.value.clone();
         let intent = std::fs::read(dir.path().join(CONTROL)).unwrap();
         std::fs::write(dir.path().join(slot(&next)), b"torn").unwrap();
@@ -198,8 +249,11 @@ fn r1_unauthenticated_target_never_reaches_recovery_sync_or_cas() {
 // emulator. Parent retains only test authority; real fence qualification open.
 #[test]
 fn r1_process_child() {
-    let Some(path) = std::env::var_os("ARCHY_R1_CHILD_DIRECTORY") else { return; };
-    let value: Anchor = serde_json::from_str(&std::env::var("ARCHY_R1_CHILD_ANCHOR").unwrap()).unwrap();
+    let Some(path) = std::env::var_os("ARCHY_R1_CHILD_DIRECTORY") else {
+        return;
+    };
+    let value: Anchor =
+        serde_json::from_str(&std::env::var("ARCHY_R1_CHILD_ANCHOR").unwrap()).unwrap();
     let mut fence = RecordingFence { value: Some(value) };
     let (mut store, _) = ProtectedStore::recover(Path::new(&path), [7; 32], &mut fence).unwrap();
     let prepared = store.prepare(empty(), 21).unwrap();
@@ -211,7 +265,11 @@ fn r1_process_child() {
 }
 thread_local! { static CHILD_EXIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 pub(super) fn exit_after_complete_write() {
-    CHILD_EXIT.with(|exit| { if exit.get() { std::process::exit(73); } });
+    CHILD_EXIT.with(|exit| {
+        if exit.get() {
+            std::process::exit(73);
+        }
+    });
 }
 #[test]
 fn r1_process_exit_after_complete_write_reopens_before_authorizing() {
@@ -221,13 +279,20 @@ fn r1_process_exit_after_complete_write_reopens_before_authorizing() {
         drop(store);
         let module = module_path!().split_once("::").unwrap().1;
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &format!("{module}::r1_process_child"), "--nocapture"])
+            .args([
+                "--exact",
+                &format!("{module}::r1_process_child"),
+                "--nocapture",
+            ])
             .env("ARCHY_R1_CHILD_DIRECTORY", dir.path())
             .env("ARCHY_R1_CHILD_ANCHOR", anchor)
-            .spawn().unwrap();
+            .spawn()
+            .unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         let status = loop {
-            if let Some(status) = child.try_wait().unwrap() { break status; }
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
             if std::time::Instant::now() >= deadline {
                 child.kill().unwrap();
                 child.wait().unwrap();
@@ -237,13 +302,21 @@ fn r1_process_exit_after_complete_write_reopens_before_authorizing() {
         };
         assert_eq!(status.code(), Some(73));
         assert_eq!(fence.value.as_ref().unwrap().revision, 1);
-        let control: Control = serde_json::from_slice(&crate::storage_crypto::open(
-            &std::fs::read(dir.path().join(CONTROL)).unwrap(), &[7; 32]).unwrap()).unwrap();
+        let control: Control = serde_json::from_slice(
+            &crate::storage_crypto::open(
+                &std::fs::read(dir.path().join(CONTROL)).unwrap(),
+                &[7; 32],
+            )
+            .unwrap(),
+        )
+        .unwrap();
         assert_eq!(control.current, fence.value);
         let next = control.next.clone().unwrap();
         // Model an already-next fence separately from process termination;
         // this does NOT qualify an independently durable production fence.
-        if already_next { fence.value = Some(next.clone()); }
+        if already_next {
+            fence.value = Some(next.clone());
+        }
         let probe = ProbeGuard::start(None);
         let (store, _) = ProtectedStore::recover(dir.path(), [7; 32], &mut fence).unwrap();
         assert_eq!(probe.events(), success_events());

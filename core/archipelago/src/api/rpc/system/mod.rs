@@ -361,6 +361,19 @@ pub(super) async fn clean_old_logs(max_age_days: u64) -> Result<u64> {
 
 /// Vacuum systemd journals to a bounded size. Returns measured bytes freed.
 pub(super) async fn vacuum_journal_logs(max_size: &str) -> Result<u64> {
+    if crate::host_access::installed() {
+        use crate::host_access::capabilities::{JournalSize, Operation};
+        let size = match max_size {
+            "256M" => JournalSize::MiB256,
+            "512M" => JournalSize::MiB512,
+            "1G" => JournalSize::GiB1,
+            _ => anyhow::bail!("unsupported journal retention size"),
+        };
+        let before = journal_disk_usage().await?;
+        crate::host_access::execute(Operation::JournalVacuum { size }).await?;
+        let after = journal_disk_usage().await?;
+        return Ok(before.saturating_sub(after));
+    }
     let before = journal_disk_usage().await.unwrap_or(0);
     let output = tokio::process::Command::new("timeout")
         .args(["60s", "sudo", "journalctl", "--vacuum-size", max_size])
@@ -380,6 +393,11 @@ pub(super) async fn vacuum_journal_logs(max_size: &str) -> Result<u64> {
 }
 
 async fn journal_disk_usage() -> Result<u64> {
+    if crate::host_access::installed() {
+        let bytes = crate::host_access::execute(crate::host_access::capabilities::Operation::JournalUsage).await?;
+        return parse_journal_disk_usage(std::str::from_utf8(&bytes)?)
+            .ok_or_else(|| anyhow::anyhow!("could not parse journal disk usage"));
+    }
     let output = tokio::process::Command::new("sudo")
         .args(["-n", "journalctl", "--disk-usage"])
         .output()

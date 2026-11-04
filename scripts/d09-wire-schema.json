@@ -1,5 +1,22 @@
 {
   "definitions": {
+    "os_text": {"kind": "string", "maximum": 128},
+    "os_status": {
+      "kind": "object",
+      "exact_fields": {
+        "version": "version",
+        "supported": {"kind": "boolean"},
+        "plan_sha256": {"kind": "nullable", "of": "digest"},
+        "phase": {"kind": "enum", "values": ["NO_OS_TRANSACTION", "PREPARE", "DOWNLOAD", "VERIFIED", "APPLY_INTENT", "VERIFY", "REBOOT_REQUIRED", "POSTBOOT_CONFIRMED", "RECONCILIATION_REQUIRED", "UNKNOWN"]},
+        "installed_os": {"kind": "nullable", "of": "os_text"},
+        "installed_kernel": {"kind": "nullable", "of": "os_text"},
+        "running_kernel": {"kind": "nullable", "of": "os_text"},
+        "reboot_required": {"kind": "nullable", "of": {"kind": "boolean"}},
+        "post_boot_verified": {"kind": "boolean"}
+      }
+    },
+    "lookup_original": {"kind": "record", "of": "submit_request"},
+    "lookup_current": {"kind": "record", "of": "inspect_response"},
     "acceptance": {
       "exact_fields": {
         "accepted_sequence": "positive",
@@ -64,6 +81,10 @@
         "EXECUTING",
         "STOP_INTENT",
         "STOPPED",
+        "ACCESS_INTENT",
+        "ACCESS_PREPARED",
+        "ACCESS_COMMIT_INTENT",
+        "ACCESS_COMMITTED",
         "CONFIG_INTENT",
         "CONFIG_COMMITTED",
         "PAYLOAD_INTENT",
@@ -71,6 +92,7 @@
         "RELOAD_INTENT",
         "RELOADED",
         "START_INTENT",
+        "REACTIVATION_READY",
         "AWAITING_OBSERVATION",
         "COMPLETE",
         "CLEANUP_INTENT",
@@ -119,6 +141,7 @@
     },
     "receipt": {
       "exact_fields": {
+        "staging_generation": "id",
         "admission_epoch_id": "id",
         "backend_restoration": "restoration",
         "boot_id": "id",
@@ -239,7 +262,70 @@
     "R1 successor: immutable per-request acceptance and current transaction receipt are separately bound; authenticated contextual checks are mandatory, not replaceable by self-consistent digests."
   ],
   "records": {
+    "lookup_response": {
+      "kind": "object",
+      "exact_fields": {
+        "schema_version": "version",
+        "challenge": "challenge",
+        "request_digest": "digest",
+        "status": {"kind": "enum", "values": ["FOUND", "UNKNOWN"]},
+        "acceptance": {"kind": "nullable", "of": "acceptance"},
+        "current": "lookup_current"
+      }
+    },
+    "lookup_request": {
+      "kind": "object",
+      "exact_fields": {
+        "schema_version": "version",
+        "challenge": "challenge",
+        "request_digest": "digest",
+        "request": "lookup_original"
+      }
+    },
     "acceptance": "acceptance",
+    "external_successor_record": {
+      "kind": "object",
+      "exact_fields": {
+        "schema_version": "version",
+        "target_binding_digest": "digest",
+        "composition_digest": "digest",
+        "transaction_id": "id",
+        "predecessor_epoch_id": "id",
+        "head_sequence": "positive",
+        "preserved_head_digest": "digest",
+        "preserved_journal_digest": "digest",
+        "preserved_consumed_history_digest": "digest",
+        "preserved_target_index_digest": "digest",
+        "external_history_digest": "digest",
+        "external_history_sequence": "positive",
+        "successor_binding_digest": "digest",
+        "observed_boot_id": "id",
+        "terminal_disposition": {"kind": "enum", "values": ["APPLY", "RESTORE"]}
+      }
+    },
+    "external_activation_record": {
+      "kind": "object",
+      "exact_fields": {
+        "allowed_action": {"kind": "enum", "values": ["REACTIVATE_PREREQUISITE", "REACTIVATE_RETAINED"]},
+        "composition_digest": "digest",
+        "execution_grant_digest": "digest",
+        "external_history_digest": "digest",
+        "external_history_sequence": "positive",
+        "head_sequence": "sequence",
+        "new_epoch_id": "id",
+        "new_grant_digest": "digest",
+        "observed_boot_id": "id",
+        "predecessor_epoch_id": "id",
+        "preserved_consumed_history_digest": "digest",
+        "preserved_head_digest": "digest",
+        "preserved_journal_digest": "digest",
+        "preserved_target_index_digest": "digest",
+        "disposition_digest": "digest",
+        "schema_version": "version",
+        "target_binding_digest": "digest",
+        "transaction_id": "id"
+      }
+    },
     "external_readmission_record": {
       "exact_fields": {
         "allowed_action": {
@@ -284,6 +370,7 @@
       "kind": "object"
     },
     "inspect_response": {
+      "optional_fields": {"os_update": "os_status"},
       "exact_fields": {
         "admission_epoch_id": {
           "kind": "nullable",
@@ -327,6 +414,8 @@
     "receipt": "receipt",
     "submit_request": {
       "exact_fields": {
+        "selected_release_digest": {"kind": "nullable", "of": "digest"},
+        "staging_generation": {"kind": "nullable", "of": "id"},
         "composition_digest": "digest",
         "expected_sequence": "sequence",
         "grant_digest": "digest",

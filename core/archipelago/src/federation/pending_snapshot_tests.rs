@@ -13,7 +13,10 @@ fn copy(file: &PendingRequestsFile) -> PendingRequestsFile {
     serde_json::from_value(serde_json::to_value(file).unwrap()).unwrap()
 }
 fn equivalent(a: &PendingRequestsFile, b: &PendingRequestsFile) {
-    assert_eq!(serde_json::to_value(a).unwrap(), serde_json::to_value(b).unwrap());
+    assert_eq!(
+        serde_json::to_value(a).unwrap(),
+        serde_json::to_value(b).unwrap()
+    );
 }
 
 #[tokio::test]
@@ -26,12 +29,18 @@ async fn exact_mixed_journal_roundtrip_preserves_order_and_all_fields() {
     legacy.state = PendingState::Expired;
     file.requests.insert(0, legacy);
     file.request_receipts.push(RequestReceipt {
-        event: InboundRequestEvent { id: "ab".repeat(32), created_at: 1 },
+        event: InboundRequestEvent {
+            id: "ab".repeat(32),
+            created_at: 1,
+        },
         sender: peer.public_key().to_hex(),
     });
     file.unknown_cancels.push(UnknownCancel {
-        request_id: "cd".repeat(32), requester: peer.public_key().to_hex(),
-        recipient: local.public_key().to_hex(), created_at: 2, decision_id: "ef".repeat(32),
+        request_id: "cd".repeat(32),
+        requester: peer.public_key().to_hex(),
+        recipient: local.public_key().to_hex(),
+        created_at: 2,
+        decision_id: "ef".repeat(32),
     });
     let snapshot = to_snapshot(&file, &local.public_key().to_hex()).unwrap();
     assert_eq!(snapshot.known.len(), 2);
@@ -49,15 +58,24 @@ async fn exact_mixed_journal_roundtrip_preserves_order_and_all_fields() {
 async fn terminal_recovery_and_retry_resources_are_never_released() {
     let (dir, local, peer, file) = journal().await;
     let row_id = file.protected[0].row_id.clone();
-    local_decision_with_notification(dir.path(), &row_id,
-        PeerDecision::Cancel { reason: None }, false).await.unwrap();
+    local_decision_with_notification(
+        dir.path(),
+        &row_id,
+        PeerDecision::Cancel { reason: None },
+        false,
+    )
+    .await
+    .unwrap();
     let mut cancelled = load_pending_file(dir.path()).await.unwrap();
     cancelled.protected[0].attempts = 19;
     cancelled.protected[0].next_attempt = i64::MAX;
     let snapshot = to_snapshot(&cancelled, &local.public_key().to_hex()).unwrap();
     assert_eq!(snapshot.payloads.len(), 1);
     assert_eq!(snapshot.payloads[0]["future_bytes"], 0);
-    equivalent(&cancelled, &from_snapshot(snapshot, &local.public_key().to_hex()).unwrap());
+    equivalent(
+        &cancelled,
+        &from_snapshot(snapshot, &local.public_key().to_hex()).unwrap(),
+    );
     for terminal in [Terminal::Accepting, Terminal::Accepted, Terminal::Rejected] {
         let mut candidate = copy(&file);
         candidate.protected[0].terminal = Some(terminal);
@@ -66,7 +84,10 @@ async fn terminal_recovery_and_retry_resources_are_never_released() {
         let snapshot = to_snapshot(&candidate, &local.public_key().to_hex()).unwrap();
         assert_eq!(snapshot.payloads.len(), 1);
         assert_eq!(snapshot.payloads[0]["future_bytes"], 26624);
-        equivalent(&candidate, &from_snapshot(snapshot, &local.public_key().to_hex()).unwrap());
+        equivalent(
+            &candidate,
+            &from_snapshot(snapshot, &local.public_key().to_hex()).unwrap(),
+        );
     }
     assert!(to_snapshot(&file, &peer.public_key().to_hex()).is_err());
 }
@@ -84,10 +105,20 @@ async fn ambiguous_ownership_identity_and_retention_overflow_refuse() {
             3 => bad.requests[0].outbound = false,
             4 => bad.requests.clear(),
             5 => bad.protected[0].command.as_mut().unwrap().recipient = key.clone(),
-            6 => bad.request_receipts.push(RequestReceipt { event: InboundRequestEvent {
-                id: bad.protected[0].proof.id.to_hex(), created_at: 1 }, sender: peer.public_key().to_hex() }),
-            7 => bad.request_receipts.push(RequestReceipt { event: InboundRequestEvent {
-                id: "ab".repeat(32), created_at: u64::MAX }, sender: peer.public_key().to_hex() }),
+            6 => bad.request_receipts.push(RequestReceipt {
+                event: InboundRequestEvent {
+                    id: bad.protected[0].proof.id.to_hex(),
+                    created_at: 1,
+                },
+                sender: peer.public_key().to_hex(),
+            }),
+            7 => bad.request_receipts.push(RequestReceipt {
+                event: InboundRequestEvent {
+                    id: "ab".repeat(32),
+                    created_at: u64::MAX,
+                },
+                sender: peer.public_key().to_hex(),
+            }),
             8 => bad.protected[0].notify = true,
             _ => bad.requests[0].state = PendingState::Approved,
         }
@@ -113,7 +144,10 @@ async fn recovered_snapshot_cannot_drop_duplicate_or_modify_fields() {
             7 => snapshot.metadata["future_schema"] = json!(1),
             _ => snapshot.metadata["local_pubkey"] = json!("00".repeat(32)),
         }
-        assert!(from_snapshot(snapshot, &key).is_err(), "mutation {mutation}");
+        assert!(
+            from_snapshot(snapshot, &key).is_err(),
+            "mutation {mutation}"
+        );
     }
 }
 
@@ -126,7 +160,10 @@ async fn full_envelope_reservation_matches_prepared_actual_bytes() {
     let prepared = prepare(&file, &key, [255; 32], u64::MAX, u64::MAX, &[9; 32]).unwrap();
     let known_growth = known_reserved_bytes(&snapshot.known[0]).unwrap()
         - serde_json::to_vec(&snapshot.known[0]).unwrap().len();
-    assert_eq!(reservation, prepared.stored_bytes() - 28 + FUTURE_BYTES + known_growth);
+    assert_eq!(
+        reservation,
+        prepared.stored_bytes() - 28 + FUTURE_BYTES + known_growth
+    );
     assert!(prepare(&file, &key, [0; 32], 1, 0, &[9; 32]).is_err());
 }
 
@@ -158,9 +195,11 @@ async fn full_envelope_not_metadata_alone_controls_the_exact_boundary() {
     file.requests.push(row);
     let snapshot = to_snapshot(&file, &key).unwrap();
     let accounting = snapshot.account().unwrap();
-    let incarnation = [255_u8;32];
+    let incarnation = [255_u8; 32];
     let plain = serde_json::to_vec(&json!({"format":1_u32,"incarnation":incarnation,
-        "revision":u64::MAX,"watermark":u64::MAX,"snapshot":snapshot})).unwrap().len();
+        "revision":u64::MAX,"watermark":u64::MAX,"snapshot":snapshot}))
+    .unwrap()
+    .len();
     let envelope = plain - accounting.known - accounting.payloads - accounting.unknown;
     file.requests[1].message = Some("x".repeat(storage::ENVELOPE_BYTES - envelope));
     assert!(to_snapshot(&file, &key).is_ok());
@@ -188,8 +227,10 @@ async fn signed_event_bounds_are_checked_even_when_resource_pool_would_fit() {
     let (_dir, local, peer, mut file) = journal().await;
     let original_time = file.protected[0].proof.created_at;
     file.protected[0].proof = EventBuilder::new(Kind::EncryptedDirectMessage, "x".repeat(8192))
-        .tag(Tag::public_key(peer.public_key())).custom_created_at(original_time)
-        .sign_with_keys(&local).unwrap();
+        .tag(Tag::public_key(peer.public_key()))
+        .custom_created_at(original_time)
+        .sign_with_keys(&local)
+        .unwrap();
     file.requests[0].source_event_id = Some(file.protected[0].proof.id.to_hex());
     assert!(to_snapshot(&file, &local.public_key().to_hex()).is_err());
 }
@@ -199,24 +240,42 @@ async fn global_known_and_unknown_count_overflow_never_evicts() {
     let mut file = PendingRequestsFile::default();
     let local = "ff".repeat(32);
     for n in 0..4096 {
-        file.request_receipts.push(RequestReceipt { event: InboundRequestEvent {
-            id: format!("{n:064x}"), created_at: 0 }, sender: format!("{n:064x}") });
+        file.request_receipts.push(RequestReceipt {
+            event: InboundRequestEvent {
+                id: format!("{n:064x}"),
+                created_at: 0,
+            },
+            sender: format!("{n:064x}"),
+        });
     }
     assert!(to_snapshot(&file, &local).is_ok());
-    file.request_receipts.push(RequestReceipt { event: InboundRequestEvent {
-        id: format!("{:064x}", 4096), created_at: 0 }, sender: format!("{:064x}", 4096) });
+    file.request_receipts.push(RequestReceipt {
+        event: InboundRequestEvent {
+            id: format!("{:064x}", 4096),
+            created_at: 0,
+        },
+        sender: format!("{:064x}", 4096),
+    });
     assert!(to_snapshot(&file, &local).is_err());
     assert_eq!(file.request_receipts.len(), 4097);
     file.request_receipts.pop();
     for n in 5000..5512 {
-        file.unknown_cancels.push(UnknownCancel { request_id: format!("{n:064x}"),
-            requester: format!("{n:064x}"), recipient: local.clone(), created_at: 0,
-            decision_id: format!("{:064x}", n + 5000) });
+        file.unknown_cancels.push(UnknownCancel {
+            request_id: format!("{n:064x}"),
+            requester: format!("{n:064x}"),
+            recipient: local.clone(),
+            created_at: 0,
+            decision_id: format!("{:064x}", n + 5000),
+        });
     }
     assert!(to_snapshot(&file, &local).is_ok());
-    file.unknown_cancels.push(UnknownCancel { request_id: format!("{:064x}", 5512),
-        requester: format!("{:064x}", 5512), recipient: local.clone(), created_at: 0,
-        decision_id: format!("{:064x}", 10512) });
+    file.unknown_cancels.push(UnknownCancel {
+        request_id: format!("{:064x}", 5512),
+        requester: format!("{:064x}", 5512),
+        recipient: local.clone(),
+        created_at: 0,
+        decision_id: format!("{:064x}", 10512),
+    });
     assert!(to_snapshot(&file, &local).is_err());
     assert_eq!(file.unknown_cancels.len(), 513);
 }
@@ -225,13 +284,18 @@ async fn global_known_and_unknown_count_overflow_never_evicts() {
 fn full_resource_array_reserves_brackets_beyond_every_rows_delimiter() {
     // Accounting-only Values, not authenticated journal or signed codec evidence.
     let base = json!({"future_bytes": FUTURE_BYTES, "padding": ""});
-    let padding = storage::PAYLOAD_BYTES - 1 - FUTURE_BYTES - serde_json::to_vec(&base).unwrap().len();
+    let padding =
+        storage::PAYLOAD_BYTES - 1 - FUTURE_BYTES - serde_json::to_vec(&base).unwrap().len();
     let row = json!({"future_bytes": FUTURE_BYTES, "padding": "x".repeat(padding)});
-    let mut snapshot = storage::Snapshot { known: vec![], unknown: vec![],
-        payloads: vec![row; storage::PAYLOAD_COUNT], metadata: json!({}) };
-    assert!(reserved_bytes(&snapshot, [255;32], u64::MAX, u64::MAX).is_err());
+    let mut snapshot = storage::Snapshot {
+        known: vec![],
+        unknown: vec![],
+        payloads: vec![row; storage::PAYLOAD_COUNT],
+        metadata: json!({}),
+    };
+    assert!(reserved_bytes(&snapshot, [255; 32], u64::MAX, u64::MAX).is_err());
     snapshot.payloads[0]["padding"] = json!("x".repeat(padding - 1));
-    assert!(reserved_bytes(&snapshot, [255;32], u64::MAX, u64::MAX).is_ok());
+    assert!(reserved_bytes(&snapshot, [255; 32], u64::MAX, u64::MAX).is_ok());
 }
 
 #[tokio::test]
@@ -239,23 +303,41 @@ async fn per_remote_known_and_unknown_limits_are_independent() {
     let (_dir, local, peer, mut file) = journal().await;
     let key = local.public_key().to_hex();
     for n in 0..255 {
-        file.request_receipts.push(RequestReceipt { event: InboundRequestEvent {
-            id: format!("{n:064x}"), created_at: 1 }, sender: peer.public_key().to_hex() });
+        file.request_receipts.push(RequestReceipt {
+            event: InboundRequestEvent {
+                id: format!("{n:064x}"),
+                created_at: 1,
+            },
+            sender: peer.public_key().to_hex(),
+        });
     }
     assert!(to_snapshot(&file, &key).is_ok());
-    file.request_receipts.push(RequestReceipt { event: InboundRequestEvent {
-        id: format!("{:064x}", 999), created_at: 1 }, sender: peer.public_key().to_hex() });
+    file.request_receipts.push(RequestReceipt {
+        event: InboundRequestEvent {
+            id: format!("{:064x}", 999),
+            created_at: 1,
+        },
+        sender: peer.public_key().to_hex(),
+    });
     assert!(to_snapshot(&file, &key).is_err());
     file.request_receipts.pop();
     for n in 1000..1016 {
-        file.unknown_cancels.push(UnknownCancel { request_id: format!("{n:064x}"),
-            requester: peer.public_key().to_hex(), recipient: key.clone(), created_at: 1,
-            decision_id: format!("{:064x}", n + 1000) });
+        file.unknown_cancels.push(UnknownCancel {
+            request_id: format!("{n:064x}"),
+            requester: peer.public_key().to_hex(),
+            recipient: key.clone(),
+            created_at: 1,
+            decision_id: format!("{:064x}", n + 1000),
+        });
     }
     assert!(to_snapshot(&file, &key).is_ok());
-    file.unknown_cancels.push(UnknownCancel { request_id: format!("{:064x}", 2000),
-        requester: peer.public_key().to_hex(), recipient: key.clone(), created_at: 1,
-        decision_id: format!("{:064x}", 4000) });
+    file.unknown_cancels.push(UnknownCancel {
+        request_id: format!("{:064x}", 2000),
+        requester: peer.public_key().to_hex(),
+        recipient: key.clone(),
+        created_at: 1,
+        decision_id: format!("{:064x}", 4000),
+    });
     assert!(to_snapshot(&file, &key).is_err());
 }
 
@@ -273,13 +355,18 @@ async fn admitted_pending_compact_receipt_must_fit_accepting_transition() {
     file.protected[0].row_id = file.requests[0].id.clone();
     // Same admitted boundary intentionally exercised by authored test114 #8.
     // Correction may reject here prospectively rather than reserve invalid state.
-    if to_snapshot(&file, &key).is_err() { return; }
+    if to_snapshot(&file, &key).is_err() {
+        return;
+    }
     file.protected[0].terminal = Some(Terminal::Accepting);
     file.protected[0].decision_id = Some("11".repeat(32));
     // Sent is already the correct Accepting display state, proof/command unchanged.
     let transitioned = to_snapshot(&file, &key);
-    assert!(transitioned.is_ok(),
-        "admitted future reservation failed on compact terminal receipt: {:?}", transitioned.err());
+    assert!(
+        transitioned.is_ok(),
+        "admitted future reservation failed on compact terminal receipt: {:?}",
+        transitioned.err()
+    );
 }
 
 #[test]
@@ -290,11 +377,15 @@ fn prospective_known_array_reserves_brackets_beyond_delimiters() {
     let maximum = known_reserved_bytes(&row).unwrap();
     let padding = storage::COMPACT_BYTES - 1 - maximum;
     row["receipt"][4] = json!(format!("row{}", "x".repeat(padding)));
-    let mut snapshot = storage::Snapshot { known: vec![row; storage::KNOWN_COUNT],
-        unknown: vec![], payloads: vec![], metadata: json!({}) };
-    assert!(reserved_bytes(&snapshot, [255;32], u64::MAX, u64::MAX).is_err());
+    let mut snapshot = storage::Snapshot {
+        known: vec![row; storage::KNOWN_COUNT],
+        unknown: vec![],
+        payloads: vec![],
+        metadata: json!({}),
+    };
+    assert!(reserved_bytes(&snapshot, [255; 32], u64::MAX, u64::MAX).is_err());
     snapshot.known[0]["receipt"][4] = json!(format!("row{}", "x".repeat(padding - 1)));
-    assert!(reserved_bytes(&snapshot, [255;32], u64::MAX, u64::MAX).is_ok());
+    assert!(reserved_bytes(&snapshot, [255; 32], u64::MAX, u64::MAX).is_ok());
 }
 
 #[tokio::test]
@@ -303,11 +394,21 @@ async fn prospective_compact_boundary_fits_every_defined_terminal_representation
     let key = local.public_key().to_hex();
     let snapshot = to_snapshot(&file, &key).unwrap();
     let maximum = known_reserved_bytes(&snapshot.known[0]).unwrap();
-    file.requests[0].id.push_str(&"x".repeat(storage::COMPACT_BYTES - 1 - maximum));
+    file.requests[0]
+        .id
+        .push_str(&"x".repeat(storage::COMPACT_BYTES - 1 - maximum));
     file.protected[0].row_id = file.requests[0].id.clone();
     let snapshot = to_snapshot(&file, &key).unwrap();
-    assert_eq!(known_reserved_bytes(&snapshot.known[0]).unwrap(), storage::COMPACT_BYTES - 1);
-    for terminal in [Terminal::Accepting, Terminal::Accepted, Terminal::Rejected, Terminal::Cancelled] {
+    assert_eq!(
+        known_reserved_bytes(&snapshot.known[0]).unwrap(),
+        storage::COMPACT_BYTES - 1
+    );
+    for terminal in [
+        Terminal::Accepting,
+        Terminal::Accepted,
+        Terminal::Rejected,
+        Terminal::Cancelled,
+    ] {
         let mut projected = snapshot.known[0].clone();
         projected["receipt"][5] = serde_json::to_value(terminal).unwrap();
         projected["receipt"][6] = json!("f".repeat(64));
@@ -322,10 +423,16 @@ async fn prospective_compact_boundary_fits_every_defined_terminal_representation
 // establish paired-peer compatibility or replace the caller semantic verifier.
 #[tokio::test]
 async fn retry_name_provenance_survives_snapshot_roundtrip() {
-    for input in [None,
+    for input in [
+        None,
         Some(nostr_handshake::RpcNameInput { name: None }),
-        Some(nostr_handshake::RpcNameInput { name: Some(String::new()) }),
-        Some(nostr_handshake::RpcNameInput { name: Some("explicit-name".into()) })] {
+        Some(nostr_handshake::RpcNameInput {
+            name: Some(String::new()),
+        }),
+        Some(nostr_handshake::RpcNameInput {
+            name: Some("explicit-name".into()),
+        }),
+    ] {
         let (dir, local, peer) = super::super::tests::fixture().await;
         let mut command = super::super::tests::command("mapper-retry-name", &peer);
         command.payload.name = input.as_ref().and_then(|value| value.name.clone());

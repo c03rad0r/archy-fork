@@ -195,6 +195,10 @@ impl RpcHandler {
         &self,
         params: Option<serde_json::Value>,
     ) -> Result<serde_json::Value> {
+        anyhow::ensure!(
+            !crate::host_access::installed(),
+            "Remote firewall setup requires deployment admission"
+        );
         let params = params.ok_or_else(|| anyhow::anyhow!("Missing params"))?;
         let auth_key = params
             .get("auth_key")
@@ -252,6 +256,10 @@ impl RpcHandler {
 
     /// vpn.disconnect — Disable VPN.
     pub(super) async fn handle_vpn_disconnect(&self) -> Result<serde_json::Value> {
+        anyhow::ensure!(
+            !crate::host_access::installed(),
+            "VPN stop requires external owner decision"
+        );
         let mut config = vpn::load_config(&self.config.data_dir).await?;
         config.enabled = false;
         vpn::save_config(&self.config.data_dir, &config).await?;
@@ -365,6 +373,10 @@ impl RpcHandler {
         &self,
         params: Option<serde_json::Value>,
     ) -> Result<serde_json::Value> {
+        anyhow::ensure!(
+            !crate::host_access::installed(),
+            "NostrVPN participant changes require deployment admission"
+        );
         let params = params.ok_or_else(|| anyhow::anyhow!("Missing params"))?;
         let npub = params
             .get("npub")
@@ -459,6 +471,10 @@ impl RpcHandler {
         &self,
         params: Option<serde_json::Value>,
     ) -> Result<serde_json::Value> {
+        anyhow::ensure!(
+            !crate::host_access::installed(),
+            "WG peer creation requires external owner admission"
+        );
         let params = params.unwrap_or(serde_json::json!({}));
         let name = params
             .get("name")
@@ -724,6 +740,10 @@ impl RpcHandler {
         &self,
         params: Option<serde_json::Value>,
     ) -> Result<serde_json::Value> {
+        anyhow::ensure!(
+            !crate::host_access::installed(),
+            "WG peer removal requires external owner admission"
+        );
         let params = params.ok_or_else(|| anyhow::anyhow!("Missing params"))?;
         let name = params
             .get("name")

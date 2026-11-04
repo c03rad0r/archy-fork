@@ -362,6 +362,32 @@ init()
               </button>
             </div>
             <div class="overflow-y-auto flex-1 min-h-0 space-y-6 pr-1">
+              <!-- v2.0.1-alpha -->
+              <div>
+                <div class="flex items-center gap-2 mb-3">
+                  <span class="text-xs font-mono px-2 py-0.5 rounded bg-orange-500/20 text-orange-300">v2.0.1-alpha</span>
+                  <span class="text-xs text-white/40">October 31, 2026</span>
+                </div>
+                <div class="space-y-3 text-sm text-white/80 pl-3 border-l border-white/10">
+                  <p>Integrate the approved October UAT work and all 20 reviewed ngit proposals, preserving their contribution history.</p>
+                  <p>Use a higher numeric patch version than the 2.0.0 UAT builds so existing node updaters detect the published release.</p>
+                  <p>Add linked NIP-46 identities and signer-assisted dashboard login, including matching-code approval, cancellation, late-response handling and password/TOTP fallback.</p>
+                  <p>Keep app start, stop and restart requests in arrival order while background reconciliation yields to waiting commands.</p>
+                  <p>Launch sideloaded gated apps over HTTPS and preserve dashboard-only authorization for private app credentials.</p>
+                  <p>Add Routstr peer inference, model selling and listings, plus prepaid provider accounts that top up only the shortfall. Provider selection and spending remain explicit operator choices.</p>
+                  <p>Include Qortal, Podsteadr, KithMoot and private inference runtime packaging; preserve managed settings, credential protections and existing app data.</p>
+                  <p>Improve Cloud/media navigation, upload recovery, terminal ownership and paid-delivery recovery without a second payment.</p>
+                  <p>Add inbound-first Lightning setup guidance with readiness checks; preparing a peer connection does not fund a channel or submit a payment.</p>
+                  <p>Refresh GitWorkshop dependencies and include updated release/testing documentation.</p>
+                  <p>Ship Companion 0.5.38-debug (build 58), retaining the existing Android package and signer. Add management-404 fallback to the saved mesh origin, with encoded deep links preserved.</p>
+                  <p>C01/D09 protected isolation activation and migration remain disabled pending their separate installed qualification; included groundwork is not an activated isolation guarantee.</p>
+                  <p>Actual remote-signer interoperability, paid Routstr/provider and relay flows, optional-app installation and physical Companion acceptance remain separate from automated test results.</p>
+                  <p>Qortal retains its documented runtime/empty-cache provenance and packaging limitations. New backup-aware catalog entries require a supported node capability; no unsafe legacy fallback is fabricated.</p>
+                  <p>Metered ecash playback is unavailable in this UAT scope. Existing paid receipts and rental deadlines must be preserved; recovery must never repay.</p>
+                  <p>Historical Angor announcement recovery and the remaining post-1.8.22 regression items remain tracked follow-ups.</p>
+                  <p>OTA/ISO artifact, canary and physical installation acceptance must be recorded separately before announcing completion of this release.</p>
+                </div>
+              </div>
               <!-- v1.9.2-alpha -->
               <div>
                 <div class="flex items-center gap-2 mb-3">

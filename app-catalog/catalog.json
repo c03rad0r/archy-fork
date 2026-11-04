@@ -35,6 +35,40 @@
   },
   "apps": [
     {
+      "id": "kithmoot",
+      "author": "TheCryptoDonkey",
+      "title": "KithMoot",
+      "version": "0.5.4-archy.1",
+      "description": "An encrypted Nostr workspace with rooms, chat, invitation links and peer-to-peer calls. Preview package; calls require HTTPS and shared file storage is configured separately.",
+      "dockerImage": "localhost/archipelago-kithmoot:0.5.4-archy.1",
+      "category": "community",
+      "tier": "optional",
+      "icon": "/assets/img/app-icons/kithmoot.svg",
+      "repoUrl": "https://github.com/forgesworn/kithmoot"
+    },
+    {
+      "id": "llama-server",
+      "author": "ggml-org",
+      "title": "Llama Inference Runtime",
+      "version": "b9860",
+      "description": "Private CPU inference runtime for an explicitly imported GGUF model. No model downloads or host API ports. Intended as a Routstr upstream.",
+      "dockerImage": "localhost/archy-llama-server:b9860-archy1",
+      "category": "tools",
+      "tier": "optional",
+      "repoUrl": "https://github.com/ggml-org/llama.cpp"
+    },
+    {
+      "id": "routstr",
+      "author": "Routstr",
+      "title": "Routstr Provider",
+      "version": "0.5.0-archy3",
+      "description": "Private Cashu inference payment gateway for this node's llama-server. Accepts the node wallet's mints and pays earnings out to the node wallet's Lightning address. Mesh serving requires the authenticated FIPS gateway and an explicit opt-in; installation does not publish it.",
+      "dockerImage": "localhost/archy-routstr:0.5.0-archy3",
+      "category": "tools",
+      "tier": "optional",
+      "repoUrl": "https://github.com/Routstr/routstr-core"
+    },
+    {
       "id": "alby-hub",
       "title": "Alby Hub",
       "version": "1.23.0",
@@ -733,9 +767,9 @@
       "requires": [],
       "tier": "optional",
       "title": "Blossom",
-      "version": "6.4.1-archy.2",
+      "version": "6.4.1-archy.4",
       "description": "Local file storage for Nostr and websites, using your Archipelago signer. External publishing is a separate explicit choice.",
-      "dockerImage": "localhost/archipelago-blossom:6.4.1-archy.2",
+      "dockerImage": "localhost/archipelago-blossom:6.4.1-archy.4",
       "category": "data",
       "repoUrl": "https://github.com/hzrd149/blossom-server",
       "icon": "/assets/img/app-icons/blossom.svg"

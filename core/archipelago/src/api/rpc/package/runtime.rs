@@ -104,9 +104,7 @@ impl Admission {
         let (turn, data_dir, names) = match self {
             Admission::Now(turn, guard) => return Ok((turn, guard)),
             Admission::Deferred(turn, data_dir, names) => (turn, data_dir, names),
-            Admission::Queued(pending, data_dir, names) => {
-                (pending.await, data_dir, names)
-            }
+            Admission::Queued(pending, data_dir, names) => (pending.await, data_dir, names),
         };
         let guard = Guard::acquire_waiting(&data_dir, BACKGROUND_LOCK_WAIT).await?;
         guard.require_clear()?;
@@ -155,16 +153,18 @@ impl RpcHandler {
             return Err(anyhow::anyhow!("No containers found for {}", package_id));
         }
 
-        // Clear user-stopped flag — user explicitly started this app.
-        // Must happen BEFORE the spawn (ordering contract with crash recovery).
-        clear_package_user_stopped(&self.config.data_dir, package_id, &to_start).await;
+        validate_package_start(
+            self.orchestrator.as_deref(),
+            &self.config.data_dir,
+            package_id,
+            &to_start,
+        )
+        .await?;
 
         let package_id_owned = package_id.to_string();
         let companion_app_id = package_id_owned.clone();
         let orchestrator = self.orchestrator.clone();
         let state_manager = Arc::clone(&self.state_manager);
-        let pre_state =
-            flip_package_state(&state_manager, &package_id_owned, PackageState::Starting).await;
 
         install_log(&format!(
             "START: {} (containers: {:?})",
@@ -180,13 +180,26 @@ impl RpcHandler {
                 Err(e) => {
                     tracing::error!("package.start {} failed: {:#}", package_id_owned, e);
                     install_log(&format!("START FAIL: {} — {:#}", package_id_owned, e)).await;
-                    if let Some(prev) = pre_state {
-                        set_package_state(&state_manager, &package_id_owned, prev).await;
-                    }
                     return;
                 }
             };
             let _op_guard = op_lock.lock().await;
+            // Revalidate at execution time: uninstall may have completed while
+            // this request waited in the FIFO or for the lifecycle lock.
+            if let Err(e) = validate_package_start(
+                orchestrator.as_deref(),
+                &data_dir,
+                &package_id_owned,
+                &to_start,
+            )
+            .await
+            {
+                install_log(&format!("START REFUSED: {} — {e:#}", package_id_owned)).await;
+                return;
+            }
+            clear_package_user_stopped(&data_dir, &package_id_owned, &to_start).await;
+            let pre_state =
+                flip_package_state(&state_manager, &package_id_owned, PackageState::Starting).await;
             let result = if let Some(orchestrator) = orchestrator.as_ref() {
                 do_orchestrator_package_start(orchestrator.as_ref(), &to_start, &data_dir).await
             } else {
@@ -390,11 +403,6 @@ impl RpcHandler {
             containers = members.iter().map(|s| s.to_string()).collect();
         }
 
-        // Restart does not mark user-stopped; user wants the app to keep
-        // running. Clear any lingering marker so downstream layers don't
-        // interpret the brief podman stop as user intent.
-        clear_package_user_stopped(&self.config.data_dir, package_id, &containers).await;
-
         let package_id_owned = package_id.to_string();
         let companion_app_id = package_id_owned.clone();
         let to_restart = if single_orchestrator_app {
@@ -412,8 +420,13 @@ impl RpcHandler {
         };
         let state_manager = Arc::clone(&self.state_manager);
         let orchestrator = self.orchestrator.clone();
-        let pre_state =
-            flip_package_state(&state_manager, &package_id_owned, PackageState::Restarting).await;
+        validate_package_start(
+            orchestrator.as_deref(),
+            &self.config.data_dir,
+            package_id,
+            &to_restart,
+        )
+        .await?;
 
         install_log(&format!(
             "RESTART: {} (containers: {:?})",
@@ -429,13 +442,25 @@ impl RpcHandler {
                 Err(e) => {
                     tracing::error!("package.restart {} failed: {:#}", package_id_owned, e);
                     install_log(&format!("RESTART FAIL: {} — {:#}", package_id_owned, e)).await;
-                    if let Some(prev) = pre_state {
-                        set_package_state(&state_manager, &package_id_owned, prev).await;
-                    }
                     return;
                 }
             };
             let _op_guard = op_lock.lock().await;
+            if let Err(e) = validate_package_start(
+                orchestrator.as_deref(),
+                &data_dir,
+                &package_id_owned,
+                &to_restart,
+            )
+            .await
+            {
+                install_log(&format!("RESTART REFUSED: {} — {e:#}", package_id_owned)).await;
+                return;
+            }
+            clear_package_user_stopped(&data_dir, &package_id_owned, &to_restart).await;
+            let pre_state =
+                flip_package_state(&state_manager, &package_id_owned, PackageState::Restarting)
+                    .await;
             let result = if let Some(orchestrator) = orchestrator.as_ref() {
                 do_orchestrator_package_restart(orchestrator.as_ref(), &to_restart, &data_dir).await
             } else {
@@ -664,9 +689,15 @@ impl RpcHandler {
                 .await;
             // Resolve only raw entries from the fixed cleanup table. Validate
             // every target before allowing any removal command to run.
-            let data_dirs = get_data_dirs_for_app(package_id).iter().map(|path|
-                crate::container::data_manager::app_cleanup_target(
-                    self.config.runtime_data_dir(), &self.config.data_dir, path))
+            let data_dirs = get_data_dirs_for_app(package_id)
+                .iter()
+                .map(|path| {
+                    crate::container::data_manager::app_cleanup_target(
+                        self.config.runtime_data_dir(),
+                        &self.config.data_dir,
+                        path,
+                    )
+                })
                 .collect::<Result<Vec<_>>>()?;
             for dir in &data_dirs {
                 tracing::info!("Uninstall {}: removing data {}", package_id, dir.display());
@@ -678,7 +709,8 @@ impl RpcHandler {
                 match rm_out {
                     Ok(o) if !o.status.success() => {
                         let stderr = String::from_utf8_lossy(&o.stderr);
-                        let msg = format!("Failed to remove data {}: {}", dir.display(), stderr.trim());
+                        let msg =
+                            format!("Failed to remove data {}: {}", dir.display(), stderr.trim());
                         tracing::error!("Uninstall {}: {}", package_id, msg);
                         cleanup_errors.push(msg);
                     }
@@ -886,6 +918,28 @@ impl RpcHandler {
 /// exit-check verification from the original synchronous handler (critical
 /// for catching "podman start succeeded but container immediately exited"
 /// failure modes).
+async fn validate_package_start(
+    orchestrator: Option<&dyn crate::container::traits::ContainerOrchestrator>,
+    data_dir: &Path,
+    package_id: &str,
+    targets: &[String],
+) -> Result<()> {
+    crate::crash_recovery::start_installation_recorded(data_dir, package_id).await?;
+    for target in targets {
+        let installed =
+            crate::crash_recovery::start_installation_recorded(data_dir, target).await?;
+        if let Some(orchestrator) = orchestrator {
+            orchestrator.validate_start(target).await?;
+        } else {
+            anyhow::ensure!(
+                installed || inspect_runtime_container_state(target).await?.is_some(),
+                "App {package_id} is not installed; use package.install explicitly"
+            );
+        }
+    }
+    Ok(())
+}
+
 async fn do_package_start(to_start: &[String]) -> Result<()> {
     let mut errors = Vec::new();
     for (i, name) in to_start.iter().enumerate() {
@@ -2438,6 +2492,53 @@ pub(super) fn orchestrator_uninstall_app_ids(package_id: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     #[tokio::test]
+    async fn lifecycle_admission_queued_start_rechecks_uninstall_before_markers() {
+        use crate::container::update_transaction::Guard;
+        let dir = tempfile::tempdir().unwrap();
+        let id = "queued-installation-proof";
+        let targets = vec![id.to_owned()];
+        crate::crash_recovery::mark_installed(dir.path(), id).await;
+        crate::crash_recovery::mark_user_stopped(dir.path(), id).await;
+        super::validate_package_start(None, dir.path(), id, &targets)
+            .await
+            .unwrap();
+        let uninstall = Guard::acquire(dir.path()).unwrap();
+        let queued = super::admit_within(dir.path(), id, Duration::from_millis(1))
+            .await
+            .unwrap();
+        assert!(matches!(queued, super::Admission::Deferred(..)));
+        crate::crash_recovery::mark_user_uninstalled(dir.path(), id).await;
+        crate::crash_recovery::clear_installed(dir.path(), id).await;
+        let stopped = tokio::fs::read(dir.path().join("user-stopped.json"))
+            .await
+            .unwrap();
+        let removed = tokio::fs::read(dir.path().join("user-uninstalled.json"))
+            .await
+            .unwrap();
+        drop(uninstall);
+        let _held = queued.into_guard().await.unwrap();
+        assert!(
+            super::validate_package_start(None, dir.path(), id, &targets)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("uninstalled")
+        );
+        assert_eq!(
+            tokio::fs::read(dir.path().join("user-stopped.json"))
+                .await
+                .unwrap(),
+            stopped
+        );
+        assert_eq!(
+            tokio::fs::read(dir.path().join("user-uninstalled.json"))
+                .await
+                .unwrap(),
+            removed
+        );
+    }
+
+    #[tokio::test]
     async fn start_clears_stop_markers_on_container_names_that_differ_from_app_ids() {
         let dir = tempfile::tempdir().unwrap();
         // What package.stop marks for podsteadr: the package id, the live
@@ -2597,7 +2698,10 @@ mod tests {
         tokio::task::yield_now().await;
         drop(first);
         tokio::task::yield_now().await;
-        assert!(!third_task.is_finished(), "third command overtook unstarted second worker");
+        assert!(
+            !third_task.is_finished(),
+            "third command overtook unstarted second worker"
+        );
         let second_log = log.clone();
         let second_task = tokio::spawn(async move {
             let _held = second.into_guard().await.unwrap();
@@ -2606,7 +2710,9 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), async {
             second_task.await.unwrap();
             third_task.await.unwrap();
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
         assert_eq!(*log.lock().unwrap(), vec![2, 3]);
     }
 

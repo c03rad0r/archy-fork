@@ -12,9 +12,103 @@ use std::time::Duration;
 const CLIENT: &str = "/usr/libexec/archipelago-d09ctl";
 const MAX_RESPONSE: usize = 64 * 1024;
 
+/// Fresh authenticated owner projection, never the manager's view of dpkg files.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct OsUpdateStatus {
+    pub version: u32,
+    pub supported: bool,
+    pub plan_sha256: Option<String>,
+    pub phase: String,
+    pub installed_os: Option<String>,
+    pub installed_kernel: Option<String>,
+    pub running_kernel: Option<String>,
+    pub reboot_required: Option<bool>,
+    pub post_boot_verified: bool,
+}
+
+impl OsUpdateStatus {
+    pub(crate) fn validate(&self) -> Result<()> {
+        anyhow::ensure!(
+            self.version == 1
+                && matches!(
+                    self.phase.as_str(),
+                    "NO_OS_TRANSACTION"
+                        | "PREPARE"
+                        | "DOWNLOAD"
+                        | "VERIFIED"
+                        | "APPLY_INTENT"
+                        | "VERIFY"
+                        | "REBOOT_REQUIRED"
+                        | "POSTBOOT_CONFIRMED"
+                        | "RECONCILIATION_REQUIRED"
+                        | "UNKNOWN"
+                ),
+            "unsupported OS status"
+        );
+        for text in [
+            &self.installed_os,
+            &self.installed_kernel,
+            &self.running_kernel,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            anyhow::ensure!(
+                !text.is_empty()
+                    && text.len() <= 128
+                    && text.bytes().all(|b| (32..=126).contains(&b)),
+                "invalid OS observation"
+            );
+        }
+        if let Some(hash) = &self.plan_sha256 {
+            anyhow::ensure!(
+                hash.len() == 64
+                    && hash
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+                "invalid OS plan digest"
+            );
+        }
+        let confirmed = self.phase == "POSTBOOT_CONFIRMED";
+        anyhow::ensure!(
+            self.post_boot_verified == confirmed,
+            "OS postboot disposition"
+        );
+        anyhow::ensure!(
+            !confirmed
+                || (self.reboot_required == Some(false)
+                    && self.installed_kernel.is_some()
+                    && self.installed_kernel == self.running_kernel),
+            "OS kernel not confirmed"
+        );
+        anyhow::ensure!(
+            self.phase != "REBOOT_REQUIRED" || self.reboot_required == Some(true),
+            "OS reboot disposition"
+        );
+        anyhow::ensure!(
+            matches!(self.phase.as_str(), "NO_OS_TRANSACTION" | "UNKNOWN")
+                || (self.supported && self.plan_sha256.is_some()),
+            "OS plan/capability missing"
+        );
+        Ok(())
+    }
+
+    pub fn require_plan(&self, digest: &str) -> Result<()> {
+        self.validate()?;
+        anyhow::ensure!(!matches!(self.phase.as_str(), "UNKNOWN" | "RECONCILIATION_REQUIRED" | "APPLY_INTENT" | "VERIFY"),
+            "OS transaction requires administrator reconciliation; do not repeat dpkg or assume application rollback restores Debian packages");
+        anyhow::ensure!(self.supported, "OS updater upgrade required: ask the administrator to provision the protected OS updater");
+        anyhow::ensure!(self.plan_sha256.as_deref() == Some(digest), "OS plan is not admitted: ask the administrator to admit this exact signed release and maintenance operation");
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Status {
+    #[serde(default)]
+    pub os_update: Option<OsUpdateStatus>,
     pub schema_version: u32,
     pub state: String,
     pub reason: String,
@@ -27,10 +121,16 @@ pub struct Status {
     pub observed_at: Option<String>,
     pub receiving_backend_sha256: String,
     pub paired_frontend_sha256: String,
+    pub selected_release_digest: String,
+    pub config_action: String,
+    pub staging_generation: Option<String>,
 }
 
 impl Status {
     fn validate(self) -> Result<Self> {
+        if let Some(os) = &self.os_update {
+            os.validate()?;
+        }
         anyhow::ensure!(self.schema_version == 1, "unsupported D09 schema");
         anyhow::ensure!(
             self.target_binding_digest.len() == 64,
@@ -57,6 +157,15 @@ impl Status {
         );
         if self.state != "NO_D09_TRANSACTION" && self.state != "UNKNOWN" {
             anyhow::ensure!(
+                self.staging_generation
+                    .as_deref()
+                    .is_some_and(|v| v.len() == 32
+                        && v.bytes()
+                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                        && v.bytes().any(|b| b != b'0')),
+                "missing D09 staging generation"
+            );
+            anyhow::ensure!(
                 self.transaction_id
                     .as_deref()
                     .is_some_and(|v| !v.is_empty()),
@@ -74,6 +183,7 @@ impl Status {
             &self.composition_digest,
             &self.receiving_backend_sha256,
             &self.paired_frontend_sha256,
+            &self.selected_release_digest,
         ] {
             anyhow::ensure!(
                 value.len() == 64
@@ -84,6 +194,10 @@ impl Status {
             );
         }
         if self.state == "NARROW_ACTIVATION_OBSERVED" {
+            anyhow::ensure!(
+                matches!(self.config_action.as_str(), "APPLY" | "RESTORE"),
+                "missing completed disposition"
+            );
             let invocation =
                 std::env::var("INVOCATION_ID").context("missing current invocation")?;
             anyhow::ensure!(
@@ -111,9 +225,23 @@ impl Status {
             "observed_at": self.observed_at,
         })
     }
+
+    pub fn os_json(&self) -> serde_json::Value {
+        self.os_update.as_ref().map(|os| serde_json::to_value(os).expect("OS projection"))
+            .unwrap_or_else(|| serde_json::json!({"version":1,"supported":false,"phase":"UNSUPPORTED",
+                "plan_sha256":null,"installed_os":null,"installed_kernel":null,"running_kernel":null,
+                "reboot_required":null,"post_boot_verified":false}))
+    }
 }
 
 async fn invoke(operation: &str, extra: &[&str]) -> Result<Status> {
+    if crate::d09_transport::installed() {
+        return crate::d09_transport::invoke(operation, extra)?.validate();
+    }
+    anyhow::ensure!(
+        !crate::host_access::installed(),
+        "protected D09 descriptor required; no exec fallback"
+    );
     // Pin the fixed child and all ancestry before executing it. The installed
     // Python client verifies the live socket peer, challenge and accepted wire.
     for path in std::path::Path::new(CLIENT).ancestors() {
@@ -161,8 +289,29 @@ pub async fn inspect() -> Result<Status> {
     invoke("inspect", &[]).await
 }
 
-pub async fn prepare_apply() -> Result<Status> {
-    let status = invoke("prepare", &[]).await?;
+/// Activate only the immutable candidate already appointed by the independent
+/// root owner. This cannot select/download/install a release or create a grant.
+pub async fn activate_admitted() -> Result<Status> {
+    anyhow::ensure!(
+        crate::d09_transport::installed(),
+        "protected D09 descriptor required"
+    );
+    tokio::task::spawn_blocking(|| crate::d09_transport::invoke("activate-admitted", &[]))
+        .await??
+        .validate()
+}
+
+pub async fn prepare_apply(selected_release: &str, staging_generation: &str) -> Result<Status> {
+    let status = invoke(
+        "prepare",
+        &[
+            "--selected-release",
+            selected_release,
+            "--staging-generation",
+            staging_generation,
+        ],
+    )
+    .await?;
     anyhow::ensure!(
         matches!(
             status.state.as_str(),
@@ -201,6 +350,57 @@ pub async fn observe_current_invocation() -> Result<Status> {
 mod tests {
     use super::*;
 
+    fn os_status(phase: &str) -> OsUpdateStatus {
+        OsUpdateStatus {
+            version: 1,
+            supported: true,
+            plan_sha256: Some("a".repeat(64)),
+            phase: phase.into(),
+            installed_os: Some("Debian trixie".into()),
+            installed_kernel: Some("6.12-new".into()),
+            running_kernel: Some("6.12-old".into()),
+            reboot_required: Some(true),
+            post_boot_verified: false,
+        }
+    }
+
+    #[test]
+    fn os_completion_requires_distinct_postboot_observation() {
+        let mut os = os_status("REBOOT_REQUIRED");
+        assert!(os.validate().is_ok());
+        os.phase = "POSTBOOT_CONFIRMED".into();
+        assert!(os.validate().is_err());
+        os.post_boot_verified = true;
+        os.reboot_required = Some(false);
+        assert!(os.validate().is_err());
+        os.running_kernel = os.installed_kernel.clone();
+        assert!(os.validate().is_ok());
+        os.phase = "COMPLETE".into();
+        assert!(os.validate().is_err());
+    }
+
+    #[test]
+    fn os_apply_refuses_legacy_mismatched_and_uncertain_owner() {
+        let mut os = os_status("VERIFIED");
+        assert!(os.require_plan(&"a".repeat(64)).is_ok());
+        assert!(os.require_plan(&"b".repeat(64)).is_err());
+        for phase in [
+            "UNKNOWN",
+            "RECONCILIATION_REQUIRED",
+            "APPLY_INTENT",
+            "VERIFY",
+        ] {
+            os.phase = phase.into();
+            assert!(os.require_plan(&"a".repeat(64)).is_err());
+        }
+        os.phase = "NO_OS_TRANSACTION".into();
+        os.supported = false;
+        assert!(os.require_plan(&"a".repeat(64)).is_err());
+        os.phase = "UNKNOWN".into();
+        let error = os.require_plan(&"a".repeat(64)).unwrap_err();
+        assert!(error.to_string().contains("reconciliation"));
+    }
+
     #[test]
     fn strict_status_rejects_unknown_fields() {
         let value = br#"{"schema_version":1,"state":"UNKNOWN","reason":"x","transaction_id":null,"target_binding_digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","composition_digest":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","receipt_digest":null,"sequence":0,"service_invocation_id":null,"observed_at":null,"extra":true}"#;
@@ -210,6 +410,7 @@ mod tests {
     #[test]
     fn completion_is_narrow() {
         let base = Status {
+            os_update: None,
             schema_version: 1,
             state: "PENDING".into(),
             reason: "TEST".into(),
@@ -222,6 +423,9 @@ mod tests {
             observed_at: None,
             receiving_backend_sha256: "d".repeat(64),
             paired_frontend_sha256: "e".repeat(64),
+            selected_release_digest: "f".repeat(64),
+            config_action: "NONE".into(),
+            staging_generation: None,
         };
         assert!(!base.recovery_complete());
         let mut completed = base;

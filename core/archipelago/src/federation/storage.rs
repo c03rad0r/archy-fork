@@ -375,41 +375,86 @@ pub async fn add_node(data_dir: &Path, node: FederatedNode) -> Result<Vec<Federa
 /// The closure performs the actual visibility-changing rename, not an async
 /// write enqueue. Both guards travel with the job if its RPC waiter disappears.
 pub(crate) async fn commit_correlated_invite(
-    data_dir: &Path, code: &str, local_did: &str, local_onion: &str,
-    local_pubkey: &str, request_id: String, decision_id: String,
+    data_dir: &Path,
+    code: &str,
+    local_did: &str,
+    local_onion: &str,
+    local_pubkey: &str,
+    request_id: String,
+    decision_id: String,
     decision_guard: std::sync::Arc<tokio::sync::MutexGuard<'static, ()>>,
 ) -> Result<FederatedNode> {
-    commit_membership(data_dir, code, local_did, local_onion, local_pubkey,
-        request_id, decision_id, decision_guard, None, false).await
+    commit_membership(
+        data_dir,
+        code,
+        local_did,
+        local_onion,
+        local_pubkey,
+        request_id,
+        decision_id,
+        decision_guard,
+        None,
+        false,
+    )
+    .await
 }
 
-pub(crate) async fn commit_approver_membership(data_dir: &Path,
-    endpoint: super::correlated_membership::Endpoint, local_did: &str, local_onion: &str,
-    local_pubkey: &str, decision_guard: super::pending::correlation::protected_owner::effects::DecisionGuard,
+pub(crate) async fn commit_approver_membership(
+    data_dir: &Path,
+    endpoint: super::correlated_membership::Endpoint,
+    local_did: &str,
+    local_onion: &str,
+    local_pubkey: &str,
+    decision_guard: super::pending::correlation::protected_owner::effects::DecisionGuard,
     reconcile_only: bool,
 ) -> Result<FederatedNode> {
     endpoint.verify()?;
     let code = endpoint.observer_code()?;
-    commit_membership(data_dir, &code, local_did, local_onion, local_pubkey,
-        endpoint.request_id.clone(), endpoint.decision_id.clone(), decision_guard, Some(endpoint), reconcile_only).await
+    commit_membership(
+        data_dir,
+        &code,
+        local_did,
+        local_onion,
+        local_pubkey,
+        endpoint.request_id.clone(),
+        endpoint.decision_id.clone(),
+        decision_guard,
+        Some(endpoint),
+        reconcile_only,
+    )
+    .await
 }
 
-async fn commit_membership(data_dir: &Path, code: &str, local_did: &str, local_onion: &str,
-    local_pubkey: &str, request_id: String, decision_id: String,
+async fn commit_membership(
+    data_dir: &Path,
+    code: &str,
+    local_did: &str,
+    local_onion: &str,
+    local_pubkey: &str,
+    request_id: String,
+    decision_id: String,
     decision_guard: super::pending::correlation::protected_owner::effects::DecisionGuard,
     approver: Option<super::correlated_membership::Endpoint>,
     reconcile_only: bool,
 ) -> Result<FederatedNode> {
     use tokio::io::AsyncWriteExt;
     let invite = super::invites::parse_invite(code)?;
-    anyhow::ensure!(invite.trust_level == TrustLevel::Observer,
-        "C01 membership must be Observer");
-    anyhow::ensure!(crate::identity::did_key_from_pubkey_hex(&invite.pubkey)? == invite.did,
-        "C01 membership identity mismatch");
-    anyhow::ensure!(invite.did != local_did && invite.pubkey != local_pubkey
-        && (invite.onion.trim_end_matches(".onion").is_empty()
-            || invite.onion.trim_end_matches(".onion") != local_onion.trim_end_matches(".onion")),
-        "C01 membership cannot target self");
+    anyhow::ensure!(
+        invite.trust_level == TrustLevel::Observer,
+        "C01 membership must be Observer"
+    );
+    anyhow::ensure!(
+        crate::identity::did_key_from_pubkey_hex(&invite.pubkey)? == invite.did,
+        "C01 membership identity mismatch"
+    );
+    anyhow::ensure!(
+        invite.did != local_did
+            && invite.pubkey != local_pubkey
+            && (invite.onion.trim_end_matches(".onion").is_empty()
+                || invite.onion.trim_end_matches(".onion")
+                    != local_onion.trim_end_matches(".onion")),
+        "C01 membership cannot target self"
+    );
     let store_guard = FEDERATION_STORE_LOCK.lock().await;
     let dir = ensure_dir(data_dir).await?;
     // Strict raw storage reads preserve all existing relationships, including
@@ -425,55 +470,100 @@ async fn commit_membership(data_dir: &Path, code: &str, local_did: &str, local_o
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => RemovedFile::default(),
         Err(e) => return Err(e.into()),
     };
-    anyhow::ensure!(!removed.removed.iter().any(|r| r.did == invite.did),
-        "C01_ACCEPTANCE_RECOVERY_REQUIRED: peer removed; no new grant");
+    anyhow::ensure!(
+        !removed.removed.iter().any(|r| r.did == invite.did),
+        "C01_ACCEPTANCE_RECOVERY_REQUIRED: peer removed; no new grant"
+    );
     if let Some(endpoint) = approver.as_ref() {
-        let matching: Vec<_> = file.nodes.iter().filter(|n| n.did == invite.did || n.pubkey == invite.pubkey
-            || n.onion.trim_end_matches(".onion") == invite.onion.trim_end_matches(".onion")).collect();
+        let matching: Vec<_> = file
+            .nodes
+            .iter()
+            .filter(|n| {
+                n.did == invite.did
+                    || n.pubkey == invite.pubkey
+                    || n.onion.trim_end_matches(".onion") == invite.onion.trim_end_matches(".onion")
+            })
+            .collect();
         if !matching.is_empty() {
-            anyhow::ensure!(matching.len() == 1 && matching[0].did == invite.did
-                && matching[0].pubkey == invite.pubkey && matching[0].onion == invite.onion,
-                "C01 membership recovery ambiguous");
+            anyhow::ensure!(
+                matching.len() == 1
+                    && matching[0].did == invite.did
+                    && matching[0].pubkey == invite.pubkey
+                    && matching[0].onion == invite.onion,
+                "C01 membership recovery ambiguous"
+            );
             let node = (*matching[0]).clone();
             super::pending::correlation::protected_owner::effects::reconcile_approver(
-                data_dir, endpoint.clone(), (store_guard, decision_guard)).await?;
+                data_dir,
+                endpoint.clone(),
+                (store_guard, decision_guard),
+            )
+            .await?;
             return Ok(node);
         }
     }
-    anyhow::ensure!(!reconcile_only, "C01 membership truth absent; reconciliation cannot grant");
-    anyhow::ensure!(!file.nodes.iter().any(|n| n.did == invite.did || n.pubkey == invite.pubkey
-        || n.onion.trim_end_matches(".onion") == invite.onion.trim_end_matches(".onion")),
-        "C01_ACCEPTANCE_RECOVERY_REQUIRED: existing membership must be reconciled, not replaced");
+    anyhow::ensure!(
+        !reconcile_only,
+        "C01 membership truth absent; reconciliation cannot grant"
+    );
+    anyhow::ensure!(
+        !file.nodes.iter().any(|n| n.did == invite.did
+            || n.pubkey == invite.pubkey
+            || n.onion.trim_end_matches(".onion") == invite.onion.trim_end_matches(".onion")),
+        "C01_ACCEPTANCE_RECOVERY_REQUIRED: existing membership must be reconciled, not replaced"
+    );
     let node = FederatedNode {
-        trust_source: Some(TrustSource::Invite), did: invite.did, pubkey: invite.pubkey,
-        onion: invite.onion, name: None, trust_level: TrustLevel::Observer,
-        added_at: chrono::Utc::now().to_rfc3339(), last_seen: None, last_state: None,
-        fips_npub: invite.fips_npub, last_transport: None, last_transport_at: None,
-        last_sync_error: None, last_sync_error_at: None,
+        trust_source: Some(TrustSource::Invite),
+        did: invite.did,
+        pubkey: invite.pubkey,
+        onion: invite.onion,
+        name: None,
+        trust_level: TrustLevel::Observer,
+        added_at: chrono::Utc::now().to_rfc3339(),
+        last_seen: None,
+        last_state: None,
+        fips_npub: invite.fips_npub,
+        last_transport: None,
+        last_transport_at: None,
+        last_sync_error: None,
+        last_sync_error_at: None,
     };
     file.nodes.push(node.clone());
     let bytes = serde_json::to_vec_pretty(&file)?;
     let staged = StagedMembership(dir.join(format!("nodes.c01-{}.tmp", uuid::Uuid::new_v4())));
-    let mut output = fs::OpenOptions::new().write(true).create_new(true).mode(0o600)
-        .open(&staged.0).await?;
+    let mut output = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&staged.0)
+        .await?;
     output.write_all(&bytes).await?;
     output.sync_all().await?;
     drop(output);
     let directory = fs::File::open(&dir).await?.into_std().await;
     let destination = dir.join(NODES_FILE);
     let apply = move || {
-            let _decision = decision_guard;
-            let _store = store_guard;
-            std::fs::rename(&staged.0, &destination)?;
-            // Failure here is an uncertain effect, never a safe-to-reapply grant.
-            directory.sync_all()?;
-            drop(staged);
-            Ok(())
-        };
+        let _decision = decision_guard;
+        let _store = store_guard;
+        std::fs::rename(&staged.0, &destination)?;
+        // Failure here is an uncertain effect, never a safe-to-reapply grant.
+        directory.sync_all()?;
+        drop(staged);
+        Ok(())
+    };
     if let Some(endpoint) = approver {
-        super::pending::correlation::protected_owner::effects::approver_membership(data_dir, endpoint, apply).await?;
+        super::pending::correlation::protected_owner::effects::approver_membership(
+            data_dir, endpoint, apply,
+        )
+        .await?;
     } else {
-        super::pending::correlation::protected_owner::at_final_membership(data_dir, request_id, decision_id, apply).await?;
+        super::pending::correlation::protected_owner::at_final_membership(
+            data_dir,
+            request_id,
+            decision_id,
+            apply,
+        )
+        .await?;
     }
     Ok(node)
 }
@@ -489,11 +579,15 @@ impl Drop for StagedMembership {
 /// Reconcile an already committed exact membership without granting, demoting,
 /// replacing or reviving anything. Caller holds outbound_decision_guard; this
 /// store guard keeps observed truth stable through journal reconciliation.
-pub(crate) async fn reconcile_correlated_membership(data_dir: &Path, code: &str,
+pub(crate) async fn reconcile_correlated_membership(
+    data_dir: &Path,
+    code: &str,
 ) -> Result<Option<(FederatedNode, tokio::sync::MutexGuard<'static, ()>)>> {
     let invite = super::invites::parse_invite(code)?;
-    anyhow::ensure!(crate::identity::did_key_from_pubkey_hex(&invite.pubkey)? == invite.did,
-        "C01 reconciliation identity mismatch");
+    anyhow::ensure!(
+        crate::identity::did_key_from_pubkey_hex(&invite.pubkey)? == invite.did,
+        "C01 reconciliation identity mismatch"
+    );
     let _store = FEDERATION_STORE_LOCK.lock().await;
     let dir = data_dir.join(FEDERATION_DIR);
     let file: NodesFile = match fs::read(dir.join(NODES_FILE)).await {
@@ -506,15 +600,24 @@ pub(crate) async fn reconcile_correlated_membership(data_dir: &Path, code: &str,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => RemovedFile::default(),
         Err(e) => return Err(e.into()),
     };
-    if removed.removed.iter().any(|r| r.did == invite.did) { return Ok(None); }
-    let mut matches = file.nodes.into_iter().filter(|node| node.did == invite.did
-        || node.pubkey == invite.pubkey
-        || node.onion.trim_end_matches(".onion") == invite.onion.trim_end_matches(".onion"));
-    let Some(node) = matches.next() else { return Ok(None); };
-    anyhow::ensure!(matches.next().is_none() && node.did == invite.did
-        && node.pubkey == invite.pubkey
-        && node.onion.trim_end_matches(".onion") == invite.onion.trim_end_matches(".onion"),
-        "C01_ACCEPTANCE_RECOVERY_REQUIRED: membership truth ambiguous");
+    if removed.removed.iter().any(|r| r.did == invite.did) {
+        return Ok(None);
+    }
+    let mut matches = file.nodes.into_iter().filter(|node| {
+        node.did == invite.did
+            || node.pubkey == invite.pubkey
+            || node.onion.trim_end_matches(".onion") == invite.onion.trim_end_matches(".onion")
+    });
+    let Some(node) = matches.next() else {
+        return Ok(None);
+    };
+    anyhow::ensure!(
+        matches.next().is_none()
+            && node.did == invite.did
+            && node.pubkey == invite.pubkey
+            && node.onion.trim_end_matches(".onion") == invite.onion.trim_end_matches(".onion"),
+        "C01_ACCEPTANCE_RECOVERY_REQUIRED: membership truth ambiguous"
+    );
     Ok(Some((node, _store)))
 }
 
@@ -734,26 +837,49 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let key = hex::encode([1u8; 32]);
         let did = crate::identity::did_key_from_pubkey_hex(&key).unwrap();
-        let code = format!("fed1:{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
-            serde_json::json!({"did": did, "pubkey": key, "onion": "peer.onion",
-                "token": "fixture", "trust": "observer"}).to_string()));
+        let code = format!(
+            "fed1:{}",
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
+                serde_json::json!({"did": did, "pubkey": key, "onion": "peer.onion",
+                "token": "fixture", "trust": "observer"})
+                .to_string()
+            )
+        );
         let mut existing = make_node(&did, "peer.onion");
         existing.pubkey = key;
         save_nodes(dir.path(), &[existing]).await.unwrap();
         let path = dir.path().join(FEDERATION_DIR).join(NODES_FILE);
         let before = fs::read(&path).await.unwrap();
-        let error = commit_correlated_invite(dir.path(), &code, "local", "local.onion", "local-key",
-            "01".repeat(32), "02".repeat(32), std::sync::Arc::new(super::super::pending::outbound_decision_guard().await))
-            .await.unwrap_err();
+        let error = commit_correlated_invite(
+            dir.path(),
+            &code,
+            "local",
+            "local.onion",
+            "local-key",
+            "01".repeat(32),
+            "02".repeat(32),
+            std::sync::Arc::new(super::super::pending::outbound_decision_guard().await),
+        )
+        .await
+        .unwrap_err();
         assert!(error.to_string().contains("existing membership"));
         assert_eq!(fs::read(&path).await.unwrap(), before);
         remove_node(dir.path(), &did).await.unwrap();
         let removed_path = dir.path().join(FEDERATION_DIR).join(REMOVED_FILE);
         let removed = fs::read(&removed_path).await.unwrap();
         let before = fs::read(&path).await.unwrap();
-        let error = commit_correlated_invite(dir.path(), &code, "local", "local.onion", "local-key",
-            "01".repeat(32), "02".repeat(32), std::sync::Arc::new(super::super::pending::outbound_decision_guard().await))
-            .await.unwrap_err();
+        let error = commit_correlated_invite(
+            dir.path(),
+            &code,
+            "local",
+            "local.onion",
+            "local-key",
+            "01".repeat(32),
+            "02".repeat(32),
+            std::sync::Arc::new(super::super::pending::outbound_decision_guard().await),
+        )
+        .await
+        .unwrap_err();
         assert!(error.to_string().contains("peer removed"));
         assert_eq!(fs::read(&path).await.unwrap(), before);
         assert_eq!(fs::read(&removed_path).await.unwrap(), removed);
@@ -765,12 +891,26 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let key = hex::encode([1u8; 32]);
         let did = crate::identity::did_key_from_pubkey_hex(&key).unwrap();
-        let code = format!("fed1:{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
-            serde_json::json!({"did": did, "pubkey": key, "onion": "peer.onion",
-                "token": "fixture", "trust": "observer"}).to_string()));
-        assert!(commit_correlated_invite(dir.path(), &code, "local", "local.onion", "local-key",
-            "01".repeat(32), "02".repeat(32), std::sync::Arc::new(super::super::pending::outbound_decision_guard().await))
-            .await.is_err());
+        let code = format!(
+            "fed1:{}",
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
+                serde_json::json!({"did": did, "pubkey": key, "onion": "peer.onion",
+                "token": "fixture", "trust": "observer"})
+                .to_string()
+            )
+        );
+        assert!(commit_correlated_invite(
+            dir.path(),
+            &code,
+            "local",
+            "local.onion",
+            "local-key",
+            "01".repeat(32),
+            "02".repeat(32),
+            std::sync::Arc::new(super::super::pending::outbound_decision_guard().await)
+        )
+        .await
+        .is_err());
         assert!(!dir.path().join(FEDERATION_DIR).join(NODES_FILE).exists());
         let mut entries = fs::read_dir(dir.path().join(FEDERATION_DIR)).await.unwrap();
         assert!(entries.next_entry().await.unwrap().is_none());

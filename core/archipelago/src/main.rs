@@ -26,6 +26,8 @@ use tokio::sync::Notify;
 use tracing::info;
 
 mod api;
+mod app_master_admission;
+mod app_master_registration;
 mod app_ops;
 mod appgate;
 mod assistant;
@@ -57,8 +59,8 @@ mod content_server;
 mod content_snapshot;
 mod crash_recovery;
 mod credentials;
-mod data_model;
 mod d09_lifecycle;
+mod data_model;
 mod device_tokens;
 mod disk_monitor;
 mod electrs_status;
@@ -70,11 +72,9 @@ mod host_fixups;
 mod host_ip;
 mod identity;
 mod identity_manager;
+mod indeehub_media_transport;
 mod marketplace;
 mod media_registration;
-mod app_master_admission;
-mod app_master_registration;
-mod indeehub_media_transport;
 mod media_stream;
 mod mesh;
 mod mesh_ports;
@@ -85,12 +85,17 @@ mod network;
 mod node_message;
 mod nostr_discovery;
 // Dedicated native handshake transport; activation remains independently refused.
-mod handshake_transport;
 mod c01_launcher;
-mod c01_supervisor;
 mod c01_migration_control;
+mod c01_supervisor;
+mod d09_transport;
+mod handshake_transport;
 mod host_access;
-mod runtime_proxy;
+mod lightning_rental_protocol;
+mod native_publication_admission;
+mod native_rental_admission_client;
+mod native_rental_checkout;
+mod native_rental_peer;
 mod nostr_handshake;
 mod nostr_relays;
 #[cfg(test)]
@@ -102,17 +107,13 @@ mod publishing;
 mod rate_limit;
 mod registered_media;
 mod registered_rental_terms;
-mod rental_buyer;
-mod native_rental_checkout;
-mod native_rental_admission_client;
-mod native_rental_peer;
-mod lightning_rental_protocol;
-mod native_publication_admission;
 mod remote_signer;
+mod rental_buyer;
 mod rental_chunk_index;
 mod rental_readiness;
 mod routstr_listing;
 mod routstr_seller;
+mod runtime_proxy;
 pub mod seed;
 mod server;
 mod session;
@@ -141,6 +142,23 @@ use container::{
 use server::Server;
 
 fn main() -> Result<()> {
+    match std::env::args().nth(1).as_deref() {
+        Some("c01-power-prepare-v1") => return c01_supervisor::power("prepare"),
+        Some("c01-power-return-v1") => return c01_supervisor::power("return"),
+        Some("c01-power-observe-v1") => return c01_supervisor::power("observe"),
+        Some("c01-power-boot-v1") => return c01_supervisor::power("boot"),
+        Some("c01-epoch-lifetime-v1") => return c01_supervisor::power("epoch-probe"),
+        _ => {}
+    }
+    if std::env::args().nth(1).as_deref() == Some("tor-owner-v1") {
+        return api::rpc::tor::owner::transport::run_owner();
+    }
+    if std::env::args().nth(1).as_deref() == Some("c01-observe-nts-v1") {
+        return c01_supervisor::observe_nts();
+    }
+    if std::env::args().nth(1).as_deref() == Some("c01-provision-store-v1") {
+        return c01_launcher::provision_store();
+    }
     if std::env::args().nth(1).as_deref() == Some("runtime-read-v1") {
         return runtime_read::run_reader();
     }
@@ -156,13 +174,21 @@ fn main() -> Result<()> {
     if std::env::args().nth(1).as_deref() == Some("host-access-owner") {
         return host_access::run_owner();
     }
-    if std::env::args().nth(1).as_deref() == Some("c01-authority-v3") {
+    if std::env::args().nth(1).as_deref() == Some("network-settings-owner-v1") {
+        return c01_supervisor::run_network_settings();
+    }
+    if matches!(
+        std::env::args().nth(1).as_deref(),
+        Some("c01-authority-v3" | "c01-authority-v4")
+    ) {
         return c01_launcher::run_authority();
     }
     // Inherited capabilities occupy fixed descriptor slots. Consume them
     // before Tokio can allocate its own epoll/event descriptors in those slots.
     let c01_application = c01_launcher::prepare_application()?;
-    tokio::runtime::Builder::new_multi_thread().enable_all().build()?
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
         .block_on(run(c01_application))
 }
 
@@ -233,7 +259,7 @@ async fn run(c01_application: Option<c01_launcher::ApplicationLaunch>) -> Result
             println!("  -h, --help     Print this help and exit");
             return Ok(());
         }
-        Some("c01-managed-v3") | None => {}
+        Some("c01-managed-v6") | None => {}
         Some(other) => {
             eprintln!("archipelago: unknown command or option '{other}' (see --help)");
             std::process::exit(2);
@@ -256,11 +282,43 @@ async fn run(c01_application: Option<c01_launcher::ApplicationLaunch>) -> Result
 
     info!("Starting Archipelago Bitcoin Node OS");
 
+    if c01_application.is_some() {
+        // Fresh authenticated FD6 measurement before configuration/recovery or
+        // background feature startup can consume host operations. This checks
+        // executables only; it never replaces the supervisor's lifetime gate.
+        use host_access::capabilities::{self, Capability};
+        capabilities::qualify(&[Capability::Journal]).await?;
+    }
+
     let config = match c01_application.as_ref() {
-        Some(launch) => Config::load_bound_roots(launch.data_dir(), launch.runtime_data_dir()?).await?,
+        Some(launch) => {
+            Config::load_bound_roots(launch.data_dir(), launch.runtime_data_dir()?).await?
+        }
         None => Config::load().await?,
     };
     let protected_launch = c01_application.is_some();
+    let protected_host_policy = if protected_launch {
+        use fips::config::protected_owner::{self, Disposition, Operation};
+        let policy = protected_owner::startup_policy().await?;
+        if policy.fips == Disposition::Running {
+            use host_access::capabilities::{self, Capability};
+            capabilities::qualify(&[
+                Capability::FipsPeers,
+                Capability::FipsConnect,
+                Capability::FipsService,
+            ])
+            .await?;
+            fips::config::install(&fips::identity_dir_from(&config.data_dir)).await?;
+            protected_owner::request(Operation::FipsActive).await?;
+        }
+        if policy.wg == Disposition::Running {
+            protected_owner::request(Operation::WgActive).await?;
+            vpn::verify_protected_wg_peers(&config.data_dir).await?;
+        }
+        Some(policy)
+    } else {
+        None
+    };
     c01_launcher::start_background(&config.data_dir, c01_application)?;
 
     // Self-heal web-ui permissions. The OTA updater in <=v1.7.38 left
@@ -270,26 +328,28 @@ async fn run(c01_application: Option<c01_launcher::ApplicationLaunch>) -> Result
     // and repair if needed so a node auto-recovers after the next
     // service restart that follows a broken OTA.
     // Protected payload repair belongs to the independent lifecycle owner.
-    if !protected_launch { tokio::spawn(async move {
-        use std::os::unix::fs::PermissionsExt;
-        let web_ui = std::path::Path::new("/opt/archipelago/web-ui");
-        if let Ok(meta) = tokio::fs::metadata(web_ui).await {
-            let mode = meta.permissions().mode() & 0o777;
-            if mode & 0o005 != 0o005 {
-                tracing::warn!("web-ui perms {:o} not world-readable — self-healing", mode);
-                let _ = tokio::process::Command::new("sudo")
-                    .args([
-                        "-n",
-                        "chmod",
-                        "-R",
-                        "u=rwX,go=rX",
-                        "/opt/archipelago/web-ui",
-                    ])
-                    .status()
-                    .await;
+    if !protected_launch {
+        tokio::spawn(async move {
+            use std::os::unix::fs::PermissionsExt;
+            let web_ui = std::path::Path::new("/opt/archipelago/web-ui");
+            if let Ok(meta) = tokio::fs::metadata(web_ui).await {
+                let mode = meta.permissions().mode() & 0o777;
+                if mode & 0o005 != 0o005 {
+                    tracing::warn!("web-ui perms {:o} not world-readable — self-healing", mode);
+                    let _ = tokio::process::Command::new("sudo")
+                        .args([
+                            "-n",
+                            "chmod",
+                            "-R",
+                            "u=rwX,go=rX",
+                            "/opt/archipelago/web-ui",
+                        ])
+                        .status()
+                        .await;
+                }
             }
-        }
-    }); }
+        });
+    }
     info!("📁 Data directory: {}", config.data_dir.display());
 
     // Load user transport preferences so peer-to-peer call sites can
@@ -497,7 +557,6 @@ async fn run(c01_application: Option<c01_launcher::ApplicationLaunch>) -> Result
 
     let server = Server::new(config.clone(), orchestrator, dev_orchestrator).await?;
 
-
     // The FIPS peer listener is bound lazily by server::serve_with_shutdown
     // on a 30s poll of fips0 — so a post-onboarding fips.install brings it
     // online without needing an archipelago restart.
@@ -619,7 +678,9 @@ async fn run(c01_application: Option<c01_launcher::ApplicationLaunch>) -> Result
     disk_monitor::spawn_disk_monitor(config.data_dir.clone());
 
     // Restore WireGuard peers into wg0 (kernel loses them on every reboot).
-    {
+    if protected_host_policy.as_ref().map_or(true, |policy| {
+        policy.wg == fips::config::protected_owner::Disposition::Running
+    }) {
         let data_dir = config.data_dir.clone();
         tokio::spawn(async move {
             vpn::restore_wg_peers(&data_dir).await;
@@ -633,7 +694,11 @@ async fn run(c01_application: Option<c01_launcher::ApplicationLaunch>) -> Result
     // FIPS supervisor: auto-activate FIPS after onboarding (no Activate button
     // needed) and keep hole-punched paths to federation peers warm so peer dials
     // land on FIPS (the preferred transport) instead of falling back to Tor.
-    fips::spawn_fips_supervisor(config.data_dir.clone());
+    if protected_host_policy.as_ref().map_or(true, |policy| {
+        policy.fips == fips::config::protected_owner::Disposition::Running
+    }) {
+        fips::spawn_fips_supervisor(config.data_dir.clone());
+    }
 
     let startup_ms = startup_start.elapsed().as_millis();
     info!(

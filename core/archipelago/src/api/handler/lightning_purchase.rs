@@ -16,8 +16,16 @@ pub(crate) struct Operation {
 mod retained_source_tests {
     use super::*;
     use crate::content_lightning::{Invoice, InvoiceNode, Status};
-    use crate::content_server::retained_offer_test_support::{self as support, Fixture, Swap, PUBLIC};
-    use std::{path::PathBuf, sync::{Mutex, atomic::{AtomicUsize, Ordering}}};
+    use crate::content_server::retained_offer_test_support::{
+        self as support, Fixture, Swap, PUBLIC,
+    };
+    use std::{
+        path::PathBuf,
+        sync::{
+            atomic::{AtomicUsize, Ordering},
+            Mutex,
+        },
+    };
 
     #[derive(Default)]
     struct FakeNode {
@@ -25,24 +33,40 @@ mod retained_source_tests {
         invoice: Mutex<Option<Invoice>>,
     }
     impl InvoiceNode for FakeNode {
-        async fn prepare_creation(&self) -> Result<()> { Ok(()) }
-        async fn lookup(&self, _: &str) -> Result<Option<Invoice>> { Ok(self.invoice.lock().unwrap().clone()) }
+        async fn prepare_creation(&self) -> Result<()> {
+            Ok(())
+        }
+        async fn lookup(&self, _: &str) -> Result<Option<Invoice>> {
+            Ok(self.invoice.lock().unwrap().clone())
+        }
         async fn add(&self, binding: &Binding, preimage: &str) -> Result<()> {
             use sha2::Digest;
             self.creates.fetch_add(1, Ordering::SeqCst);
             *self.invoice.lock().unwrap() = Some(Invoice {
                 payment_hash: hex::encode(sha2::Sha256::digest(hex::decode(preimage)?)),
-                bolt11: "synthetic-settled-invoice".into(), price_sats: binding.price_sats,
-                state: "SETTLED".into(), paid_sats: Some(binding.price_sats),
+                bolt11: "synthetic-settled-invoice".into(),
+                price_sats: binding.price_sats,
+                state: "SETTLED".into(),
+                paid_sats: Some(binding.price_sats),
                 paid_msats: Some(binding.price_sats * 1000),
             });
             anyhow::bail!("simulated lost AddInvoice reply")
         }
-        async fn cancel(&self, _: &str) -> Result<()> { panic!("unexpected cancellation") }
+        async fn cancel(&self, _: &str) -> Result<()> {
+            panic!("unexpected cancellation")
+        }
     }
-    struct FakeDriver { manager: PathBuf, node: FakeNode }
+    struct FakeDriver {
+        manager: PathBuf,
+        node: FakeNode,
+    }
     impl InvoiceDriver for FakeDriver {
-        async fn drive(&self, journal: &Journal, binding: &Binding, cancel: bool) -> Result<Status> {
+        async fn drive(
+            &self,
+            journal: &Journal,
+            binding: &Binding,
+            cancel: bool,
+        ) -> Result<Status> {
             // Inspect the actual retained bytes at the financial boundary,
             // before permitting even a simulated AddInvoice.
             let source = journal.seller(binding)?.unwrap().source.unwrap();
@@ -54,13 +78,25 @@ mod retained_source_tests {
     async fn invoice_boundary_retains_admitted_bytes_and_never_reissues_after_root_swap() {
         for swap in [Swap::FileBrowserRoot, Swap::RuntimeAncestor] {
             let fixture = Fixture::new().await;
-            let driver = FakeDriver { manager: fixture.manager.clone(), node: FakeNode::default() };
+            let driver = FakeDriver {
+                manager: fixture.manager.clone(),
+                node: FakeNode::default(),
+            };
             let binding = fixture.binding();
             let hook = fixture.arm_swap(swap);
-            let create = Operation { binding: binding.clone(), action: "create".into() };
-            let response = fixture.handler.handle_lightning_purchase_with_driver(fixture.request(ROUTE, &create), &driver).await.unwrap();
+            let create = Operation {
+                binding: binding.clone(),
+                action: "create".into(),
+            };
+            let response = fixture
+                .handler
+                .handle_lightning_purchase_with_driver(fixture.request(ROUTE, &create), &driver)
+                .await
+                .unwrap();
             assert!(hook.fired());
-            let status: Status = serde_json::from_slice(&hyper::body::to_bytes(response.into_body()).await.unwrap()).unwrap();
+            let status: Status =
+                serde_json::from_slice(&hyper::body::to_bytes(response.into_body()).await.unwrap())
+                    .unwrap();
             assert_eq!(status.state, Phase::Settled);
             let source = status.source.as_ref().unwrap();
             fixture.assert_snapshots(&source.sha256, source.size);
@@ -68,11 +104,24 @@ mod retained_source_tests {
             fixture.unshare().await;
             let no_readmission = fixture.forbid_readmission();
             for action in ["create", "status", "download"] {
-                let operation = Operation { binding: binding.clone(), action: action.into() };
-                let response = fixture.handler.handle_lightning_purchase_with_driver(fixture.request(ROUTE, &operation), &driver).await.unwrap();
+                let operation = Operation {
+                    binding: binding.clone(),
+                    action: action.into(),
+                };
+                let response = fixture
+                    .handler
+                    .handle_lightning_purchase_with_driver(
+                        fixture.request(ROUTE, &operation),
+                        &driver,
+                    )
+                    .await
+                    .unwrap();
                 let bytes = hyper::body::to_bytes(response.into_body()).await.unwrap();
-                if action == "download" { assert_eq!(bytes.as_ref(), PUBLIC.as_slice()); }
-                else { assert_eq!(serde_json::from_slice::<Status>(&bytes).unwrap(), status); }
+                if action == "download" {
+                    assert_eq!(bytes.as_ref(), PUBLIC.as_slice());
+                } else {
+                    assert_eq!(serde_json::from_slice::<Status>(&bytes).unwrap(), status);
+                }
             }
             assert!(!no_readmission.fired());
             assert_eq!(driver.node.creates.load(Ordering::SeqCst), 1);
@@ -82,15 +131,32 @@ mod retained_source_tests {
     #[tokio::test]
     async fn changed_admitted_source_refuses_before_invoice_publication_or_dispatch() {
         let fixture = Fixture::new().await;
-        let driver = FakeDriver { manager: fixture.manager.clone(), node: FakeNode::default() };
+        let driver = FakeDriver {
+            manager: fixture.manager.clone(),
+            node: FakeNode::default(),
+        };
         let path = fixture.runtime.join("filebrowser/node_key");
-        let hook = support::install(&fixture.manager, move || std::fs::write(path, b"changed size").unwrap());
+        let hook = support::install(&fixture.manager, move || {
+            std::fs::write(path, b"changed size").unwrap()
+        });
         let binding = fixture.binding();
-        let operation = Operation { binding: binding.clone(), action: "create".into() };
-        assert!(fixture.handler.handle_lightning_purchase_with_driver(fixture.request(ROUTE, &operation), &driver).await.is_err());
+        let operation = Operation {
+            binding: binding.clone(),
+            action: "create".into(),
+        };
+        assert!(fixture
+            .handler
+            .handle_lightning_purchase_with_driver(fixture.request(ROUTE, &operation), &driver)
+            .await
+            .is_err());
         assert!(hook.fired());
         assert_eq!(driver.node.creates.load(Ordering::SeqCst), 0);
-        assert!(Journal::open(&fixture.manager).await.unwrap().seller(&binding).unwrap().is_none());
+        assert!(Journal::open(&fixture.manager)
+            .await
+            .unwrap()
+            .seller(&binding)
+            .unwrap()
+            .is_none());
         assert!(!fixture.manager.join("content-snapshots").exists());
     }
 }
@@ -98,12 +164,24 @@ mod retained_source_tests {
 // Keep the real financial adapter unchanged; tests inject this last boundary
 // while exercising authentication, source admission, snapshots and publication.
 trait InvoiceDriver {
-    async fn drive(&self, journal: &Journal, binding: &Binding, cancel: bool) -> Result<crate::content_lightning::Status>;
+    async fn drive(
+        &self,
+        journal: &Journal,
+        binding: &Binding,
+        cancel: bool,
+    ) -> Result<crate::content_lightning::Status>;
 }
 struct NativeInvoiceDriver<'a>(&'a crate::api::rpc::RpcHandler);
 impl InvoiceDriver for NativeInvoiceDriver<'_> {
-    async fn drive(&self, journal: &Journal, binding: &Binding, cancel: bool) -> Result<crate::content_lightning::Status> {
-        self.0.drive_external_invoice(journal, binding, cancel).await
+    async fn drive(
+        &self,
+        journal: &Journal,
+        binding: &Binding,
+        cancel: bool,
+    ) -> Result<crate::content_lightning::Status> {
+        self.0
+            .drive_external_invoice(journal, binding, cancel)
+            .await
     }
 }
 impl ApiHandler {
@@ -111,7 +189,8 @@ impl ApiHandler {
         &self,
         request: Request<Body>,
     ) -> Result<Response<Body>> {
-        self.handle_lightning_purchase_with_driver(request, &NativeInvoiceDriver(&self.rpc_handler)).await
+        self.handle_lightning_purchase_with_driver(request, &NativeInvoiceDriver(&self.rpc_handler))
+            .await
     }
 
     async fn handle_lightning_purchase_with_driver<D: InvoiceDriver>(
@@ -187,8 +266,12 @@ impl ApiHandler {
                     && crate::content_server::method_accepted(&item.access, "lightning"),
                 "Invoice price or accepted method changed"
             );
-            let source = crate::content_server::admit_payment_source(&self.config.data_dir, self.config.runtime_data_dir(), item)
-                .await?;
+            let source = crate::content_server::admit_payment_source(
+                &self.config.data_dir,
+                self.config.runtime_data_dir(),
+                item,
+            )
+            .await?;
             let data = self.config.data_dir.clone();
             let id = binding.content_id.clone();
             struct CancelCopy(std::sync::Arc<std::sync::atomic::AtomicBool>);

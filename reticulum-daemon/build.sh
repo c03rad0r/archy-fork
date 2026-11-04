@@ -58,7 +58,7 @@ if [ -n "$RNODECONF_SRC" ] && [ -f "$RNODECONF_SRC" ]; then
         --runtime-hook pyi_rthook_exit_builtins.py \
         --runtime-hook pyi_rthook_fix_flasher_executable.py \
         -d noarchive \
-        "$RNODECONF_SRC"
+        archy_rnodeconf.py
     echo "Built dist/archy-rnodeconf ($(du -h dist/archy-rnodeconf | cut -f1))"
 else
     echo "WARNING: rnodeconf.py not found at $RNODECONF_SRC (RNS version mismatch?) — skipping archy-rnodeconf build" >&2

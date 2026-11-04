@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -11,6 +12,33 @@ drift = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(drift)
 
 class CatalogCapabilities(unittest.TestCase):
+    def test_new_backup_app_has_only_a_capability_gated_manifest(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / 'catalog.json'
+            subprocess.run(['bash', str(ROOT / 'scripts/generate-app-catalog.sh'), str(target)], check=True, capture_output=True)
+            catalog = json.loads(target.read_text())
+            entry = catalog['apps']['qortal']
+            self.assertNotIn('manifest', entry)
+            self.assertNotIn('image', entry)
+            self.assertNotIn('images', entry)
+            self.assertEqual(entry['manifest_variants'][0]['requires'], ['runtime-migration-backup-v1'])
+            self.assertTrue(drift.load_catalog(target)['qortal']['backup_before_runtime_change'])
+            entry['manifest_variants'][0]['requires'].append('unknown-capability')
+            target.write_text(json.dumps(catalog))
+            self.assertNotIn('container', drift.load_catalog(target)['qortal'])
+
+    def test_existing_entry_without_legacy_manifest_is_still_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            baseline = json.loads((ROOT / 'releases/app-catalog.json').read_text())
+            baseline['apps']['qortal'] = {'version': '6.1.8'}
+            source = Path(directory) / 'baseline.json'
+            source.write_text(json.dumps(baseline))
+            target = Path(directory) / 'catalog.json'
+            result = subprocess.run(['bash', str(ROOT / 'scripts/generate-app-catalog.sh'), str(target)],
+                                    env={**os.environ, 'BASE_CATALOG': str(source)}, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('pre-migration BASE_CATALOG manifest is required', result.stderr)
+
     def test_generated_npm_migration_requires_gateway_support_and_preserves_old_manifest(self):
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / 'catalog.json'

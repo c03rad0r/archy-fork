@@ -20,7 +20,9 @@ spec.loader.exec_module(owner)
 def call(incarnation, method, **fields):
     req = dict(incarnation_id=incarnation, method=method, **fields)
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
-        conn.settimeout(10)
+        # A package checkpoint can wait for the explicitly bounded manager-bus
+        # proof window (max120s). This changes reply waiting, not authority life.
+        conn.settimeout(150 if method == 'os_checkpoint' else 10)
         conn.connect(str(owner.PRIVATE))
         pid, uid, gid = struct.unpack('3i', conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
         if uid != 0:
@@ -78,11 +80,11 @@ class Worker:
         return current['InvocationID']
 
     def disposition(self, name, action):
-        dest = owner.DESTINATIONS[name]
+        dest = owner.destinations(self.binding)[name]
         spec = self.binding['objects'][name]
         suffix = '.d09-' + self.transaction
-        staged = dest.with_name(dest.name + suffix + ('.new' if action == 'APPLY' else '.restore'))
-        retained = dest.with_name(dest.name + suffix + ('.old' if action == 'APPLY' else '.failed'))
+        staged = owner.snapshot(self.binding,name,'.new' if action=='APPLY' else '.restore')
+        retained = owner.snapshot(self.binding,name,'.old' if action=='APPLY' else '.failed')
         wanted = spec['new' if action == 'APPLY' else 'restore']
         before = spec['old' if action == 'APPLY' else 'new']
         absent = owner.digest(b'ABSENT')
@@ -97,7 +99,7 @@ class Worker:
         # Recovery may legitimately find the exact original preimage (including
         # absent config), but still journals/restores/reloads before activation.
         if current == wanted:
-            if action == 'APPLY' and not (old_intent and old_intent.get('object') == name):
+            if action == 'APPLY' and wanted != spec['old'] and not (old_intent and old_intent.get('object') == name):
                 if self.value['receipt']['phase'] not in ('CONFIG_COMMITTED', 'PAYLOAD_COMMITTED', 'RELOAD_INTENT', 'RELOADED', 'START_INTENT', 'AWAITING_OBSERVATION'):
                     raise ValueError('unattributed postimage')
             self.transition(phase, intent=intent)
@@ -108,20 +110,65 @@ class Worker:
             raise ValueError('missing/foreign staged payload')
         self.transition(phase, intent=intent)
         fd = secure(dest.parent, True)
+        stage_fd = None
         try:
+            stage_fd = secure(staged.parent, True)
             # Verify again under the externally provisioned writer exclusion.
             if owner.object_digest(dest) == before and before != absent:
                 if retained.exists() or retained.is_symlink():
                     raise ValueError('retained evidence collision')
-                os.rename(dest.name, retained.name, src_dir_fd=fd, dst_dir_fd=fd)
+                os.rename(dest.name, retained.name, src_dir_fd=fd, dst_dir_fd=stage_fd)
                 os.fsync(fd)
+                os.fsync(stage_fd)
             if wanted != absent:
-                os.rename(staged.name, dest.name, src_dir_fd=fd, dst_dir_fd=fd)
+                os.rename(staged.name, dest.name, src_dir_fd=stage_fd, dst_dir_fd=fd)
                 os.fsync(fd)
+                os.fsync(stage_fd)
             if owner.object_digest(dest) != wanted:
                 raise ValueError('postimage mismatch')
         finally:
+            if stage_fd is not None:
+                os.close(stage_fd)
             os.close(fd)
+
+    def await_start(self, action):
+        end = time.monotonic() + 130
+        while time.monotonic() < end:
+            self.refresh()
+            current = owner.service()
+            if current['ActiveState'] == 'active':
+                return self.observed_start(action)
+            if (self.value.get('intent') or {}).get('start_submission')=='ACKNOWLEDGED' and current['ActiveState'] == 'failed' and current['MainPID'] == '0' and current['Job'] in ('', '0', '0 /'):
+                raise ValueError('manager observed failed start')
+            time.sleep(.1)
+        raise StartPending('one submitted start remains unresolved')
+
+    def generation(self, method):
+        result=call(self.incarnation,'access_generation',action=method)
+        self.binding,self.value=result['binding'],result['value']
+        return result['access_generation']
+
+    def prepare_generation(self):
+        fresh=self.value['receipt']['phase']=='STOPPED'
+        if fresh:
+            # Inspect until the actual old supervisor/role lifetime is retired.
+            # No deadline can turn an unreaped role into transition authority.
+            while not self.generation('inspect')['quiescent']:
+                time.sleep(.1)
+            self.transition('ACCESS_INTENT')
+        state=self.generation('begin' if fresh else 'inspect')
+        if state['state']!='PENDING':
+            raise ValueError('C01 generation begin outcome requires external reconciliation')
+        self.transition('ACCESS_PREPARED')
+
+    def commit_generation(self):
+        fresh=self.value['receipt']['phase']=='PAYLOAD_COMMITTED'
+        if fresh:
+            self.transition('ACCESS_COMMIT_INTENT')
+        state=self.generation('commit' if fresh else 'inspect')
+        if state['state']!='COMMITTED':
+            raise ValueError('C01 generation commit outcome requires external reconciliation')
+        self.transition('ACCESS_COMMITTED')
 
     def execute(self, key, request):
         if request['operation'] == 'ACK_OBSERVATION':
@@ -132,6 +179,15 @@ class Worker:
                             preservation_observation_digest=obs['preservation_observation_digest'])
             return
         action = 'APPLY' if request['operation'] == 'APPLY' else 'RESTORE'
+        if 'os_update' in self.binding:
+            import os_update_executor
+            try:
+                os_update_executor.stage(self.binding, action, 'prepare',
+                    checkpoint=lambda: call(self.incarnation, 'os_checkpoint'))
+            except Exception as exc:
+                if self.value['receipt']['phase'] in ('DISPATCH_INTENT', 'HANDOFF_READY', 'EXECUTING'):
+                    raise OSPreparationRefused('OS preparation failed before service effects') from exc
+                raise
         r = self.value['receipt']
         if r['phase'] in ('AWAITING_OBSERVATION', 'COMPLETE', 'RETAINED') and r['config_action'] == action:
             if action == 'RESTORE' and request['reason'] == 'AUTOMATIC_FAILURE':
@@ -149,7 +205,9 @@ class Worker:
                 self.transition('AWAITING_OBSERVATION', consume=key,
                                 observed_invocation_id=self.observed_start(action))
                 return
-            raise ValueError('unresolved start outcome')
+            invocation = self.await_start(action)
+            self.transition('AWAITING_OBSERVATION', consume=key, observed_invocation_id=invocation)
+            return
         if r['phase'] in ('DISPATCH_INTENT', 'HANDOFF_READY', 'COMPLETE', 'AWAITING_OBSERVATION'):
             self.transition('EXECUTING', config_action=action, outcome='PENDING', reason='NONE',
                             namespace_observation_digest=None, preservation_observation_digest=None,
@@ -167,23 +225,36 @@ class Worker:
             except FileNotFoundError:
                 pass
             if not stopped:
-                owner.command('/usr/bin/systemctl', 'stop', owner.SERVICE)
-            current = owner.service()
-            if current['MainPID'] != '0' or current['ActiveState'] not in ('inactive', 'failed') or current['Job'] not in ('', '0', '0 /'):
-                raise ValueError('stop/exclusion unproven')
+                owner.command('/usr/bin/systemctl', 'stop', '--no-block', owner.SERVICE)
+            while True:
+                self.refresh()
+                current = owner.service()
+                if current['MainPID'] == '0' and current['ActiveState'] in ('inactive', 'failed') and current['Job'] in ('', '0', '0 /'):
+                    break
+                time.sleep(.1)
             self.transition('STOPPED')
+        if 'c01' in self.binding and self.value['receipt']['phase'] in ('STOPPED','ACCESS_INTENT'):
+            self.prepare_generation()
+        if 'os_update' in self.binding and self.value['receipt']['phase'] in ('STOPPED', 'ACCESS_PREPARED'):
+            import os_update_executor
+            os_update_executor.stage(self.binding, action, 'apply',
+                checkpoint=lambda: call(self.incarnation, 'os_checkpoint'))
         phase = self.value['receipt']['phase']
-        if phase in ('STOPPED', 'CONFIG_INTENT'):
+        if phase in ('STOPPED', 'ACCESS_PREPARED', 'CONFIG_INTENT'):
             if action == 'APPLY':
                 helper = pathlib.Path('/usr/libexec/archipelago-d09-prepare-workspace')
                 if owner.digest(read(helper)) != self.binding['helper_digest']:
                     raise ValueError('helper changed after admission')
                 # This helper deliberately rejects root and preserves existing
                 # Work/history. Its executable and HOME are fixed, not wire data.
-                owner.command('/usr/bin/setpriv', '--reuid=' + str(self.binding['requester_uid']),
-                              '--regid=' + str(self.binding['requester_gid']), '--init-groups',
-                              '/usr/bin/env', '-i', 'HOME=/home/archipelago', 'PATH=/usr/bin:/bin',
-                              '/bin/bash', str(helper), '/home/archipelago')
+                if 'c01' in self.binding:
+                    import d09_c01
+                    d09_c01.workspace(self.binding)
+                else:
+                    owner.command('/usr/bin/setpriv', '--reuid=' + str(self.binding['requester_uid']),
+                                  '--regid=' + str(self.binding['requester_gid']), '--init-groups',
+                                  '/usr/bin/env', '-i', 'HOME=/home/archipelago', 'PATH=/usr/bin:/bin',
+                                  '/bin/bash', str(helper), '/home/archipelago')
             spec = self.binding['objects']['config']
             self.transition('CONFIG_INTENT', intent=self.value['intent'], config_action=action,
                             config_pre_digest=spec['old'], config_post_digest=spec['new'],
@@ -192,7 +263,7 @@ class Worker:
             self.transition('CONFIG_COMMITTED', config_current_digest=owner.object_digest(owner.DESTINATIONS['config']))
         if self.value['receipt']['phase'] in ('CONFIG_COMMITTED', 'PAYLOAD_INTENT'):
             start = (self.value['intent'] or {}).get('object')
-            names = ['frontend', 'backend']
+            names = ['frontend', 'backend'] + (['launch'] if 'c01' in self.binding else [])
             if start in names:
                 names = names[names.index(start):]
             for name in names:
@@ -201,7 +272,9 @@ class Worker:
                 self.transition('PAYLOAD_INTENT', intent=dict(object=name, action=action, committed=True))
             self.transition('PAYLOAD_COMMITTED', frontend_restoration='SUCCEEDED' if action == 'RESTORE' else 'NOT_REQUIRED',
                             backend_restoration='SUCCEEDED' if action == 'RESTORE' else 'NOT_REQUIRED')
-        if self.value['receipt']['phase'] in ('PAYLOAD_COMMITTED', 'RELOAD_INTENT'):
+        if 'c01' in self.binding and self.value['receipt']['phase'] in ('PAYLOAD_COMMITTED','ACCESS_COMMIT_INTENT'):
+            self.commit_generation()
+        if self.value['receipt']['phase'] in ('PAYLOAD_COMMITTED', 'ACCESS_COMMITTED', 'RELOAD_INTENT'):
             reopening = self.value['receipt']['phase'] == 'RELOAD_INTENT'
             self.transition('RELOAD_INTENT')
             if reopening:
@@ -209,19 +282,55 @@ class Worker:
                     raise ValueError('reload result unresolved; no blind manager retry')
             else:
                 owner.command('/usr/bin/systemctl', 'daemon-reload')
-            effective = owner.command('/usr/bin/systemctl', 'show', owner.SERVICE,
-                                      '-p', 'ReadWritePaths', '-p', 'ProtectHome', '-p', 'ExecStart', '-p', 'DropInPaths')
+            effective = owner.effective_configuration()
             expected = self.binding['effective_config'][action]
             if owner.digest(effective.encode()) != expected:
                 raise ValueError('effective config differs from admission')
             self.transition('RELOADED', effective_config_observation_digest=expected)
         if self.value['receipt']['phase'] == 'RELOADED':
-            self.transition('START_INTENT')
+            self.transition('START_INTENT',intent={'start_submission':'INTENT','action':action})
             atomic(owner.PERMIT, canonical({'transaction_id': self.transaction}), 0o600)
             # Exactly one ordinary start. Lost replies leave START_INTENT.
-            owner.command('/usr/bin/systemctl', 'start', owner.SERVICE)
-            invocation = self.observed_start(action)
+            owner.command('/usr/bin/systemctl', 'start', '--no-block', owner.SERVICE)
+            self.transition('START_INTENT',intent={'start_submission':'ACKNOWLEDGED','action':action,'manager_job':owner.service()['Job']})
+            invocation = self.await_start(action)
             self.transition('AWAITING_OBSERVATION', consume=key, observed_invocation_id=invocation)
+
+    def reactivate(self):
+        """Externally consumed one-use grant for the retained exact generation."""
+        r = self.value['receipt']
+        action = r['config_action']
+        if r['phase'] == 'START_INTENT':
+            # Lost manager/owner acknowledgement: observation only, never start.
+            invocation = self.observed_start(action)
+            self.transition('AWAITING_OBSERVATION', observed_invocation_id=invocation)
+            return
+        if r['phase'] != 'REACTIVATION_READY' or action not in ('APPLY', 'RESTORE'):
+            raise ValueError('invalid external activation phase')
+        current = owner.service()
+        if current['MainPID'] != '0' or current['ActiveState'] not in ('inactive', 'failed') or current['Job'] not in ('', '0', '0 /'):
+            raise ValueError('activation process/job not drained')
+        generation = 'new' if action == 'APPLY' else 'restore'
+        for name, dest in owner.destinations(self.binding).items():
+            if owner.object_digest(dest) != self.binding['objects'][name][generation]:
+                raise ValueError('retained generation changed')
+        effective = owner.effective_configuration()
+        if owner.digest(effective.encode()) != self.binding['effective_config'][action]:
+            raise ValueError('retained effective configuration changed')
+        self.transition('START_INTENT', intent={'start_submission':'INTENT','action':action}, effective_config_observation_digest=owner.digest(effective.encode()))
+        atomic(owner.PERMIT, canonical({'transaction_id': self.transaction,
+            'execution_grant_digest': self.value['activation']['execution_grant_digest']}))
+        owner.command('/usr/bin/systemctl', 'start', '--no-block', owner.SERVICE)
+        self.transition('START_INTENT',intent={'start_submission':'ACKNOWLEDGED','action':action,'manager_job':owner.service()['Job']})
+        self.transition('AWAITING_OBSERVATION', observed_invocation_id=self.await_start(action))
+
+
+class StartPending(Exception):
+    pass
+
+
+class OSPreparationRefused(Exception):
+    pass
 
 
 def run(transaction, incarnation):
@@ -229,16 +338,34 @@ def run(transaction, incarnation):
     fcntl.flock(lock, fcntl.LOCK_EX)
     worker = Worker(transaction, incarnation)
     try:
+        if worker.value.get('activation'):
+            worker.reactivate()
+            worker.refresh()
         while worker.value['inbox']:
             key = worker.value['inbox'][0]
             worker.execute(key, worker.value['requests'][key]['request'])
             worker.refresh()
+    except StartPending:
+        # Preserve the exact intent/permit/notice. No timeout authorizes a start.
+        return
+    except OSPreparationRefused:
+        # A rejected dependency/repository plan must not enter the generic
+        # post-effects recovery path, which deliberately stops the manager.
+        worker.transition('CONFLICT', intent=worker.value['intent'], outcome='RECOVERY_REQUIRED', reason='PARTIAL_RECOVERY')
+        raise
     except Exception:
         # A definitively failed ordinary activation may use the admitted failure
         # scope once. Unknown manager jobs/processes must remain held instead.
         r = worker.value['receipt']
+        if worker.value.get('activation') and r['phase'] == 'START_INTENT':
+            try:
+                invocation = worker.observed_start(r['config_action'])
+                worker.transition('AWAITING_OBSERVATION', observed_invocation_id=invocation)
+                return
+            except Exception:
+                pass
         current = owner.service()
-        if r['phase'] == 'START_INTENT' and r['config_action'] == 'APPLY' and current['MainPID'] == '0' and current['ActiveState'] in ('inactive', 'failed') and current['Job'] in ('', '0', '0 /'):
+        if not worker.value.get('activation') and (worker.value.get('intent') or {}).get('start_submission')=='ACKNOWLEDGED' and r['phase'] == 'START_INTENT' and r['config_action'] == 'APPLY' and current['MainPID'] == '0' and current['ActiveState'] in ('inactive', 'failed') and current['Job'] in ('', '0', '0 /'):
             try:
                 worker.transition('EXECUTING', config_action='RESTORE', outcome='PENDING', reason='AUTOMATIC_FAILURE')
                 worker.execute(key, dict(worker.value['requests'][key]['request'], operation='RECOVER'))

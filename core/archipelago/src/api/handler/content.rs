@@ -350,8 +350,12 @@ impl ApiHandler {
             ));
         }
 
-        if let Err(error) =
-            content_server::ensure_payment_source_available_with_runtime(&self.config.data_dir, self.config.runtime_data_dir(), item).await
+        if let Err(error) = content_server::ensure_payment_source_available_with_runtime(
+            &self.config.data_dir,
+            self.config.runtime_data_dir(),
+            item,
+        )
+        .await
         {
             return Ok(build_response(
                 StatusCode::CONFLICT,
@@ -493,8 +497,12 @@ impl ApiHandler {
             ));
         }
 
-        if let Err(error) =
-            content_server::ensure_payment_source_available_with_runtime(&self.config.data_dir, self.config.runtime_data_dir(), item).await
+        if let Err(error) = content_server::ensure_payment_source_available_with_runtime(
+            &self.config.data_dir,
+            self.config.runtime_data_dir(),
+            item,
+        )
+        .await
         {
             return Ok(build_response(
                 StatusCode::CONFLICT,
@@ -624,7 +632,13 @@ impl ApiHandler {
             ));
         }
 
-        match content_server::serve_content_preview_with_runtime(&config.data_dir, config.runtime_data_dir(), content_id).await {
+        match content_server::serve_content_preview_with_runtime(
+            &config.data_dir,
+            config.runtime_data_dir(),
+            content_id,
+        )
+        .await
+        {
             Ok(content_server::PreviewResult::Stream(body)) => body.into_response(),
             Ok(content_server::PreviewResult::FullContent(bytes, mime_type)) => {
                 let len = bytes.len();

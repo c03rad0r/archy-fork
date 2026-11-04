@@ -1113,7 +1113,8 @@ impl RpcHandler {
         // derived entropy above. This unifies both init paths on one password
         // source — the divergence here is what left wallets locked fleet-wide.
         let _ = wallet_password; // accepted for API compat; superseded by the per-node secret
-        let node_wallet_pw = crate::container::lnd::ensure_wallet_password_at(&self.config.data_dir).await?;
+        let node_wallet_pw =
+            crate::container::lnd::ensure_wallet_password_at(&self.config.data_dir).await?;
         let wallet_password_b64 =
             base64::engine::general_purpose::STANDARD.encode(node_wallet_pw.as_bytes());
 

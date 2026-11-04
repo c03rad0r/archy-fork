@@ -113,24 +113,36 @@ impl Config {
 
     fn validate_launch_binding(&self, data_dir: &Path, runtime_data_dir: &Path) -> Result<()> {
         anyhow::ensure!(!self.dev_mode, "C01 requires production configuration");
-        anyhow::ensure!(self.data_dir == data_dir && data_dir.is_absolute(),
-            "C01 configured data directory differs from supervisor");
-        anyhow::ensure!(data_dir.is_dir() && data_dir.canonicalize()? == data_dir,
-            "C01 configured data directory must remain canonical");
-        anyhow::ensure!(self.runtime_data_dir.as_deref() == Some(runtime_data_dir)
-            && runtime_data_dir.is_absolute(),
-            "C01 configured runtime data directory differs from supervisor or is implicit");
-        anyhow::ensure!(runtime_data_dir.is_dir() && runtime_data_dir.canonicalize()? == runtime_data_dir,
-            "C01 configured runtime data directory must remain canonical");
-        anyhow::ensure!(!runtime_data_dir.starts_with(data_dir) && !data_dir.starts_with(runtime_data_dir),
-            "C01 manager and runtime data directories must be separate trees");
+        anyhow::ensure!(
+            self.data_dir == data_dir && data_dir.is_absolute(),
+            "C01 configured data directory differs from supervisor"
+        );
+        anyhow::ensure!(
+            data_dir.is_dir() && data_dir.canonicalize()? == data_dir,
+            "C01 configured data directory must remain canonical"
+        );
+        anyhow::ensure!(
+            self.runtime_data_dir.as_deref() == Some(runtime_data_dir)
+                && runtime_data_dir.is_absolute(),
+            "C01 configured runtime data directory differs from supervisor or is implicit"
+        );
+        anyhow::ensure!(
+            runtime_data_dir.is_dir() && runtime_data_dir.canonicalize()? == runtime_data_dir,
+            "C01 configured runtime data directory must remain canonical"
+        );
+        anyhow::ensure!(
+            !runtime_data_dir.starts_with(data_dir) && !data_dir.starts_with(runtime_data_dir),
+            "C01 manager and runtime data directories must be separate trees"
+        );
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
             let manager = std::fs::metadata(data_dir)?;
             let runtime = std::fs::metadata(runtime_data_dir)?;
-            anyhow::ensure!((manager.dev(), manager.ino()) != (runtime.dev(), runtime.ino()),
-                "C01 manager and runtime data directories alias the same inode");
+            anyhow::ensure!(
+                (manager.dev(), manager.ino()) != (runtime.dev(), runtime.ino()),
+                "C01 manager and runtime data directories alias the same inode"
+            );
         }
         Ok(())
     }
@@ -339,15 +351,25 @@ mod tests {
         let canonical = root.path().canonicalize().unwrap();
         let runtime = tempfile::tempdir().unwrap();
         let runtime = runtime.path().canonicalize().unwrap();
-        let mut config = Config { data_dir: canonical.clone(), runtime_data_dir: Some(runtime.clone()), ..Config::default() };
+        let mut config = Config {
+            data_dir: canonical.clone(),
+            runtime_data_dir: Some(runtime.clone()),
+            ..Config::default()
+        };
         assert!(config.validate_launch_binding(&canonical, &runtime).is_ok());
         config.dev_mode = true;
-        assert!(config.validate_launch_binding(&canonical, &runtime).is_err());
+        assert!(config
+            .validate_launch_binding(&canonical, &runtime)
+            .is_err());
         config.dev_mode = false;
         config.data_dir = canonical.join("must-not-be-created");
-        assert!(config.validate_launch_binding(&canonical, &runtime).is_err());
+        assert!(config
+            .validate_launch_binding(&canonical, &runtime)
+            .is_err());
         assert!(!config.data_dir.exists());
-        assert!(config.validate_launch_binding(&config.data_dir, &runtime).is_err());
+        assert!(config
+            .validate_launch_binding(&config.data_dir, &runtime)
+            .is_err());
         assert!(!config.data_dir.exists());
         let alias = canonical.join("alias");
         std::os::unix::fs::symlink(&canonical, &alias).unwrap();
@@ -366,7 +388,10 @@ mod tests {
         assert_eq!(restored.runtime_data_dir(), Path::new("/legacy-data"));
         restored.runtime_data_dir = Some(PathBuf::from("/original-container-data"));
         let restored: Config = toml::from_str(&toml::to_string(&restored).unwrap()).unwrap();
-        assert_eq!(restored.runtime_data_dir(), Path::new("/original-container-data"));
+        assert_eq!(
+            restored.runtime_data_dir(),
+            Path::new("/original-container-data")
+        );
         assert_eq!(restored.data_dir, Path::new("/legacy-data"));
     }
 
@@ -379,10 +404,18 @@ mod tests {
         std::fs::create_dir(&runtime).unwrap();
         let manager = manager.canonicalize().unwrap();
         let runtime = runtime.canonicalize().unwrap();
-        let mut config = Config { data_dir: manager.clone(), ..Config::default() };
+        let mut config = Config {
+            data_dir: manager.clone(),
+            ..Config::default()
+        };
         assert!(config.validate_launch_binding(&manager, &runtime).is_err());
-        for invalid in [manager.clone(), manager.join("nested"), root.path().to_owned(),
-            runtime.join("missing"), PathBuf::from("relative")] {
+        for invalid in [
+            manager.clone(),
+            manager.join("nested"),
+            root.path().to_owned(),
+            runtime.join("missing"),
+            PathBuf::from("relative"),
+        ] {
             config.runtime_data_dir = Some(invalid.clone());
             assert!(config.validate_launch_binding(&manager, &invalid).is_err());
         }
@@ -398,7 +431,9 @@ mod tests {
 
     #[tokio::test]
     async fn protected_single_root_loader_fails_closed_before_wiring() {
-        assert!(Config::load_bound(Path::new("/must-not-create-manager")).await.is_err());
+        assert!(Config::load_bound(Path::new("/must-not-create-manager"))
+            .await
+            .is_err());
     }
 
     #[test]

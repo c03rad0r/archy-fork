@@ -14,6 +14,9 @@ use serde::Serialize;
 use std::path::Path;
 use tokio::process::Command;
 
+#[path = "protected_owner.rs"]
+pub(crate) mod protected_owner;
+
 use super::{
     DAEMON_CONFIG_PATH, DAEMON_KEY_PATH, DAEMON_PUB_PATH, DEFAULT_TCP_PORT, PUBLISHED_UDP_PORT,
 };
@@ -209,6 +212,17 @@ pub fn render_config_yaml() -> String {
 /// Install the local FIPS key + rendered config into `/etc/fips/`.
 /// Requires the seed-derived key to already exist at `identity_dir/fips_key`.
 pub async fn install(identity_dir: &Path) -> Result<()> {
+    if crate::host_access::installed() {
+        // Deployment owns the protected key copy. Only public identity is sent;
+        // the owner derives it again from the retained protected private key.
+        let public = tokio::fs::read(identity_dir.join("fips_key.pub")).await?;
+        let public = nostr_sdk::PublicKey::from_slice(&public)
+            .context("FIPS public identity requires explicit legacy migration")?;
+        return protected_owner::request(protected_owner::Operation::FipsIdentity {
+            public: public.to_bytes(),
+        })
+        .await;
+    }
     let src_key = identity_dir.join("fips_key");
     let src_pub = identity_dir.join("fips_key.pub");
     if !src_key.exists() {

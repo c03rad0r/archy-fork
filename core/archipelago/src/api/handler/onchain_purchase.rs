@@ -15,12 +15,21 @@ pub(crate) struct Operation {
 #[cfg(test)]
 mod retained_source_tests {
     use super::*;
-    use crate::content_onchain::{ChainNetwork};
+    use crate::content_onchain::ChainNetwork;
     use crate::content_onchain_seller::{Allocation, Record, Wallet};
-    use crate::content_server::retained_offer_test_support::{self as support, Fixture, Swap, PUBLIC};
-    use std::{path::PathBuf, sync::atomic::{AtomicUsize, Ordering}};
+    use crate::content_server::retained_offer_test_support::{
+        self as support, Fixture, Swap, PUBLIC,
+    };
+    use std::{
+        path::PathBuf,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
 
-    struct FakeWallet { manager: PathBuf, networks: AtomicUsize, allocations: AtomicUsize }
+    struct FakeWallet {
+        manager: PathBuf,
+        networks: AtomicUsize,
+        allocations: AtomicUsize,
+    }
     impl Wallet for FakeWallet {
         async fn network(&self) -> Result<ChainNetwork> {
             self.networks.fetch_add(1, Ordering::SeqCst);
@@ -37,38 +46,79 @@ mod retained_source_tests {
             self.allocations.fetch_add(1, Ordering::SeqCst);
             let mut script = vec![0, 20];
             script.extend([17u8; 20]);
-            Ok(bitcoin::Address::from_script(&bitcoin::ScriptBuf::from_bytes(script), bitcoin::Network::Regtest)?.to_string())
+            Ok(bitcoin::Address::from_script(
+                &bitcoin::ScriptBuf::from_bytes(script),
+                bitcoin::Network::Regtest,
+            )?
+            .to_string())
         }
-        async fn received(&self, _: &str, _: u64) -> Result<bool> { Ok(true) }
+        async fn received(&self, _: &str, _: u64) -> Result<bool> {
+            Ok(true)
+        }
     }
     #[tokio::test]
     async fn address_boundary_retains_admitted_bytes_and_recovery_never_reallocates() {
         for swap in [Swap::FileBrowserRoot, Swap::RuntimeAncestor] {
             let fixture = Fixture::new().await;
-            let wallet = FakeWallet { manager: fixture.manager.clone(), networks: AtomicUsize::new(0), allocations: AtomicUsize::new(0) };
+            let wallet = FakeWallet {
+                manager: fixture.manager.clone(),
+                networks: AtomicUsize::new(0),
+                allocations: AtomicUsize::new(0),
+            };
             let binding = fixture.binding();
             let hook = fixture.arm_swap(swap);
-            let offer = Operation { binding: binding.clone(), action: "offer".into() };
-            let response = fixture.handler.handle_onchain_purchase_with_wallet(fixture.request(ROUTE, &offer), &wallet).await.unwrap();
+            let offer = Operation {
+                binding: binding.clone(),
+                action: "offer".into(),
+            };
+            let response = fixture
+                .handler
+                .handle_onchain_purchase_with_wallet(fixture.request(ROUTE, &offer), &wallet)
+                .await
+                .unwrap();
             assert!(hook.fired());
-            let offered: Record = serde_json::from_slice(&hyper::body::to_bytes(response.into_body()).await.unwrap()).unwrap();
+            let offered: Record =
+                serde_json::from_slice(&hyper::body::to_bytes(response.into_body()).await.unwrap())
+                    .unwrap();
             assert_eq!(offered.allocation, Allocation::Prepared);
             assert_eq!(wallet.allocations.load(Ordering::SeqCst), 0);
             fixture.assert_snapshots(&offered.source.sha256, offered.source.size);
-            let allocate = Operation { binding: binding.clone(), action: "allocate".into() };
-            let response = fixture.handler.handle_onchain_purchase_with_wallet(fixture.request(ROUTE, &allocate), &wallet).await.unwrap();
-            let allocated: Record = serde_json::from_slice(&hyper::body::to_bytes(response.into_body()).await.unwrap()).unwrap();
+            let allocate = Operation {
+                binding: binding.clone(),
+                action: "allocate".into(),
+            };
+            let response = fixture
+                .handler
+                .handle_onchain_purchase_with_wallet(fixture.request(ROUTE, &allocate), &wallet)
+                .await
+                .unwrap();
+            let allocated: Record =
+                serde_json::from_slice(&hyper::body::to_bytes(response.into_body()).await.unwrap())
+                    .unwrap();
             assert!(allocated.paid);
             assert!(matches!(&allocated.allocation, Allocation::Ready { .. }));
             assert_eq!(wallet.allocations.load(Ordering::SeqCst), 1);
             fixture.unshare().await;
             let no_readmission = fixture.forbid_readmission();
             for action in ["offer", "allocate", "status", "download"] {
-                let operation = Operation { binding: binding.clone(), action: action.into() };
-                let response = fixture.handler.handle_onchain_purchase_with_wallet(fixture.request(ROUTE, &operation), &wallet).await.unwrap();
+                let operation = Operation {
+                    binding: binding.clone(),
+                    action: action.into(),
+                };
+                let response = fixture
+                    .handler
+                    .handle_onchain_purchase_with_wallet(
+                        fixture.request(ROUTE, &operation),
+                        &wallet,
+                    )
+                    .await
+                    .unwrap();
                 let bytes = hyper::body::to_bytes(response.into_body()).await.unwrap();
-                if action == "download" { assert_eq!(bytes.as_ref(), PUBLIC.as_slice()); }
-                else { assert_eq!(serde_json::from_slice::<Record>(&bytes).unwrap(), allocated); }
+                if action == "download" {
+                    assert_eq!(bytes.as_ref(), PUBLIC.as_slice());
+                } else {
+                    assert_eq!(serde_json::from_slice::<Record>(&bytes).unwrap(), allocated);
+                }
             }
             assert!(!no_readmission.fired());
             assert_eq!(wallet.networks.load(Ordering::SeqCst), 1);
@@ -79,16 +129,34 @@ mod retained_source_tests {
     #[tokio::test]
     async fn changed_admitted_source_refuses_before_offer_or_wallet_boundary() {
         let fixture = Fixture::new().await;
-        let wallet = FakeWallet { manager: fixture.manager.clone(), networks: AtomicUsize::new(0), allocations: AtomicUsize::new(0) };
+        let wallet = FakeWallet {
+            manager: fixture.manager.clone(),
+            networks: AtomicUsize::new(0),
+            allocations: AtomicUsize::new(0),
+        };
         let path = fixture.runtime.join("filebrowser/node_key");
-        let hook = support::install(&fixture.manager, move || std::fs::write(path, b"changed size").unwrap());
+        let hook = support::install(&fixture.manager, move || {
+            std::fs::write(path, b"changed size").unwrap()
+        });
         let binding = fixture.binding();
-        let operation = Operation { binding: binding.clone(), action: "offer".into() };
-        assert!(fixture.handler.handle_onchain_purchase_with_wallet(fixture.request(ROUTE, &operation), &wallet).await.is_err());
+        let operation = Operation {
+            binding: binding.clone(),
+            action: "offer".into(),
+        };
+        assert!(fixture
+            .handler
+            .handle_onchain_purchase_with_wallet(fixture.request(ROUTE, &operation), &wallet)
+            .await
+            .is_err());
         assert!(hook.fired());
         assert_eq!(wallet.networks.load(Ordering::SeqCst), 0);
         assert_eq!(wallet.allocations.load(Ordering::SeqCst), 0);
-        assert!(Journal::open(&fixture.manager).await.unwrap().load(&binding).unwrap().is_none());
+        assert!(Journal::open(&fixture.manager)
+            .await
+            .unwrap()
+            .load(&binding)
+            .unwrap()
+            .is_none());
         assert!(!fixture.manager.join("content-snapshots").exists());
     }
 }
@@ -210,8 +278,12 @@ impl ApiHandler {
                     && crate::content_server::method_accepted(&item.access, "onchain"),
                 "On-chain purchase price or accepted method changed"
             );
-            let source = crate::content_server::admit_payment_source(&self.config.data_dir, self.config.runtime_data_dir(), item)
-                .await?;
+            let source = crate::content_server::admit_payment_source(
+                &self.config.data_dir,
+                self.config.runtime_data_dir(),
+                item,
+            )
+            .await?;
             let data = self.config.data_dir.clone();
             let id = binding.content_id.clone();
             struct CancelCopy(std::sync::Arc<std::sync::atomic::AtomicBool>);
@@ -599,7 +671,12 @@ mod tests {
         let snapshot = crate::content_snapshot::prepare(
             server.data.path(),
             &binding.content_id,
-            crate::content_server::AdmittedPaymentSource::from_test_root(&root, &binding.content_id, std::path::Path::new("original.txt")).unwrap(),
+            crate::content_server::AdmittedPaymentSource::from_test_root(
+                &root,
+                &binding.content_id,
+                std::path::Path::new("original.txt"),
+            )
+            .unwrap(),
             &crate::media_registration::Limits {
                 max_bytes: 1024,
                 cancelled: &cancelled,

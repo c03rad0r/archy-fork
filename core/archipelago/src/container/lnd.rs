@@ -8,6 +8,9 @@ use tokio::fs;
 
 use crate::update::host_sudo;
 
+#[path = "../host_lnd_config.rs"]
+pub(crate) mod protected_config;
+
 pub const DEFAULT_DATA_DIR: &str = "/var/lib/archipelago/lnd";
 pub const DEFAULT_CONF_PATH: &str = "/var/lib/archipelago/lnd/lnd.conf";
 const LND_REST_BASE_URL: &str = "https://127.0.0.1:18080";
@@ -53,20 +56,24 @@ pub async fn ensure_config(
     rpc_pass: &str,
     bitcoin_host: &str,
 ) -> Result<EnsureOutcome> {
-    fs::create_dir_all(&paths.data_dir)
-        .await
-        .with_context(|| format!("creating {}", paths.data_dir.display()))?;
-
-    let existing = if paths.conf_path.exists() {
-        let existing = fs::read_to_string(&paths.conf_path)
-            .await
-            .with_context(|| format!("reading {}", paths.conf_path.display()))?;
-        if has_required_lnd_flags(&existing, rpc_pass, bitcoin_host) {
-            return Ok(EnsureOutcome::Unchanged);
-        }
-        Some(existing)
+    anyhow::ensure!(
+        !rpc_pass.contains(['\n', '\r', '\0']) && !bitcoin_host.contains(['\n', '\r', '\0']),
+        "LND Bitcoin binding contains an invalid configuration delimiter"
+    );
+    let protected = crate::host_access::installed();
+    let existing = if protected {
+        // The host owner selects the retained runtime root, never these manager
+        // paths. In particular PermissionDenied must not mean a fresh config.
+        protected_config::read().await?
     } else {
-        None
+        fs::create_dir_all(&paths.data_dir)
+            .await
+            .with_context(|| format!("creating {}", paths.data_dir.display()))?;
+        match fs::read_to_string(&paths.conf_path).await {
+            Ok(text) => Some(text),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error).context("reading LND configuration"),
+        }
     };
 
     let defaults = format!(
@@ -91,7 +98,28 @@ bitcoind.estimatemode=ECONOMICAL\n"
         .as_deref()
         .map(|existing| repair_lnd_config(existing, &defaults))
         .unwrap_or(defaults);
-    write_config_atomically(paths, &conf).await?;
+    // The Tor owner exports only the public hostname, never its private key.
+    // Missing export is retried on the next reconciliation, without inventing
+    // an onion identity or enabling LND's separate hidden-service owner.
+    let onion = if crate::host_access::installed() {
+        crate::host_access::read_lnd_onion_address().await.ok()
+    } else if paths.conf_path == std::path::Path::new(DEFAULT_CONF_PATH) {
+        fs::read("/var/lib/archipelago/tor-hostnames/lnd")
+            .await
+            .ok()
+    } else {
+        None // Disposable/custom configs must not consult the installed node.
+    };
+    let onion = onion.and_then(|bytes| String::from_utf8(bytes).ok());
+    let conf = repair_lnd_tor_config(&conf, onion.as_deref())?;
+    if existing.as_deref() == Some(conf.as_str()) {
+        return Ok(EnsureOutcome::Unchanged);
+    }
+    if protected {
+        protected_config::replace(existing.as_deref(), &conf).await?;
+    } else {
+        write_config_atomically(paths, &conf).await?;
+    }
 
     Ok(EnsureOutcome::Written)
 }
@@ -135,10 +163,17 @@ fn bitcoin_readiness_response(value: &serde_json::Value) -> bool {
 }
 
 pub async fn ensure_wallet_initialized() -> Result<()> {
-    ensure_wallet_initialized_at(std::path::Path::new(ARCHY_DATA_DIR), std::path::Path::new(ARCHY_DATA_DIR)).await
+    ensure_wallet_initialized_at(
+        std::path::Path::new(ARCHY_DATA_DIR),
+        std::path::Path::new(ARCHY_DATA_DIR),
+    )
+    .await
 }
 
-pub(crate) async fn ensure_wallet_initialized_at(manager_data_dir: &std::path::Path, runtime_data_dir: &std::path::Path) -> Result<()> {
+pub(crate) async fn ensure_wallet_initialized_at(
+    manager_data_dir: &std::path::Path,
+    runtime_data_dir: &std::path::Path,
+) -> Result<()> {
     let chain = runtime_data_dir.join("lnd/data/chain/bitcoin/mainnet");
     let admin_macaroon = chain.join("admin.macaroon");
     let admin_macaroon = admin_macaroon.to_string_lossy();
@@ -219,7 +254,9 @@ async fn read_file_as_root(path: &str) -> Result<Vec<u8>> {
 /// Read the per-node wallet password from the secrets file, if present.
 /// Never generates one — absence means "fall back to legacy / not set yet".
 async fn read_wallet_password(data_dir: &std::path::Path) -> Option<String> {
-    let bytes = fs::read(data_dir.join("secrets/lnd-wallet-password")).await.ok()?;
+    let bytes = fs::read(data_dir.join("secrets/lnd-wallet-password"))
+        .await
+        .ok()?;
     let pw = String::from_utf8_lossy(&bytes).trim().to_string();
     (!pw.is_empty()).then_some(pw)
 }
@@ -430,7 +467,10 @@ async fn change_wallet_password(
 /// candidate as the CURRENT password and ChangePassword it to a fresh per-node
 /// secret so all future boots auto-unlock. Ok(true) = healed/unlocked;
 /// Ok(false) = not locked, or no candidate worked (seed-recovery required).
-pub(crate) async fn migrate_locked_wallet(data_dir: &std::path::Path, candidates: &[String]) -> Result<bool> {
+pub(crate) async fn migrate_locked_wallet(
+    data_dir: &std::path::Path,
+    candidates: &[String],
+) -> Result<bool> {
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(std::time::Duration::from_secs(20))
@@ -534,12 +574,7 @@ async fn init_wallet_via_rest(data_dir: &std::path::Path) -> Result<()> {
     .context("initializing LND wallet")?
     {
         UnlockerResponse::Value(_) => {
-            persist_aezeed_backup(
-                data_dir,
-                &seed.cipher_seed_mnemonic,
-                &node_secret,
-            )
-            .await;
+            persist_aezeed_backup(data_dir, &seed.cipher_seed_mnemonic, &node_secret).await;
         }
         UnlockerResponse::WalletAlreadyExists => {
             unlock_existing_wallet_no_wipe_at(data_dir).await?;
@@ -669,27 +704,38 @@ async fn wait_for_admin_macaroon(admin_macaroon: &str) -> Result<()> {
 }
 
 async fn write_config_atomically(paths: &EnsurePaths, conf: &str) -> Result<()> {
-    let tmp = paths.conf_path.with_extension("tmp");
-    match fs::write(&tmp, conf).await {
-        Ok(()) => {
-            fs::rename(&tmp, &paths.conf_path).await.with_context(|| {
-                format!(
-                    "renaming {} -> {}",
-                    tmp.display(),
-                    paths.conf_path.display()
-                )
-            })?;
-            Ok(())
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-            let status = write_config_privileged(&paths.conf_path, conf).await?;
-            if !status.success() {
-                anyhow::bail!("writing lnd.conf via sudo exited with {status}");
-            }
-            Ok(())
-        }
-        Err(e) => Err(e).with_context(|| format!("writing tmp {}", tmp.display())),
+    // Share the durable, private, symlink-refusing writer with the elevated
+    // path. The former direct fs::write created a predictable, umask-readable
+    // temporary containing RPC credentials and did not preserve file ownership.
+    use tokio::io::AsyncWriteExt;
+    let mut child = tokio::process::Command::new("python3")
+        .args([
+            "-c",
+            include_str!("../../../../scripts/write-lnd-config.py"),
+            &paths.conf_path.to_string_lossy(),
+            &conf.len().to_string(),
+        ])
+        .stdin(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .context("starting LND configuration writer")?;
+    let mut input = child
+        .stdin
+        .take()
+        .context("LND configuration writer stdin")?;
+    let sent = input.write_all(conf.as_bytes()).await;
+    drop(input);
+    let status = child.wait().await?;
+    if status.success() {
+        sent?;
+        return Ok(());
     }
+    let status = write_config_privileged(&paths.conf_path, conf).await?;
+    anyhow::ensure!(
+        status.success(),
+        "writing lnd.conf via sudo exited with {status}"
+    );
+    Ok(())
 }
 
 async fn write_config_privileged(
@@ -731,6 +777,60 @@ fn lnd_config_entry(line: &str) -> Option<(&str, &str)> {
     }
     let (key, value) = line.split_once('=')?;
     Some((key.trim(), value.trim()))
+}
+
+/// Add hybrid routing only to configurations without operator Tor policy.
+/// Existing policy (including deliberate Tor disablement) is authoritative.
+fn repair_lnd_tor_config(existing: &str, onion: Option<&str>) -> Result<String> {
+    let entries: Vec<_> = existing.lines().filter_map(lnd_config_entry).collect();
+    let value = |key| {
+        entries
+            .iter()
+            .rev()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| *v)
+    };
+    let enabled = |key| {
+        value(key).is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "true" | "1" | "yes"))
+    };
+    anyhow::ensure!(
+        !(enabled("tor.streamisolation") && enabled("tor.skip-proxy-for-clearnet-targets")),
+        "LND Tor configuration conflict: stream isolation cannot be combined with skip-proxy-for-clearnet-targets; choose an operator policy explicitly"
+    );
+    let has_tor_policy = entries.iter().any(|(key, _)| key.starts_with("tor."));
+    let mut prefix = String::new();
+    if !has_tor_policy {
+        prefix.push_str(
+            "tor.active=true\ntor.socks=lnd-tor:9050\ntor.skip-proxy-for-clearnet-targets=true\n",
+        );
+    } else if enabled("tor.active") {
+        anyhow::ensure!(
+            value("tor.socks").is_some_and(|v| !v.is_empty()),
+            "LND Tor is enabled without an explicit reachable tor.socks endpoint"
+        );
+        anyhow::ensure!(!matches!(value("tor.socks"), Some("host.containers.internal:9050" | "host.docker.internal:9050" | "127.0.0.1:9050" | "localhost:9050")),
+            "LND Tor endpoint is host/container loopback and is not reachable on archy-net; explicitly select lnd-tor:9050 or an operator-reachable proxy (existing policy preserved)");
+    }
+    // Preserve all explicit announcement choices, including operator-managed
+    // externalhosts and tor.v3 identities. externalip supports literal onions;
+    // externalhosts is intended for periodically resolved DNS names.
+    if (!has_tor_policy || enabled("tor.active"))
+        && !enabled("tor.v3")
+        && !enabled("nolisten")
+        && value("externalip").is_none()
+        && value("externalhosts").is_none()
+    {
+        if let Some(onion) = onion.map(str::trim).filter(|s| {
+            s.len() == 62
+                && s.ends_with(".onion")
+                && s[..56]
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || (b'2'..=b'7').contains(&b))
+        }) {
+            prefix.push_str(&format!("externalip={onion}:9735\n"));
+        }
+    }
+    Ok(prefix + existing)
 }
 
 /// Repair only node-managed Bitcoin bindings. Preserve operator options,
@@ -805,7 +905,10 @@ pub async fn ensure_btcpay_lnd_connection_secret(secrets_dir: &std::path::Path) 
     ensure_btcpay_lnd_connection_secret_at(secrets_dir, std::path::Path::new(ARCHY_DATA_DIR)).await
 }
 
-pub(crate) async fn ensure_btcpay_lnd_connection_secret_at(secrets_dir: &std::path::Path, runtime_data_dir: &std::path::Path) -> Result<()> {
+pub(crate) async fn ensure_btcpay_lnd_connection_secret_at(
+    secrets_dir: &std::path::Path,
+    runtime_data_dir: &std::path::Path,
+) -> Result<()> {
     build_btcpay_lnd_connection_secret(secrets_dir, runtime_data_dir, false)
         .await
         .map(|_| ())
@@ -836,7 +939,10 @@ pub(crate) async fn ensure_btcpay_lnd_connection_secret_at(secrets_dir: &std::pa
 /// names.
 ///
 /// Returns `false` when LND isn't provisioned enough to derive a value.
-pub async fn rewrite_btcpay_lnd_connection_secret(secrets_dir: &std::path::Path, runtime_data_dir: &std::path::Path) -> Result<bool> {
+pub async fn rewrite_btcpay_lnd_connection_secret(
+    secrets_dir: &std::path::Path,
+    runtime_data_dir: &std::path::Path,
+) -> Result<bool> {
     build_btcpay_lnd_connection_secret(secrets_dir, runtime_data_dir, true).await
 }
 
@@ -1108,6 +1214,64 @@ pub(crate) async fn reconnect_disconnected_channel_peers(
 mod tests {
     use super::*;
 
+    #[test]
+    fn tor_migration_preserves_policy_and_rejects_conflicts() {
+        let onion = format!("{}.onion", "a".repeat(56));
+        let fresh =
+            repair_lnd_tor_config("alias=Mine\nmax-commit-fee-rate-anchors=2\n", Some(&onion))
+                .unwrap();
+        assert!(fresh.contains("tor.socks=lnd-tor:9050\n"));
+        assert!(fresh.contains(&format!("externalip={onion}:9735")));
+        assert!(fresh.contains("max-commit-fee-rate-anchors=2"));
+        assert_eq!(repair_lnd_tor_config(&fresh, Some(&onion)).unwrap(), fresh);
+        for policy in ["tor.active=false\n", "tor.active=true\ntor.socks=private-proxy:9150\ntor.streamisolation=true\nexternalhosts=mine.example\n"] {
+            assert_eq!(repair_lnd_tor_config(policy, Some(&onion)).unwrap(), policy);
+        }
+        assert!(repair_lnd_tor_config("tor.active=true\n", None).is_err());
+        assert!(repair_lnd_tor_config(
+            "tor.active=true\ntor.socks=host.containers.internal:9050\ntor.streamisolation=true\n",
+            None
+        )
+        .is_err());
+        assert!(repair_lnd_tor_config(
+            "tor.streamisolation=true\ntor.skip-proxy-for-clearnet-targets=true\n",
+            None
+        )
+        .is_err());
+        assert!(
+            !repair_lnd_tor_config("", Some("bad.onion\nalias=injected"))
+                .unwrap()
+                .contains("externalip")
+        );
+    }
+
+    #[tokio::test]
+    async fn tor_conflict_and_binding_injection_leave_config_intact() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = EnsurePaths {
+            data_dir: tmp.path().to_owned(),
+            conf_path: tmp.path().join("lnd.conf"),
+        };
+        let original = "tor.streamisolation=true\ntor.skip-proxy-for-clearnet-targets=true\n";
+        fs::write(&paths.conf_path, original).await.unwrap();
+        assert!(ensure_config(&paths, "secret", "bitcoin-core")
+            .await
+            .is_err());
+        assert_eq!(
+            fs::read_to_string(&paths.conf_path).await.unwrap(),
+            original
+        );
+        assert!(
+            ensure_config(&paths, "secret\nalias=injected", "bitcoin-core")
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            fs::read_to_string(&paths.conf_path).await.unwrap(),
+            original
+        );
+    }
+
     #[tokio::test]
     async fn privileged_config_input_stays_data_and_preserves_exact_bytes() {
         use std::os::unix::fs::PermissionsExt;
@@ -1193,6 +1357,7 @@ mod tests {
 
     #[tokio::test]
     async fn ensure_config_writes_required_bitcoin_network_flags() {
+        use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::TempDir::new().unwrap();
         let paths = EnsurePaths {
             data_dir: tmp.path().join("lnd"),
@@ -1209,6 +1374,17 @@ mod tests {
         assert!(conf.contains("bitcoin.node=bitcoind"));
         assert!(conf.contains("bitcoind.rpchost=bitcoin-knots:8332"));
         assert!(conf.contains("bitcoind.rpcpass=secret"));
+        assert_eq!(
+            fs::metadata(&paths.conf_path)
+                .await
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        assert!(conf.contains("tor.socks=lnd-tor:9050"));
+        assert!(!conf.contains("max-commit-fee-rate-anchors="));
     }
 
     #[tokio::test]
@@ -1289,6 +1465,7 @@ mod tests {
 
     #[tokio::test]
     async fn ensure_config_preserves_operator_fee_cap_and_options_during_repair() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
         let tmp = tempfile::TempDir::new().unwrap();
         let paths = EnsurePaths {
             data_dir: tmp.path().join("lnd"),
@@ -1307,6 +1484,10 @@ bitcoin.node=bitcoind\n\
 bitcoind.rpchost=bitcoin-knots:8332\n\
 bitcoind.rpcpass=old-fixture-password\n";
         fs::write(&paths.conf_path, original).await.unwrap();
+        fs::set_permissions(&paths.conf_path, std::fs::Permissions::from_mode(0o640))
+            .await
+            .unwrap();
+        let owner = fs::metadata(&paths.conf_path).await.unwrap().uid();
         assert_eq!(
             ensure_config(&paths, "new-fixture-password", "bitcoin-core")
                 .await
@@ -1314,6 +1495,9 @@ bitcoind.rpcpass=old-fixture-password\n";
             EnsureOutcome::Written
         );
         let repaired = fs::read_to_string(&paths.conf_path).await.unwrap();
+        let metadata = fs::metadata(&paths.conf_path).await.unwrap();
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o640);
+        assert_eq!(metadata.uid(), owner);
         assert!(repaired.contains("max-commit-fee-rate-anchors=2"));
         assert!(repaired.contains("alias=Operator chosen alias"));
         assert!(repaired.contains("; Preserve this operator comment"));
@@ -1389,15 +1573,33 @@ bitcoind.rpcpass=older\n";
     async fn data_root_split_wallet_password_stays_with_manager() {
         let manager = tempfile::tempdir().unwrap();
         let runtime = tempfile::tempdir().unwrap();
-        fs::create_dir_all(runtime.path().join("lnd")).await.unwrap();
-        fs::write(runtime.path().join("lnd/wallet.db"), b"preserved").await.unwrap();
+        fs::create_dir_all(runtime.path().join("lnd"))
+            .await
+            .unwrap();
+        fs::write(runtime.path().join("lnd/wallet.db"), b"preserved")
+            .await
+            .unwrap();
         let password = ensure_wallet_password_at(manager.path()).await.unwrap();
-        assert_eq!(ensure_wallet_password_at(manager.path()).await.unwrap(), password);
-        assert_eq!(wallet_password_if_exists(manager.path()).await.as_deref(), Some(password.as_str()));
-        assert_eq!(unlock_password_candidates(manager.path()).await[0], password);
+        assert_eq!(
+            ensure_wallet_password_at(manager.path()).await.unwrap(),
+            password
+        );
+        assert_eq!(
+            wallet_password_if_exists(manager.path()).await.as_deref(),
+            Some(password.as_str())
+        );
+        assert_eq!(
+            unlock_password_candidates(manager.path()).await[0],
+            password
+        );
         assert!(!runtime.path().join("secrets").exists());
         assert!(!manager.path().join("lnd").exists());
-        assert_eq!(fs::read(runtime.path().join("lnd/wallet.db")).await.unwrap(), b"preserved");
+        assert_eq!(
+            fs::read(runtime.path().join("lnd/wallet.db"))
+                .await
+                .unwrap(),
+            b"preserved"
+        );
     }
 
     #[test]

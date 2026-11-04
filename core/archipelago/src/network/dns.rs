@@ -2,9 +2,13 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use tokio::fs;
-use tracing::{debug, info};
+use tracing::info;
+
+#[path = "../host_network_settings.rs"]
+pub(crate) mod settings;
 
 const DNS_CONFIG_FILE: &str = "dns_config.json";
+static CONFIGURE_SLOT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// DNS provider presets with server addresses.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -148,14 +152,14 @@ pub async fn get_status(data_dir: &Path) -> Result<DnsStatus> {
     })
 }
 
-/// Apply DNS configuration to the system via nmcli.
+/// Apply DNS configuration through the protected asynchronous owner.
 ///
 /// Sets DNS servers on the active NetworkManager connection(s).
 pub async fn apply_dns(config: &DnsConfig) -> Result<()> {
     if config.provider == DnsProvider::System {
         // Revert to DHCP-assigned DNS
         info!("Reverting to system (DHCP) DNS");
-        apply_dns_via_nmcli(&[]).await?;
+        apply_dns_via_owner(&[]).await?;
         return Ok(());
     }
 
@@ -172,121 +176,19 @@ pub async fn apply_dns(config: &DnsConfig) -> Result<()> {
     }
 
     info!(provider = %config.provider, servers = ?servers, "Applying DNS configuration");
-    apply_dns_via_nmcli(servers).await?;
+    apply_dns_via_owner(servers).await?;
 
     Ok(())
 }
 
-/// Apply DNS servers to all active NetworkManager connections.
-async fn apply_dns_via_nmcli(servers: &[String]) -> Result<()> {
-    // Get active connections
-    let output = tokio::process::Command::new("nmcli")
-        .args([
-            "-t",
-            "-f",
-            "NAME,DEVICE,TYPE",
-            "connection",
-            "show",
-            "--active",
-        ])
-        .output()
-        .await
-        .context("Failed to list nmcli connections")?;
-
-    if !output.status.success() {
-        anyhow::bail!(
-            "nmcli connection show failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-
-    let stdout = String::from_utf8(output.stdout).context("nmcli output not utf8")?;
-    let connections: Vec<&str> = stdout
-        .lines()
-        .filter_map(|line| {
-            let parts: Vec<&str> = line.splitn(3, ':').collect();
-            if parts.len() >= 3 {
-                let conn_type = parts[2];
-                // Only modify ethernet and wifi connections
-                if conn_type.contains("ethernet")
-                    || conn_type.contains("wireless")
-                    || conn_type.contains("wifi")
-                {
-                    return Some(parts[0]);
-                }
-            }
-            None
-        })
-        .collect();
-
-    if connections.is_empty() {
-        debug!("No active ethernet/wifi connections found, skipping DNS apply");
-        return Ok(());
-    }
-
-    let dns_value = if servers.is_empty() {
-        String::new() // Empty clears custom DNS, reverts to DHCP
+/// The owner freezes the active physical uplink set before applying DNS.
+async fn apply_dns_via_owner(servers: &[String]) -> Result<()> {
+    let policy = if servers.is_empty() {
+        settings::DnsPolicy::Automatic
     } else {
-        servers.join(" ")
+        settings::DnsPolicy::servers(servers)?
     };
-
-    for conn_name in &connections {
-        // Set DNS servers
-        let dns_args = if dns_value.is_empty() {
-            vec![
-                "connection".to_string(),
-                "modify".to_string(),
-                conn_name.to_string(),
-                "ipv4.dns".to_string(),
-                String::new(),
-                "ipv4.ignore-auto-dns".to_string(),
-                "no".to_string(),
-            ]
-        } else {
-            vec![
-                "connection".to_string(),
-                "modify".to_string(),
-                conn_name.to_string(),
-                "ipv4.dns".to_string(),
-                dns_value.clone(),
-                "ipv4.ignore-auto-dns".to_string(),
-                "yes".to_string(),
-            ]
-        };
-
-        let modify = tokio::process::Command::new("nmcli")
-            .args(&dns_args)
-            .output()
-            .await
-            .context("Failed to modify DNS via nmcli")?;
-
-        if !modify.status.success() {
-            let stderr = String::from_utf8_lossy(&modify.stderr);
-            tracing::warn!(conn = conn_name, err = %stderr, "Failed to set DNS on connection");
-            continue;
-        }
-
-        // Reapply the connection to pick up changes
-        let reapply = tokio::process::Command::new("nmcli")
-            .args(["connection", "up", conn_name])
-            .output()
-            .await;
-
-        match reapply {
-            Ok(out) if out.status.success() => {
-                info!(conn = conn_name, "DNS updated successfully");
-            }
-            Ok(out) => {
-                let stderr = String::from_utf8_lossy(&out.stderr);
-                tracing::warn!(conn = conn_name, err = %stderr, "Failed to reapply connection");
-            }
-            Err(e) => {
-                tracing::warn!(conn = conn_name, err = %e, "Failed to reapply connection");
-            }
-        }
-    }
-
-    Ok(())
+    settings::apply(settings::Mutation::Dns { policy }).await
 }
 
 /// Configure DNS with a specific provider.
@@ -295,27 +197,31 @@ pub async fn configure(
     provider: DnsProvider,
     custom_servers: Vec<String>,
 ) -> Result<DnsConfig> {
-    let (servers, doh_url) = if provider == DnsProvider::Custom {
+    let _slot = CONFIGURE_SLOT
+        .try_lock()
+        .map_err(|_| anyhow::anyhow!("DNS configuration already pending"))?;
+    let (servers, _preset_doh_url) = if provider == DnsProvider::Custom {
         (custom_servers, None)
     } else {
         let (preset_servers, preset_doh) = provider_servers(&provider);
         (preset_servers, preset_doh)
     };
 
-    let doh_enabled = doh_url.is_some();
-
     let config = DnsConfig {
         provider,
         servers,
-        doh_enabled,
-        doh_url,
+        // Setting resolver IPs does not configure a DNS-over-HTTPS transport.
+        doh_enabled: false,
+        doh_url: None,
     };
 
     // Apply to system
     apply_dns(&config).await?;
 
     // Persist config
-    save_config(data_dir, &config).await?;
+    save_config(data_dir, &config).await.context(
+        "DNS was applied, but saving local preferences failed; do not resubmit the network change",
+    )?;
 
     Ok(config)
 }
@@ -376,6 +282,24 @@ mod tests {
         let dir = tempdir().unwrap();
         let config = load_config(dir.path()).await.unwrap();
         assert_eq!(config.provider, DnsProvider::System);
+    }
+
+    #[tokio::test]
+    async fn network_settings_refusal_preserves_saved_dns() {
+        let dir = tempdir().unwrap();
+        let original = DnsConfig {
+            provider: DnsProvider::Custom,
+            servers: vec!["192.0.2.53".into()],
+            doh_enabled: false,
+            doh_url: None,
+        };
+        save_config(dir.path(), &original).await.unwrap();
+        assert!(configure(dir.path(), DnsProvider::Cloudflare, vec![])
+            .await
+            .is_err());
+        let retained = load_config(dir.path()).await.unwrap();
+        assert_eq!(retained.provider, original.provider);
+        assert_eq!(retained.servers, original.servers);
     }
 
     #[test]

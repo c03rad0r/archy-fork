@@ -61,7 +61,8 @@ impl ApiHandler {
         let path = request.uri().path().to_owned();
         let (base, action) = path.rsplit_once('/').context("Invalid rental action")?;
         anyhow::ensure!(
-            matches!(action, "inspect" | "prepare" | "start") && request.method() == hyper::Method::POST,
+            matches!(action, "inspect" | "prepare" | "start")
+                && request.method() == hyper::Method::POST,
             "Invalid rental action"
         );
         let (content, purchase) = route(base)?;
@@ -99,17 +100,26 @@ impl ApiHandler {
             anyhow::ensure!(input.ready_id.is_none(), "Prepare does not start a rental");
             let prior = if action == "inspect" {
                 anyhow::ensure!(!input.retry, "Inspection cannot retry preparation");
-                crate::registered_media::inspect_paid_window(&self.config.data_dir, &identity,
-                    content, purchase, &buyer, &input.capability).await?
-            } else { crate::registered_media::paid_window(
-                &self.config.data_dir,
-                &identity,
-                content,
-                purchase,
-                &buyer,
-                &input.capability,
-            )
-            .await? };
+                crate::registered_media::inspect_paid_window(
+                    &self.config.data_dir,
+                    &identity,
+                    content,
+                    purchase,
+                    &buyer,
+                    &input.capability,
+                )
+                .await?
+            } else {
+                crate::registered_media::paid_window(
+                    &self.config.data_dir,
+                    &identity,
+                    content,
+                    purchase,
+                    &buyer,
+                    &input.capability,
+                )
+                .await?
+            };
             let metadata = crate::registered_media::registered_metadata(
                 &self.config.data_dir,
                 &identity,

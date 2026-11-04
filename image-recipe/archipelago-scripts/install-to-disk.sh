@@ -161,7 +161,10 @@ echo "🔒 Applying Debian security updates..."
 chroot /mnt/archipelago apt-get -y full-upgrade
 
 echo "📦 Installing kernel and bootloader..."
-chroot /mnt/archipelago apt-get install -y linux-image-amd64 grub-efi-amd64 grub-efi-amd64-signed shim-signed
+chroot /mnt/archipelago apt-get install -y linux-image-amd64 grub-efi-amd64 grub-efi-amd64-signed shim-signed python3-apt
+TARGET_KERNEL=$(chroot /mnt/archipelago readlink /vmlinuz)
+TARGET_KERNEL=${TARGET_KERNEL##*/vmlinuz-}
+chroot /mnt/archipelago python3 /usr/local/lib/archipelago/kernel-security.py --image "$TARGET_KERNEL" --record-provenance
 
 echo "📦 Installing essential packages..."
 chroot /mnt/archipelago apt-get install -y \
@@ -256,6 +259,13 @@ done
 
 if [ -n "$BOOT_MEDIA" ]; then
     echo "   Copying from: $BOOT_MEDIA/archipelago"
+
+    # Stage private OCI bytes only. Import is an explicit later operation in the
+    # live appointed D09 runtime; never guess a chroot/root/default Podman store.
+    if [ -d "$BOOT_MEDIA/archipelago/unsigned-uat-oci" ]; then
+        python3 "$BOOT_MEDIA/archipelago/unsigned-uat-oci/import-uat-oci.py" stage \
+            --bundle "$BOOT_MEDIA/archipelago/unsigned-uat-oci" --target-root /mnt/archipelago || exit 1
+    fi
     
     # Copy entire archipelago directory
     mkdir -p /mnt/archipelago/opt/archipelago

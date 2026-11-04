@@ -66,7 +66,9 @@ NPM_IMAGE="$ARCHY_REGISTRY/nginx-proxy-manager:latest"
 PORTAINER_IMAGE="$ARCHY_REGISTRY/portainer:2.45.0"
 
 # Networking
-TAILSCALE_IMAGE="$ARCHY_REGISTRY/tailscale:stable"
+# Official immutable index: the foundation mirror has no fixed-version manifest.
+# Qualify both binaries for each shipped architecture; no floating-tag fallback.
+TAILSCALE_IMAGE="docker.io/tailscale/tailscale:v1.104.4@sha256:ed6480b33c6eb67c9cbd203ed42b9fb57e361986725b6856def71b7a3d9e276c"
 NETBIRD_DASHBOARD_IMAGE="docker.io/netbirdio/dashboard:v2.38.0"
 NETBIRD_SERVER_IMAGE="docker.io/netbirdio/netbird-server:0.71.2"
 NETBIRD_PROXY_IMAGE="docker.io/library/nginx:1.27-alpine"

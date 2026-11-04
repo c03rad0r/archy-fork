@@ -57,9 +57,13 @@ pub trait ContainerOrchestrator: Send + Sync {
         Ok(0)
     }
 
-    /// Read-only admission for explicit start/restart. Managed implementations
-    /// validate saved units and locally available images before any stack stop.
-    async fn validate_start(&self, _app_id: &str) -> Result<()> {
+    /// Read-only admission for explicit start/restart, before marker/state
+    /// changes and again after queued admission. Production accepts durable
+    /// installation evidence even when the container disappeared, but rejects
+    /// uninstall intent or uncertain decisions before checking retained recipes.
+    /// Simpler implementations require an existing runtime container.
+    async fn validate_start(&self, app_id: &str) -> Result<()> {
+        self.status(app_id).await?;
         Ok(())
     }
 

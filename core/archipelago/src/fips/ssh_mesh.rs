@@ -114,6 +114,10 @@ pub fn render_dropin(state: &SshMeshState) -> String {
 /// nothing to reload (port 22 is governed by sshd and the host firewall
 /// there), which is reported rather than treated as failure.
 pub async fn reconcile(data_dir: &Path) -> Result<ReconcileOutcome> {
+    anyhow::ensure!(
+        !crate::host_access::installed(),
+        "SSH mesh rules require exact external deployment admission"
+    );
     let state = load(data_dir).await;
 
     if !state.enabled {
@@ -236,6 +240,10 @@ pub async fn set(
     enabled: bool,
     sources: &[String],
 ) -> Result<(SshMeshState, ReconcileOutcome)> {
+    anyhow::ensure!(
+        !crate::host_access::installed(),
+        "SSH mesh policy requires external deployment admission"
+    );
     let state = SshMeshState {
         enabled,
         sources: validate_sources(sources)?,

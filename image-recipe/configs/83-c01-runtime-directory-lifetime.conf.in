@@ -1,0 +1,6 @@
+# Appointed runtime only. PID1 retires ephemeral /run/user metadata after the
+# runtime hierarchy stops; persistent graphroot, data and uninstall state stay
+# under their existing owners. The read-only uplink guard performs no cleanup.
+[Unit]
+PartOf=user@@ORIGINAL_RUNTIME_UID@.service
+StopWhenUnneeded=yes

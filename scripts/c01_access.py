@@ -24,7 +24,7 @@ import types
 
 # The -I entry never searches a writable directory or loads adjacent bytecode.
 if __name__ == '__main__':
-    for name in ('c01_access_policy', 'c01_access_kernel', 'c01_children'):
+    for name in ('c01_network', 'c01_access_policy', 'c01_migration_layout', 'c01_access_generation', 'c01_access_kernel', 'c01_children'):
         path = Path(__file__).absolute().parent / (name + '.py')
         for item in [*reversed(path.parents), path]:
             meta = item.lstat()
@@ -39,6 +39,7 @@ if __name__ == '__main__':
 import c01_access_policy as policy_module
 import c01_access_kernel as kernel
 import c01_children as children_module
+import c01_access_generation
 
 require = policy_module.require
 BASE = Path('/run/archipelago-c01')
@@ -152,8 +153,12 @@ def semantic_checks(policy):
     # A rule returning YES before the C01 rule would bypass it. Refuse every
     # lexically earlier/equal competing rule in both polkit search roots.
     rule = '00-archipelago-c01.rules'
-    for directory in ('/etc/polkit-1/rules.d', '/usr/share/polkit-1/rules.d'):
+    for directory in ('/etc/polkit-1/rules.d', '/run/polkit-1/rules.d',
+                      '/usr/local/share/polkit-1/rules.d', '/usr/share/polkit-1/rules.d'):
+        if Path(directory).exists():
+            policy_module.protected(Path(directory), directory=True)
         for path in Path(directory).glob('*.rules'):
+            policy_module.tree_digest(path)
             require(path.name > rule or path == policy_module.TARGETS['polkit'], 'earlier polkit rule can grant access')
     for unit in v['restart_units']:
         path = Path('/etc/systemd/system') / unit
@@ -233,6 +238,12 @@ def completed_history(value, policy):
                'quarantine-known-copy' else 'verified-exclusive-backing', 'identity': item['identity']}
               for index, item in enumerate(policy.value['copies'])]
     require(evidence['copies'] == copies, 'retirement copy provenance differs')
+    if policy.value['version']==3:
+        plan=policy.value['migration_layout']
+        expected_layout={'source_identity':plan['source_identity'],'target_identity':plan['target_identity'],
+            'moved':[{k:item[k] for k in ('name','identity','mode_after','tree_metadata_sha256')}
+                     for item in plan['entries'] if item['disposition']=='private']}
+        require(evidence.get('layout')==expected_layout,'missing exact layout preservation evidence')
 
 
 class Journal:
@@ -284,6 +295,9 @@ class Journal:
 def preflight(policy):
     policy.preserved()
     policy.preflight_files()
+    if policy.value['version']==3:
+        import c01_migration_layout
+        c01_migration_layout.preflight(policy)
     for unit in policy.value['restart_units']:
         path = Path('/etc/systemd/system') / unit
         policy_module.protected(path.parent, directory=True)
@@ -307,7 +321,7 @@ def preflight(policy):
             cohort.close()
 
 
-def retirement(policy, progress):
+def retirement(policy, progress, checkpoint=None):
     """Guarded finite transition. Caller retains the helper's full cgroup."""
     cohorts = []
     try:
@@ -354,6 +368,12 @@ def retirement(policy, progress):
             # timeout fences admission; unresolved legacy cohorts stay journaled.
             time.sleep(.02)
         progress('kernel-observed-old-writer-exit')
+        layout=None
+        if policy.value['version']==3:
+            require(checkpoint is not None,'layout migration needs a durable retired-writer checkpoint')
+            checkpoint('writers-retired',{'writers':writers})
+            import c01_migration_layout
+            layout=c01_migration_layout.apply_retired(policy)
         copies = kernel.quarantine(policy)
         policy.verify_files()
         policy.verify_trees()
@@ -362,7 +382,9 @@ def retirement(policy, progress):
         kernel.verify_private(policy)
         require(all(not managed.intersection(item['uids']) for item in kernel.all_processes()),
                 'legacy credential cohort respawned during transition')
-        return {'writers': writers, 'copies': copies, 'operations': OPERATIONS}
+        evidence={'writers': writers, 'copies': copies, 'operations': OPERATIONS}
+        if layout is not None:evidence['layout']=layout
+        return evidence
     finally:
         # Never thaw surviving old writers or restore old privileges on failure.
         for cohort in cohorts:
@@ -370,11 +392,14 @@ def retirement(policy, progress):
 
 
 def check_current(policy, supervisor):
-    policy.verify_files()
-    policy.verify_trees()
-    policy.preserved()
-    semantic_checks(policy)
-    kernel.verify_private(policy)
+    for label, operation in (('files', policy.verify_files), ('trees', policy.verify_trees),
+            ('preserved', policy.preserved), ('semantics', lambda: semantic_checks(policy)),
+            ('private', lambda: kernel.verify_private(policy))):
+        started=kernel.now()
+        operation()
+        elapsed=kernel.now()-started
+        if elapsed > 500_000_000:
+            print('C01_ACCESS_SLOW_CHECK: '+label+' '+str(elapsed),flush=True)
     # A reused same inode could still contain an unresolved original cohort.
     # Even an empty old group must be retired by its systemd owner before serve.
     for spec in policy.value['cohorts']:
@@ -399,7 +424,8 @@ def check_current(policy, supervisor):
             require(current['start'] == supervisor['start'] and current['uids'] == [0] * 4 and
                     current['gids'] == [0] * 4 and
                     Path(current['group']).is_relative_to(Path(policy.value['supervisor_cgroup'])),
-                    'exclusive supervisor changed')
+                     'exclusive supervisor changed')
+            kernel.verify_supervisor(current, policy)
     # A reserved candidate has no authority to launch roles until publication.
     # Thus an existing orphan cannot acquire legitimacy by asking for a grant.
     evidence = kernel.verify_processes(policy, None if active and active.get('pending') else active)
@@ -414,9 +440,10 @@ def checker(control, policy):
         if not ready:
             continue
         request = receive(control)
-        require(set(request) == {'challenge', 'supervisor', 'generation'}, 'private checker protocol')
+        require(set(request) == {'challenge', 'supervisor', 'generation', 'access_generation_head'}, 'private checker protocol')
         observed = kernel.now()
         try:
+            policy.generations.refresh(request['access_generation_head'])
             evidence = check_current(policy, request['supervisor'])
         except (OSError, ValueError, KeyError) as error:
             # Fixed policy/kernel diagnostics only; no file content or credentials.
@@ -544,7 +571,9 @@ class Leases:
         protocol = request['protocol']
         require(protocol in ('runtime-access-v1', 'supervisor-access-v1'), 'unknown access protocol')
         role = 'broker' if protocol == 'runtime-access-v1' else 'supervisor'
-        digest = self.policy.value['runtime_sha256' if role == 'broker' else 'launch_sha256']
+        if role == 'supervisor':
+            require(self.policy.generations.value['pending'] is None, 'launch generation transition pending')
+        digest = self.policy.value['runtime_sha256'] if role == 'broker' else self.policy.generations.value['active_launch_sha256']
         require(request['configuration_sha256'] == digest, 'access configuration digest mismatch')
         pidfd = os.pidfd_open(pid)
         try:
@@ -648,6 +677,9 @@ def serve(policy, journal, children):
     journal.begin_serving()  # Crash fence before any checker or public capability.
     record = children.spawn('host-io', lambda control: checker(control, policy))
     guard = start_watchdog(children)
+    generation_worker = children.spawn('application', lambda control: c01_access_generation.worker(
+        control, policy.generations, policy.value['supervisor_cgroup'], send, receive))
+    generation_pending = None
     record.channel.setblocking(False)
     leases = Leases(policy, guard.channel)
     listener = None
@@ -670,17 +702,37 @@ def serve(policy, journal, children):
                 require(guard.channel.send(packet, socket.MSG_DONTWAIT | socket.MSG_NOSIGNAL) == len(packet),
                         'access watchdog delivery failed')
                 pulse = stamp
-            if challenge is None:
+            if challenge is None and (generation_pending is None or not generation_pending[1]):
                 challenge = os.urandom(32).hex()
                 checked_supervisor = leases.supervisor
                 checked_generation = leases.generation
                 send(record.channel, {'challenge': challenge, 'supervisor': checked_supervisor,
-                                      'generation': checked_generation})
+                                      'generation': checked_generation, 'access_generation_head':policy.generations.anchor})
                 deadline = stamp + CHECK_NS
             require(stamp < deadline, 'access checker stalled')
             require(stamp - guard_observed < CHECK_NS, 'independent access observer stalled')
-            ready, _, _ = select.select([record.channel, guard.channel, *pending,
-                                        *([] if listener is None else [listener])], [], [], .05)
+            ready, _, _ = select.select([record.channel, guard.channel, generation_worker.channel, *pending,
+                                         *([] if listener is None else [listener])], [], [], .05)
+            if generation_worker.channel in ready:
+                response=receive(generation_worker.channel,(generation_worker.pid,0,0))
+                require(generation_pending is not None,'unsolicited generation result')
+                channel,mutating=generation_pending
+                generation_pending=None
+                if set(response)=={'result','head','state'}:
+                    require(set(response['state'])=={'active_launch_sha256','active_workspace_digest','pending'},'generation snapshot')
+                    policy.generations.anchor=response['head']
+                    policy.generations.value.update(response['state'])
+                    if leases.supervisor is not None or leases.retiring is not None:
+                        response['result']['quiescent']=False
+                    try:
+                        send(channel,response['result'])
+                    except OSError:
+                        pass # lost ack is inspected by exact record, never repeated
+                else:
+                    require(response=={'failed':True},'generation helper outcome')
+                channel.close()
+                if mutating:
+                    leases.generation+=1
             if guard.channel in ready:
                 response = receive(guard.channel, (guard.pid, 0, 0))
                 if set(response) == {'held'}:
@@ -724,13 +776,32 @@ def serve(policy, journal, children):
                     del pending[channel]
                 elif channel in ready:
                     try:
-                        leases.accept(channel, receive(channel))
+                        request=receive(channel)
+                        require(type(request) is dict, 'access request object required')
+                        if request.get('protocol')=='d09-access-generation-v1':
+                            pid,uid,gid=peer(channel)
+                            current=kernel.process(pid)
+                            code,main=fixed_command(['/usr/bin/systemctl','show','archipelago-d09-lifecycle.service','-p','MainPID','--value'])
+                            require(code==0 and main.strip()==str(pid) and (uid,gid)==(0,0) and current['uids']==[0]*4 and
+                                current['group']=='/sys/fs/cgroup/system.slice/archipelago-d09-lifecycle.service',
+                                'generation actor must be current root D09 MainPID')
+                            mutating=request.get('method')!='inspect'
+                            require(generation_pending is None and (not mutating or (leases.supervisor is None and leases.retiring is None)),
+                                'generation handler busy or management lifetime not retired')
+                            if mutating:
+                                leases.generation+=1 # old checker results cannot poison this transition
+                            send(generation_worker.channel,request)
+                            generation_pending=(channel,mutating)
+                        else:
+                            leases.accept(channel, request)
                     except (OSError, ValueError, KeyError, TypeError):
                         if channel in leases.clients:
                             raise  # An uncertain delivered grant fences the whole owner.
                         channel.close()
                     del pending[channel]
     finally:
+        if generation_pending is not None:
+            generation_pending[0].close()
         leases.stop()
         for channel in pending:
             channel.close()
@@ -741,12 +812,50 @@ def serve(policy, journal, children):
         # refuses a restart. Do NOT perform blocking journal I/O in this observer.
 
 
-def transition(policy, journal, children):
-    require(not journal.path.exists(), 'prior access transition/lifetime requires offline reconciliation')
+def resume_retired_layout(policy,journal):
+    require(policy.value['version']==3,'explicit layout migration required')
+    old,_=policy_module.json_read(journal.path)
+    require(old['state']=='writers-retired' and old['configuration_sha256']==policy.digest and old['boot']==journal.boot,
+            'no same-boot authenticated retired-writer checkpoint')
+    writers=old['evidence']['writers']
+    expected={(int(pid),start,spec['path']) for spec in policy.value['cohorts'] for pid,start in spec['members'].items()}
+    require(len(writers)==len(expected) and all(any(item['pid']==pid and item['start']==start and
+            Path(item['group']).is_relative_to(Path(group)) for item in writers) for pid,start,group in expected),
+            'retired-writer checkpoint differs from approved inventory')
+    policy.verify_files();policy.verify_trees();policy.preserved();semantic_checks(policy);ssh_checks(policy)
+    managed={a['uid'] for a in policy.value['accounts'].values()}
+    require(all(not managed.intersection(item['uids']) for item in kernel.all_processes()),'migration writers remain')
+    for spec in policy.value['cohorts']:kernel.replacement_tree(spec,policy.runtime)
+    import c01_migration_layout
+    layout=c01_migration_layout.apply_retired(policy,resume=True)
+    copies=kernel.quarantine(policy,resume=True)
+    kernel.verify_private(policy)
+    require(all(not managed.intersection(item['uids']) for item in kernel.all_processes()),'migration writer appeared')
+    return {'writers':writers,'copies':copies,'layout':layout,'operations':OPERATIONS}
+
+
+def transition(policy, journal, children, resume=False):
+    require(resume or not journal.path.exists(), 'prior access transition/lifetime requires offline reconciliation')
     def body(control):
-        preflight(policy)  # Deterministic conflicts leave no pending migration.
-        journal.begin_transition()
-        evidence = retirement(policy, lambda step: send(control, {'progress': step}))
+        try:
+            send(control, {'progress': 'preflight-started'})
+            if resume:
+                evidence=resume_retired_layout(policy,journal)
+            else:
+                preflight(policy)  # Deterministic conflicts leave no pending migration.
+                journal.begin_transition()
+                send(control, {'progress': 'intent-durable'})
+                evidence = retirement(policy, lambda step: send(control, {'progress': step}),journal.record)
+        except (OSError, ValueError) as error:
+            # Fixed root-only checks contain no credential contents. Retain a
+            # bounded diagnostic instead of losing the first failure as EOF.
+            # The pending journal and all retirement obligations remain intact.
+            import traceback
+            frame = traceback.extract_tb(error.__traceback__)[-1]
+            location = f'{Path(frame.filename).name}:{frame.lineno}:{frame.name}'
+            send(control, {'failure': type(error).__name__, 'reason': (location + ': ' + str(error))[:256]})
+            require(control.recv(8) == b'RELEASE', 'failed transition release refused')
+            raise
         # Potentially large process inventory stays in the protected journal;
         # never fit/truncate it into a protocol packet or log secret contents.
         journal.record('operations-verified', evidence)
@@ -763,13 +872,21 @@ def transition(policy, journal, children):
         ready, _, _ = select.select([record.channel], [], [], .05)
         if ready:
             packet = receive(record.channel, (record.pid, 0, 0))
+            if set(packet) == {'failure', 'reason'}:
+                require(packet['failure'] in ('OSError', 'PermissionError', 'FileNotFoundError',
+                        'ProcessLookupError', 'ValueError') and type(packet['reason']) is str and
+                        len(packet['reason']) <= 256, 'invalid transition diagnostic')
+                record.channel.send(b'RELEASE')
+                raise ValueError('access transition refused: ' + packet['reason'])
             if packet == {'complete': True}:
                 record.channel.send(b'RELEASE')
                 completed = True
                 break
             require(set(packet) == {'progress'} and packet['progress'] in {
+                'preflight-started', 'intent-durable',
                 'frozen-inventoried-cohorts', 'masked-and-stopped-activation', 'installed-exact-access-policy',
                 'reloaded-ssh-retired-polkit-cache', 'kernel-observed-old-writer-exit'}, 'transition progress refused')
+            print('C01_ACCESS_TRANSITION: ' + packet['progress'], flush=True)
     require(completed, 'transition interrupted')
     while children.children:
         children.poll()
@@ -868,7 +985,7 @@ def requalify(policy, journal, children):
 
 
 def main():
-    require(len(sys.argv) == 2 and sys.argv[1] in ('serve', 'transition', 'requalify'), 'fixed access operation required')
+    require(len(sys.argv) == 2 and sys.argv[1] in ('serve', 'transition', 'requalify', 'resume-layout'), 'fixed access operation required')
     require(os.getresuid() == (0, 0, 0) and os.getresgid() == (0, 0, 0) and
             len(list(Path('/proc/self/task').iterdir())) == 1, 'single-threaded root owner required')
     os.umask(0o077)
@@ -884,6 +1001,8 @@ def main():
         # behind. Children never adopts an existing role group. Journal blocks too.
         if sys.argv[1] == 'transition':
             transition(policy, journal, children)
+        elif sys.argv[1] == 'resume-layout':
+            transition(policy,journal,children,resume=True)
         elif sys.argv[1] == 'requalify':
             requalify(policy, journal, children)
         else:

@@ -109,7 +109,9 @@ pub struct PendingRequestsFile {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     request_receipts: Vec<RequestReceipt>,
 }
-fn is_zero_retry_floor(value: &i64) -> bool { *value == 0 }
+fn is_zero_retry_floor(value: &i64) -> bool {
+    *value == 0
+}
 
 pub async fn load_pending(data_dir: &Path) -> Result<Vec<PendingPeerRequest>> {
     Ok(load_pending_file(data_dir).await?.requests)
@@ -129,8 +131,12 @@ async fn load_pending_file(data_dir: &Path) -> Result<PendingRequestsFile> {
         .context("Failed to read pending requests file")?;
     let file: PendingRequestsFile = serde_json::from_str(&content)
         .context("Invalid pending requests file; preserving existing data")?;
-    anyhow::ensure!(file.protected.is_empty() && file.unknown_cancels.is_empty() && file.reservations.is_empty(),
-        crate::nostr_handshake::MIGRATION_REQUIRED);
+    anyhow::ensure!(
+        file.protected.is_empty()
+            && file.unknown_cancels.is_empty()
+            && file.reservations.is_empty(),
+        crate::nostr_handshake::MIGRATION_REQUIRED
+    );
     Ok(file)
 }
 
@@ -144,9 +150,16 @@ async fn save_pending(data_dir: &Path, requests: &[PendingPeerRequest]) -> Resul
 
 async fn save_pending_file(data_dir: &Path, file: &PendingRequestsFile) -> Result<()> {
     #[cfg(target_os = "linux")]
-    anyhow::ensure!(!correlation::protected_owner::installed_for(data_dir), crate::nostr_handshake::MIGRATION_REQUIRED);
-    anyhow::ensure!(file.protected.is_empty() && file.unknown_cancels.is_empty() && file.reservations.is_empty(),
-        crate::nostr_handshake::MIGRATION_REQUIRED);
+    anyhow::ensure!(
+        !correlation::protected_owner::installed_for(data_dir),
+        crate::nostr_handshake::MIGRATION_REQUIRED
+    );
+    anyhow::ensure!(
+        file.protected.is_empty()
+            && file.unknown_cancels.is_empty()
+            && file.reservations.is_empty(),
+        crate::nostr_handshake::MIGRATION_REQUIRED
+    );
     let path = data_dir.join(PENDING_FILE);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)

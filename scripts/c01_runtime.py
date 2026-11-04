@@ -7,9 +7,11 @@ Access/retirement is a required live lease from a separate root enforcement owne
 there is no saved Boolean that enables this service. See the integration report.
 """
 import array
+import ctypes
 import hashlib
 import json
 import os
+import platform
 from pathlib import Path
 import pwd
 import resource
@@ -28,7 +30,7 @@ import types
 # after authenticating their lookup chains; do not add an import/bytecode search
 # path. When embedded by the native supervisor, its fixed bundle supplies them.
 if __name__ == '__main__':
-    for name in ('runtime_owner', 'c01_runtime_groups'):
+    for name in ('c01_network', 'runtime_owner', 'c01_runtime_groups'):
         path = Path(__file__).absolute().parent / (name + '.py')
         for item in [*reversed(path.parents), path]:
             meta = item.lstat()
@@ -40,6 +42,7 @@ if __name__ == '__main__':
         sys.modules[name] = module
         exec(compile(path.read_bytes(), str(path), 'exec'), module.__dict__)
 import runtime_owner
+import c01_network
 from c01_runtime_groups import Groups, current_group
 
 require = runtime_owner.require
@@ -48,6 +51,7 @@ PUBLIC = Path('/run/archipelago-managed')
 CONFIG = Path('/etc/archipelago-c01/runtime.json')
 ACCESS = Path('/run/archipelago-c01/runtime-access.sock')
 LIMIT = 16384
+LIBC = ctypes.CDLL(None, use_errno=True)
 
 
 def exact(pairs):
@@ -91,17 +95,24 @@ def load_config():
             stat.S_IMODE(meta.st_mode) == 0o600 and 0 < meta.st_size <= LIMIT, 'runtime config metadata')
     fd = os.open(CONFIG, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
     try:
-        require(os.fstat(fd) == meta, 'runtime config replaced')
+        fields=('st_dev','st_ino','st_mode','st_uid','st_gid','st_nlink','st_size','st_mtime_ns','st_ctime_ns')
+        stable=lambda actual: all(getattr(actual,k)==getattr(meta,k) for k in fields)
+        require(stable(os.fstat(fd)), 'runtime config replaced')
         raw = os.read(fd, LIMIT + 1)
-        require(len(raw) == meta.st_size and os.fstat(fd) == meta, 'runtime config changed while reading')
+        require(len(raw) == meta.st_size and stable(os.fstat(fd)), 'runtime config changed while reading')
     finally:
         os.close(fd)
     value = json.loads(raw, object_pairs_hook=exact)
+    require(type(value) is dict,'runtime configuration object required')
     fields = {'version', 'runtime_user', 'runtime_uid', 'runtime_gid', 'manager_uid', 'manager_gid',
               'authority_uid', 'authority_gid', 'operator_uid', 'operator_gid', 'home', 'home_backing',
               'runtime_dir', 'runtime_data_dir', 'graphroot', 'subuids', 'subgids', 'user_cgroup',
               'private_parents'}
-    require(type(value) is dict and set(value) == fields and type(value['version']) is int and value['version'] == 1,
+    if value.get('version') == 2:
+        fields.add('workspace_helper_sha256')
+        require(type(value.get('workspace_helper_sha256')) is str and len(value['workspace_helper_sha256'])==64 and
+            all(c in '0123456789abcdef' for c in value['workspace_helper_sha256']), 'runtime workspace digest')
+    require(type(value) is dict and set(value) == fields and type(value['version']) is int and value['version'] in (1,2),
             'runtime schema')
     for kind in ('uid', 'gid'):
         ids = [value[role + '_' + kind] for role in ('runtime', 'manager', 'authority', 'operator')]
@@ -218,6 +229,7 @@ def notify(message):
 
 
 def worker_identity(pid, value):
+    c01_network.require_private(pid, 'runtime')
     status = dict(row.split(':', 1) for row in Path(f'/proc/{pid}/status').read_text().splitlines() if ':' in row)
     require(list(map(int, status['Uid'].split())) == [value['runtime_uid']] * 4 and
             list(map(int, status['Gid'].split())) == [value['runtime_gid']] * 4 and
@@ -240,6 +252,7 @@ def worker_identity(pid, value):
 
 def broker():
     require(os.getresuid() == (0, 0, 0) and os.getresgid() == (0, 0, 0), 'root broker required')
+    require(platform.machine() in ('x86_64', 'aarch64'), 'runtime mount syscall ABI not qualified')
     value, digest = load_config()
     lease = access_lease(digest)  # No listener is published without the live owner.
     grant = listen(BASE / 'grant.sock', value['runtime_gid'], socket.SOCK_SEQPACKET)
@@ -314,16 +327,30 @@ def broker():
                 meta = os.fstat(listener_path)
                 named = (PUBLIC / 'runtime.sock').lstat()
                 require((meta.st_dev, meta.st_ino) == (named.st_dev, named.st_ino), 'runtime socket replaced')
+                tree = None
                 try:
-                    send(connection, {'version': 1, 'configuration_sha256': digest, **identity,
+                    # Clone in the namespace that owns the source mount. A
+                    # receiver cannot open_tree(CLONE) a foreign O_PATH mount
+                    # under the production broker/supervisor sandbox split.
+                    tree = LIBC.syscall(428, listener_path, ctypes.c_char_p(b''), 1 | os.O_CLOEXEC | 0x1000)
+                    if tree < 0:
+                        raise OSError(ctypes.get_errno(), 'runtime detached mount grant unavailable')
+                    cloned = os.fstat(tree)
+                    require((cloned.st_dev, cloned.st_ino, cloned.st_mode, cloned.st_uid, cloned.st_gid) ==
+                            (meta.st_dev, meta.st_ino, meta.st_mode, meta.st_uid, meta.st_gid),
+                            'runtime detached grant identity changed')
+                    send(connection, {'version': 2, 'configuration_sha256': digest, **identity,
                          'listener_device': meta.st_dev, 'listener_inode': meta.st_ino,
                          'manager_uid': value['manager_uid'], 'manager_gid': value['manager_gid'],
                          'alive_until_boottime_ns': stamp + 3_000_000_000},
-                         [listener_path, worker_pidfd])
+                         [listener_path, worker_pidfd, tree])
                 except (OSError, ValueError):
                     connection.close()
                 else:
                     watchers.add(connection)
+                finally:
+                    if tree is not None and tree >= 0:
+                        os.close(tree)
             if last and not notified:
                 notify(b'READY=1\nSTATUS=Runtime worker identity and live lease observed')
                 notified = True
@@ -377,6 +404,12 @@ def worker():
     owner = runtime_owner.RuntimeOwner(listener, value['manager_uid'], value['manager_gid'],
         value['home'], value['runtime_dir'], value['runtime_user'], groups=groups, heartbeat=heartbeat)
     environment = {**owner.environment, 'LANG': 'C.UTF-8'}
+    if value['version']==2:
+        helper=Path('/usr/libexec/archipelago-d09-prepare-workspace')
+        protected(helper)
+        require(hashlib.sha256(helper.read_bytes()).hexdigest()==value['workspace_helper_sha256'],
+                'runtime workspace helper changed')
+        probe(['/bin/bash',str(helper),value['home']],environment)
     require(probe(['/usr/bin/systemctl', '--user', 'is-active', 'archipelago-runtime-tmux.service'], environment)
             == 'active', 'persistent tmux service unavailable')
     # Type=exec means exec succeeded, not that tmux has bound its socket yet.

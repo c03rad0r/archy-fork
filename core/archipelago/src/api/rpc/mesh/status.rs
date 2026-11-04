@@ -110,6 +110,9 @@ impl RpcHandler {
         // `mesh.probe-device` call (e.g. the hot-swap modal's own re-probe)
         // from opening the identical port at the same time and corrupting
         // both operations' handshakes.
+        let _operation = mesh::flash::RADIO_OPERATION
+            .try_lock()
+            .map_err(|_| anyhow::anyhow!("Radio is busy probing, configuring or flashing"))?;
         let flash_guard = self.flash_job.read().await;
         if let Some(job) = flash_guard.as_ref() {
             anyhow::ensure!(
@@ -117,6 +120,7 @@ impl RpcHandler {
                 "A firmware flash is in progress — refusing to probe the serial port until it finishes"
             );
         }
+        drop(flash_guard);
         // Only hold the mesh_service lock long enough for the quick
         // active-path guard check — NEVER across the actual probe, which
         // can take 15-60s across its internal collision retries. Confirmed
@@ -131,8 +135,14 @@ impl RpcHandler {
                 svc.ensure_probe_allowed(&path).await?;
             }
         }
-        let probe = mesh::listener::probe_device(&path).await?;
-        drop(flash_guard);
+        let probe = tokio::time::timeout(
+            std::time::Duration::from_secs(25),
+            mesh::listener::probe_device(&path),
+        )
+        .await
+        .map_err(|_| {
+            anyhow::anyhow!("Radio probe timed out; device may need reset or reconnection")
+        })??;
         Ok(serde_json::to_value(probe)?)
     }
 

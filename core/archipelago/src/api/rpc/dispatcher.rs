@@ -2,25 +2,73 @@ use super::RpcHandler;
 use anyhow::Result;
 use std::sync::Arc;
 
+// Select the route before constructing its future. A single async match keeps
+// stack temporaries for every route in one poll function in debug builds.
+macro_rules! boxed_routes {
+    ($method:expr; $($pattern:pat $(if $guard:expr)? => $body:expr),* $(,)?) => {
+        match $method {
+            $($pattern $(if $guard)? => Box::pin(async move { $body }),)*
+        }
+    };
+}
+
+#[cfg(test)]
+mod stack_tests {
+    #[test]
+    fn login_dispatch_fits_default_worker_stack() {
+        std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(async {
+                        let (handler, _directory) =
+                            crate::api::rpc::tests_support::test_rpc_handler().await;
+                        handler.auth_manager.setup_user("fixture-password").await.unwrap();
+                        let request = hyper::Request::builder()
+                            .method("POST")
+                            .uri("/rpc/v1")
+                            .header("host", "127.0.0.1:5678")
+                            .header("origin", "http://127.0.0.1:5678")
+                            .body(hyper::Body::from(
+                                r#"{"method":"auth.login","params":{"password":"fixture-password"}}"#,
+                            ))
+                            .unwrap();
+                        let response = handler.handle(request).await.unwrap();
+                        assert!(response.headers().get_all("set-cookie").iter()
+                            .any(|value| value.to_str().unwrap().starts_with("session=")));
+                        let bytes = hyper::body::to_bytes(response.into_body()).await.unwrap();
+                        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                        assert!(body["error"].is_null(), "{body}");
+                    });
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+}
+
 impl RpcHandler {
     /// Route an RPC method name to its handler, returning the result value.
-    pub(super) async fn dispatch(
-        self: &Arc<Self>,
-        method: &str,
+    pub(super) fn dispatch<'a>(
+        self: &'a Arc<Self>,
+        method: &'a str,
         params: Option<serde_json::Value>,
-        session_token: &Option<String>,
-    ) -> Result<serde_json::Value> {
-        match method {
+        session_token: &'a Option<String>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<serde_json::Value>> + Send + 'a>> {
+        boxed_routes! { method;
             "publishing.gateway-app-route" => {
                 self.handle_publishing_gateway_app_route(params).await
-            }
+            },
             "publishing.gateway-configure" => {
                 self.handle_publishing_gateway_configure(params).await
-            }
+            },
             "publishing.gateway-route" => self.handle_publishing_gateway_route(params).await,
             "publishing.gateway-disconnect" => {
                 crate::publishing::gateway::disconnect(&self.config.data_dir).await
-            }
+            },
             "publishing.status" => self.handle_publishing_status().await,
             "publishing.verify-https" => self.handle_publishing_verify_https(params).await,
             "publishing.update" => self.handle_publishing_update(params).await,
@@ -40,7 +88,7 @@ impl RpcHandler {
             "auth.changePassword" => {
                 self.handle_auth_change_password(params, session_token)
                     .await
-            }
+            },
             "auth.isSetup" => self.handle_auth_is_setup().await,
             "auth.setup" => self.handle_auth_setup(params).await,
             "auth.onboardingComplete" => self.handle_auth_onboarding_complete().await,
@@ -96,7 +144,7 @@ impl RpcHandler {
             | "cloud.sources.release-stream" => {
                 self.handle_cloud_sources(method, params, session_token)
                     .await
-            }
+            },
 
             // Bundled app management (for pre-loaded container images)
             "bundled-app-start" => self.handle_bundled_app_start(params).await,
@@ -141,17 +189,17 @@ impl RpcHandler {
             "bitcoin.relay-status" => self.handle_bitcoin_relay_status().await,
             "bitcoin.relay-update-settings" => {
                 self.handle_bitcoin_relay_update_settings(params).await
-            }
+            },
             "bitcoin.relay-request-peer" => self.handle_bitcoin_relay_request_peer(params).await,
             "bitcoin.relay-approve-request" => {
                 self.handle_bitcoin_relay_approve_request(params).await
-            }
+            },
             "bitcoin.relay-reject-request" => {
                 self.handle_bitcoin_relay_reject_request(params).await
-            }
+            },
             "bitcoin.relay-create-tor-service" => {
                 self.handle_bitcoin_relay_create_tor_service().await
-            }
+            },
             // NOTE: the Bitcoin Core wallet-init arm that used to sit here was deleted in
             // Phase 10 (D-07b, F-13). Its handler derived the BIP-84 account xprv and
             // imported it into Core's wallet.dat, duplicating the spending key outside the
@@ -205,7 +253,7 @@ impl RpcHandler {
             "identity.resolve-remote-did" => self.handle_identity_resolve_remote_did(params).await,
             "identity.verify-did-document" => {
                 self.handle_identity_verify_did_document(params).await
-            }
+            },
             "identity.create-dht-did" => self.handle_identity_create_dht_did(params).await,
             "identity.resolve-dht-did" => self.handle_identity_resolve_dht_did(params).await,
             "identity.refresh-dht-did" => self.handle_identity_refresh_dht_did(params).await,
@@ -217,23 +265,23 @@ impl RpcHandler {
             "identity.link-nip46" => self.handle_identity_link_nip46(params).await,
             "identity.link-nostrconnect-start" => {
                 self.handle_identity_link_nostrconnect_start(params).await
-            }
+            },
             "identity.link-nostrconnect-finish" => {
                 self.handle_identity_link_nostrconnect_finish(params).await
-            }
+            },
             "identity.nostr-sign" => self.handle_identity_nostr_sign(params).await,
             "identity.nostr-encrypt-nip04" => {
                 self.handle_identity_nostr_encrypt_nip04(params).await
-            }
+            },
             "identity.nostr-decrypt-nip04" => {
                 self.handle_identity_nostr_decrypt_nip04(params).await
-            }
+            },
             "identity.nostr-encrypt-nip44" => {
                 self.handle_identity_nostr_encrypt_nip44(params).await
-            }
+            },
             "identity.nostr-decrypt-nip44" => {
                 self.handle_identity_nostr_decrypt_nip44(params).await
-            }
+            },
 
             // Bitcoin domain names (NIP-05)
             "identity.register-name" => self.handle_identity_register_name(params).await,
@@ -249,10 +297,10 @@ impl RpcHandler {
             "identity.revoke-credential" => self.handle_identity_revoke_credential(params).await,
             "identity.create-presentation" => {
                 self.handle_identity_create_presentation(params).await
-            }
+            },
             "identity.verify-presentation" => {
                 self.handle_identity_verify_presentation(params).await
-            }
+            },
 
             // Network overlay
             "network.get-visibility" => self.handle_network_get_visibility().await,
@@ -382,7 +430,10 @@ impl RpcHandler {
             "content.playback-status" => self.handle_playback_status(params, session_token).await,
             "content.rental-purchase" => self.handle_content_rental_purchase(params).await,
             "content.native-rental-checkout" => self.handle_native_rental_checkout(params).await,
-            "content.native-rental-inspect" => self.handle_native_rental_inspect(params, session_token).await,
+            "content.native-rental-inspect" => {
+                self.handle_native_rental_inspect(params, session_token)
+                    .await
+            },
             "content.onchain-cancel" => self.handle_onchain_operation(params, "cancel").await,
             "content.onchain-attempt" => self.handle_onchain_operation(params, "lookup").await,
             "content.onchain-create" => self.handle_onchain_operation(params, "create").await,
@@ -396,7 +447,7 @@ impl RpcHandler {
             "content.invoice-attempt" => self.handle_lightning_operation(params, "lookup").await,
             "content.invoice-retry-native" => {
                 self.handle_lightning_operation(params, "retry").await
-            }
+            },
             "content.invoice-create" => self.handle_lightning_operation(params, "create").await,
             "content.invoice-recover" => self.handle_lightning_operation(params, "status").await,
             "content.invoice-cancel" => self.handle_lightning_operation(params, "cancel").await,
@@ -406,32 +457,39 @@ impl RpcHandler {
             "media.registration.context" => {
                 self.handle_media_registration_context(params.unwrap_or_default())
                     .await
-            }
+            },
             "media.master.resolve" => {
-                self.handle_app_master_resolve(params.unwrap_or_default()).await
-            }
-            "media.master.prepare" => self.handle_app_master_registration(params.unwrap_or_default(),false).await,
-            "media.master.recover" => self.handle_app_master_registration(params.unwrap_or_default(),true).await,
+                self.handle_app_master_resolve(params.unwrap_or_default())
+                    .await
+            },
+            "media.master.prepare" => {
+                self.handle_app_master_registration(params.unwrap_or_default(), false)
+                    .await
+            },
+            "media.master.recover" => {
+                self.handle_app_master_registration(params.unwrap_or_default(), true)
+                    .await
+            },
             "media.registration.prepare" => {
                 self.handle_media_registration_prepare(params.unwrap_or_default())
                     .await
-            }
+            },
             "media.registration.resolve" => {
                 self.handle_media_registration_resolve(params.unwrap_or_default())
                     .await
-            }
+            },
             "content.owned-list" => self.handle_content_owned_list().await,
             "content.owned-get" => self.handle_content_owned_get(params).await,
             "content.request-invoice" => self.handle_content_request_invoice(params).await,
             "content.invoice-status" => self.handle_content_invoice_status(params).await,
             "content.download-peer-invoice" => {
                 self.handle_content_download_peer_invoice(params).await
-            }
+            },
             "content.request-onchain" => self.handle_content_request_onchain(params).await,
             "content.onchain-status" => self.handle_content_onchain_status(params).await,
             "content.download-peer-onchain" => {
                 self.handle_content_download_peer_onchain(params).await
-            }
+            },
             "content.preview-peer" => self.handle_content_preview_peer(params).await,
 
             // Music library (13-07, D-13): the whole `music.*` surface
@@ -447,20 +505,20 @@ impl RpcHandler {
             "dwn.register-protocol" => {
                 let p = params.unwrap_or(serde_json::json!({}));
                 self.handle_dwn_register_protocol(&p).await
-            }
+            },
             "dwn.list-protocols" => self.handle_dwn_list_protocols().await,
             "dwn.remove-protocol" => {
                 let p = params.unwrap_or(serde_json::json!({}));
                 self.handle_dwn_remove_protocol(&p).await
-            }
+            },
             "dwn.query-messages" => {
                 let p = params.unwrap_or(serde_json::json!({}));
                 self.handle_dwn_query_messages(&p).await
-            }
+            },
             "dwn.write-message" => {
                 let p = params.unwrap_or(serde_json::json!({}));
                 self.handle_dwn_write_message(&p).await
-            }
+            },
 
             // Federation
             "federation.invite" => self.handle_federation_invite(params).await,
@@ -474,14 +532,14 @@ impl RpcHandler {
             "federation.deploy-app" => self.handle_federation_deploy_app(params).await,
             "federation.peer-address-changed" => {
                 self.handle_federation_peer_address_changed(params).await
-            }
+            },
             "federation.notify-did-change" => {
                 self.handle_federation_notify_did_change(params).await
-            }
+            },
             "federation.peer-did-changed" => self.handle_federation_peer_did_changed(params).await,
             "federation.list-pending-requests" => {
                 self.handle_federation_list_pending_requests().await
-            }
+            },
             "federation.approve-request" => self.handle_federation_approve_request(params).await,
             "federation.reject-request" => self.handle_federation_reject_request(params).await,
             "federation.cancel-request" => self.handle_federation_cancel_request(params).await,
@@ -570,7 +628,7 @@ impl RpcHandler {
             // assistant_chat.rs's own match, never as a new arm in this file.
             m if m.starts_with("assistant.") => {
                 self.handle_assistant(m, params, session_token).await
-            }
+            },
             "mesh.schedule-message" => self.handle_mesh_schedule_message(params).await,
             "mesh.list-scheduled" => self.handle_mesh_list_scheduled().await,
             "mesh.cancel-scheduled" => self.handle_mesh_cancel_scheduled(params).await,
@@ -622,7 +680,7 @@ impl RpcHandler {
             "telemetry.fleet-status" => self.handle_telemetry_fleet_status().await,
             "telemetry.fleet-node-history" => {
                 self.handle_telemetry_fleet_node_history(params).await
-            }
+            },
             "telemetry.fleet-alerts" => self.handle_telemetry_fleet_alerts().await,
 
             // Real-time metrics monitoring
@@ -634,7 +692,7 @@ impl RpcHandler {
             "monitoring.configure-alert" => self.handle_monitoring_configure_alert(params).await,
             "monitoring.acknowledge-alert" => {
                 self.handle_monitoring_acknowledge_alert(params).await
-            }
+            },
             "monitoring.export" => self.handle_monitoring_export(params).await,
 
             // FIPS mesh transport
@@ -649,17 +707,17 @@ impl RpcHandler {
             "fips.add-seed-anchor" => {
                 let p = params.unwrap_or(serde_json::json!({}));
                 self.handle_fips_add_seed_anchor(&p).await
-            }
+            },
             "fips.remove-seed-anchor" => {
                 let p = params.unwrap_or(serde_json::json!({}));
                 self.handle_fips_remove_seed_anchor(&p).await
-            }
+            },
             "fips.apply-seed-anchors" => self.handle_fips_apply_seed_anchors().await,
             "fips.ssh-over-mesh.get" => self.handle_fips_ssh_over_mesh_get().await,
             "fips.ssh-over-mesh.set" => {
                 let p = params.unwrap_or(serde_json::json!({}));
                 self.handle_fips_ssh_over_mesh_set(&p).await
-            }
+            },
 
             // System updates
             "update.check" => self.handle_update_check().await,
@@ -671,78 +729,99 @@ impl RpcHandler {
             "update.add-mirror" => {
                 let p = params.unwrap_or(serde_json::json!({}));
                 self.handle_update_add_mirror(&p).await
-            }
+            },
             "update.remove-mirror" => {
                 let p = params.unwrap_or(serde_json::json!({}));
                 self.handle_update_remove_mirror(&p).await
-            }
+            },
             "update.set-primary-mirror" => {
                 let p = params.unwrap_or(serde_json::json!({}));
                 self.handle_update_set_primary_mirror(&p).await
-            }
+            },
             "update.test-mirror" => {
                 let p = params.unwrap_or(serde_json::json!({}));
                 self.handle_update_test_mirror(&p).await
-            }
+            },
             "update.get-source" => self.handle_update_get_source().await,
             "update.set-source" => {
                 let p = params.unwrap_or(serde_json::json!({}));
                 self.handle_update_set_source(&p).await
-            }
+            },
             "update.apply" => self.handle_update_apply().await,
+            "update.activate-admitted" | "update.recover-admitted" => {
+                anyhow::ensure!(
+                    params.as_ref().is_none_or(serde_json::Value::is_null),
+                    "admitted lifecycle accepts no parameters"
+                );
+                let user = self.auth_manager.get_user().await?;
+                anyhow::ensure!(
+                    user.is_some_and(|u| u.role == crate::auth::UserRole::Admin),
+                    "administrator required"
+                );
+                anyhow::ensure!(
+                    crate::d09_transport::installed(),
+                    "protected D09 descriptor required"
+                );
+                let status = if method == "update.activate-admitted" {
+                    crate::d09_lifecycle::activate_admitted().await?
+                } else {
+                    crate::d09_lifecycle::recover("manual").await?
+                };
+                Ok(serde_json::to_value(status)?)
+            },
             "update.git-apply" => self.handle_update_git_apply().await,
             "update.rollback" => self.handle_update_rollback().await,
             "update.get-schedule" => self.handle_update_get_schedule().await,
             "update.set-schedule" => {
                 let p = params.unwrap_or(serde_json::json!({}));
                 self.handle_update_set_schedule(&p).await
-            }
+            },
 
             // Backup & Restore
             "backup.create" => {
                 let p = params.unwrap_or(serde_json::json!({}));
                 self.handle_backup_create(&p).await
-            }
+            },
             "backup.list" => self.handle_backup_list().await,
             "backup.verify" => {
                 let p = params.unwrap_or(serde_json::json!({}));
                 self.handle_backup_verify(&p).await
-            }
+            },
             "backup.restore" => {
                 let p = params.unwrap_or(serde_json::json!({}));
                 self.handle_backup_restore(&p).await
-            }
+            },
             "backup.restore-identity" => {
                 let p = params.unwrap_or(serde_json::json!({}));
                 self.handle_backup_restore_identity(&p).await
-            }
+            },
             "backup.delete" => {
                 let p = params.unwrap_or(serde_json::json!({}));
                 self.handle_backup_delete(&p).await
-            }
+            },
             "backup.list-drives" => self.handle_backup_list_drives().await,
             "backup.to-usb" => {
                 let p = params.unwrap_or(serde_json::json!({}));
                 self.handle_backup_to_usb(&p).await
-            }
+            },
             "backup.upload-s3" => {
                 let p = params.unwrap_or(serde_json::json!({}));
                 self.handle_backup_upload_s3(&p).await
-            }
+            },
             "backup.download-s3" => {
                 let p = params.unwrap_or(serde_json::json!({}));
                 self.handle_backup_download_s3(&p).await
-            }
+            },
 
             // Security / secrets
             "security.rotate-secrets" => {
                 let p = params.unwrap_or(serde_json::json!({}));
                 self.handle_security_rotate_secrets(&p).await
-            }
+            },
             "security.list-expiring" => {
                 let p = params.unwrap_or(serde_json::json!({}));
                 self.handle_security_list_expiring(&p).await
-            }
+            },
 
             // Webhooks
             "webhook.get-config" => self.handle_webhook_get_config().await,

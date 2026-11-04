@@ -2311,7 +2311,9 @@ impl crate::content_purchase_caller::PurchaseTransport for PurchaseTestTransport
 }
 #[tokio::test]
 async fn full_caller_recovers_lost_acceptance_and_settlement_without_another_payment() {
-    use crate::content_purchase_caller::{purchase, purchase_bound, ExpectedRental, PurchaseConsent, ReadyPurchase};
+    use crate::content_purchase_caller::{
+        purchase, purchase_bound, ExpectedRental, PurchaseConsent, ReadyPurchase,
+    };
     use std::sync::atomic::{AtomicBool, Ordering};
     let mint = Mint::start(0, None).await;
     let buyer = tempfile::tempdir().unwrap();
@@ -2365,15 +2367,36 @@ async fn full_caller_recovers_lost_acceptance_and_settlement_without_another_pay
     let creator = nostr_sdk::Keys::generate();
     let terms = serde_json::json!({"nodeDid":expected.seller_did,"contentId":expected.content_id,
         "sha256":expected.sha256,"priceSats":8,"viewingSeconds":60,"paymentMethods":["cashu"]});
-    let tags = [("d", "fixture".to_owned()), ("title", "Fixture".to_owned()),
-        ("protocol", "archipelago-rental-v1".to_owned()), ("t", "archipelago-rental-v1".to_owned()),
-        ("rental", terms.to_string()), ("expiration", (now + 300).to_string())]
-        .into_iter().map(|(k,v)| nostr_sdk::Tag::parse(vec![k.to_owned(),v]).unwrap());
+    let tags = [
+        ("d", "fixture".to_owned()),
+        ("title", "Fixture".to_owned()),
+        ("protocol", "archipelago-rental-v1".to_owned()),
+        ("t", "archipelago-rental-v1".to_owned()),
+        ("rental", terms.to_string()),
+        ("expiration", (now + 300).to_string()),
+    ]
+    .into_iter()
+    .map(|(k, v)| nostr_sdk::Tag::parse(vec![k.to_owned(), v]).unwrap());
     let event = nostr_sdk::EventBuilder::new(nostr_sdk::Kind::Custom(34235), "fixture")
-        .tags(tags).sign_with_keys(&creator).unwrap();
-    expected.publication = Some(serde_json::from_value(serde_json::to_value(event).unwrap()).unwrap());
-    assert!(purchase(buyer.path(), &buyer_did, &preparing_id, None, 8, None, &transport)
-        .await.err().unwrap().to_string().contains("Signed rental publication required"));
+        .tags(tags)
+        .sign_with_keys(&creator)
+        .unwrap();
+    expected.publication =
+        Some(serde_json::from_value(serde_json::to_value(event).unwrap()).unwrap());
+    assert!(purchase(
+        buyer.path(),
+        &buyer_did,
+        &preparing_id,
+        None,
+        8,
+        None,
+        &transport
+    )
+    .await
+    .err()
+    .unwrap()
+    .to_string()
+    .contains("Signed rental publication required"));
     for _ in 0..3 {
         assert!(matches!(
             purchase_bound(
@@ -2689,13 +2712,22 @@ async fn rental_catalog_term_mismatch_never_plans_or_creates_buyer_intent() {
     let creator = nostr_sdk::Keys::generate();
     let terms = serde_json::json!({"nodeDid":expected.seller_did,"contentId":expected.content_id,
         "sha256":expected.sha256,"priceSats":8,"viewingSeconds":60,"paymentMethods":["cashu"]});
-    let tags = [("d", "fixture".to_owned()), ("title", "Fixture".to_owned()),
-        ("protocol", "archipelago-rental-v1".to_owned()), ("t", "archipelago-rental-v1".to_owned()),
-        ("rental", terms.to_string()), ("expiration", (now + 300).to_string())]
-        .into_iter().map(|(k,v)| nostr_sdk::Tag::parse(vec![k.to_owned(),v]).unwrap());
+    let tags = [
+        ("d", "fixture".to_owned()),
+        ("title", "Fixture".to_owned()),
+        ("protocol", "archipelago-rental-v1".to_owned()),
+        ("t", "archipelago-rental-v1".to_owned()),
+        ("rental", terms.to_string()),
+        ("expiration", (now + 300).to_string()),
+    ]
+    .into_iter()
+    .map(|(k, v)| nostr_sdk::Tag::parse(vec![k.to_owned(), v]).unwrap());
     let event = nostr_sdk::EventBuilder::new(nostr_sdk::Kind::Custom(34235), "fixture")
-        .tags(tags).sign_with_keys(&creator).unwrap();
-    expected.publication = Some(serde_json::from_value(serde_json::to_value(event).unwrap()).unwrap());
+        .tags(tags)
+        .sign_with_keys(&creator)
+        .unwrap();
+    expected.publication =
+        Some(serde_json::from_value(serde_json::to_value(event).unwrap()).unwrap());
     // Preparation checks already-verified signed metadata, without scanning bytes
     // or allocating a quote. Keep this independent of the fake offer response.
     let metadata = crate::media_registration::Receipt {

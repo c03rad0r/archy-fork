@@ -199,7 +199,8 @@ pub async fn load_config(data_dir: &Path) -> Result<VpnConfig> {
     let content = fs::read_to_string(&path)
         .await
         .context("Failed to read VPN config")?;
-    let config: VpnConfig = serde_json::from_str(&content).unwrap_or_default();
+    let config: VpnConfig =
+        serde_json::from_str(&content).context("Invalid VPN config; preserving existing state")?;
     Ok(config)
 }
 
@@ -395,6 +396,10 @@ fn ensure_nsec(key: &str) -> String {
 /// Configure NostrVPN with the node's Nostr identity.
 /// Writes both the env file (for systemd) and config.toml (for vpn.invite/status).
 pub async fn configure_nostr_vpn(data_dir: &Path) -> Result<()> {
+    anyhow::ensure!(
+        !crate::host_access::installed(),
+        "NostrVPN identity and service require external deployment admission"
+    );
     let nostr_secret_hex = tokio::fs::read_to_string(data_dir.join("identity/nostr_secret"))
         .await
         .context("No Nostr secret key — complete onboarding first")?;
@@ -678,6 +683,10 @@ pub async fn configure_wireguard(
     dns: &str,
     peer: Option<WireGuardPeer>,
 ) -> Result<WireGuardConfig> {
+    anyhow::ensure!(
+        !crate::host_access::installed(),
+        "WireGuard identity installation requires external deployment admission"
+    );
     let (private_key, public_key) = generate_wireguard_keypair().await?;
 
     let wg_config = WireGuardConfig {
@@ -716,6 +725,12 @@ pub async fn configure_wireguard(
 /// restore step, every reboot drops all peers and the user has to re-add
 /// them via QR.
 pub async fn restore_wg_peers(data_dir: &Path) {
+    if crate::host_access::installed() {
+        if let Err(error) = verify_protected_wg_peers(data_dir).await {
+            tracing::warn!("Protected WG restoration admission failed: {error}");
+        }
+        return;
+    }
     let peers_dir = data_dir.join("nostr-vpn/peers");
     let mut entries = match fs::read_dir(&peers_dir).await {
         Ok(e) => e,
@@ -789,6 +804,36 @@ pub async fn restore_wg_peers(data_dir: &Path) {
             peers_dir.display()
         );
     }
+}
+
+/// Verify every persisted peer against actual externally restored kernel state.
+/// No retry, setup, replacement key generation or peer-file deletion on failure.
+pub(crate) async fn verify_protected_wg_peers(data_dir: &Path) -> Result<()> {
+    let mut entries = match fs::read_dir(data_dir.join("nostr-vpn/peers")).await {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    while let Some(entry) = entries.next_entry().await? {
+        if entry.path().extension().and_then(|s| s.to_str()) != Some("json") {
+            continue;
+        }
+        anyhow::ensure!(
+            entry.file_type().await?.is_file(),
+            "WG peer must be a regular file"
+        );
+        let bytes = fs::read(entry.path()).await?;
+        anyhow::ensure!(bytes.len() <= 16384, "WG peer record exceeds bound");
+        let record: serde_json::Value = serde_json::from_slice(&bytes)?;
+        crate::fips::config::protected_owner::peer(
+            record["public_key"]
+                .as_str()
+                .context("missing WG public key")?,
+            record["ip"].as_str().context("missing WG peer address")?,
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

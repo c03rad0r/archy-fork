@@ -28,6 +28,26 @@ RPC_SESSION_FILE="${RPC_SESSION_FILE:-${TMPDIR:-/tmp}/archy-rpc-session-${UID:-$
 RPC_SESSION=""
 RPC_CSRF=""
 
+# Capture once before stop can remove a --rm container. Failed inventory is a
+# failure, not an absence skip. The suite never installs an absent app.
+capture_lifecycle_installation() {
+  local id="$1" state containers
+  state=$(rpc_result server.get-state '{}') || return 1
+  containers=$(rpc_result container-list) || return 1
+  jq -e '.data["package-data"] | type == "object"' <<<"$state" >/dev/null || return 1
+  jq -e 'type == "array"' <<<"$containers" >/dev/null || return 1
+  export ARCHY_LIFECYCLE_INSTALLED=0
+  if jq -e --arg id "$id" '.data["package-data"][$id] | . != null and .state != "not-installed"' <<<"$state" >/dev/null \
+    || jq -e --arg id "$id" 'any(.[]; .name == $id and .state != "not-installed")' <<<"$containers" >/dev/null; then
+    export ARCHY_LIFECYCLE_INSTALLED=1
+  fi
+}
+
+require_lifecycle_installation() {
+  [[ "${ARCHY_LIFECYCLE_INSTALLED:?installation precondition not captured}" == 1 ]] \
+    || skip "app was not installed at suite admission; use package.install explicitly"
+}
+
 # Load cookies from $RPC_SESSION_FILE into RPC_SESSION/RPC_CSRF.
 # Returns 1 if the file is missing or malformed.
 _rpc_load_session() {

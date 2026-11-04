@@ -138,50 +138,140 @@ fn registration_limit(_data_dir: &Path) -> u64 {
     16 * 1024 * 1024 * 1024
 }
 impl RpcHandler {
-    pub(super) async fn handle_app_master_registration(&self,input:serde_json::Value,resolution:bool)->Result<serde_json::Value> {
+    pub(super) async fn handle_app_master_registration(
+        &self,
+        input: serde_json::Value,
+        resolution: bool,
+    ) -> Result<serde_json::Value> {
         #[derive(Deserialize)]
-        #[serde(rename_all="camelCase",deny_unknown_fields)]
-        struct MasterParams { operation:crate::app_master_registration::Operation, producer_event:Event }
-        anyhow::ensure!(serde_json::to_vec(&input)?.len()<=MAX_APPROVAL,"Master approval too large");
-        let p:MasterParams=serde_json::from_value(input)?; let e=&p.producer_event; let i=&p.operation.intent;
-        let now=u64::try_from(chrono::Utc::now().timestamp())?;
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct MasterParams {
+            operation: crate::app_master_registration::Operation,
+            producer_event: Event,
+        }
+        anyhow::ensure!(
+            serde_json::to_vec(&input)?.len() <= MAX_APPROVAL,
+            "Master approval too large"
+        );
+        let p: MasterParams = serde_json::from_value(input)?;
+        let e = &p.producer_event;
+        let i = &p.operation.intent;
+        let now = u64::try_from(chrono::Utc::now().timestamp())?;
         e.verify()?;
-        let domain=if resolution{crate::app_master_registration::RESOLUTION}else{crate::app_master_registration::APPROVAL};
-        let action=if resolution{"Recover or retire this original saved master preparation"}else{"Prepare this exact saved master and rental terms"};
-        anyhow::ensure!(e.kind==Kind::Custom(if resolution{27239}else{27238}) && e.pubkey.to_hex()==i.producer
-            && e.created_at.as_secs()>=i.created_at.saturating_sub(30) && e.created_at.as_secs()<=now.saturating_add(30)
-            && (resolution || e.created_at.as_secs()<i.expires_at)
-            && serde_json::to_value(e)?["tags"]==serde_json::json!([["d",domain]])
-            && serde_json::from_str::<serde_json::Value>(&e.content)?==serde_json::json!({"scope":domain,"action":action,"operation":p.operation}),
-            "Producer approval does not match the exact master, terms and receiving methods");
-        let (state,_)=self.state_manager.get_snapshot().await;
-        let identity=crate::identity::NodeIdentity::load_existing(&self.config.data_dir.join("identity")).await?;
-        let installed=crate::container::registration_pin::installed_context(&self.config.data_dir,&identity,&state)?;
-        let pin=crate::media_registration::InstallationPin{node_did:installed.node_did,app_audience:installed.app_audience};
-        let (_cancellation,cancelled)=request_cancellation();
-        let data=self.config.data_dir.clone();
+        let domain = if resolution {
+            crate::app_master_registration::RESOLUTION
+        } else {
+            crate::app_master_registration::APPROVAL
+        };
+        let action = if resolution {
+            "Recover or retire this original saved master preparation"
+        } else {
+            "Prepare this exact saved master and rental terms"
+        };
+        anyhow::ensure!(
+            e.kind == Kind::Custom(if resolution { 27239 } else { 27238 })
+                && e.pubkey.to_hex() == i.producer
+                && e.created_at.as_secs() >= i.created_at.saturating_sub(30)
+                && e.created_at.as_secs() <= now.saturating_add(30)
+                && (resolution || e.created_at.as_secs() < i.expires_at)
+                && serde_json::to_value(e)?["tags"] == serde_json::json!([["d", domain]])
+                && serde_json::from_str::<serde_json::Value>(&e.content)?
+                    == serde_json::json!({"scope":domain,"action":action,"operation":p.operation}),
+            "Producer approval does not match the exact master, terms and receiving methods"
+        );
+        let (state, _) = self.state_manager.get_snapshot().await;
+        let identity =
+            crate::identity::NodeIdentity::load_existing(&self.config.data_dir.join("identity"))
+                .await?;
+        let installed = crate::container::registration_pin::installed_context(
+            &self.config.data_dir,
+            &identity,
+            &state,
+        )?;
+        let pin = crate::media_registration::InstallationPin {
+            node_did: installed.node_did,
+            app_audience: installed.app_audience,
+        };
+        let (_cancellation, cancelled) = request_cancellation();
+        let data = self.config.data_dir.clone();
         // Existing descriptor/journal/cache helpers perform bounded blocking IO.
         // Keep them off the async RPC executor, including streamed HTTP waits.
-        let runtime=tokio::runtime::Handle::current();
+        let runtime = tokio::runtime::Handle::current();
         tokio::task::spawn_blocking(move || {
-            let limits=Limits{max_bytes:registration_limit(&data),cancelled:&cancelled};
-            if resolution { crate::app_master_registration::resolve(&data,&identity,&pin,&p.operation,now,&limits) }
-            else { runtime.block_on(async { Ok(serde_json::to_value(crate::app_master_registration::prepare(&data,&identity,&pin,&p.operation,now,&limits).await?)?) }) }
-        }).await?
+            let limits = Limits {
+                max_bytes: registration_limit(&data),
+                cancelled: &cancelled,
+            };
+            if resolution {
+                crate::app_master_registration::resolve(
+                    &data,
+                    &identity,
+                    &pin,
+                    &p.operation,
+                    now,
+                    &limits,
+                )
+            } else {
+                runtime.block_on(async {
+                    Ok(serde_json::to_value(
+                        crate::app_master_registration::prepare(
+                            &data,
+                            &identity,
+                            &pin,
+                            &p.operation,
+                            now,
+                            &limits,
+                        )
+                        .await?,
+                    )?)
+                })
+            }
+        })
+        .await?
     }
-    pub(super) async fn handle_app_master_resolve(&self, input: serde_json::Value) -> Result<serde_json::Value> {
+    pub(super) async fn handle_app_master_resolve(
+        &self,
+        input: serde_json::Value,
+    ) -> Result<serde_json::Value> {
         #[derive(Deserialize)]
-        #[serde(rename_all="camelCase",deny_unknown_fields)]
-        struct MasterParams { owner_id:String, producer:String, asset:crate::app_master_admission::Asset }
-        anyhow::ensure!(serde_json::to_vec(&input)?.len()<=16*1024,"Master request too large");
-        let params:MasterParams=serde_json::from_value(input)?;
-        let (state,_)=self.state_manager.get_snapshot().await;
-        let identity=crate::identity::NodeIdentity::load_existing(&self.config.data_dir.join("identity")).await?;
-        let installed=crate::container::registration_pin::installed_context(&self.config.data_dir,&identity,&state)?;
-        let pin=crate::media_registration::InstallationPin{node_did:installed.node_did,app_audience:installed.app_audience};
-        let now=u64::try_from(chrono::Utc::now().timestamp())?;
-        let binding=crate::app_master_admission::resolve(&self.config.data_dir,&identity,&pin,&params.owner_id,&params.producer,&params.asset,now).await?;
-        Ok(serde_json::json!({"protocol":"app-master-admission-v2","binding":binding,"paymentMethods":["cashu"]}))
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct MasterParams {
+            owner_id: String,
+            producer: String,
+            asset: crate::app_master_admission::Asset,
+        }
+        anyhow::ensure!(
+            serde_json::to_vec(&input)?.len() <= 16 * 1024,
+            "Master request too large"
+        );
+        let params: MasterParams = serde_json::from_value(input)?;
+        let (state, _) = self.state_manager.get_snapshot().await;
+        let identity =
+            crate::identity::NodeIdentity::load_existing(&self.config.data_dir.join("identity"))
+                .await?;
+        let installed = crate::container::registration_pin::installed_context(
+            &self.config.data_dir,
+            &identity,
+            &state,
+        )?;
+        let pin = crate::media_registration::InstallationPin {
+            node_did: installed.node_did,
+            app_audience: installed.app_audience,
+        };
+        let now = u64::try_from(chrono::Utc::now().timestamp())?;
+        let binding = crate::app_master_admission::resolve(
+            &self.config.data_dir,
+            &identity,
+            &pin,
+            &params.owner_id,
+            &params.producer,
+            &params.asset,
+            now,
+        )
+        .await?;
+        Ok(
+            serde_json::json!({"protocol":"app-master-admission-v2","binding":binding,"paymentMethods":["cashu"]}),
+        )
     }
     /// Read-only public installation bindings for the native consent bridge.
     /// A hidden standalone signer must compare its actual app origin with these
@@ -201,10 +291,26 @@ impl RpcHandler {
         .await??;
         let mut result = serde_json::to_value(&context)?;
         result["paymentMethods"] = serde_json::json!(["cashu"]);
-        let pin=crate::media_registration::InstallationPin{node_did:context.node_did.clone(),app_audience:context.app_audience.clone()};
-        result["masterProtocol"]=if crate::native_rental_admission_client::AdmissionConfig::load_master(&self.config.data_dir,&pin).is_ok()
-            {serde_json::json!("app-master-admission-v2")}else{serde_json::Value::Null};
-        result["masterProofVersions"]=if result["masterProtocol"].is_string(){serde_json::json!([2,3])}else{serde_json::json!([])};
+        let pin = crate::media_registration::InstallationPin {
+            node_did: context.node_did.clone(),
+            app_audience: context.app_audience.clone(),
+        };
+        result["masterProtocol"] =
+            if crate::native_rental_admission_client::AdmissionConfig::load_master(
+                &self.config.data_dir,
+                &pin,
+            )
+            .is_ok()
+            {
+                serde_json::json!("app-master-admission-v2")
+            } else {
+                serde_json::Value::Null
+            };
+        result["masterProofVersions"] = if result["masterProtocol"].is_string() {
+            serde_json::json!([2, 3])
+        } else {
+            serde_json::json!([])
+        };
         Ok(result)
     }
 

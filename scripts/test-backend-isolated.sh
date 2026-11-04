@@ -70,12 +70,13 @@ PY
     --cpus="${ARCHY_TEST_CPUS:-4}" --memory="${ARCHY_TEST_MEMORY:-4g}" --pids-limit=1024 \
     --cap-drop=all --cap-add=chown --cap-add=fowner --cap-add=setuid --cap-add=setgid \
     --security-opt=no-new-privileges --read-only \
-    --tmpfs /run:rw,size=64m --tmpfs /root:rw,size=64m --network=none \
-    --volume "$artifacts/runtime/tmp:/tmp:rw,Z" \
+    --tmpfs /run:rw,size=64m --tmpfs /root:rw,size=64m \
+    --tmpfs /var/lib/tor:rw,size=64m --tmpfs /tmp:rw,size=2g --network=none \
     --volume "$artifacts/runtime/archipelago:/var/lib/archipelago:rw,Z" \
     --volume "$artifacts/runtime/containers:/var/lib/containers:rw,Z" \
     --volume "$REPO:/workspace:ro,Z" --workdir /workspace/core \
     --env ARCHY_TEST_ISOLATED=1 \
+    --env ARCHY_TOR_OWNER_FIXTURE=1 \
     "$image" "$executable" --test-threads="${ARCHY_TEST_THREADS:-4}" "$@"
   exit
 fi
@@ -84,7 +85,9 @@ fi
   echo 'ARCHY_TEST_ISOLATOR must be systemd or podman' >&2
   exit 2
 }
-test_filesystems='/run:rw /var/lib/archipelago:rw /var/lib/containers:rw /root:rw'
+# Fresh tmpfs mounts isolate both data and free-space accounting. PrivateTmp=yes
+# would overlay these with private directories on the potentially full host /tmp.
+test_filesystems='/run:rw /var/lib/archipelago:rw /var/lib/containers:rw /root:rw /var/lib/tor:rw,size=64m /tmp:rw,size=2G,mode=1777 /var/tmp:rw,size=256M,mode=1777'
 startup_environment=()
 if [[ ${ARCHY_TEST_C01_STARTUP:-0} == 1 ]]; then
   [[ -n ${ARCHY_TEST_C01_BINARY:-} && -x $ARCHY_TEST_C01_BINARY ]] || {
@@ -129,13 +132,15 @@ PY
 [[ -x "$executable" ]]
 unit="archy-isolated-tests-$(date +%s)-$$"
 sudo -n systemd-run --unit="$unit" --wait --pipe --collect \
+  --property=CPUQuota=200% --property=MemoryMax=8G --property=MemorySwapMax=0 \
   --property="WorkingDirectory=$REPO/core" \
   --property="BindReadOnlyPaths=$REPO" \
-  --property=PrivateNetwork=yes --property=PrivateTmp=yes --property=PrivateDevices=yes \
+  --property=PrivateNetwork=yes --property=PrivateTmp=no --property=PrivateDevices=yes \
   --property=ProtectSystem=strict --property=ProtectHome=read-only \
   --property=NoNewPrivileges=yes \
   --property="TemporaryFileSystem=$test_filesystems" \
   --setenv=ARCHY_TEST_ISOLATED=1 \
+  --setenv=ARCHY_TOR_OWNER_FIXTURE=1 \
   "--setenv=RUST_MIN_STACK=${RUST_MIN_STACK:-16777216}" \
   "${startup_environment[@]}" \
   /usr/bin/unshare --pid --fork --mount-proc --kill-child \

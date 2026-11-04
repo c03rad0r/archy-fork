@@ -90,6 +90,10 @@ pub async fn ensure_host_fixups() {
 }
 
 async fn run_host_fixups() -> Result<()> {
+    anyhow::ensure!(
+        !crate::host_access::installed(),
+        "protected OS package, kernel and service fixups belong to externally admitted deployment"
+    );
     // 1. Packages — install only what's missing; a locked/offline apt must
     //    never block anything downstream (steps below degrade to no-ops).
     match ensure_packages().await {

@@ -1,8 +1,32 @@
-# System-Level OTA — host fixups
+# Historical system-level OTA — narrow host fixups
 
-Status: Implemented (first payload shipped alongside this doc)
+Status: Historical narrow host-fixup implementation. The new protected OS path
+has separate candidate code and real disposable Debian/kernel transaction tests.
+**General installed-node/release acceptance remains open**, including the actual
+deployed data-root custody prerequisite; see the migration report for exact scope.
 Owner: `core/archipelago/src/host_fixups.rs`
 Related: docs/kdump-rasdaemon-design.md (first payload), CLAUDE.md invariants
+
+## Current scope clarification (2026-11-03)
+
+The mechanism below is not a general OS transaction executor. In particular its
+policy explicitly excludes dist-upgrade and silent kernel/libc replacement.
+An ISO reinstall is not inherently necessary to install a protected updater on
+an existing Debian system. Where the old updater cannot establish independent
+root custody, a one-time installation through independently verified existing
+administrator access is required instead. That is an administrative migration,
+not a reinstall and not proof of seamless OTA support.
+
+`scripts/os_updater_bootstrap.py` prepares an inert, pinned code/control generation
+through that administrator channel. `scripts/os_updater_activate.py` then delegates
+one-shot installation/admission and prerequisite activation to the actual protected
+D09 owner using a separate independently authenticated approval. Subsequent OS
+effects belong to the admitted D09 worker, never the bootstrap helper. Neither
+helper restores application/financial state. General no-reinstall
+support remains gated on the OS-OTA contract, immutable artifacts and disposable
+old-installation → new-owner → actual package/kernel transaction/recovery tests,
+followed by separately authorized installed-node acceptance. See
+`docs/INPLACE-OS-OTA-MIGRATION-20261103.md` for the precise support matrix.
 
 ## The problem
 

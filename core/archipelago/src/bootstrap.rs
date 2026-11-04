@@ -115,7 +115,10 @@ const APP_ORIGIN_SANDBOX: &str = "add_header Content-Security-Policy \"sandbox a
 /// the response sandbox at nginx (not only on the iframe element) also covers a
 /// user opening an `/app/...` URL in a top-level tab.
 fn heal_app_origin_isolation(content: &str) -> String {
-    let route = regex::Regex::new(r"(?m)^([ \t]*)(location[ \t]+(?:(?:\^~|=|~\*?)[ \t]+)?\^?/app/[^\s{]+[ \t]*\{)[ \t]*$").unwrap();
+    let route = regex::Regex::new(
+        r"(?m)^([ \t]*)(location[ \t]+(?:(?:\^~|=|~\*?)[ \t]+)?\^?/app/[^\s{]+[ \t]*\{)[ \t]*$",
+    )
+    .unwrap();
     let mut result = String::new();
     let mut previous = 0;
     for capture in route.captures_iter(content) {
@@ -425,6 +428,9 @@ pub async fn ensure_doctor_installed() {
         Err(e) => warn!("Quadlet image ref repair failed (non-fatal): {:#}", e),
     }
     match run_tor_torrc_repair().await {
+        Ok(changed) if crate::host_access::installed() => info!(
+            changed, "Tor targeted boot repair completed; full service reconciliation remains unqualified"
+        ),
         Ok(true) => info!("Tor healed at boot (torrc rebuilt and/or daemon restarted)"),
         Ok(false) => debug!("Tor healthy and torrc in sync — no heal needed"),
         Err(e) => warn!("Tor boot heal failed (non-fatal): {:#}", e),
@@ -573,6 +579,10 @@ async fn run_service_override_repair() -> Result<bool> {
 }
 
 async fn run_runtime_assets() -> Result<bool> {
+    anyhow::ensure!(
+        !crate::host_access::installed(),
+        "protected runtime payload promotion belongs to externally admitted D09 deployment"
+    );
     // The v1.7.50 OTA bridge puts scripts/apps/docker assets inside the
     // frontend tarball because older binaries only know how to apply the
     // backend binary and frontend archive. Once the new backend starts, it
@@ -1504,6 +1514,9 @@ async fn run_tor_torrc_repair() -> Result<bool> {
     // Same location the RPC handlers use (Config::data_dir); bootstrap runs
     // before the server owns a Config, and this path is fixed on real installs.
     let data_dir = Path::new("/var/lib/archipelago");
+    if crate::host_access::installed() {
+        return crate::api::rpc::tor::heal_on_boot(data_dir).await;
+    }
     if !data_dir.exists() {
         debug!("No {} — skipping Tor boot heal", data_dir.display());
         return Ok(false);
@@ -1653,6 +1666,10 @@ async fn sync_doctor_script() -> Result<bool> {
 }
 
 async fn sync_root_executable(path: &str, content: &str) -> Result<bool> {
+    anyhow::ensure!(
+        !crate::host_access::installed(),
+        "protected root executable installation belongs to externally admitted deployment"
+    );
     let changed = write_root_if_needed(path, content).await?;
     let status = host_sudo(&["chmod", "755", path]).await?;
     anyhow::ensure!(status.success(), "doctor chmod failed: {status}");
@@ -1665,6 +1682,10 @@ async fn write_root_if_needed(path: &str, content: &str) -> Result<bool> {
     if !needs_write(path, content).await {
         return Ok(false);
     }
+    anyhow::ensure!(
+        !crate::host_access::installed(),
+        "protected bootstrap artifact differs; externally admitted deployment required before startup"
+    );
     let tmp = format!(
         "/tmp/archipelago-bootstrap-{}-{}.tmp",
         std::process::id(),
@@ -2277,7 +2298,10 @@ async fn patch_nginx_conf(path: &str) -> Result<bool> {
             // chown may already have transferred the tmp to root; clean up
             // through the same privileged path without touching the live site.
             let _ = host_sudo(&["rm", "-f", "--", &tmp]).await;
-            anyhow::bail!("preserve nginx {} metadata before promotion failed", command);
+            anyhow::bail!(
+                "preserve nginx {} metadata before promotion failed",
+                command
+            );
         }
     }
 

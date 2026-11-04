@@ -189,9 +189,15 @@ if os.environ.get("EMBED_MANIFESTS") and apps_dir:
         rendered = _retarget_registry(data)
         if data["app"].get("backup_before_runtime_change"):
             baseline = baseline_entries.get(app_id, {}).get("manifest")
-            if not baseline or baseline.get("app", {}).get("backup_before_runtime_change"):
+            if app_id not in baseline_entries and not entry.get("image") and not entry.get("images"):
+                # A newly introduced app has no legacy manifest to preserve.
+                # Publish only the capability-gated variant: older readers
+                # receive neither an unguarded manifest nor a fallback image.
+                entry.pop("manifest", None)
+            elif not baseline or baseline.get("app", {}).get("backup_before_runtime_change"):
                 raise SystemExit(f"{app_id}: a pre-migration BASE_CATALOG manifest is required for old-node compatibility")
-            entry["manifest"] = baseline
+            else:
+                entry["manifest"] = baseline
             requires = ["runtime-migration-backup-v1"]
             if app_id == "nginx-proxy-manager":
                 requires.append("npm-legacy-host-gateway-v1")

@@ -418,7 +418,8 @@ def main():
             require(broker.poll() is None, 'broker exited: ' + Path('/run/fixture-service.log').read_text())
             channel = runtime.root_connect(runtime.PUBLIC / 'readiness.sock')
             try:
-                result, rights = runtime.receive(channel, 2)
+                result, rights = runtime.receive(channel, 3)
+                require(result['version'] == 2, 'runtime detached-mount ABI mismatch')
                 for fd in rights:
                     os.close(fd)
                 watch = channel

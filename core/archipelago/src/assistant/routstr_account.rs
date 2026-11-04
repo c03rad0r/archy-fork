@@ -74,7 +74,8 @@ fn key_for_token(token: &str) -> String {
 
 async fn load_keys(data_dir: &Path) -> Result<BTreeMap<String, String>> {
     match tokio::fs::read(data_dir.join(KEYS_FILE)).await {
-        Ok(bytes) => serde_json::from_slice(&bytes).context("Unreadable Routstr account records; existing credit must be recovered"),
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .context("Unreadable Routstr account records; existing credit must be recovered"),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
         Err(e) => Err(e).context("Cannot read Routstr account records"),
     }
@@ -181,12 +182,14 @@ pub(crate) async fn fund(
 
     let client = client()?;
     let sent = match api_key.as_deref() {
-        Some(key) => client
-            .post(format!("{}/v1/balance/topup", base(base_url)))
-            .bearer_auth(key)
-            .json(&json!({ "cashu_token": token }))
-            .send()
-            .await,
+        Some(key) => {
+            client
+                .post(format!("{}/v1/balance/topup", base(base_url)))
+                .bearer_auth(key)
+                .json(&json!({ "cashu_token": token }))
+                .send()
+                .await
+        }
         None => {
             // Persist the key before the deposit leaves, so a lost response
             // cannot strand the credit under a key this node never learned.
@@ -296,7 +299,10 @@ pub(crate) async fn refund_all(data_dir: &Path) -> u64 {
         };
         if !resp.status().is_success() {
             // 400 "No balance to refund" is the common, harmless case.
-            tracing::info!("routstr: no refund from {base_url} (HTTP {})", resp.status());
+            tracing::info!(
+                "routstr: no refund from {base_url} (HTTP {})",
+                resp.status()
+            );
             continue;
         }
         let body: Value = resp.json().await.unwrap_or_default();
@@ -336,13 +342,26 @@ mod tests {
     #[tokio::test]
     async fn keys_persist_per_provider_with_private_mode() {
         let tmp = tempfile::tempdir().unwrap();
-        remember_key(tmp.path(), "https://a.example/", "sk-a").await.unwrap();
-        remember_key(tmp.path(), "https://b.example", "sk-b").await.unwrap();
+        remember_key(tmp.path(), "https://a.example/", "sk-a")
+            .await
+            .unwrap();
+        remember_key(tmp.path(), "https://b.example", "sk-b")
+            .await
+            .unwrap();
         let keys = load_keys(tmp.path()).await.unwrap();
-        assert_eq!(keys.get("https://a.example").map(String::as_str), Some("sk-a"));
-        assert_eq!(keys.get("https://b.example").map(String::as_str), Some("sk-b"));
+        assert_eq!(
+            keys.get("https://a.example").map(String::as_str),
+            Some("sk-a")
+        );
+        assert_eq!(
+            keys.get("https://b.example").map(String::as_str),
+            Some("sk-b")
+        );
         forget_key(tmp.path(), "https://a.example").await.unwrap();
-        assert!(!load_keys(tmp.path()).await.unwrap().contains_key("https://a.example"));
+        assert!(!load_keys(tmp.path())
+            .await
+            .unwrap()
+            .contains_key("https://a.example"));
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -363,9 +382,13 @@ mod tests {
         }))
         .await;
         let tmp = tempfile::tempdir().unwrap();
-        remember_key(tmp.path(), &stub.base_url, "sk-funded").await.unwrap();
+        remember_key(tmp.path(), &stub.base_url, "sk-funded")
+            .await
+            .unwrap();
         let policy = PaymentPolicy::with_budget(0, 0);
-        let funding = fund(tmp.path(), &stub.base_url, &policy, &[], 5).await.unwrap();
+        let funding = fund(tmp.path(), &stub.base_url, &policy, &[], 5)
+            .await
+            .unwrap();
         assert_eq!(
             funding,
             Funding::Ready {
@@ -386,11 +409,28 @@ mod tests {
     async fn damaged_account_records_are_not_replaced_or_funded_again() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join(KEYS_FILE);
-        tokio::fs::create_dir_all(path.parent().unwrap()).await.unwrap();
-        tokio::fs::write(&path, b"damaged existing credit record").await.unwrap();
-        assert!(remember_key(tmp.path(), "https://a.example", "sk-new").await.is_err());
-        assert!(fund(tmp.path(), "http://127.0.0.1:1", &PaymentPolicy::with_budget(100, 0), &[], 5).await.is_err());
-        assert_eq!(tokio::fs::read(path).await.unwrap(), b"damaged existing credit record");
+        tokio::fs::create_dir_all(path.parent().unwrap())
+            .await
+            .unwrap();
+        tokio::fs::write(&path, b"damaged existing credit record")
+            .await
+            .unwrap();
+        assert!(remember_key(tmp.path(), "https://a.example", "sk-new")
+            .await
+            .is_err());
+        assert!(fund(
+            tmp.path(),
+            "http://127.0.0.1:1",
+            &PaymentPolicy::with_budget(100, 0),
+            &[],
+            5
+        )
+        .await
+        .is_err());
+        assert_eq!(
+            tokio::fs::read(path).await.unwrap(),
+            b"damaged existing credit record"
+        );
     }
 
     /// A shortfall the allowance cannot cover is declined before any
@@ -402,11 +442,19 @@ mod tests {
         }))
         .await;
         let tmp = tempfile::tempdir().unwrap();
-        remember_key(tmp.path(), &stub.base_url, "sk-low").await.unwrap();
+        remember_key(tmp.path(), &stub.base_url, "sk-low")
+            .await
+            .unwrap();
         let policy = PaymentPolicy::with_budget(5, 0);
-        let funding = fund(tmp.path(), &stub.base_url, &policy, &[], 10).await.unwrap();
+        let funding = fund(tmp.path(), &stub.base_url, &policy, &[], 10)
+            .await
+            .unwrap();
         // 10 000 msat needed, 2 500 available -> 7 500 msat -> 8 sats.
         assert_eq!(funding, Funding::Declined { deposit_sats: 8 });
-        assert_eq!(stub.captured.lock().await.len(), 1, "no deposit request was made");
+        assert_eq!(
+            stub.captured.lock().await.len(),
+            1,
+            "no deposit request was made"
+        );
     }
 }

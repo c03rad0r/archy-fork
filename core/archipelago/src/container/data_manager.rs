@@ -9,8 +9,12 @@ pub(crate) fn resolve_declared_runtime_path(root: &std::path::Path, path: &str) 
     let path = std::path::Path::new(path);
     match path.strip_prefix("/var/lib/archipelago") {
         Ok(relative) => {
-            anyhow::ensure!(relative.components().all(|part|
-                matches!(part, std::path::Component::Normal(_))), "Invalid declarative runtime path");
+            anyhow::ensure!(
+                relative
+                    .components()
+                    .all(|part| matches!(part, std::path::Component::Normal(_))),
+                "Invalid declarative runtime path"
+            );
             Ok(root.join(relative))
         }
         Err(_) => Ok(path.to_path_buf()),
@@ -26,15 +30,23 @@ pub(crate) fn resolve_runtime_paths(
     let mut manifest = raw.clone();
     for volume in &mut manifest.app.volumes {
         if volume.volume_type != "tmpfs" {
-            volume.source = resolve_declared_runtime_path(root, &volume.source)?.to_string_lossy().into_owned();
+            volume.source = resolve_declared_runtime_path(root, &volume.source)?
+                .to_string_lossy()
+                .into_owned();
         }
     }
     for file in &mut manifest.app.files {
-        file.path = resolve_declared_runtime_path(root, &file.path)?.to_string_lossy().into_owned();
+        file.path = resolve_declared_runtime_path(root, &file.path)?
+            .to_string_lossy()
+            .into_owned();
     }
     for cert in &mut manifest.app.container.generated_certs {
-        cert.crt = resolve_declared_runtime_path(root, &cert.crt)?.to_string_lossy().into_owned();
-        cert.key = resolve_declared_runtime_path(root, &cert.key)?.to_string_lossy().into_owned();
+        cert.crt = resolve_declared_runtime_path(root, &cert.crt)?
+            .to_string_lossy()
+            .into_owned();
+        cert.key = resolve_declared_runtime_path(root, &cert.key)?
+            .to_string_lossy()
+            .into_owned();
     }
     Ok(manifest)
 }
@@ -49,19 +61,33 @@ pub(crate) fn app_cleanup_target(
 ) -> Result<PathBuf> {
     use std::path::{Component, Path};
     for root in [runtime_root, manager_root] {
-        anyhow::ensure!(root.is_absolute() && root.components().all(|part|
-            matches!(part, Component::RootDir | Component::Normal(_))), "Invalid cleanup root");
+        anyhow::ensure!(
+            root.is_absolute()
+                && root
+                    .components()
+                    .all(|part| matches!(part, Component::RootDir | Component::Normal(_))),
+            "Invalid cleanup root"
+        );
     }
-    let relative = Path::new(template).strip_prefix("/var/lib/archipelago")
+    let relative = Path::new(template)
+        .strip_prefix("/var/lib/archipelago")
         .context("Cleanup path is not a legacy app template")?;
-    anyhow::ensure!(!relative.as_os_str().is_empty() && relative.components().all(|part|
-        matches!(part, Component::Normal(_))), "Cleanup requires a nonempty relative app path");
+    anyhow::ensure!(
+        !relative.as_os_str().is_empty()
+            && relative
+                .components()
+                .all(|part| matches!(part, Component::Normal(_))),
+        "Cleanup requires a nonempty relative app path"
+    );
     let target = runtime_root.join(relative);
-    anyhow::ensure!(target != runtime_root && target.starts_with(runtime_root)
-        && !runtime_root.starts_with(&target)
-        && !manager_root.starts_with(&target)
-        && (manager_root == runtime_root || !target.starts_with(manager_root)),
-        "Refusing cleanup of a data root or private manager tree");
+    anyhow::ensure!(
+        target != runtime_root
+            && target.starts_with(runtime_root)
+            && !runtime_root.starts_with(&target)
+            && !manager_root.starts_with(&target)
+            && (manager_root == runtime_root || !target.starts_with(manager_root)),
+        "Refusing cleanup of a data root or private manager tree"
+    );
     Ok(target)
 }
 
@@ -153,15 +179,32 @@ app:
         let root = std::path::Path::new("/var/lib/archipelago/runtime-view");
         let manifest = resolve_runtime_paths(&raw, root).unwrap();
         let repeated = resolve_runtime_paths(&raw, root).unwrap();
-        assert_eq!(manifest.app.volumes[0].source, repeated.app.volumes[0].source);
+        assert_eq!(
+            manifest.app.volumes[0].source,
+            repeated.app.volumes[0].source
+        );
         assert_eq!(raw.app.volumes[0].source, "/var/lib/archipelago/example");
-        assert_eq!(manifest.app.volumes[0].source, root.join("example").to_str().unwrap());
+        assert_eq!(
+            manifest.app.volumes[0].source,
+            root.join("example").to_str().unwrap()
+        );
         assert_eq!(manifest.app.volumes[0].target, "/data");
         assert_eq!(manifest.app.volumes[1].source, "/opt/external");
-        assert_eq!(manifest.app.files[0].path, root.join("example/config").to_str().unwrap());
-        assert!(manifest.app.files[0].content.contains("/var/lib/archipelago inside content"));
-        assert_eq!(manifest.app.container.generated_certs[0].key, root.join("example/tls.key").to_str().unwrap());
-        assert_eq!(resolve_declared_runtime_path(root, "/var/lib/archipelago-other/data").unwrap(), PathBuf::from("/var/lib/archipelago-other/data"));
+        assert_eq!(
+            manifest.app.files[0].path,
+            root.join("example/config").to_str().unwrap()
+        );
+        assert!(manifest.app.files[0]
+            .content
+            .contains("/var/lib/archipelago inside content"));
+        assert_eq!(
+            manifest.app.container.generated_certs[0].key,
+            root.join("example/tls.key").to_str().unwrap()
+        );
+        assert_eq!(
+            resolve_declared_runtime_path(root, "/var/lib/archipelago-other/data").unwrap(),
+            PathBuf::from("/var/lib/archipelago-other/data")
+        );
     }
 
     #[test]
@@ -170,22 +213,42 @@ app:
         let manager = Path::new("/srv/private-manager");
         for root in ["/var/lib/archipelago", "/var/lib/archipelago/runtime-view"] {
             let root = Path::new(root);
-            let target = app_cleanup_target(root, manager, "/var/lib/archipelago/runtime-view").unwrap();
+            let target =
+                app_cleanup_target(root, manager, "/var/lib/archipelago/runtime-view").unwrap();
             assert_eq!(target, root.join("runtime-view"));
             assert_ne!(target, root);
             assert_ne!(target, root.join("lnd"));
-            assert_eq!(resolve_declared_runtime_path(root, "/var/lib/archipelago/runtime-view").unwrap(), target);
-            for invalid in ["/var/lib/archipelago", "/var/lib/archipelago/../lnd", "/var/lib/archipelago/x/../../lnd", "/srv/private-manager"] {
+            assert_eq!(
+                resolve_declared_runtime_path(root, "/var/lib/archipelago/runtime-view").unwrap(),
+                target
+            );
+            for invalid in [
+                "/var/lib/archipelago",
+                "/var/lib/archipelago/../lnd",
+                "/var/lib/archipelago/x/../../lnd",
+                "/srv/private-manager",
+            ] {
                 assert!(app_cleanup_target(root, manager, invalid).is_err());
             }
         }
         let root = Path::new("/srv/runtime");
-        assert_eq!(app_cleanup_target(root, root, "/var/lib/archipelago/example").unwrap(), root.join("example"));
+        assert_eq!(
+            app_cleanup_target(root, root, "/var/lib/archipelago/example").unwrap(),
+            root.join("example")
+        );
         // Refuse both the manager directory itself and its ancestors/children.
-        for template in ["/var/lib/archipelago/private", "/var/lib/archipelago/private/identity"] {
+        for template in [
+            "/var/lib/archipelago/private",
+            "/var/lib/archipelago/private/identity",
+        ] {
             assert!(app_cleanup_target(root, &root.join("private"), template).is_err());
         }
-        assert!(app_cleanup_target(root, &root.join("private/manager"), "/var/lib/archipelago/private").is_err());
+        assert!(app_cleanup_target(
+            root,
+            &root.join("private/manager"),
+            "/var/lib/archipelago/private"
+        )
+        .is_err());
     }
 
     #[tokio::test]

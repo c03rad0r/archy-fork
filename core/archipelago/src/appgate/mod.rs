@@ -2092,7 +2092,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("appgate-test-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         AppGate::new(
-            SessionStore::new().await,
+            SessionStore::new().await.unwrap(),
             AuthManager::new(dir.clone()),
             LoginRateLimiter::new(),
             dir,

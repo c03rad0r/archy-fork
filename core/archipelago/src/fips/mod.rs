@@ -45,6 +45,11 @@ use serde::{Deserialize, Serialize};
 /// manual fallback, not a requirement. No-op pre-onboarding (no key yet) or
 /// when the service is already active.
 pub async fn ensure_activated(data_dir: &std::path::Path) {
+    if crate::host_access::installed() {
+        // Lifetime loss is handled by conditional admission. Reconfiguration or
+        // reactivation needs a new external appointment, not a background retry.
+        return;
+    }
     let identity_dir = identity_dir_from(data_dir);
     if !identity_dir.join("fips_key").exists() {
         return; // pre-onboarding: nothing to activate yet

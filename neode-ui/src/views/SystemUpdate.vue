@@ -17,7 +17,7 @@
 
     <!-- Current Version -->
     <div class="glass-card p-6 mb-6">
-      <h2 class="text-lg font-semibold text-white mb-4">{{ t('systemUpdate.currentSystem') }}</h2>
+      <h2 class="text-lg font-semibold text-white mb-4">Current application</h2>
       <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <div class="p-4 bg-white/5 rounded-lg">
           <p class="text-xs text-white/60 mb-1">{{ t('common.version') }}</p>
@@ -36,6 +36,8 @@
         </div>
       </div>
     </div>
+
+    <OsUpdateStatus :status="osUpdate" />
 
     <!-- D09 lifecycle is deliberately separate from generic OTA success. -->
     <div class="glass-card p-6 mb-6" data-testid="terminal-workspace-lifecycle">
@@ -75,6 +77,9 @@
       </div>
 
       <!-- Components -->
+      <p v-if="updateInfo.requires_os_update" class="text-sm text-white/70 mb-4">
+        Includes a release-bound Debian package transaction. Kernel activation and post-boot verification are tracked separately; installation does not automatically reboot.
+      </p>
       <div v-if="updateInfo.components > 0" class="mb-4 p-3 bg-white/5 rounded-lg">
         <p class="text-xs text-white/60">{{ t('systemUpdate.componentsToUpdate', { count: updateInfo.components }) }}</p>
       </div>
@@ -116,9 +121,9 @@
         <svg class="w-6 h-6 text-green-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" />
         </svg>
-        <h2 class="text-lg font-semibold text-white">{{ t('systemUpdate.upToDate') }}</h2>
+        <h2 class="text-lg font-semibold text-white">No newer application release offered</h2>
       </div>
-      <p class="text-sm text-white/60">{{ t('systemUpdate.upToDateMessage') }}</p>
+      <p class="text-sm text-white/60">OS installation and running-kernel status are shown separately above.</p>
     </div>
 
     <!-- Download Progress -->
@@ -353,7 +358,7 @@
           @click="requestRollback"
           class="glass-button w-full rounded-lg px-5 py-2 text-sm font-medium bg-red-500/10 border-red-400/20 sm:w-auto"
         >
-          {{ t('systemUpdate.rollback') }}
+          Recover application
         </button>
       </div>
     </div>
@@ -378,9 +383,9 @@
           <div class="mt-8 w-[min(520px,80vw)] text-center">
             <h2 class="text-xl font-semibold text-white mb-1">
               {{ installStage === 'applying' ? t('systemUpdate.overlayApplying')
-               : installStage === 'restarting' ? t('systemUpdate.overlayRestarting')
+               : installStage === 'restarting' ? 'Restarting application…'
                : installStage === 'reconnecting' ? t('systemUpdate.overlayReconnecting')
-               : installStage === 'ready' ? t('systemUpdate.overlayReady')
+               : installStage === 'ready' ? 'Application ready — checking OS status separately'
                : t('systemUpdate.overlayStalled') }}
             </h2>
             <p v-if="installTargetVersion" class="text-sm text-white/60 mb-4">
@@ -471,7 +476,7 @@
           <div class="glass-card p-6 max-w-sm w-full">
             <h3 class="text-lg font-semibold text-white mb-3">
               {{ confirmAction === 'rollback'
-                ? t('systemUpdate.rollbackTitle')
+                ? 'Recover application'
                 : confirmAction === 'git-apply'
                   ? t('systemUpdate.gitApplyTitle')
                   : confirmAction === 'cancel-download'
@@ -480,7 +485,7 @@
             </h3>
             <p class="text-sm text-white/70 mb-6">
               {{ confirmAction === 'rollback'
-                ? t('systemUpdate.rollbackMessage')
+                ? 'Request recovery of the previous application. Debian packages and the kernel are not rolled back. Interrupted OS updates need administrator reconciliation.'
                 : confirmAction === 'git-apply'
                   ? t('systemUpdate.gitApplyMessage')
                   : confirmAction === 'cancel-download'
@@ -497,7 +502,7 @@
                 :class="(confirmAction === 'rollback' || confirmAction === 'cancel-download') ? 'bg-red-500/20 border-red-400/30' : 'bg-orange-500/20 border-orange-400/30'"
               >
                 {{ confirmAction === 'rollback'
-                  ? t('systemUpdate.rollbackButton')
+                  ? 'Request application recovery'
                   : confirmAction === 'git-apply'
                     ? t('systemUpdate.pullAndRebuild')
                     : confirmAction === 'cancel-download'
@@ -519,9 +524,11 @@ import { rpcClient } from '@/api/rpc-client'
 import { wsClient } from '@/api/websocket'
 import BitcoinFaceAscii from '@/views/discover/BitcoinFaceAscii.vue'
 import BackButton from '@/components/BackButton.vue'
+import OsUpdateStatus from '@/components/OsUpdateStatus.vue'
 import ToggleSwitch from '@/components/ToggleSwitch.vue'
 
 interface UpdateDetail {
+  requires_os_update?: boolean
   version: string
   release_date: string
   changelog: string[]
@@ -579,6 +586,7 @@ const updateInfo = ref<UpdateDetail | null>(null)
 const updateMethod = ref<'git' | 'manifest' | null>(null)
 const rollbackAvailable = ref(false)
 const updateInProgress = ref(false)
+const osUpdate = ref<unknown>(null)
 const terminalWorkspace = ref<TerminalWorkspaceStatus>({
   schema_version: 1,
   state: 'UNKNOWN',
@@ -593,6 +601,7 @@ let workspaceRequest = 0
 let workspacePoll: ReturnType<typeof setInterval> | null = null
 const unsubscribeWorkspace = wsClient.onConnectionStateChange((state) => {
   workspaceRequest++
+  osUpdate.value = null
   terminalWorkspace.value = { ...terminalWorkspace.value, state: 'UNKNOWN', reason: 'CONNECTION_CHANGED', observed_at: null }
   if (state === 'connected') void loadStatus()
 })
@@ -940,8 +949,8 @@ const statusLabel = computed(() => {
   if (downloading.value) return t('systemUpdate.downloading')
   if (updateInProgress.value) return t('systemUpdate.applying')
   if (updateInfo.value) return t('systemUpdate.updateAvailable')
-  if (rollbackAvailable.value) return t('systemUpdate.rollback')
-  return t('systemUpdate.upToDate')
+  if (rollbackAvailable.value) return 'Application recovery available'
+  return 'No newer application release offered'
 })
 
 const statusDotColor = computed(() => {
@@ -976,13 +985,17 @@ async function loadStatus() {
       rollback_available: boolean
       manifest_mirror: string | null
       terminal_workspace: TerminalWorkspaceStatus
+      os_update?: unknown
     }>({ method: 'update.status' })
     currentVersion.value = res.current_version
     lastCheck.value = res.last_check
     updateInProgress.value = res.update_in_progress
     rollbackAvailable.value = res.rollback_available
     manifestMirror.value = res.manifest_mirror ?? null
-    if (request === workspaceRequest) terminalWorkspace.value = checkedWorkspaceStatus(res.terminal_workspace)
+    if (request === workspaceRequest) {
+      terminalWorkspace.value = checkedWorkspaceStatus(res.terminal_workspace)
+      osUpdate.value = res.os_update ?? null
+    }
 
     // Mirror the backend in both directions. The old one-way assignment could
     // set this after a completed download but never clear it after cancellation,
@@ -990,6 +1003,7 @@ async function loadStatus() {
     downloaded.value = res.update_in_progress
   } catch (e) {
     if (request !== workspaceRequest) return
+    osUpdate.value = null
     terminalWorkspace.value = {
       schema_version: 1,
       state: 'UNKNOWN',
@@ -1022,7 +1036,7 @@ async function checkForUpdates() {
     updateMethod.value = res.update_method === 'git' ? 'git' : 'manifest'
     manifestMirror.value = res.manifest_mirror ?? null
     if (!res.update_available) {
-      showStatus(t('systemUpdate.upToDateMessage'))
+      showStatus('No newer application release offered. Check OS status separately.')
     }
   } catch (e) {
     showStatus(t('systemUpdate.checkFailed'), true)
@@ -1062,7 +1076,7 @@ async function downloadUpdate() {
       downloaded.value = false
       updateInProgress.value = false
       await loadStatus()
-      showStatus(t('systemUpdate.upToDateMessage'))
+      showStatus('No newer application release offered. Check OS status separately.')
     } else if (/already running/i.test(msg)) {
       // A download/apply is already in flight (auto-updater or another tab) —
       // that's progress, not failure. Re-sync state and say so calmly.
@@ -1146,16 +1160,15 @@ async function applyUpdate() {
   const target = updateInfo.value?.version || null
   try {
     await rpcClient.call({ method: 'update.apply', timeout: 300_000 })
-    // Apply succeeded. Backend scheduled a restart 2s after returning;
-    // show the full-screen overlay while we wait for the new backend
-    // to report the target version, then auto-reload.
+    // Admission is not package completion or kernel activation. Wait for the
+    // application to return, then refresh the separately authenticated OS status.
     applying.value = false
     if (target) {
       startInstallOverlay(target)
     } else {
       // No target version known (legacy path) — fall back to the old
       // flash-and-reload behaviour.
-      showStatus(t('systemUpdate.applySuccess'))
+      showStatus('Update accepted. Check OS status for installation and reboot requirements.')
       setTimeout(() => window.location.reload(), 3000)
     }
   } catch (e) {
@@ -1175,10 +1188,9 @@ async function applyUpdate() {
     }
     // Surface the backend's actual, actionable message when it gave one
     // ("Update download was incomplete — download again", etc.) instead of a
-    // generic dead end. The staged files are preserved across a failed apply,
-    // so re-download stays available and a retry is always possible.
+    // generic dead end. OS uncertainty requires reconciliation, not blind retry.
     const detail = errorMessage(e)
-    const actionable = /^Update\b/.test(detail)
+    const actionable = /^(Update|OS)\b/.test(detail)
     showStatus(actionable ? detail : t('systemUpdate.applyFailed'), true)
     // A staging inconsistency means the download is the thing to redo — drop
     // the downloaded flag so the button offers Download again, not Apply.
@@ -1210,7 +1222,7 @@ async function applyUpdateGitWithOverlay() {
 async function rollbackUpdate() {
   try {
     await rpcClient.call({ method: 'update.rollback' })
-    showStatus(t('systemUpdate.rollbackSuccess'))
+    showStatus('Application recovery requested. Debian packages and kernel are not rolled back.')
     rollbackAvailable.value = false
     await loadStatus()
   } catch (e) {

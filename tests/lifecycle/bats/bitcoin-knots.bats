@@ -19,7 +19,10 @@ setup_file() {
   export ARCHY_FORCE_LOGIN=1  # make sure setup_file gets a fresh token
   rpc_login
   unset ARCHY_FORCE_LOGIN      # subsequent test subshells reuse the session file
+  capture_lifecycle_installation bitcoin-knots
 }
+
+setup() { require_lifecycle_installation; }
 
 teardown_file() {
   rpc_logout_local

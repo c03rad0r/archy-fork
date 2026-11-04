@@ -45,14 +45,15 @@ impl RpcHandler {
 
         // The backup is encrypted with the per-node wallet secret (the boot
         // path has no user password), so re-auth above is the actual gate.
-        let mut node_secret = crate::container::lnd::wallet_password_if_exists(&self.config.data_dir)
-            .await
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "Could not decrypt the saved Lightning seed — the per-node \
+        let mut node_secret =
+            crate::container::lnd::wallet_password_if_exists(&self.config.data_dir)
+                .await
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "Could not decrypt the saved Lightning seed — the per-node \
                      wallet secret is missing"
-                )
-            })?;
+                    )
+                })?;
         let words =
             crate::seed::load_lnd_aezeed_encrypted(&self.config.data_dir, &node_secret).await;
         node_secret.zeroize();

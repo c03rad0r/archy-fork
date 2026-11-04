@@ -44,6 +44,17 @@
 
 set -e
 
+# Explicit private-UAT input only. Never inherit this from sudo -E/environment:
+# signed wrappers do not pass this option and retain their existing byte gates.
+UAT_OCI=""
+if [ "$#" -gt 0 ]; then
+    if [ "$#" -ne 2 ] || [ "$1" != "--unsigned-uat-oci" ] || [ ! -f "$2/BUNDLE.json" ]; then
+        echo "Invalid unsigned UAT OCI bundle option" >&2
+        exit 2
+    fi
+    UAT_OCI="$2"
+fi
+
 # Source pinned image versions (single source of truth)
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 [ -f "$SCRIPT_DIR/../../scripts/image-versions.sh" ] && . "$SCRIPT_DIR/../../scripts/image-versions.sh"
@@ -237,6 +248,7 @@ REGCONF
 check_tools
 
 mkdir -p "$WORK_DIR"
+cp "$SCRIPT_DIR/../../scripts/kernel-security.py" "$WORK_DIR/kernel-security.py"
 mkdir -p "$OUTPUT_DIR"
 
 container_pull() {
@@ -266,6 +278,7 @@ RECIPE_HASH=$(
     {
         sed -n '/^# STEP 1: Build complete root filesystem/,/^# STEP 2: Build minimal installer/p' "$0"
         cat "$SCRIPT_DIR/../configs/install-ngit.sh"
+        cat "$WORK_DIR/kernel-security.py"
     } | sha256sum | cut -d' ' -f1
 )
 
@@ -384,6 +397,7 @@ DOCKERFILE_HEAD
     fuse-overlayfs \
     tor \
     python3 \
+    python3-apt \
     curl \
     git \
     tmux \
@@ -438,6 +452,12 @@ DOCKERFILE_HEAD
     acpi-support-base \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
+
+COPY kernel-security.py /usr/local/lib/archipelago/kernel-security.py
+# CVE-2026-98432: fail the rootfs build if the signed Debian package floor
+# has not reached this security fix. A newer userspace does not patch a kernel.
+RUN apt-get update && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' linux-image-$(dpkg --print-architecture))" ge 6.12.113-1 && \
+    python3 /usr/local/lib/archipelago/kernel-security.py --record-provenance --image "$(ls /lib/modules/ | sort -V | tail -1)"
 
 # Strip docs, man pages, and unused locales
 RUN find /usr/share/doc -depth -type f ! -name copyright -delete 2>/dev/null || true && \
@@ -667,6 +687,10 @@ RUN mkdir -p /var/log/journal && \
     systemd-tmpfiles --create --prefix /var/log/journal 2>/dev/null || true && \
     install -d -m 0755 /etc/systemd/journald.conf.d && \
     printf '[Journal]\nStorage=persistent\nSystemMaxUse=500M\nRuntimeMaxUse=100M\nForwardToSyslog=no\nRateLimitIntervalSec=30s\nRateLimitBurst=10000\n' > /etc/systemd/journald.conf.d/10-archipelago-persistent.conf
+
+# Requalify after every package operation and intentional documentation stripping.
+RUN apt-get update && \
+    python3 /usr/local/lib/archipelago/kernel-security.py --record-provenance --image "$(basename "$(readlink /vmlinuz)" | sed 's/^vmlinuz-//')"
 
 # Clean up
 RUN apt-get clean && \
@@ -909,7 +933,7 @@ echo "   [container] Running debootstrap --variant=minbase..."
 # "can't create /root/etc/network/interfaces: nonexistent directory".
 debootstrap --variant=minbase --arch=${DEB_ARCH} \
     --include=systemd,systemd-sysv,udev,dbus,bash,coreutils,mount,util-linux,\
-kmod,procps,iproute2,ca-certificates,gdisk,\
+kmod,procps,iproute2,ca-certificates,gdisk,python3,\
 cryptsetup,cryptsetup-initramfs,parted,dosfstools,e2fsprogs,\
 linux-image-${DEB_ARCH},grub-efi-${DEB_ARCH},grub-pc-bin,\
 ifupdown,isc-dhcp-client,\
@@ -926,9 +950,13 @@ mount --bind /sys /installer/sys
 mount --bind /dev /installer/dev
 # Same v6-blackhole discipline inside the chroot (its apt reads the
 # chroot's own config, not the container's).
+echo 'deb http://deb.debian.org/debian-security trixie-security main non-free-firmware' > /installer/etc/apt/sources.list.d/archipelago-security.list
 chroot /installer apt-get -o Acquire::ForceIPv4=true update -qq
 chroot /installer apt-get -o Acquire::ForceIPv4=true -y -qq full-upgrade
-chroot /installer apt-get -o Acquire::ForceIPv4=true install -y --no-install-recommends live-boot live-boot-initramfs-tools
+chroot /installer apt-get -o Acquire::ForceIPv4=true install -y --no-install-recommends live-boot live-boot-initramfs-tools linux-image-${DEB_ARCH} python3-apt
+mkdir -p /installer/usr/local/lib/archipelago
+cp /output/kernel-security.py /installer/usr/local/lib/archipelago/kernel-security.py
+chroot /installer python3 /usr/local/lib/archipelago/kernel-security.py --installed --record-provenance
 chroot /installer apt-get clean
 umount /installer/dev 2>/dev/null || true
 umount /installer/sys 2>/dev/null || true
@@ -1075,6 +1103,7 @@ rm -rf /installer/var/lib/apt/lists/* /installer/var/cache/apt/*
 
 # Extract kernel
 KVER=$(ls /installer/lib/modules/ | sort -V | tail -1)
+chroot /installer python3 /usr/local/lib/archipelago/kernel-security.py --image "$KVER"
 echo "   [container] Kernel version: $KVER"
 cp /installer/boot/vmlinuz-$KVER /output/vmlinuz
 
@@ -1233,6 +1262,13 @@ ARCH_DIR="$INSTALLER_ISO/archipelago"
 mkdir -p "$ARCH_DIR"
 mkdir -p "$ARCH_DIR/bin"
 mkdir -p "$ARCH_DIR/scripts"
+
+# Kept separate from container-images: its generic first-boot loader must never
+# import this private candidate into root's or the legacy shared default store.
+if [ -n "$UAT_OCI" ]; then
+    mkdir -p "$ARCH_DIR/unsigned-uat-oci"
+    cp -a "$UAT_OCI/." "$ARCH_DIR/unsigned-uat-oci/"
+fi
 
 # netavark + aardvark-dns are installed in the rootfs via Dockerfile.rootfs (Debian 13 packages).
 # Do NOT copy from the build host — the host may run a different glibc version.
@@ -3187,6 +3223,13 @@ if [ -d "$BOOT_MEDIA/archipelago/apps" ]; then
     cp -r "$BOOT_MEDIA/archipelago/apps/." /mnt/target/opt/archipelago/apps/
 fi
 
+# Private candidate staging is offline only. The explicit importer later requires
+# the live appointed runtime/storage binding; no chroot/default-store import.
+if [ -d "$BOOT_MEDIA/archipelago/unsigned-uat-oci" ]; then
+    python3 "$BOOT_MEDIA/archipelago/unsigned-uat-oci/import-uat-oci.py" stage \
+        --bundle "$BOOT_MEDIA/archipelago/unsigned-uat-oci" --target-root /mnt/target || exit 1
+fi
+
 # Copy pre-bundled container images
 if [ -d "$BOOT_MEDIA/archipelago/container-images" ]; then
     echo "   Copying container images (this may take a moment)..."
@@ -3823,6 +3866,11 @@ echo "   Regenerating initramfs..."
 run chroot /mnt/target update-initramfs -u -k all
 
 run chroot /mnt/target update-grub
+
+# Verify the target payload, not the installer/host kernel or any older sibling.
+TARGET_KERNEL=$(chroot /mnt/target readlink /vmlinuz)
+TARGET_KERNEL=${TARGET_KERNEL##*/vmlinuz-}
+run chroot /mnt/target python3 /usr/local/lib/archipelago/kernel-security.py --image "$TARGET_KERNEL"
 
 # CRITICAL: Write EFI grub.cfg that finds the root filesystem and loads the full config.
 # grub-install --removable creates a BOOTX64.EFI that looks for grub.cfg on the

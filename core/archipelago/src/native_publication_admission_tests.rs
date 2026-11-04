@@ -1,9 +1,9 @@
 use super::*;
 
-#[path = "native_publication_preparation_storage_tests.rs"]
-mod preparation_storage_tests;
 #[path = "native_rental_checkout_driver_tests.rs"]
 mod checkout_driver_tests;
+#[path = "native_publication_preparation_storage_tests.rs"]
+mod preparation_storage_tests;
 
 struct Fixture {
     _root: tempfile::TempDir,
@@ -1104,6 +1104,9 @@ async fn preparation_commitment_covers_financial_binding_network_and_publication
         "f".repeat(64),
     )
     .unwrap();
-    assert_ne!(request.publication_event_id(), changed.publication_event_id());
+    assert_ne!(
+        request.publication_event_id(),
+        changed.publication_event_id()
+    );
     assert_ne!(commitment, changed.commitment().unwrap());
 }

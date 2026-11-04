@@ -828,7 +828,6 @@ mod tests {
     use super::test_stub::*;
     use super::*;
 
-
     fn chat_response_text(text: &str) -> Value {
         json!({
             "choices": [
@@ -1075,14 +1074,7 @@ mod tests {
         .await;
         let backend = backend_for(&stub.base_url, 1_000);
         let result = backend
-            .send_paid_request(
-                "model-a",
-                &stub.base_url,
-                "sk-testkey",
-                "sys",
-                &[],
-                &[],
-            )
+            .send_paid_request("model-a", &stub.base_url, "sk-testkey", "sys", &[], &[])
             .await
             .expect("send");
         let BackendTurn::ToolCalls(calls) = result else {
@@ -1233,14 +1225,7 @@ mod tests {
         let stub = StubRoutstr::start_with_status(402, json!({"error": "payment required"})).await;
         let backend = backend_for(&stub.base_url, 1_000);
         let result = backend
-            .send_paid_request(
-                "model-a",
-                &stub.base_url,
-                "sk-testkey",
-                "sys",
-                &[],
-                &[],
-            )
+            .send_paid_request("model-a", &stub.base_url, "sk-testkey", "sys", &[], &[])
             .await;
         assert!(result.is_err());
         assert!(result
@@ -1255,14 +1240,7 @@ mod tests {
         let stub = StubRoutstr::start(json!({"unexpected": "shape"})).await;
         let backend = backend_for(&stub.base_url, 1_000);
         let result = backend
-            .send_paid_request(
-                "model-a",
-                &stub.base_url,
-                "sk-testkey",
-                "sys",
-                &[],
-                &[],
-            )
+            .send_paid_request("model-a", &stub.base_url, "sk-testkey", "sys", &[], &[])
             .await;
         assert!(
             result.is_err(),

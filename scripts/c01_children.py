@@ -15,7 +15,8 @@ import stat
 LIBC = ctypes.CDLL(None, use_errno=True)
 ROLES = {'application': (2 * 1024**3, 256), 'authority': (128 * 1024**2, 16),
          'host-io': (64 * 1024**2, 8), 'administrator': (128 * 1024**2, 8),
-         'collector': (128 * 1024**2, 8)}
+         'collector': (128 * 1024**2, 8), 'tor-owner': (128 * 1024**2, 16),
+         'admission': (64 * 1024**2, 8)}
 STOP_SIGNALS = {signal.SIGTERM, signal.SIGINT}
 
 
@@ -37,6 +38,18 @@ def drop_credentials(uid, gid, parent):
     os.setgroups([])
     os.setresgid(gid, gid, gid)
     os.setresuid(uid, uid, uid)
+    # systemd may retain inheritable/ambient setup capabilities (and keep-caps).
+    # UID change alone is not the empty-capability contract the native roles
+    # verify. Drop every capability set explicitly before any native exec.
+    class Header(ctypes.Structure):
+        _fields_=[('version',ctypes.c_uint32),('pid',ctypes.c_int)]
+    class Caps(ctypes.Structure):
+        _fields_=[('effective',ctypes.c_uint32),('permitted',ctypes.c_uint32),('inheritable',ctypes.c_uint32)]
+    header=Header(0x20080522,0);caps=(Caps*2)()
+    require(LIBC.capset(ctypes.byref(header),caps)==0 and LIBC.prctl(47,4,0,0,0)==0,
+            'role capability drop failed')
+    require(LIBC.capget(ctypes.byref(header),caps)==0 and
+            all(not (c.effective|c.permitted|c.inheritable) for c in caps),'role retained capabilities')
     # Credential changes clear PDEATHSIG. Restore/check it before child work.
     require(LIBC.prctl(4, 0, 0, 0, 0) == 0 and LIBC.prctl(1, signal.SIGKILL, 0, 0, 0) == 0 and
             os.getppid() == parent, 'C01 dropped child lifetime failed')
@@ -163,6 +176,10 @@ class Children:
             parent, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
             channels.extend((parent, child))
             parent.setsockopt(socket.SOL_SOCKET, socket.SO_PASSCRED, 1)
+            # Grants may be queued before the child reaches its native entry.
+            # Capture the real sender credentials at enqueue time on both ends.
+            if role == 'tor-owner':
+                child.setsockopt(socket.SOL_SOCKET, socket.SO_PASSCRED, 1)
             gate_parent, gate_child = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
             channels.extend((gate_parent, gate_child))
         except BaseException:
@@ -205,7 +222,17 @@ class Children:
                     gate_child.close()
                     body(child)
                     os._exit(0)
-                except BaseException:
+                except BaseException as error:
+                    # Never print exception text/arguments: setup can hold keys.
+                    # Source locations and errno let operators diagnose the
+                    # first real refusal without logging private material.
+                    try:
+                        import traceback
+                        locations=','.join(Path(frame.filename).name+':'+str(frame.lineno)
+                                           for frame in traceback.extract_tb(error.__traceback__))
+                        os.write(2,('C01_CHILD_SETUP_REFUSED role='+role+' type='+type(error).__name__+
+                                    ' errno='+str(getattr(error,'errno',None))+' locations='+locations+'\n').encode())
+                    except BaseException:pass
                     os._exit(111)
             # Register the still-unreaped direct PID before any fallible pidfd or
             # cgroup admission. Failure retains it for the same owner's cleanup.
@@ -227,6 +254,17 @@ class Children:
         finally:
             child.close(); gate_child.close(); gate_parent.close()
             signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
+
+    def rearm_collector(self):
+        """Reuse only a successfully reaped/empty/removed collector slot.
+
+        _finish records success only AFTER pidfd/cgroup/adopted-child retirement.
+        This re-arms resource ownership, never an old time authorization or PID.
+        """
+        require(not self.stopping and 'collector' not in self.children and
+                'collector' not in self.reserved and self.results.get('collector') == 0,
+                'collector lifetime not successfully retired')
+        del self.results['collector']
 
     @staticmethod
     def _kill(record):

@@ -3,18 +3,27 @@
     <!-- Liquidity Summary -->
     <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6" :class="{ 'md:gap-3 mb-4': compact }">
       <div class="glass-card p-4" :class="{ 'p-3 bg-white/5': compact }">
-        <p class="text-white/60 text-sm mb-1">Total Outbound</p>
-        <p class="text-white text-xl font-bold" :class="{ 'text-base': compact }">{{ formatSats(summary.total_outbound) }}</p>
+        <p class="text-white/60 text-sm mb-1">Local channel balance</p>
+        <p class="text-white text-xl font-bold" :class="{ 'text-base': compact }">{{ balancesKnown ? formatSats(summary.total_outbound) : 'Unavailable' }}</p>
       </div>
       <div class="glass-card p-4" :class="{ 'p-3 bg-white/5': compact }">
-        <p class="text-white/60 text-sm mb-1">Total Inbound</p>
-        <p class="text-white text-xl font-bold" :class="{ 'text-base': compact }">{{ formatSats(summary.total_inbound) }}</p>
+        <p class="text-white/60 text-sm mb-1">Remote channel balance</p>
+        <p class="text-white text-xl font-bold" :class="{ 'text-base': compact }">{{ balancesKnown ? formatSats(summary.total_inbound) : 'Unavailable' }}</p>
       </div>
       <div class="glass-card p-4" :class="{ 'p-3 bg-white/5': compact }">
         <p class="text-white/60 text-sm mb-1">Channels</p>
         <p class="text-white text-xl font-bold" :class="{ 'text-base': compact }">{{ channels.length }}</p>
       </div>
     </div>
+
+    <p v-if="error && balancesKnown" class="text-amber-200 text-xs mb-2" role="status">Showing last known channel balances; refresh failed.</p>
+    <p class="text-white/60 text-xs mb-4">
+      Local balance is not a guaranteed sendable amount. Channel reserves, pending payments,
+      peer availability and routing fees limit what you can send. Commitment fee allocations
+      can change with on-chain fee estimates without a payment leaving your wallet; they are
+      not fees already paid. The local payer's allocation is separate from the local balance.
+      A reserve requirement is not an extra balance or a fee.
+    </p>
 
     <!-- Put receiving first: a new node usually needs inbound liquidity before
          spending on a locally funded (outbound) channel. -->
@@ -175,6 +184,8 @@
         </div>
 
         <!-- Funding / closing tx -->
+        <ChannelBalanceDetails v-if="['active', 'inactive'].includes(channelStatus(ch))"
+          :reserve="ch.local_reserve_sats" :fee="ch.commitment_fee_sats" :initiator="ch.initiator" />
         <div v-if="fundingTxid(ch) || ch.closing_txid" class="flex justify-end gap-3">
           <button
             v-if="fundingTxid(ch)"
@@ -468,6 +479,7 @@ import { ref, computed, onUnmounted } from 'vue'
 import BaseModal from '@/components/BaseModal.vue'
 import { openExternalUrl } from '@/utils/openExternal'
 import { rpcClient } from '@/api/rpc-client'
+import ChannelBalanceDetails from './ChannelBalanceDetails.vue'
 import { useCachedResource } from '@/composables/useCachedResource'
 import { useTxExplorer } from '@/composables/useTxExplorer'
 
@@ -478,6 +490,9 @@ interface Channel {
   remote_pubkey: string
   capacity: number
   local_balance: number
+  local_reserve_sats?: number | null
+  commitment_fee_sats?: number | null
+  initiator?: boolean | null
   remote_balance: number
   active: boolean
   status?: string
@@ -562,11 +577,12 @@ const channelsRes = useCachedResource<ChannelsData>({
     const result = await rpcClient.call<ChannelsData>({
       method: 'lnd.listchannels', timeout: 15000, signal, dedup: true, maxRetries: 1,
     })
-    return {
-      channels: result?.channels || [],
-      total_inbound: result?.total_inbound || 0,
-      total_outbound: result?.total_outbound || 0,
+    if (!Array.isArray(result?.channels) ||
+        !Number.isSafeInteger(result.total_inbound) || result.total_inbound < 0 ||
+        !Number.isSafeInteger(result.total_outbound) || result.total_outbound < 0) {
+      throw new Error('Channel balances are unavailable')
     }
+    return result
   },
   persist: false, // open channel balances/capacity — wallet data (T-02-01)
 })
@@ -584,6 +600,7 @@ const loading = computed(() =>
   channelsRes.loadState.value === 'loading' || channelsRes.loadState.value === 'refreshing')
 const error = computed(() => channelsRes.error.value)
 const channels = computed(() => channelsRes.data.value?.channels ?? [])
+const balancesKnown = computed(() => channelsRes.data.value != null)
 const closedChannels = computed(() => closedRes.data.value ?? [])
 const summary = computed(() => ({
   total_inbound: channelsRes.data.value?.total_inbound ?? 0,

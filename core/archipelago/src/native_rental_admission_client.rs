@@ -24,10 +24,17 @@ impl AdmissionConfig {
     ) -> Result<Self> {
         Self::load_named(data, pin, "native-rental-admission.json")
     }
-    pub(crate) fn load_master(data: &Path, pin: &crate::media_registration::InstallationPin) -> Result<Self> {
+    pub(crate) fn load_master(
+        data: &Path,
+        pin: &crate::media_registration::InstallationPin,
+    ) -> Result<Self> {
         Self::load_named(data, pin, "app-master-admission.json")
     }
-    fn load_named(data: &Path, pin: &crate::media_registration::InstallationPin, name: &str) -> Result<Self> {
+    fn load_named(
+        data: &Path,
+        pin: &crate::media_registration::InstallationPin,
+        name: &str,
+    ) -> Result<Self> {
         let file = std::fs::OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -87,7 +94,10 @@ impl AdmissionConfig {
             .await?;
         // Nest's POST admit contract is 201, including replay. Lookup is 200;
         // neither an arbitrary 2xx nor a redirect is admission evidence.
-        anyhow::ensure!(response.status() == reqwest::StatusCode::CREATED, "Not offered");
+        anyhow::ensure!(
+            response.status() == reqwest::StatusCode::CREATED,
+            "Not offered"
+        );
         let mut bytes = Vec::new();
         while let Some(chunk) = response.chunk().await? {
             anyhow::ensure!(
@@ -98,16 +108,33 @@ impl AdmissionConfig {
         }
         Ok(bytes)
     }
-    pub(crate) async fn master_request(&self, source: bool, request: &[u8]) -> Result<reqwest::Response> {
+    pub(crate) async fn master_request(
+        &self,
+        source: bool,
+        request: &[u8],
+    ) -> Result<reqwest::Response> {
         anyhow::ensure!(request.len() <= 16 * 1024, "Master request too large");
-        let client = reqwest::Client::builder().no_proxy()
+        let client = reqwest::Client::builder()
+            .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(std::time::Duration::from_secs(5))
-            .timeout(std::time::Duration::from_secs(600)).build()?;
-        let path = if source { "/archipelago/app-master-v2/source" } else { "/archipelago/app-master-v2/resolve" };
-        let response = client.post(reqwest::Url::parse(&self.base_url)?.join(path)?)
-            .header("Content-Type", "application/json").body(request.to_vec()).send().await?;
-        anyhow::ensure!(response.status() == reqwest::StatusCode::CREATED, "Return to master review");
+            .timeout(std::time::Duration::from_secs(600))
+            .build()?;
+        let path = if source {
+            "/archipelago/app-master-v2/source"
+        } else {
+            "/archipelago/app-master-v2/resolve"
+        };
+        let response = client
+            .post(reqwest::Url::parse(&self.base_url)?.join(path)?)
+            .header("Content-Type", "application/json")
+            .body(request.to_vec())
+            .send()
+            .await?;
+        anyhow::ensure!(
+            response.status() == reqwest::StatusCode::CREATED,
+            "Return to master review"
+        );
         Ok(response)
     }
 }

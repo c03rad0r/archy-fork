@@ -19,7 +19,10 @@ setup_file() {
   export ARCHY_FORCE_LOGIN=1
   rpc_login
   unset ARCHY_FORCE_LOGIN
+  capture_lifecycle_installation lnd
 }
+
+setup() { require_lifecycle_installation; }
 
 teardown_file() {
   rpc_logout_local

@@ -71,7 +71,9 @@ def initial(binding):
             'grants': [], 'epoch': binding['admission_epoch_id'],
             'transaction_id': binding['transaction_id'], 'intent': None,
             'execution': None, 'readmissions': [], 'journal': [], 'intents': [],
-            'notice_grant': None, 'execution_grant': None, 'prerequisite': None}
+            'notice_grant': None, 'execution_grant': None, 'prerequisite': None,
+            'os_admission': None, 'os_observations': [], 'os_checkpoints': [],
+            'manager_events': [], 'manager_fault': None}
 
 
 class ContinuityError(Exception):
@@ -88,6 +90,7 @@ class Store:
         self.raw = read(self.root / 'ledger.json')
         import json
         self.value = json.loads(self.raw)
+        self.binding = self.value.get('active_binding', binding)
         self.anchor = digest(self.raw) if admitted else None
         self.check_chain()
 
@@ -197,6 +200,101 @@ class Store:
         except BaseException:
             self.anchor = None
             raise
+        self.value, self.raw, self.anchor = value, raw, digest(raw)
+        os.close(self.head_fd)
+        self.head_fd = secure(self.root / 'ledger.json')
+        self.head_identity = identity(self.head_fd)
+
+    def commit_head(self, value):
+        """Publish externally reconciled metadata under the existing live anchor.
+
+        No journal/consumption history may be removed by this operation.
+        Used for sequence-zero external reconciliation, never initialization.
+        """
+        self.check()
+        for key in ('journal', 'intents', 'consumed', 'grants', 'epochs', 'readmissions'):
+            if value[key][:len(self.value[key])] != self.value[key]:
+                raise ContinuityError('history truncation')
+        previous_os = self.value.get('os_observations', [])
+        if value.get('os_observations', [])[:len(previous_os)] != previous_os or value.get('os_admission') != self.value.get('os_admission'):
+            raise ContinuityError('OS authority/observation history changed')
+        previous_checkpoints = self.value.get('os_checkpoints', [])
+        if value.get('os_checkpoints', [])[:len(previous_checkpoints)] != previous_checkpoints:
+            raise ContinuityError('OS checkpoint history truncated')
+        previous_manager = self.value.get('manager_events', [])
+        if value.get('manager_events', [])[:len(previous_manager)] != previous_manager:
+            raise ContinuityError('manager uncertainty history truncated')
+        if value['sequence'] != self.value['sequence'] or value['receipt'] != self.value['receipt']:
+            raise ContinuityError('head metadata cannot rewrite receipt')
+        raw = canonical(value)
+        try:
+            atomic(self.root / 'ledger.json', raw)
+        except BaseException:
+            self.anchor = None
+            raise
+        self.value, self.raw, self.anchor = copy.deepcopy(value), raw, digest(raw)
+        os.close(self.head_fd)
+        self.head_fd = secure(self.root / 'ledger.json')
+        self.head_identity = identity(self.head_fd)
+
+    def checkpoint_os(self, status):
+        self.check()
+        spec = self.binding['os_update']
+        if status['authority_digest'] != spec['authority_digest'] or status['plan_sha256'] != spec['plan_sha256'] or status['sequence'] != len(status['events']):
+            raise ContinuityError('OS checkpoint binding')
+        history = [x for x in self.value.get('os_checkpoints', []) if x['authority_digest'] == spec['authority_digest']]
+        expected = history[-1]['sequence'] + 1 if history else 1
+        if status['sequence'] != expected:
+            raise ContinuityError('OS sequence replay/gap')
+        if not status['events'] or status['phase'] != status['events'][-1]['phase'] or (not history and status['phase'] != 'PREPARE'):
+            raise ContinuityError('OS checkpoint phase')
+        if history:
+            allowed = {'PREPARE': ('DOWNLOAD', 'RECONCILIATION_REQUIRED'),
+                'DOWNLOAD': ('VERIFIED', 'RECONCILIATION_REQUIRED'),
+                'VERIFIED': ('APPLY_INTENT', 'RECONCILIATION_REQUIRED'),
+                'APPLY_INTENT': ('VERIFY', 'RECONCILIATION_REQUIRED'),
+                'VERIFY': ('REBOOT_REQUIRED', 'RECONCILIATION_REQUIRED'),
+                'REBOOT_REQUIRED': ('POSTBOOT_CONFIRMED',),
+                'RECONCILIATION_REQUIRED': ('RECONCILIATION_REQUIRED',), 'POSTBOOT_CONFIRMED': ()}
+            if status['phase'] not in allowed.get(history[-1]['phase'], ()):
+                raise ContinuityError('OS checkpoint transition')
+            previous = copy.deepcopy(status)
+            previous['events'].pop()
+            previous['sequence'] -= 1
+            previous['phase'] = previous['events'][-1]['phase']
+            if digest(canonical(previous)) != history[-1]['status_sha256']:
+                raise ContinuityError('OS checkpoint preimage changed')
+        value = copy.deepcopy(self.value)
+        value.setdefault('os_checkpoints', []).append(dict(authority_digest=spec['authority_digest'],
+            sequence=status['sequence'], phase=status['phase'], status_sha256=digest(canonical(status))))
+        self.commit_head(value)
+
+    def commit_successor(self, binding, record_digest, prerequisite, os_admission=None):
+        """One atomic target-index movement; every predecessor byte is retained."""
+        self.check()
+        value = copy.deepcopy(self.value)
+        previous = value['receipt']
+        if not previous or previous['outcome'] != 'COMPLETE' or value['inbox']:
+            raise ContinuityError('nonterminal predecessor')
+        value.setdefault('predecessors', {})[value['transaction_id']] = dict(
+            binding=self.binding, receipt=previous, execution=value['execution'],
+            prerequisite=value['prerequisite'], successor_record_digest=record_digest,
+            os_admission=value.get('os_admission'))
+        value.update(active_binding=binding, transaction_id=binding['transaction_id'],
+            receipt=None, intent=None, execution=None, activation=None,
+            prerequisite=prerequisite, epoch=binding['admission_epoch_id'],
+            notice_grant=None, execution_grant=None)
+        value['os_admission'] = os_admission
+        value['epochs'].append(binding['admission_epoch_id'])
+        value['grants'].append(binding['prerequisite']['grant_digest'])
+        value.setdefault('successions', []).append(record_digest)
+        raw = canonical(value)
+        try:
+            atomic(self.root / 'ledger.json', raw)
+        except BaseException:
+            self.anchor = None
+            raise
+        self.binding = binding
         self.value, self.raw, self.anchor = value, raw, digest(raw)
         os.close(self.head_fd)
         self.head_fd = secure(self.root / 'ledger.json')

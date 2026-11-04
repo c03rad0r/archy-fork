@@ -1,6 +1,6 @@
 //! D4 regression sources: UNRUN (backend execution not admitted).
+use super::tests::{command, decision, fixture};
 use super::*;
-use super::tests::{fixture, command, decision};
 use nostr_sdk::prelude::*;
 
 #[test]
@@ -22,49 +22,116 @@ async fn absent_retry_intent_refuses_without_creating_generation() {
     let mut cmd = command(&uuid::Uuid::new_v4().to_string(), &peer);
     cmd.new_request = false;
     assert!(prepare_outbound(dir.path(), cmd).await.is_err());
-    assert!(load_pending_file(dir.path()).await.unwrap().protected.is_empty());
+    assert!(load_pending_file(dir.path())
+        .await
+        .unwrap()
+        .protected
+        .is_empty());
 }
 
 #[tokio::test]
 async fn outbound_live_cap_counts_remote_not_local_signer() {
     let (dir, _, peer) = fixture().await;
     for _ in 0..5 {
-        prepare_outbound(dir.path(), command(&uuid::Uuid::new_v4().to_string(), &peer)).await.unwrap();
+        prepare_outbound(
+            dir.path(),
+            command(&uuid::Uuid::new_v4().to_string(), &peer),
+        )
+        .await
+        .unwrap();
     }
-    assert!(prepare_outbound(dir.path(), command(&uuid::Uuid::new_v4().to_string(), &peer)).await.is_err());
+    assert!(prepare_outbound(
+        dir.path(),
+        command(&uuid::Uuid::new_v4().to_string(), &peer)
+    )
+    .await
+    .is_err());
     let other = Keys::generate();
-    prepare_outbound(dir.path(), command(&uuid::Uuid::new_v4().to_string(), &other)).await.unwrap();
+    prepare_outbound(
+        dir.path(),
+        command(&uuid::Uuid::new_v4().to_string(), &other),
+    )
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
 async fn unknown_cancel_uses_independent_compact_pool_and_keeps_first_terminal() {
     let (dir, local, peer) = fixture().await;
     for _ in 0..16 {
-        let msg = HandshakeMessage::CorrelatedRequest { request: command(&uuid::Uuid::new_v4().to_string(), &local).payload, command: None };
-        let proof = crate::nostr_handshake::prepare_with_keys(&peer, &local.public_key(), &msg).unwrap();
-        let cancel = decision(&peer, &local, proof.clone(), PeerDecision::Cancel { reason: None });
+        let msg = HandshakeMessage::CorrelatedRequest {
+            request: command(&uuid::Uuid::new_v4().to_string(), &local).payload,
+            command: None,
+        };
+        let proof =
+            crate::nostr_handshake::prepare_with_keys(&peer, &local.public_key(), &msg).unwrap();
+        let cancel = decision(
+            &peer,
+            &local,
+            proof.clone(),
+            PeerDecision::Cancel { reason: None },
+        );
         receive_decision(dir.path(), &cancel).await.unwrap();
         receive_decision(dir.path(), &cancel).await.unwrap();
         assert!(receive_request(dir.path(), &proof).await.unwrap().is_none());
-        let conflict = decision(&peer, &local, proof, PeerDecision::Cancel { reason: Some("different".into()) });
+        let conflict = decision(
+            &peer,
+            &local,
+            proof,
+            PeerDecision::Cancel {
+                reason: Some("different".into()),
+            },
+        );
         assert!(receive_decision(dir.path(), &conflict).await.is_err());
     }
     let file = load_pending_file(dir.path()).await.unwrap();
     assert!(file.protected.is_empty());
     assert_eq!(file.unknown_cancels.len(), 16);
-    assert!(file.unknown_cancels.iter().all(|r| serde_json::to_vec(r).unwrap().len() <= 2048));
-    let proof = crate::nostr_handshake::prepare_with_keys(&peer, &local.public_key(),
-        &HandshakeMessage::CorrelatedRequest { request: command(&uuid::Uuid::new_v4().to_string(), &local).payload, command: None }).unwrap();
-    assert!(receive_decision(dir.path(), &decision(&peer, &local, proof, PeerDecision::Cancel { reason: None })).await.is_err());
+    assert!(file
+        .unknown_cancels
+        .iter()
+        .all(|r| serde_json::to_vec(r).unwrap().len() <= 2048));
+    let proof = crate::nostr_handshake::prepare_with_keys(
+        &peer,
+        &local.public_key(),
+        &HandshakeMessage::CorrelatedRequest {
+            request: command(&uuid::Uuid::new_v4().to_string(), &local).payload,
+            command: None,
+        },
+    )
+    .unwrap();
+    assert!(receive_decision(
+        dir.path(),
+        &decision(&peer, &local, proof, PeerDecision::Cancel { reason: None })
+    )
+    .await
+    .is_err());
     // Unknown saturation cannot borrow or prevent an independently available known slot.
-    prepare_outbound(dir.path(), command(&uuid::Uuid::new_v4().to_string(), &peer)).await.unwrap();
+    prepare_outbound(
+        dir.path(),
+        command(&uuid::Uuid::new_v4().to_string(), &peer),
+    )
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
 async fn terminal_payload_still_reserves_resource_slot() {
     let (dir, _, peer) = fixture().await;
-    let (row, _) = prepare_outbound(dir.path(), command(&uuid::Uuid::new_v4().to_string(), &peer)).await.unwrap();
-    local_decision_with_notification(dir.path(), &row.id, PeerDecision::Cancel { reason: None }, false).await.unwrap();
+    let (row, _) = prepare_outbound(
+        dir.path(),
+        command(&uuid::Uuid::new_v4().to_string(), &peer),
+    )
+    .await
+    .unwrap();
+    local_decision_with_notification(
+        dir.path(),
+        &row.id,
+        PeerDecision::Cancel { reason: None },
+        false,
+    )
+    .await
+    .unwrap();
     let mut file = load_pending_file(dir.path()).await.unwrap();
     let terminal = file.protected[0].clone();
     file.protected.resize(MAX_RESOURCE_SLOTS, terminal);
@@ -85,8 +152,12 @@ fn exact_original_horizon_is_inclusive_and_checked() {
 #[tokio::test]
 async fn approval_eligibility_is_exact_and_refuses_removed_member_or_wrong_state() {
     let (dir, local, peer) = fixture().await;
-    let msg = HandshakeMessage::CorrelatedRequest { request: command(&uuid::Uuid::new_v4().to_string(), &local).payload, command: None };
-    let proof = crate::nostr_handshake::prepare_with_keys(&peer, &local.public_key(), &msg).unwrap();
+    let msg = HandshakeMessage::CorrelatedRequest {
+        request: command(&uuid::Uuid::new_v4().to_string(), &local).payload,
+        command: None,
+    };
+    let proof =
+        crate::nostr_handshake::prepare_with_keys(&peer, &local.public_key(), &msg).unwrap();
     let mut row = receive_request(dir.path(), &proof).await.unwrap().unwrap();
     assert!(approval_eligible(&row, &proof, false, false, false).is_ok());
     assert!(approval_eligible(&row, &proof, true, false, false).is_err());
@@ -104,10 +175,39 @@ async fn command_origin_and_intent_are_authenticated_inside_encryption() {
     let cmd = command(&uuid::Uuid::new_v4().to_string(), &peer);
     let (_, proof) = prepare_outbound(dir.path(), cmd.clone()).await.unwrap();
     let origin = command_created_at(&cmd.operation_id).unwrap();
-    crate::nostr_handshake::verify_command_binding(&dir.path().join("identity"), &proof, &cmd.operation_id, true, origin, None).await.unwrap();
-    assert!(crate::nostr_handshake::verify_command_binding(&dir.path().join("identity"), &proof, &cmd.operation_id, false, origin, None).await.is_err());
-    assert!(crate::nostr_handshake::verify_command_binding(&dir.path().join("identity"), &proof, &cmd.operation_id, true, origin + 1, None).await.is_err());
-    assert!(!serde_json::to_string(&proof).unwrap().contains(&cmd.operation_id));
+    crate::nostr_handshake::verify_command_binding(
+        &dir.path().join("identity"),
+        &proof,
+        &cmd.operation_id,
+        true,
+        origin,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(crate::nostr_handshake::verify_command_binding(
+        &dir.path().join("identity"),
+        &proof,
+        &cmd.operation_id,
+        false,
+        origin,
+        None
+    )
+    .await
+    .is_err());
+    assert!(crate::nostr_handshake::verify_command_binding(
+        &dir.path().join("identity"),
+        &proof,
+        &cmd.operation_id,
+        true,
+        origin + 1,
+        None
+    )
+    .await
+    .is_err());
+    assert!(!serde_json::to_string(&proof)
+        .unwrap()
+        .contains(&cmd.operation_id));
 }
 
 #[tokio::test]
@@ -118,8 +218,16 @@ async fn old_command_refuses_with_absent_post_gc_binding() {
     // Original origin remains in the key; simulate an absent safely-GCed store.
     bytes[..6].copy_from_slice(&1000_u64.to_be_bytes()[2..]);
     cmd.operation_id = uuid::Uuid::from_bytes(bytes).to_string();
-    assert!(prepare_outbound(dir.path(), cmd).await.unwrap_err().to_string().contains("C01_EXPIRED"));
-    assert!(load_pending_file(dir.path()).await.unwrap().protected.is_empty());
+    assert!(prepare_outbound(dir.path(), cmd)
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("C01_EXPIRED"));
+    assert!(load_pending_file(dir.path())
+        .await
+        .unwrap()
+        .protected
+        .is_empty());
 }
 
 #[tokio::test]
@@ -128,5 +236,9 @@ async fn oversize_payload_refuses_before_persisting_or_signing() {
     let mut cmd = command(&uuid::Uuid::new_v4().to_string(), &peer);
     cmd.payload.message = Some("\"".repeat(4096));
     assert!(prepare_outbound(dir.path(), cmd).await.is_err());
-    assert!(load_pending_file(dir.path()).await.unwrap().protected.is_empty());
+    assert!(load_pending_file(dir.path())
+        .await
+        .unwrap()
+        .protected
+        .is_empty());
 }

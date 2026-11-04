@@ -8,7 +8,7 @@ import json
 import pathlib
 import re
 
-SCHEMA_SHA256 = 'ec6ce739821224a61a9d0d65cfc7c227f6fa9a364bec457ba64930218c5a3dfb'
+SCHEMA_SHA256 = '2e293bf7481c8442b40521a5960467fc4a83913ff5d8a3832b05aa6e49d23839'
 MAX = 65536
 
 
@@ -19,6 +19,33 @@ def canonical(value):
 
 def digest(raw):
     return hashlib.sha256(raw).hexdigest()
+
+
+def release_digest(identity):
+    """Archive domain, deliberately distinct from protected object_digest.
+
+    The external admission attests the mapping of these downloaded components
+    to objects.new (including runtime extraction and preserved frontend assets).
+    URLs, mirror choice and the downloader's current version are not identity.
+    """
+    if type(identity) is not list or len(identity) != 2:
+        raise ValueError('release identity')
+    version, components = identity
+    def token(value):
+        return type(value) is str and re.fullmatch('[A-Za-z0-9_.+-]{1,128}', value)
+    if not token(version) or type(components) is not list or not 1 <= len(components) <= 16:
+        raise ValueError('release identity bounds')
+    names = []
+    for item in components:
+        if type(item) is not list or len(item) != 4:
+            raise ValueError('component identity')
+        name, version, hashed, size = item
+        if not token(name) or not token(version) or type(hashed) is not str or not re.fullmatch('[0-9a-f]{64}', hashed) or type(size) is not int or not 0 < size <= 9007199254740991:
+            raise ValueError('component identity fields')
+        names.append(name)
+    if names != sorted(set(names)):
+        raise ValueError('component ordering/duplicates')
+    return digest(canonical(identity))
 
 
 def pairs(items):
@@ -70,11 +97,24 @@ def validate(record, value):
         if isinstance(rule, str):
             rule = grammar['definitions'][rule]
         kind = rule['kind']
-        if kind == 'object':
-            if type(item) is not dict or set(item) != set(rule['exact_fields']):
+        if kind == 'record':
+            validate(rule['of'], item)
+        elif kind == 'object':
+            optional = rule.get('optional_fields', {})
+            if (type(item) is not dict or not set(rule['exact_fields']) <= set(item)
+                    or not set(item) <= set(rule['exact_fields']) | set(optional)):
                 raise ValueError('exact fields')
             for key, subrule in rule['exact_fields'].items():
                 check(subrule, item[key])
+            for key, subrule in optional.items():
+                if key in item:
+                    check(subrule, item[key])
+        elif kind == 'boolean':
+            if type(item) is not bool:
+                raise ValueError('boolean')
+        elif kind == 'string':
+            if type(item) is not str or not 0 < len(item) <= rule['maximum'] or not all(32 <= ord(c) <= 126 for c in item):
+                raise ValueError('bounded text')
         elif kind == 'nullable':
             if item is not None:
                 check(rule['of'], item)
@@ -95,6 +135,8 @@ def validate(record, value):
         else:
             raise ValueError('unknown grammar')
     check(grammar['records'][record], value)
+    if record == 'inspect_response' and 'os_update' in value:
+        validate_os_status(value['os_update'])
     if record == 'submit_request':
         routes = {'UPDATER': ('APPLY', 'APPLY_REQUEST'),
                   'AUTOMATIC': ('RECOVER', 'AUTOMATIC_FAILURE'),
@@ -108,6 +150,10 @@ def validate(record, value):
             raise ValueError('invocation nullability')
         if (value['observer_receipt_digest'] is not None) != (value['operation'] == 'ACK_OBSERVATION'):
             raise ValueError('observer nullability')
+        if (value['selected_release_digest'] is not None) != (value['operation'] == 'APPLY'):
+            raise ValueError('selected release nullability')
+        if (value['staging_generation'] is not None) != (value['operation'] == 'APPLY'):
+            raise ValueError('staging generation nullability')
     if record == 'receipt':
         if (value['previous_receipt_digest'] is None) != (value['sequence'] == 1):
             raise ValueError('predecessor')
@@ -120,6 +166,20 @@ def validate(record, value):
                 if value[key] is None:
                     raise ValueError('incomplete observation')
     return value
+
+
+def validate_os_status(status):
+    confirmed = status['phase'] == 'POSTBOOT_CONFIRMED'
+    if status['post_boot_verified'] != confirmed:
+        raise ValueError('OS postboot disposition')
+    if confirmed and (status['reboot_required'] is not False or not status['installed_kernel']
+                      or status['installed_kernel'] != status['running_kernel']):
+        raise ValueError('OS kernel not confirmed')
+    if status['phase'] == 'REBOOT_REQUIRED' and status['reboot_required'] is not True:
+        raise ValueError('OS reboot disposition')
+    if status['phase'] not in ('NO_OS_TRANSACTION', 'UNKNOWN') and (not status['supported'] or status['plan_sha256'] is None):
+        raise ValueError('OS plan/capability missing')
+    return status
 
 
 def decode(record, raw):

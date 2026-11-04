@@ -17,6 +17,11 @@ with tempfile.TemporaryDirectory(prefix='archy-iso-qualified-ui-') as tmp:
     (qualified / 'index.html').write_text('qualified-dashboard')
     (qualified / 'aiui/index.html').write_text('qualified-aiui')
     (qualified / 'aiui/BUILD-INFO').write_text('commit=fixture')
+    (qualified / 'packages').mkdir()
+    (qualified / 'packages/archipelago-companion.apk').write_bytes(b'qualified-code58-apk-fixture')
+    (qualified / 'packages/archipelago-companion.json').write_text('{"versionCode":58,"versionName":"0.5.38-debug"}')
+    (qualified / 'archipelago-runtime/scripts').mkdir(parents=True)
+    (qualified / 'archipelago-runtime/scripts/c01_network_owner.py').write_text('qualified-network-fixture')
     for label, path, success in [('qualified', qualified, True), ('missing', base / 'absent', False), ('partial', base / 'partial', False)]:
         out = base / 'outputs' / label / 'installer'
         (out / 'web-ui').mkdir(parents=True)
@@ -32,7 +37,9 @@ with tempfile.TemporaryDirectory(prefix='archy-iso-qualified-ui-') as tmp:
             assert (out / 'web-ui/index.html').read_text() == 'qualified-dashboard'
             assert (out / 'web-ui/aiui/index.html').read_text() == 'qualified-aiui'
             assert result.stdout.strip().splitlines()[-1] == str(qualified / 'aiui')
-            assert not (out / 'web-ui/archipelago-runtime').exists()
+            for name in ('packages/archipelago-companion.apk', 'packages/archipelago-companion.json',
+                         'archipelago-runtime/scripts/c01_network_owner.py'):
+                assert (out / 'web-ui' / name).read_bytes() == (qualified / name).read_bytes(), name
         else:
             assert not list((out / 'web-ui').iterdir()), 'invalid payload silently fell back to a live node'
         print('PASS ISO payload selection:', label)

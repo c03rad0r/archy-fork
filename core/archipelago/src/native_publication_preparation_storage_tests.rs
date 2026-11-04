@@ -68,7 +68,10 @@ async fn preparation_reopens_same_hash_without_requiring_live_native_info() {
         "f".repeat(64),
     )
     .unwrap();
-    assert_ne!(request.publication_event_id(), changed.publication_event_id());
+    assert_ne!(
+        request.publication_event_id(),
+        changed.publication_event_id()
+    );
     assert!(journal
         .prepare_published_seller(&authenticated(&f, &changed), &info())
         .is_err());

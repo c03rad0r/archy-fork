@@ -6,11 +6,11 @@ mod info;
 mod macaroons;
 pub(super) mod onchain_purchase;
 mod payments;
-pub(crate) mod rental_payment;
-mod rental_checkout;
 mod rental_buyer_checkout;
+mod rental_checkout;
 mod rental_invoice;
 mod rental_network;
+pub(crate) mod rental_payment;
 mod seed_backup;
 mod wallet;
 

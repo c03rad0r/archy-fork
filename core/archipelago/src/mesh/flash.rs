@@ -24,9 +24,9 @@ use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, OnceLock};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, Notify, RwLock};
 use tracing::{info, warn};
 
 /// Boards supported for v1. Both are ESP32-S3 (a single `--chip esp32s3`
@@ -60,11 +60,13 @@ pub fn resolve_flash_board(_info: &DetectedDeviceInfo) -> Option<FlashBoard> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum FlashStage {
+    Queued,
     Downloading,
     Preparing,
     Erasing,
     Writing,
     Autoinstalling,
+    Verifying,
     Done,
     Failed,
 }
@@ -82,6 +84,73 @@ pub struct FlashJobStatus {
 }
 
 const LOG_TAIL_MAX: usize = 200;
+
+/// Serial maintenance admission, independent of the short-lived job slot.
+/// Hold through probe/configure or the entire flash and listener resumption.
+pub static RADIO_OPERATION: Mutex<()> = Mutex::const_new(());
+const QUEUE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
+
+async fn wait_for_radio(
+    operation: &Mutex<()>,
+    limit: std::time::Duration,
+) -> Result<tokio::sync::MutexGuard<'_, ()>> {
+    tokio::time::timeout(limit, operation.lock())
+        .await
+        .context("Radio operation queue timed out; retry after the probe/configuration finishes")
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct RadioIdentity {
+    target: PathBuf,
+    inode: u64,
+    device: u64,
+    created: (i64, i64),
+}
+
+impl RadioIdentity {
+    async fn capture(path: &str) -> Result<Self> {
+        anyhow::ensure!(
+            super::detect_devices().await.iter().any(|p| p == path),
+            "Not a detected mesh-radio candidate port"
+        );
+        Self::resolve(path).await
+    }
+
+    async fn resolve(path: &str) -> Result<Self> {
+        use std::os::unix::fs::{FileTypeExt, MetadataExt};
+        let target = tokio::fs::canonicalize(path)
+            .await
+            .context("Radio disconnected or missing")?;
+        let name = target.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        let tty = ["ttyUSB", "ttyACM"].iter().any(|prefix| {
+            name.strip_prefix(prefix)
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        });
+        anyhow::ensure!(
+            target.parent() == Some(Path::new("/dev")) && tty,
+            "Radio must resolve to a USB serial tty"
+        );
+        let m = tokio::fs::metadata(&target).await?;
+        anyhow::ensure!(
+            m.file_type().is_char_device(),
+            "Radio is not a character device"
+        );
+        Ok(Self {
+            target,
+            inode: m.ino(),
+            device: m.rdev(),
+            created: (m.ctime(), m.ctime_nsec()),
+        })
+    }
+
+    async fn check(&self, path: &str) -> Result<()> {
+        anyhow::ensure!(
+            *self == Self::resolve(path).await?,
+            "Radio identity changed or was replaced; select the device again"
+        );
+        Ok(())
+    }
+}
 
 /// How long to wait after a successful flash before resuming the mesh
 /// listener, so the board finishes its own post-flash boot/reset before we
@@ -134,22 +203,22 @@ async fn wait_for_port_free(path: &str) -> Result<()> {
 /// flash jobs on this node.
 pub struct FlashJob {
     status: RwLock<FlashJobStatus>,
-    /// Set once the background task is spawned. Only used while `stage` is
-    /// still `Downloading` — an interrupted erase/write can leave the chip
-    /// in a worse state than either finished or unstarted, so cancellation
-    /// is refused once erase begins (see `cancel()`).
-    abort_handle: RwLock<Option<tokio::task::AbortHandle>>,
+    /// Cooperative cancellation before serial preparation only. The worker
+    /// acknowledges it after releasing any cancellable preparation futures.
+    cancellation: Notify,
+    cancel_requested: std::sync::atomic::AtomicBool,
 }
 
 impl FlashJob {
     fn new(board: FlashBoard, family: DeviceType, path: String) -> Arc<Self> {
         Arc::new(Self {
-            abort_handle: RwLock::new(None),
+            cancellation: Notify::new(),
+            cancel_requested: std::sync::atomic::AtomicBool::new(false),
             status: RwLock::new(FlashJobStatus {
                 board,
                 family,
                 path,
-                stage: FlashStage::Downloading,
+                stage: FlashStage::Queued,
                 percent: None,
                 log_tail: Vec::new(),
                 done: false,
@@ -166,6 +235,18 @@ impl FlashJob {
         let mut s = self.status.write().await;
         s.stage = stage;
         s.percent = None;
+    }
+
+    async fn begin_preparing(&self) -> Result<()> {
+        let mut s = self.status.write().await;
+        anyhow::ensure!(
+            !self
+                .cancel_requested
+                .load(std::sync::atomic::Ordering::SeqCst),
+            "Cancelled by user"
+        );
+        s.stage = FlashStage::Preparing;
+        Ok(())
     }
 
     async fn set_percent(&self, percent: u8) {
@@ -199,22 +280,21 @@ impl FlashJob {
     /// chip begins, this refuses — interrupting an erase or write can leave
     /// the flash in a state worse than either finished or unstarted.
     pub async fn cancel(&self) -> Result<()> {
-        let mut s = self.status.write().await;
+        let s = self.status.write().await;
         if s.done {
             anyhow::bail!("Flash job already finished");
         }
-        if s.stage != FlashStage::Downloading {
+        if !matches!(s.stage, FlashStage::Queued | FlashStage::Downloading) {
             anyhow::bail!(
                 "Cannot cancel once {:?} has started — let it finish or fail on its own",
                 s.stage
             );
         }
-        if let Some(handle) = self.abort_handle.write().await.take() {
-            handle.abort();
-        }
-        s.stage = FlashStage::Failed;
-        s.error = Some("Cancelled by user".to_string());
-        s.done = true;
+        self.cancel_requested
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.cancellation.notify_one();
+        // The worker marks done only after its cancellable future has dropped
+        // and released ownership. A retry cannot race an unjoined abort.
         Ok(())
     }
 }
@@ -322,9 +402,7 @@ struct GithubRelease {
 async fn register_flash_job(handle: &FlashJobHandle, job: &Arc<FlashJob>) -> Result<()> {
     // Keep checking and registering under one lock: concurrent RPCs must
     // never start two writers on the same device.
-    let mut existing = handle.try_write().map_err(|_| anyhow::anyhow!(
-            "The radio is being inspected or reconfigured; wait for that operation to finish before flashing"
-        ))?;
+    let mut existing = handle.write().await;
     if let Some(current) = existing.as_ref() {
         if !current.snapshot().await.done {
             anyhow::bail!("A firmware flash is already in progress on this node");
@@ -346,44 +424,76 @@ pub async fn start_flash_job(
     board: FlashBoard,
     family: DeviceType,
 ) -> Result<()> {
-    // Missing/corrupt tooling must fail before stopping a working radio or
-    // registering a job that can never reach the serial device.
-    if matches!(family, DeviceType::Meshtastic | DeviceType::Meshcore) {
-        preflight_esptool().await?;
-    }
+    // Capture the selected device before queueing; tools are checked in the
+    // background before stopping a working radio (never a blocking RPC).
+    let identity = RadioIdentity::capture(&path).await?;
     let job = FlashJob::new(board, family, path.clone());
     register_flash_job(handle, &job).await?;
 
     let bg_job = Arc::clone(&job);
     let bg_service = Arc::clone(mesh_service);
-    let task = tokio::spawn(async move {
-        // Downloads and checksum checks do not need exclusive serial access.
-        // Keep a working listener alive if upstream/download verification fails.
-        let prepared_image = if matches!(family, DeviceType::Meshcore | DeviceType::Meshtastic) {
-            match tokio::time::timeout(
-                MAX_JOB_DURATION,
-                fetch_esptool_image(board, family, &data_dir, &bg_job),
-            )
-            .await
-            {
-                Ok(Ok(image)) => Some(image),
-                result => {
-                    let error = match result {
-                        Ok(Err(error)) => error,
-                        _ => anyhow::anyhow!(
-                            "Firmware download exceeded the time limit; radio was not changed"
-                        ),
-                    };
-                    bg_job.fail(&error).await;
-                    return;
-                }
+    tokio::spawn(async move {
+        let preparation = async {
+            let permit = tokio::select! {
+                result = wait_for_radio(&RADIO_OPERATION, QUEUE_TIMEOUT) => result?,
+                _ = bg_job.cancellation.notified() => anyhow::bail!("Cancelled by user"),
+            };
+            identity.check(&path).await?;
+            if matches!(family, DeviceType::Meshtastic | DeviceType::Meshcore) {
+                preflight_esptool().await?;
+            } else {
+                preflight_rnodeconf().await?;
             }
-        } else {
-            None
+            bg_job.set_stage(FlashStage::Downloading).await;
+            // Downloads and checksum checks do not need exclusive serial access.
+            // Keep a working listener alive if upstream/download verification fails.
+            let prepared_image = if matches!(family, DeviceType::Meshcore | DeviceType::Meshtastic)
+            {
+                match tokio::time::timeout(
+                    MAX_JOB_DURATION,
+                    fetch_esptool_image(board, family, &data_dir, &bg_job),
+                )
+                .await
+                {
+                    Ok(Ok(image)) => Some(image),
+                    result => {
+                        let error = match result {
+                            Ok(Err(error)) => error,
+                            _ => anyhow::anyhow!(
+                                "Firmware download exceeded the time limit; radio was not changed"
+                            ),
+                        };
+                        return Err(error);
+                    }
+                }
+            } else {
+                None
+            };
+            Ok::<_, anyhow::Error>((permit, prepared_image))
+        };
+        // Cancellation during a download is cooperative: do not detach a
+        // spawn_blocking archive extraction that could overwrite the cache
+        // after the next job starts. Network waits have their own deadlines.
+        let prepared = preparation.await;
+        let (_permit, prepared_image) = match prepared {
+            Ok(value) => value,
+            Err(error) => {
+                bg_job.fail(&error).await;
+                return;
+            }
         };
         // Cancellation is safe during download. Once listener shutdown starts,
         // allow that bounded operation to finish instead of orphaning its task.
-        bg_job.set_stage(FlashStage::Preparing).await;
+        if let Err(error) = bg_job.begin_preparing().await {
+            bg_job.fail(&error).await;
+            return;
+        }
+        if let Err(error) = identity.check(&path).await {
+            bg_job.fail(&error).await;
+            return;
+        }
+        // Never pass a mutable udev alias to a tool that enumerates real ttys.
+        let path = identity.target.to_string_lossy().into_owned();
         // esptool/archy-rnodeconf need exclusive serial access — release
         // the listener's hold on the port before touching it. This USED
         // TO run synchronously in start_flash_job before the job was even
@@ -399,14 +509,14 @@ pub async fn start_flash_job(
         // timeout, so the RPC call always returns immediately regardless,
         // and a slow-to-stop listener fails the job cleanly instead of
         // hanging everything downstream of it forever.
-        let stop_result = tokio::time::timeout(STOP_LISTENER_TIMEOUT, async {
-            let mut svc = bg_service.write().await;
+        let stop_result = tokio::time::timeout(STOP_LISTENER_TIMEOUT, bg_service.write()).await;
+        if let Ok(mut svc) = stop_result {
             if let Some(s) = svc.as_mut() {
+                // stop owns a join handle; its internal timeout aborts and
+                // joins it. Never cancel stop halfway through that cleanup.
                 s.stop().await;
             }
-        })
-        .await;
-        if stop_result.is_err() {
+        } else {
             let err = anyhow::anyhow!(
                 "Mesh listener did not release the serial port within {}s — it may still be mid a reconnect attempt. Try again once mesh.status shows the device idle, or restart the archipelago service if this persists.",
                 STOP_LISTENER_TIMEOUT.as_secs()
@@ -430,6 +540,10 @@ pub async fn start_flash_job(
         if let Err(e) = wait_for_port_free(&path).await {
             bg_job.push_log(format!("ERROR: {e:#}")).await;
             bg_job.fail(&e).await;
+            return;
+        }
+        if let Err(error) = identity.check(&path).await {
+            bg_job.fail(&error).await;
             return;
         }
 
@@ -552,7 +666,6 @@ pub async fn start_flash_job(
         }
         bg_job.finish().await;
     });
-    *job.abort_handle.write().await = Some(task.abort_handle());
 
     Ok(())
 }
@@ -809,6 +922,11 @@ async fn download_to_file(
     let mut downloaded: u64 = 0;
     use futures_util::StreamExt;
     loop {
+        anyhow::ensure!(
+            !job.cancel_requested
+                .load(std::sync::atomic::Ordering::SeqCst),
+            "Cancelled by user"
+        );
         let next = tokio::time::timeout(DOWNLOAD_STALL_TIMEOUT, stream.next())
             .await
             .context("Firmware download stalled")?;
@@ -961,13 +1079,16 @@ fn retryable_flash_error(error: &anyhow::Error) -> bool {
 }
 
 async fn esptool_with_retry(path: &str, subcommand: &[&str], job: &Arc<FlashJob>) -> Result<()> {
+    let identity = RadioIdentity::resolve(path).await?;
     let executable = preflight_esptool().await?;
+    identity.check(path).await?;
     let mut cmd = Command::new(&executable);
     cmd.args(esptool_global_args(path, None));
     cmd.args(subcommand);
     match run_streamed(cmd, None, job).await {
         Ok(()) => Ok(()),
         Err(first_err) if retryable_flash_error(&first_err) => {
+            identity.check(path).await?;
             job.push_log(format!(
                 "First attempt failed ({first_err:#}); retrying once at {ESPTOOL_FALLBACK_BAUD} baud"
             ))
@@ -1054,21 +1175,9 @@ async fn rnodeconf_autoinstall(
 ) -> Result<()> {
     job.set_stage(FlashStage::Autoinstalling).await;
     let bin = rnodeconf_bin();
-    let mut cmd = if Path::new(&bin).exists() {
-        Command::new(bin)
-    } else if which_on_path("rnodeconf") {
-        // Dev fallback if only a plain venv/system rnodeconf is on PATH.
-        Command::new("rnodeconf")
-    } else {
-        // Older ISOs/OTAs never shipped the tool — say so instead of the
-        // bare "No such file or directory" the spawn would produce.
-        anyhow::bail!(
-            "{bin} is not installed on this node — RNode flashing needs the packaged \
-             archy-rnodeconf tool, which ships with the v1.7.118+ update (or can be \
-             sideloaded from a dev box). Update the node, then retry."
-        );
-    };
-    cmd.args(["--autoinstall", path]);
+    let identity = RadioIdentity::resolve(path).await?;
+    let mut cmd = Command::new(&bin);
+    cmd.args(["--archy-install", path]).env("TERM", "dumb");
     let stdin = format!(
         "{}\n\n{}\ny\n",
         rnodeconf_device_menu_number(board),
@@ -1076,7 +1185,120 @@ async fn rnodeconf_autoinstall(
     );
     run_streamed(cmd, Some(stdin.into_bytes()), job)
         .await
-        .context("archy-rnodeconf --autoinstall failed")
+        .context("RNode firmware write failed; device may require reset/reconnection")?;
+    job.set_stage(FlashStage::Verifying).await;
+    tokio::time::sleep(POST_FLASH_SETTLE_DELAY).await;
+    identity.check(path).await.context("Radio disconnected or re-enumerated after write; reset/reconnect and verify before retrying")?;
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
+    let board = match board {
+        FlashBoard::HeltecV3 => "heltecv3",
+        FlashBoard::HeltecV4 => "heltecv4",
+    };
+    let mut cmd = Command::new(&bin);
+    cmd.args(["--archy-verify", path, board, &nonce]);
+    let output = bounded_tool_output(cmd)
+        .await
+        .context("RNode post-write verification failed; reset/reconnect may be required")?;
+    validate_rnode_receipt(&output.stdout, path, board, &nonce)?;
+    identity.check(path).await?;
+    Ok(())
+}
+
+async fn bounded_tool_output(cmd: Command) -> Result<std::process::Output> {
+    bounded_tool_output_with_timeout(cmd, std::time::Duration::from_secs(30)).await
+}
+
+async fn bounded_tool_output_with_timeout(
+    mut cmd: Command,
+    limit: std::time::Duration,
+) -> Result<std::process::Output> {
+    // Frozen PyInstaller tools fork a Python worker. Killing only the
+    // bootloader would leave that worker holding the serial port.
+    cmd.process_group(0)
+        .kill_on_drop(true)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn()?;
+    let stdout = child.stdout.take().unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let out = tokio::spawn(async move {
+        let mut bytes = Vec::new();
+        stdout
+            .take(1024 * 1024)
+            .read_to_end(&mut bytes)
+            .await
+            .map(|_| bytes)
+    });
+    let err = tokio::spawn(async move {
+        let mut bytes = Vec::new();
+        stderr
+            .take(1024 * 1024)
+            .read_to_end(&mut bytes)
+            .await
+            .map(|_| bytes)
+    });
+    let status = match tokio::time::timeout(limit, child.wait()).await {
+        Ok(status) => status?,
+        Err(_) => {
+            if let Some(pid) = child.id() {
+                unsafe {
+                    libc::kill(-(pid as i32), libc::SIGKILL);
+                }
+            }
+            child.kill().await?;
+            let _ = child.wait().await;
+            out.abort();
+            err.abort();
+            anyhow::bail!("Radio verification tool timed out; device may need reset/reconnection");
+        }
+    };
+    let output = std::process::Output {
+        status,
+        stdout: out.await??,
+        stderr: err.await??,
+    };
+    anyhow::ensure!(
+        output.status.success(),
+        "Radio tool failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(output)
+}
+
+async fn preflight_rnodeconf() -> Result<()> {
+    let mut cmd = Command::new(rnodeconf_bin());
+    cmd.arg("--archy-capabilities");
+    let output = bounded_tool_output(cmd).await?;
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .context("Install the updated archy-rnodeconf verification wrapper before flashing")?;
+    anyhow::ensure!(
+        value["contract"] == 1,
+        "Unsupported RNode verification tool"
+    );
+    Ok(())
+}
+
+fn validate_rnode_receipt(bytes: &[u8], path: &str, board: &str, nonce: &str) -> Result<()> {
+    let v: serde_json::Value =
+        serde_json::from_slice(bytes).context("Missing RNode verification receipt")?;
+    anyhow::ensure!(
+        v["contract"] == 1
+            && v["path"] == path
+            && v["board"] == board
+            && v["nonce"] == nonce
+            && v["signature_valid"] == true,
+        "RNode verification receipt does not match this device/job"
+    );
+    let hash = v["sha256"].as_str().unwrap_or("");
+    anyhow::ensure!(
+        hash.len() == 64
+            && hash.bytes().all(|b| b.is_ascii_hexdigit())
+            && hash.bytes().any(|b| b != b'0')
+            && v["firmware"].as_str().is_some_and(|s| !s.is_empty()),
+        "RNode firmware verification missing"
+    );
+    Ok(())
 }
 
 // ─── Subprocess streaming ────────────────────────────────────────────────
@@ -1098,12 +1320,10 @@ async fn run_streamed(mut cmd: Command, stdin: Option<Vec<u8>>, job: &Arc<FlashJ
     // to run to completion or fail on its own.
     let mut child = cmd.spawn().context("Failed to start subprocess")?;
 
+    let mut stdin_error = None;
     if let Some(bytes) = stdin {
         if let Some(mut child_stdin) = child.stdin.take() {
-            child_stdin
-                .write_all(&bytes)
-                .await
-                .context("Writing to subprocess stdin")?;
+            stdin_error = child_stdin.write_all(&bytes).await.err();
         }
     }
 
@@ -1136,6 +1356,9 @@ async fn run_streamed(mut cmd: Command, stdin: Option<Vec<u8>>, job: &Arc<FlashJ
     for t in tasks {
         let _ = t.await;
     }
+    if let Some(error) = stdin_error {
+        return Err(error).context("Writing to subprocess stdin (tool has exited)");
+    }
     if !status.success() {
         // Exit status alone isn't diagnosable — the actual esptool/rnodeconf
         // stderr (already captured into job.log_tail by the reader tasks
@@ -1161,6 +1384,115 @@ async fn run_streamed(mut cmd: Command, stdin: Option<Vec<u8>>, job: &Arc<FlashJ
 #[cfg(test)]
 mod flashing_regression_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn verification_timeout_terminates_forked_serial_worker_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("orphan-was-running");
+        let started = dir.path().join("worker-started");
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args([
+            "-c",
+            "(printf ready > \"$2\"; sleep 1; printf orphan > \"$1\") & wait",
+            "fixture",
+        ])
+        .arg(&marker)
+        .arg(&started);
+        assert!(
+            bounded_tool_output_with_timeout(cmd, std::time::Duration::from_millis(500))
+                .await
+                .is_err()
+        );
+        assert!(
+            started.exists(),
+            "fixture worker must have started before the timeout"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+        assert!(!marker.exists());
+    }
+
+    #[tokio::test]
+    async fn radio_queue_deadline_cancellation_and_transition_are_exclusive() {
+        let operation = Mutex::new(());
+        let probe = operation.lock().await;
+        assert!(
+            wait_for_radio(&operation, std::time::Duration::from_millis(5))
+                .await
+                .is_err()
+        );
+        let job = FlashJob::new(
+            FlashBoard::HeltecV4,
+            DeviceType::Reticulum,
+            "/dev/fixture".into(),
+        );
+        job.cancel().await.unwrap();
+        assert!(!job.snapshot().await.done); // not free until worker acknowledges
+        let result = tokio::select! {
+            r = wait_for_radio(&operation, QUEUE_TIMEOUT) => r.map(|_| ()),
+            _ = job.cancellation.notified() => Err(anyhow::anyhow!("cancelled")),
+        };
+        assert!(result.is_err());
+        assert!(job.begin_preparing().await.is_err());
+        assert!(operation.try_lock().is_err()); // cancelling a waiter never frees the probe
+        drop(probe);
+        let _writer = wait_for_radio(&operation, QUEUE_TIMEOUT).await.unwrap();
+        assert!(operation.try_lock().is_err());
+        let job = FlashJob::new(
+            FlashBoard::HeltecV4,
+            DeviceType::Reticulum,
+            "/dev/fixture".into(),
+        );
+        job.begin_preparing().await.unwrap();
+        assert!(job.cancel().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn rnode_exit_zero_prose_and_stale_receipts_are_not_verification() {
+        let nonce = "a".repeat(32);
+        for prose in [
+            "Could not find specified port",
+            "Device signature validated",
+            "Serial port opened, but RNode did not respond",
+            "Got invalid response while detecting device",
+        ] {
+            let mut cmd = Command::new("/bin/sh");
+            cmd.args(["-c", "printf '%s' \"$1\"", "fixture", prose]);
+            let output = bounded_tool_output(cmd).await.unwrap();
+            assert!(
+                validate_rnode_receipt(&output.stdout, "/dev/ttyACM0", "heltecv4", &nonce).is_err()
+            );
+        }
+        let mut receipt = serde_json::json!({"contract":1,"path":"/dev/ttyACM0","board":"heltecv4","nonce":nonce,"signature_valid":true,"firmware":"1.86","sha256":"ab".repeat(32)});
+        let check = |r: &serde_json::Value| {
+            validate_rnode_receipt(
+                &serde_json::to_vec(r).unwrap(),
+                "/dev/ttyACM0",
+                "heltecv4",
+                &nonce,
+            )
+        };
+        assert!(check(&receipt).is_ok());
+        receipt["nonce"] = "old-job".into();
+        assert!(check(&receipt).is_err());
+        receipt["nonce"] = nonce.clone().into();
+        receipt["signature_valid"] = false.into();
+        assert!(check(&receipt).is_err());
+        receipt["signature_valid"] = true.into();
+        receipt["sha256"] = "0".repeat(64).into();
+        assert!(check(&receipt).is_err());
+    }
+
+    #[tokio::test]
+    async fn radio_identity_rejects_arbitrary_paths_and_aliases() {
+        let dir = tempfile::tempdir().unwrap();
+        let alias = dir.path().join("radio");
+        std::os::unix::fs::symlink("/dev/null", &alias).unwrap();
+        assert!(RadioIdentity::resolve(alias.to_str().unwrap())
+            .await
+            .is_err());
+        assert!(RadioIdentity::capture("/dev/null").await.is_err());
+        assert!(RadioIdentity::resolve("/dev/ttyACM99999999").await.is_err());
+    }
 
     #[tokio::test]
     async fn full_flash_invalidates_only_radio_settings_marker() {
@@ -1260,9 +1592,8 @@ mod flashing_regression_tests {
             DeviceType::Meshcore,
             "/dev/fixture".into(),
         );
-        let probe = handle.read().await;
-        assert!(register_flash_job(&handle, &first).await.is_err());
-        drop(probe);
+        // A long serial operation no longer locks the job slot.
+        let _probe = RADIO_OPERATION.lock().await;
         let (a, b) = tokio::join!(
             register_flash_job(&handle, &first),
             register_flash_job(&handle, &second)

@@ -386,7 +386,10 @@ impl RpcHandler {
     pub(in crate::api::rpc) async fn handle_lnd_macaroon_status(
         &self,
     ) -> Result<serde_json::Value> {
-        let admin_path = self.config.runtime_data_dir().join("lnd/data/chain/bitcoin/mainnet/admin.macaroon");
+        let admin_path = self
+            .config
+            .runtime_data_dir()
+            .join("lnd/data/chain/bitcoin/mainnet/admin.macaroon");
         let admin_path = admin_path.to_string_lossy();
         let installed = digest_as_root(&admin_path).await;
 
@@ -555,7 +558,9 @@ async fn rotate_with_lnd_pinned(
 ) -> Result<()> {
     // 1. Preflight — establish what must survive, while LND can still be asked.
     with_progress(|p| p.set("preflight", StepState::Running, None));
-    let mainnet_dir = config.runtime_data_dir().join("lnd/data/chain/bitcoin/mainnet");
+    let mainnet_dir = config
+        .runtime_data_dir()
+        .join("lnd/data/chain/bitcoin/mainnet");
     let mainnet_dir = mainnet_dir.to_string_lossy();
     let files = macaroon_files(&mainnet_dir).await?;
     if files.is_empty() {
@@ -587,7 +592,9 @@ async fn rotate_with_lnd_pinned(
     //    below unrecoverable.
     with_progress(|p| p.set("backup", StepState::Running, None));
     let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
-    let backup = config.runtime_data_dir().join(format!("lnd/macaroon-rotation-{stamp}"));
+    let backup = config
+        .runtime_data_dir()
+        .join(format!("lnd/macaroon-rotation-{stamp}"));
     let backup = backup.to_string_lossy().into_owned();
     sudo_ok(&["mkdir", "-p", &backup]).await?;
     sudo_ok(&["chmod", "700", &backup]).await?;
@@ -732,7 +739,8 @@ async fn rotate_with_lnd_pinned(
     //    fails, which is precisely the failure this step exists to prevent.
     with_progress(|p| p.set("btcpay", StepState::Running, None));
     match crate::container::lnd::rewrite_btcpay_lnd_connection_secret(
-        &config.data_dir.join("secrets"), config.runtime_data_dir(),
+        &config.data_dir.join("secrets"),
+        config.runtime_data_dir(),
     )
     .await
     {

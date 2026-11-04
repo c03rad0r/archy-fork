@@ -3,11 +3,13 @@
 Only root-reviewed cgroup/inode inventories can be terminated. No kill-by-UID,
 PID lookup followed by an unpinned signal, service discovery, or shell execution.
 """
+import errno
 import os
 from pathlib import Path
 import select
 import stat
 import time
+import c01_network
 
 from c01_access_policy import require, canonical, open_path, identity, protected, STATE, atomic
 
@@ -169,13 +171,44 @@ class Cohort:
         return evidence
 
     def kill(self):
-        self.write(self.kill_fd, b'1')
+        # PID1 may complete the requested stop and remove the original group
+        # before our explicit kill. Never address a replacement at that name.
+        # An unlinked retained kernel directory PLUS every captured pidfd exit
+        # is retirement evidence; a missing pathname alone is not.
+        if self.retired():
+            return
+        try:
+            self.write(self.kill_fd, b'1')
+        except OSError:
+            if not self.retired():
+                raise
 
     def retired(self):
         # pidfd exit plus empty kernel hierarchy: no potentially signing task is
         # left. These are not our direct children; systemd/their parent reaps them.
-        return self.events().get('populated') == '0' and all(
-            select.select([fd], [], [], 0)[0] for fd in self.pidfds.values())
+        captured = len(self.pidfds) == len(self.spec['members'])
+        exited = captured and all(select.select([fd], [], [], 0)[0] for fd in self.pidfds.values())
+        if self.unlinked():
+            return exited
+        try:
+            return self.events().get('populated') == '0' and exited
+        except OSError:
+            if self.unlinked():
+                return exited
+            raise
+
+    def unlinked(self):
+        # kernfs may retain a cached nonzero link count, or return ENODEV from
+        # getattr/read after PID1 removes a cgroup. procfs's exact '(deleted)'
+        # suffix on OUR still-open directory is kernel dentry evidence, unlike
+        # absence of an unpinned pathname. Keep every pidfd until retirement too.
+        try:
+            if os.fstat(self.fd).st_nlink == 0:
+                return True
+        except OSError as error:
+            if error.errno not in (errno.ENOENT, errno.ENODEV):
+                raise
+        return os.readlink(f'/proc/self/fd/{self.fd}') == str(self.path) + ' (deleted)'
 
     def close(self):
         for fd in [self.kill_fd, self.events_fd, self.freeze_fd, *self.pidfds.values(), self.fd]:
@@ -185,7 +218,7 @@ class Cohort:
         self.pidfds = {}
 
 
-def quarantine(policy):
+def quarantine(policy, resume=False):
     """Move specifically inventoried copies; do not read, overwrite or erase keys.
 
     All old credential-bearing cohorts must already have exited. A successful
@@ -198,12 +231,27 @@ def quarantine(policy):
     evidence = []
     seen = set()
     for index, item in enumerate(policy.value['copies']):
-        require(set(item) == {'source', 'identity', 'disposition'} and
+        fields={'source', 'identity', 'disposition'}
+        if policy.value['version']==3 and 'custody' in item:fields.add('custody')
+        require(set(item) == fields and
                 item['disposition'] in ('quarantine-known-copy', 'retained-exclusive-backing'),
                 'unresolved/copied/external signing authority blocks admission')
         source = canonical(item['source'])
         require(source not in seen, 'duplicate signing-copy locator')
         seen.add(source)
+        if resume and item['disposition']=='quarantine-known-copy':
+            import c01_migration_layout
+            target=c01_migration_layout.custody(policy,index,item)
+            if not os.path.lexists(source):
+                protected(target.parent,private=True,directory=True)
+                fd=open_path(target)
+                try:
+                    meta=os.fstat(fd)
+                    require(identity(meta)==item['identity'] and stat.S_ISREG(meta.st_mode) and meta.st_nlink==1,
+                            'partial quarantine custody differs')
+                finally:os.close(fd)
+                evidence.append({'index':index,'operation':'quarantined-known-copy','identity':identity(meta)})
+                continue
         fd = open_path(source)
         parent = open_path(source.parent, True)
         try:
@@ -218,9 +266,23 @@ def quarantine(policy):
                 evidence.append({'index': index, 'operation': 'verified-exclusive-backing', 'identity': identity(meta)})
             else:
                 require(os.stat(source.name, dir_fd=parent, follow_symlinks=False) == meta, 'copy locator changed')
-                target = destination / str(index)
+                if policy.value['version']==3:
+                    import c01_migration_layout
+                    target=c01_migration_layout.custody(policy,index,item)
+                else:target = destination / str(index)
+                protected(target.parent,private=True,directory=True)
+                require(target.parent.stat().st_dev==meta.st_dev,'quarantine requires same-filesystem private custody')
                 require(not target.exists() and not target.is_symlink(), 'copy custody already exists')
-                os.rename(source.name, target, src_dir_fd=parent)
+                if policy.value['version']==3:
+                    target_fd=c01_migration_layout.custody_directory(policy,index,item)
+                    source_fd=c01_migration_layout.readable(source.parent)
+                    try:
+                        if c01_migration_layout.LIBC.renameat2(source_fd,os.fsencode(source.name),
+                                target_fd,os.fsencode(target.name),1):
+                            code=c01_migration_layout.ctypes.get_errno();raise OSError(code,os.strerror(code))
+                        os.fsync(source_fd);os.fsync(target_fd)
+                    finally:os.close(source_fd);os.close(target_fd)
+                else:os.rename(source.name, target, src_dir_fd=parent)
                 require(identity(target.lstat()) == item['identity'], 'copy custody differs')
                 # Root-private ancestor is the access control; chmod does NOT
                 # revoke old FDs or caches. Process retirement occurred first.
@@ -235,7 +297,10 @@ def verify_copies(policy):
     for index, item in enumerate(policy.value['copies']):
         if item['disposition'] == 'quarantine-known-copy':
             require(not os.path.lexists(item['source']), 'legacy signing copy reappeared')
-            path = STATE / 'quarantine' / str(index)
+            if policy.value['version']==3:
+                import c01_migration_layout
+                path=c01_migration_layout.custody(policy,index,item)
+            else:path = STATE / 'quarantine' / str(index)
             protected(path.parent, private=True, directory=True)
         else:
             require(item['disposition'] == 'retained-exclusive-backing', 'unresolved signing copy')
@@ -255,9 +320,29 @@ def verify_private(policy):
         fd = open_path(root, True)
         os.close(fd)
     verify_copies(policy)
+    if policy.value['version']==3:
+        import c01_migration_layout
+        c01_migration_layout.verify_live(policy)
 
 
 def view_evidence(item, policy):
+    """A vanished procfs path is benign only with kernel proof of task exit."""
+    try:pin=os.pidfd_open(item['pid'])
+    except ProcessLookupError:
+        require(not Path(f'/proc/{item["pid"]}').exists(),'runtime PID reused during inspection')
+        return {'pid':item['pid'],'start':item['start'],'retired_before_pin':True}
+    try:
+        try:
+            current=process(item['pid'])
+            require(current['start']==item['start'],'runtime PID incarnation changed')
+            return live_view_evidence(item,policy)
+        except (FileNotFoundError,ProcessLookupError):
+            require(bool(select.select([pin],[],[],0)[0]),'live runtime view disappeared without task retirement')
+            return {'pid':item['pid'],'start':item['start'],'retired_pidfd':True}
+    finally:os.close(pin)
+
+
+def live_view_evidence(item, policy):
     """Check actual runtime worker/user-manager view, not mount config text.
 
     Nested rootless container namespaces are separately admitted only beneath the
@@ -266,6 +351,7 @@ def view_evidence(item, policy):
     """
     r = policy.runtime
     pid = item['pid']
+    c01_network.require_private(pid, 'runtime')
     root = Path(f'/proc/{pid}/root')
     require(item['namespaces']['mnt'] != os.stat('/proc/self/ns/mnt').st_ino and
             item['namespaces']['net'] != os.stat('/proc/self/ns/net').st_ino,
@@ -288,8 +374,18 @@ def view_evidence(item, policy):
         require(meta.st_uid == 0 and stat.S_IMODE(meta.st_mode) == 0,
                 'runtime privileged IPC/operator path exposed: ' + text)
     require(all(not os.path.lexists(str(root) + r['home'] + '/' + name)
-                for name in ('.ssh', '.gnupg', '.pki')), 'operator credential directory exposed')
+                 for name in ('.ssh', '.gnupg', '.pki')), 'operator credential directory exposed')
+    for text in ('/opt/archipelago', '/usr/local/bin'):
+        require(os.statvfs(str(root) + text).f_flag & os.ST_RDONLY,
+                'runtime retains a writable protected package view: ' + text)
     return {'pid': pid, 'start': item['start'], 'namespaces': item['namespaces'], 'home': [home.st_dev, home.st_ino]}
+
+
+def verify_supervisor(item, policy):
+    require(Path(item['group']) == Path(policy.value['supervisor_cgroup']) / 'supervisor' and
+            item['uids'] == [0] * 4 and item['gids'] == [0] * 4 and item['nnp'] == 1,
+            'supervisor must own the exact delegated lifetime with NNP')
+    return c01_network.require_private(item['pid'], 'managed')
 
 
 def verify_processes(policy, supervisor=None):
@@ -331,5 +427,6 @@ def verify_processes(policy, supervisor=None):
             else:
                 require(supervisor is not None and group.is_relative_to(Path(v['supervisor_cgroup'])) and
                         not any(item['caps'].values()) and item['nnp'] == 1,
-                        'managed role lacks live exclusive supervisor ownership')
+                         'managed role lacks live exclusive supervisor ownership')
+                c01_network.require_private(item['pid'], 'managed')
     return observed
