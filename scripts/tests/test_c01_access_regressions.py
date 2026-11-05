@@ -68,6 +68,13 @@ class SSHPolicyTests(unittest.TestCase):
             with self.subTest(baseline=baseline), self.assertRaises(ValueError):
                 policy.ssh_policy(baseline, self.names)
 
+    def test_preserves_openssh_directives_with_digits(self):
+        baseline = (b'X11Forwarding yes\nX11DisplayOffset 10\nX11UseLocalhost yes\n'
+                    b'PermitRootLogin no\nPubkeyAuthentication yes\n')
+        post = policy.ssh_policy(baseline, self.names)
+        self.assertEqual(post, b'DenyUsers archipelago c01-manager c01-authority\n' + baseline)
+        self.assertEqual(policy.ssh_baseline(post, self.names, policy.sha(baseline)), baseline)
+
     def test_cannot_add_admin_to_generated_deny_list(self):
         baseline = b'PubkeyAuthentication yes\n'
         post = policy.ssh_policy(baseline, self.names + ['archipelago-admin'])

@@ -163,7 +163,7 @@ def ssh_policy(baseline, names):
         text = line.strip()
         if not text or text.startswith('#'):
             continue
-        match = re.match(r'^([a-zA-Z]+)(?:\s|=|$)', text)
+        match = re.match(r'^([a-zA-Z][a-zA-Z0-9]*)(?:\s|=|$)', text)
         require(match is not None and match[1].lower() not in ('include', 'match', 'denyusers'),
                 'SSH baseline must be global, self-contained and without DenyUsers')
     return ('DenyUsers ' + ' '.join(names) + '\n').encode() + baseline
