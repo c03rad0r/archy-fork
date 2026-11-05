@@ -7,7 +7,67 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::os::unix::fs::MetadataExt;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex};
+
+/// One invocation lifetime, including the blocking queue and pre-submit work.
+/// Cancellation and dispatch share a lock: cancellation observed before send
+/// cannot subsequently dispatch. Cancellation after send never erases evidence.
+#[derive(Clone)]
+pub(crate) struct Invocation {
+    pub(crate) deadline: Instant,
+    cancelled: Arc<Mutex<bool>>,
+}
+
+impl Invocation {
+    pub(crate) fn new(operation: &str) -> Self {
+        let seconds = if matches!(operation, "activate-admitted" | "prepare") { 15 } else { 3 };
+        Self { deadline: Instant::now() + Duration::from_secs(seconds), cancelled: Arc::new(Mutex::new(false)) }
+    }
+
+    pub(crate) fn check(&self) -> Result<()> {
+        self.dispatch(|| Ok(()))
+    }
+
+    pub(crate) fn dispatch<T>(&self, action: impl FnOnce() -> Result<T>) -> Result<T> {
+        let cancelled = self.cancelled.lock().map_err(|_| anyhow::anyhow!("D09 cancellation state poisoned"))?;
+        anyhow::ensure!(!*cancelled, "D09 invocation cancelled");
+        anyhow::ensure!(Instant::now() < self.deadline, "D09 invocation deadline");
+        action()
+    }
+
+    fn cancel(&self) {
+        // A poisoned state must never authorize another dispatch.
+        *self.cancelled.lock().unwrap_or_else(|e| e.into_inner()) = true;
+    }
+}
+
+struct CancelOnDrop(Invocation);
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) { self.0.cancel(); }
+}
+
+pub(crate) async fn run_scoped<T, F>(invocation: Invocation, work: F) -> Result<T>
+where T: Send + 'static, F: FnOnce(Invocation) -> Result<T> + Send + 'static {
+    let _cancel = CancelOnDrop(invocation.clone());
+    let deadline = invocation.deadline;
+    let worker = tokio::task::spawn_blocking(move || {
+        invocation.check()?; // queued workers never acquire a fresh budget
+        work(invocation)
+    });
+    tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), worker)
+        .await.context("D09 invocation deadline")??
+}
+
+async fn run(operation: &str, extra: &[&str]) -> Result<Status> {
+    let invocation = Invocation::new(operation); // BEFORE copying/queueing work
+    let operation = operation.to_owned();
+    let extra: Vec<String> = extra.iter().map(|s| (*s).to_owned()).collect();
+    run_scoped(invocation, move |invocation| {
+        let extra: Vec<&str> = extra.iter().map(String::as_str).collect();
+        crate::d09_transport::invoke_scoped(&operation, &extra, &invocation)?.validate()
+    }).await
+}
 
 const CLIENT: &str = "/usr/libexec/archipelago-d09ctl";
 const MAX_RESPONSE: usize = 64 * 1024;
@@ -236,7 +296,7 @@ impl Status {
 
 async fn invoke(operation: &str, extra: &[&str]) -> Result<Status> {
     if crate::d09_transport::installed() {
-        return crate::d09_transport::invoke(operation, extra)?.validate();
+        return run(operation, extra).await;
     }
     anyhow::ensure!(
         !crate::host_access::installed(),
@@ -296,9 +356,7 @@ pub async fn activate_admitted() -> Result<Status> {
         crate::d09_transport::installed(),
         "protected D09 descriptor required"
     );
-    tokio::task::spawn_blocking(|| crate::d09_transport::invoke("activate-admitted", &[]))
-        .await??
-        .validate()
+    run("activate-admitted", &[]).await
 }
 
 pub async fn prepare_apply(selected_release: &str, staging_generation: &str) -> Result<Status> {

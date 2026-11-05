@@ -433,7 +433,11 @@ impl Client {
         Ok(())
     }
     fn wait(&self, event: i16, end: Instant) -> Result<()> {
+        self.wait_scoped(event, end, &crate::d09_lifecycle::Invocation::new("inspect"))
+    }
+    fn wait_scoped(&self, event: i16, end: Instant, invocation: &crate::d09_lifecycle::Invocation) -> Result<()> {
         loop {
+            invocation.check()?;
             self.alive()?;
             ensure!(Instant::now() < end, "D09 exchange deadline");
             let mut polls = [
@@ -449,6 +453,8 @@ impl Client {
                 },
             ];
             let result = unsafe { libc::poll(polls.as_mut_ptr(), 2, 20) };
+            invocation.check()?;
+            ensure!(Instant::now() < end, "D09 exchange deadline");
             ensure!(result >= 0, "D09 poll failed");
             ensure!(polls[1].revents == 0, "D09 owner exited");
             if polls[0].revents != 0 {
@@ -462,6 +468,10 @@ impl Client {
         }
     }
     fn exchange(&mut self, method: &str, body: Value) -> Result<(Value, Binding)> {
+        self.exchange_scoped(method, body, &crate::d09_lifecycle::Invocation::new("inspect"))
+    }
+    fn exchange_scoped(&mut self, method: &str, body: Value, invocation: &crate::d09_lifecycle::Invocation) -> Result<(Value, Binding)> {
+        invocation.check()?;
         ensure!(!self.frozen, "D09 uncertain exchange is frozen");
         self.frozen = true;
         self.alive()?;
@@ -469,11 +479,20 @@ impl Client {
             .sequence
             .checked_add(1)
             .context("D09 sequence exhausted")?;
+        // Only APPLY may use the enclosing invocation's remaining budget.
+        // HELLO/inspect/lookup/RECOVER retain the existing short cap as well.
+        let end = if method == "submit" && body.get("operation").and_then(Value::as_str) == Some("APPLY") {
+            invocation.deadline
+        } else {
+            invocation.deadline.min(Instant::now() + Duration::from_secs(3))
+        };
         let raw = canonical(
             &json!({"version":1,"session":self.session.session,"sequence":self.sequence,"method":method,"body":body}),
         )?;
-        let end = Instant::now() + Duration::from_secs(3);
-        self.wait(libc::POLLOUT, end)?;
+        self.wait_scoped(libc::POLLOUT, end, invocation)?;
+        invocation.dispatch(|| {
+        self.alive()?;
+        ensure!(Instant::now() < end, "D09 exchange deadline");
         ensure!(
             unsafe {
                 libc::send(
@@ -485,7 +504,9 @@ impl Client {
             } == raw.len() as isize,
             "D09 send uncertain"
         );
-        self.wait(libc::POLLIN, end)?;
+        Ok(())
+        })?;
+        self.wait_scoped(libc::POLLIN, end, invocation)?;
         let mut bytes = vec![0u8; MAX + 1];
         let mut ancillary = [0u64; 32];
         let mut io = libc::iovec {
@@ -534,6 +555,8 @@ impl Client {
             }
         }
         self.alive()?; // buffered former-owner replies are never authority
+        invocation.check()?;
+        ensure!(Instant::now() < end, "D09 exchange deadline");
         ensure!(
             count > 0
                 && count as usize <= MAX
@@ -767,15 +790,25 @@ fn project(binding: &Binding, current: &Value) -> Result<crate::d09_lifecycle::S
 }
 
 pub(crate) fn invoke(operation: &str, extra: &[&str]) -> Result<crate::d09_lifecycle::Status> {
+    invoke_scoped(operation, extra, &crate::d09_lifecycle::Invocation::new(operation))
+}
+
+pub(crate) fn invoke_scoped(operation: &str, extra: &[&str], invocation: &crate::d09_lifecycle::Invocation) -> Result<crate::d09_lifecycle::Status> {
+    invocation.check()?;
     let mut client = CLIENT
         .get()
         .context("protected D09 descriptor missing")?
         .try_lock()
         .map_err(|_| anyhow::anyhow!("D09 exchange busy/poisoned"))?;
+    invoke_client(&mut client, operation, extra, invocation)
+}
+
+fn invoke_client(client: &mut Client, operation: &str, extra: &[&str], invocation: &crate::d09_lifecycle::Invocation) -> Result<crate::d09_lifecycle::Status> {
+    invocation.check()?;
     // HELLO supplied the authenticated target; a challenge is fresh per call.
-    let (_, binding) = client.exchange("hello", json!({"application_abi":4}))?;
+    let (_, binding) = client.exchange_scoped("hello", json!({"application_abi":4}), invocation)?;
     let request = json!({"schema_version":1,"transaction_id":null,"target_binding_digest":binding.target_binding_digest,"challenge":format!("{}{}",uuid::Uuid::new_v4().simple(),uuid::Uuid::new_v4().simple())});
-    let (current, binding) = client.exchange("inspect", request.clone())?;
+    let (current, binding) = client.exchange_scoped("inspect", request.clone(), invocation)?;
     inspect_bound(&request, &current)?;
     if operation == "inspect" {
         return project(&binding, &current);
@@ -851,7 +884,7 @@ pub(crate) fn invoke(operation: &str, extra: &[&str]) -> Result<crate::d09_lifec
             "D09 cached selection differs"
         );
         let lookup = json!({"schema_version":1,"challenge":request["challenge"],"request_digest":hash(&original)?,"request":original});
-        let (found, binding) = client.exchange("lookup", lookup.clone())?;
+        let (found, binding) = client.exchange_scoped("lookup", lookup.clone(), invocation)?;
         validate("lookup_response", &found)?;
         ensure!(
             found["challenge"] == lookup["challenge"]
@@ -861,6 +894,7 @@ pub(crate) fn invoke(operation: &str, extra: &[&str]) -> Result<crate::d09_lifec
         );
         acceptance_bound(&lookup["request"], &found["acceptance"])?;
         inspect_bound(&request, &found["current"])?;
+        invocation.check()?;
         client.persist(&format!("{}.acceptance", key), &found["acceptance"])?;
         return project(&binding, &found["current"]);
     }
@@ -875,8 +909,10 @@ pub(crate) fn invoke(operation: &str, extra: &[&str]) -> Result<crate::d09_lifec
         "composition_digest":binding.composition_digest,"grant_digest":binding.grants[route],"expected_sequence":current["head_sequence"],
         "requester_invocation_id":client.session.service_invocation_id,"observer_receipt_digest":null,"selected_release_digest":selected,"staging_generation":generation});
     validate("submit_request", &submit)?;
+    invocation.check()?;
     client.persist(&key, &submit)?;
-    let (accepted, binding) = client.exchange("submit", submit.clone())?;
+    invocation.check()?;
+    let (accepted, binding) = client.exchange_scoped("submit", submit.clone(), invocation)?;
     validate("submit_response", &accepted)?;
     ensure!(
         accepted["status"] == "ACCEPTED",
@@ -900,6 +936,7 @@ pub(crate) fn invoke(operation: &str, extra: &[&str]) -> Result<crate::d09_lifec
             && accepted["acceptance"]["accepted_sequence"].as_u64() <= r["sequence"].as_u64(),
         "D09 acceptance/head"
     );
+    invocation.check()?;
     client.persist(&format!("{}.acceptance", key), &accepted["acceptance"])?;
     project(&binding, &accepted)
 }
