@@ -1,0 +1,17 @@
+# A killed owner cannot wait for BindsTo retirement itself. PID1 orders this
+# fixed reconciliation AFTER the entire runtime's stop job, including open FDs.
+[Unit]
+Description=Archipelago retired-runtime ALSA preimage reconciliation
+Conflicts=user@1000.service
+After=user@1000.service archipelago-audio-devices.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -S /usr/lib/archipelago/c01_audio_devices.py reconcile
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/dev/snd /var/lib/archipelago-c01/audio-devices
+CapabilityBoundingSet=CAP_FOWNER CAP_DAC_OVERRIDE
+UMask=0077

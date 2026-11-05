@@ -102,7 +102,7 @@ class Policy:
             raise ValueError('endpoint policy bounds')
         self.runtime_raw=None
         runtime=None
-        if any(r.get('target')=='runtime' for r in v['routes'] if type(r) is dict):
+        if any('runtime' in (r.get('source'),r.get('target')) for r in v['routes'] if type(r) is dict):
             self.runtime_raw=protected_read(RUNTIME_CONFIG)
             runtime=json.loads(self.runtime_raw,object_pairs_hook=exact)
             uid=runtime['runtime_uid']
@@ -429,6 +429,7 @@ def main():
                     if (uid,gid)!=(0,0) or actor['uids']!=[0]*4 or actor['gids']!=[0]*4 or actor['group'] not in (
                         '/system.slice/archipelago.service/supervisor',
                         '/system.slice/archipelago-c01-network-provision.service',
+                        '/system.slice/archipelago-c01-kiosk-endpoints.service',
                         '/system.slice/archipelago-runtime-broker.service'):raise PermissionError('network actor')
                     unit='archipelago.service' if actor['group'].endswith('/supervisor') else actor['group'].split('/')[-1]
                     require_main(pid,unit,actor['group'])
@@ -436,6 +437,9 @@ def main():
                     if anc or flags or not 0<len(raw)<=MAX:raise ValueError('network control framing')
                     r=json.loads(raw,object_pairs_hook=exact)
                     if type(r) is not dict or r.get('policy_sha256')!=policy.sha:raise ValueError('network policy binding')
+                    if actor['group']=='/system.slice/archipelago-c01-kiosk-endpoints.service' and (r.get('method') not in ('inspect','register') or r.get('name') not in (
+                            'app/archipelago-kiosk/tcp/9222/managed','app/nostr-relay/tcp/7777/host','app/nostr-relay/tcp/7777/managed')):
+                        raise PermissionError('finite kiosk registration scope')
                     if set(r)=={'method','policy_sha256','name','pid','fd','previous'} and r['method']=='register':
                         if actor['group']=='/system.slice/archipelago.service/supervisor' and r['name']!='management':raise ValueError('network registration scope')
                         if actor['group']=='/system.slice/archipelago-runtime-broker.service' and policy.routes.get(r['name'],{}).get('target')!='runtime':raise ValueError('runtime registration scope')

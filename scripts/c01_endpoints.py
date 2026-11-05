@@ -5,6 +5,8 @@ App-port policies additionally require a root-qualified manifest projection.
 """
 NATIVE = {
     'management': ('host', 'managed', 'tcp', 5678),
+    'kiosk-http': ('runtime', 'host', 'tcp', 80),
+    'kiosk-https': ('runtime', 'host', 'tcp', 443),
     'bitcoin-rpc': ('managed', 'runtime', 'tcp', 8332),
     'lnd-rest': ('managed', 'runtime', 'tcp', 18080),
     'lnd-grpc': ('managed', 'runtime', 'tcp', 10009),
@@ -61,8 +63,12 @@ def validate_route(route, manifests, runtime=None, address_version=1):
             raise ValueError('manifest endpoint identity')
     if type(route['port']) is not int or not 1<=route['port']<=65535 or type(route['target_uid']) is not int or route['target_uid']<0:
         raise ValueError('endpoint numeric bounds')
-    if route['source']==route['target'] or route['source'] not in ('host','managed') or route['target'] not in ('host','managed','runtime'):
+    kiosk_web = name in ('kiosk-http', 'kiosk-https')
+    if route['source']==route['target'] or (route['source'] not in ('host','managed') and not kiosk_web) or route['target'] not in ('host','managed','runtime'):
         raise ValueError('endpoint realm')
+    if kiosk_web:
+        if runtime is None or route['target_uid'] != 0 or route['target_cgroup'] != '/system.slice/nginx.service':
+            raise ValueError('kiosk web requires appointed runtime and root nginx producer')
     if route['target']=='runtime':
         doc=manifests.get(route['projection_sha256'])
         if not doc or doc['app_id']!=route['app_id'] or [route['protocol'],route['port']] not in doc['loopback_ports']:

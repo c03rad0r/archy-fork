@@ -19,6 +19,32 @@ import json
 
 
 class AppointmentTests(unittest.TestCase):
+    def test_kiosk_web_routes_only_reach_fixed_host_nginx(self):
+        runtime = {'runtime_uid': 1000, 'user_cgroup': '/user.slice/user-1000.slice/user@1000.service'}
+        for name, port in (('kiosk-http', 80), ('kiosk-https', 443)):
+            route = dict(name=name, source='runtime', target='host', protocol='tcp', port=port,
+                app_id=None, projection_sha256=None, target_uid=0, target_cgroup='/system.slice/nginx.service',
+                source_addresses=['127.0.0.1'], target_address='127.0.0.1')
+            self.assertEqual(validate_route(route, {}, runtime, address_version=3), route)
+            with self.assertRaises(ValueError):validate_route(route, {}, address_version=3)
+            for change in ({'port':22}, {'target_uid':1000}, {'protocol':'udp'},
+                           {'target_cgroup':'/system.slice/ssh.service'}, {'source':'managed'},
+                           {'source_addresses':['0.0.0.0']}, {'target_address':'127.0.0.2'},
+                           {'app_id':'nginx'}, {'projection_sha256':'a'*64}):
+                with self.subTest(name=name, change=change), self.assertRaises(ValueError):
+                    validate_route({**route, **change}, {}, runtime, address_version=3)
+
+    def test_kiosk_cdp_uses_existing_exact_runtime_projection(self):
+        runtime = {'runtime_uid':1000,'user_cgroup':'/user.slice/user-1000.slice/user@1000.service'}
+        group = runtime['user_cgroup'] + '/app.slice/archipelago-kiosk-browser.service'
+        route = dict(name='app/archipelago-kiosk/tcp/9222/managed', source='managed', target='runtime',
+            protocol='tcp', port=9222, app_id='archipelago-kiosk', projection_sha256='a'*64,
+            target_uid=1000, target_cgroup=group)
+        manifests = {'a'*64:dict(app_id='archipelago-kiosk',loopback_ports=[['tcp',9222]],target_cgroup=group)}
+        self.assertEqual(validate_route(route, manifests, runtime), route)
+        with self.assertRaises(ValueError):validate_route(route, {}, runtime)
+        with self.assertRaises(ValueError):validate_route({**route,'target_cgroup':'/system.slice/archipelago-kiosk.service'}, manifests, runtime)
+
     def test_network_lease_rejects_buffered_expired_progress(self):
         left,right=socket.socketpair(socket.AF_UNIX,socket.SOCK_SEQPACKET)
         lease=client.NetworkLease.__new__(client.NetworkLease)

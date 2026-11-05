@@ -1,0 +1,27 @@
+# UNINSTALLED USER unit: only for the qualified original UID1000 user manager.
+[Unit]
+Description=Archipelago kiosk browser in the isolated runtime
+After=pipewire-pulse.service
+Wants=pipewire-pulse.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+EnvironmentFile=-/run/archipelago-kiosk/browser.env
+# Chromium must not move itself into an unbudgeted transient desktop scope.
+# The kiosk uses X11 and the Pulse socket directly; it has no desktop portal
+# session. Audio/router services retain their own normal user-bus connection.
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/archipelago-kiosk/no-session-bus
+ExecStart=/usr/local/bin/archipelago-kiosk-launcher --c01-browser
+Restart=always
+RestartSec=3
+KillMode=control-group
+# Retain the shipped browser workload limits; smaller limits previously caused
+# playback throttling. The display owner retains its existing separate limits.
+CPUQuota=200%
+MemoryMax=2800M
+MemoryHigh=2200M
+UMask=0077
+
+[Install]
+WantedBy=default.target

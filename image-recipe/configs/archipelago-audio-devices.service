@@ -1,0 +1,22 @@
+# UNINSTALLED root owner, qualified node appointment required.
+[Unit]
+Description=Archipelago finite ALSA permission owner
+Before=user@1000.service
+OnFailure=archipelago-audio-reconcile.service
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/bin/python3 -I -S /usr/lib/archipelago/c01_audio_devices.py run
+ExecStopPost=/usr/bin/python3 -I -S /usr/lib/archipelago/c01_audio_devices.py reconcile
+WatchdogSec=3
+Restart=no
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/dev/snd /var/lib/archipelago-c01/audio-devices
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=CAP_FOWNER CAP_DAC_OVERRIDE
+TimeoutStopSec=10

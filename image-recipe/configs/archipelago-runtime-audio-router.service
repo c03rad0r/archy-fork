@@ -1,0 +1,19 @@
+# UNINSTALLED USER unit; replaces the inventoried system UID1000 audio-router
+# only when that service was enabled/running before guarded migration.
+[Unit]
+Description=Archipelago audio router in the isolated runtime
+After=pipewire-pulse.service wireplumber.service
+Wants=pipewire-pulse.service wireplumber.service
+ConditionPathExists=/usr/local/bin/archipelago-audio-router
+
+[Service]
+Type=simple
+Environment=DISPLAY=:0
+Environment=ARCHIPELAGO_C01_AUDIO=1
+ExecStart=/usr/local/bin/archipelago-audio-router
+Restart=always
+RestartSec=10
+Nice=10
+
+[Install]
+WantedBy=default.target
