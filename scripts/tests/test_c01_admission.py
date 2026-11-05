@@ -39,14 +39,20 @@ class NetworkTests(unittest.TestCase):
 
     def test_supervisor_exact_group_nnp_and_namespace(self):
         policy = types.SimpleNamespace(value={'supervisor_cgroup':'/sys/fs/cgroup/system.slice/archipelago.service'})
-        item = dict(pid=1234, uids=[0]*4, gids=[0]*4, nnp=1,
+        item = dict(pid=1234, start=7, uids=[0]*4, gids=[0]*4, nnp=1,
                     group='/sys/fs/cgroup/system.slice/archipelago.service/supervisor')
-        with patch.object(network, 'require_private', return_value=(1, 2)) as check:
+        task=Mock(start=7);task.record.return_value=item;task.finish.return_value=True
+        task.namespace.return_value=(1,2);task.dependencies=[]
+        with patch.object(kernel,'PinnedTask') as pin, patch.object(kernel,'network_appointment',return_value=(1,2)):
+            pin.return_value.__enter__.return_value=task
             self.assertEqual(kernel.verify_supervisor(item, policy), (1, 2))
-            check.assert_called_once_with(1234, 'managed')
+            pin.assert_called_once_with(1234);task.namespace.assert_called_once_with('net')
             for altered in (dict(item, nnp=0), dict(item, group=item['group']+'/other'), dict(item, uids=[1000]*4)):
                 with self.assertRaises(ValueError):
                     kernel.verify_supervisor(altered, policy)
+            task.finish.return_value=False
+            with self.assertRaisesRegex(ValueError,'mandatory supervisor exited'):
+                kernel.verify_supervisor(item,policy)
 
 
 class AdmissionTests(unittest.TestCase):

@@ -259,9 +259,10 @@ if start.returncode:
     raise AssertionError(start.stderr)
 wait(lambda: (home/'Work/runtime-ready.json').exists(), 'real rootless Podman/tmux user service')
 runtime = json.loads((home/'Work/runtime-ready.json').read_text())
-evidence = kernel.view_evidence(kernel.process(runtime['pid']), types.SimpleNamespace(runtime={
-    'home':'/home/archipelago','home_backing':str(home),
-    'private_parents':[str(ROOT/('private-'+r)) for r in ('manager','snapshot','authority')]}))
+with kernel.PinnedTask(runtime['pid']) as task:
+    evidence = kernel.view_evidence(task, types.SimpleNamespace(runtime={
+        'home':'/home/archipelago','home_backing':str(home),
+        'private_parents':[str(ROOT/('private-'+r)) for r in ('manager','snapshot','authority')]}))
 write(ROOT/'receipts/runtime.json', json.dumps(evidence))
 for path in ('/opt/archipelago/c01-writable-fixture', '/usr/local/bin/c01-writable-fixture'):
     before = Path(path).stat()
