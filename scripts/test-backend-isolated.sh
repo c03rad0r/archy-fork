@@ -140,7 +140,11 @@ if [[ ${ARCHY_TEST_RADIO_OWNER:-0} == 1 ]]; then
   test_command=(/usr/bin/python3 -B "$REPO/tests/regression/radio-owner.py")
 fi
 unit="archy-isolated-tests-$(date +%s)-$$"
-sudo -n systemd-run --unit="$unit" --wait --pipe --collect \
+execution_profile=()
+if [[ ${ARCHY_TEST_PACKAGE:-archipelago} == archipelago ]]; then
+  execution_profile=(python3 -B "$SCRIPT_REPO/scripts/tests/with_exec_profile.py" "$REPO" --)
+fi
+"${execution_profile[@]}" sudo -n systemd-run --unit="$unit" --wait --pipe --collect \
   --property=CPUQuota=200% --property=MemoryMax=8G --property=MemorySwapMax=0 \
   --property="WorkingDirectory=$REPO/core" \
   --property="BindReadOnlyPaths=$REPO" \
