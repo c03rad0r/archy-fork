@@ -16,6 +16,25 @@ function open() {
   return { wrapper, vm }
 }
 beforeEach(() => { vi.clearAllMocks(); vi.mocked(rpcClient.call).mockResolvedValue({ success: true } as never) })
+describe('channel balance presentation', () => {
+  it('distinguishes unavailable, verified zero, and stale amounts without sending mutations', async () => {
+    const wrapper = mount(LightningChannelsPanel, { global: { stubs: { Teleport: true } } })
+    const vm = (wrapper.vm as any).$.setupState
+    expect(wrapper.text().match(/Unavailable/g)).toHaveLength(2)
+    vm.channelsRes.data.value = { channels: [], total_inbound: 0, total_outbound: 0 }
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('Unavailable')
+    vm.channelsRes.data.value = { channels: [{ ...channel, local_reserve_sats: 1000, commitment_fee_sats: 3000, initiator: true }], total_inbound: 50000, total_outbound: 50000 }
+    vm.channelsRes.error.value = 'offline'
+    await flushPromises()
+    expect(wrapper.text()).toContain('Showing last known channel balances')
+    expect(wrapper.text()).toContain('Local reserve requirement')
+    expect(wrapper.text()).toContain('local payer')
+    expect(wrapper.text()).not.toContain('Total Outbound')
+    expect(rpcClient.call).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+})
 describe('channel closing fee choice', () => {
   it('defaults to next block, preserves explicit choices, and resets a new close to Fast', async () => {
     const { wrapper, vm } = open()

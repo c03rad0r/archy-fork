@@ -45,7 +45,10 @@ fn dropped_store_releases_lock_with_inherited_open_description() {
     let (recovered, snapshot) = ProtectedStore::recover(dir.path(), [7; 32], &mut fence).unwrap();
     assert_eq!(recovered.current(), &anchor);
     assert!(snapshot.known.is_empty());
-    assert_eq!(std::fs::read(dir.path().join(slot(&anchor))).unwrap(), before);
+    assert_eq!(
+        std::fs::read(dir.path().join(slot(&anchor))).unwrap(),
+        before
+    );
     assert!(ProtectedStore::recover(dir.path(), [7; 32], &mut fence).is_err());
     drop(inherited);
     assert!(ProtectedStore::recover(dir.path(), [7; 32], &mut fence).is_err());
@@ -120,7 +123,8 @@ fn refence_preserves_snapshot_bytes_and_recovers_the_higher_floor() {
     assert_eq!(next.watermark, 25);
     assert_eq!(std::fs::read(dir.path().join(slot(&next))).unwrap(), bytes);
     assert!(store.refence(24, &mut fence).is_err());
-    let mut substituted = next.clone(); substituted.digest[0] ^= 1;
+    let mut substituted = next.clone();
+    substituted.digest[0] ^= 1;
     assert!(validate_transition(Some(&next), &substituted).is_err());
     drop(store);
     let (mut store, _) = ProtectedStore::recover(dir.path(), [7; 32], &mut fence).unwrap();
@@ -134,50 +138,80 @@ fn refence_preserves_snapshot_bytes_and_recovers_the_higher_floor() {
 #[test]
 fn interrupted_refence_recovers_exact_digest_without_rewriting_payload() {
     for committed_before_loss in [false, true] {
-        struct InterruptedFence { inner: TestFence, after: bool }
+        struct InterruptedFence {
+            inner: TestFence,
+            after: bool,
+        }
         impl Fence for InterruptedFence {
-            fn load(&mut self) -> Result<Option<Anchor>> { self.inner.load() }
-            fn preflight(&mut self, next: &Anchor) -> Result<()> { self.inner.preflight(next) }
-            fn compare_and_advance(&mut self, expected: Option<&Anchor>, next: &Anchor) -> Result<()> {
-                if self.after { self.inner.compare_and_advance(expected, next)?; }
+            fn load(&mut self) -> Result<Option<Anchor>> {
+                self.inner.load()
+            }
+            fn preflight(&mut self, next: &Anchor) -> Result<()> {
+                self.inner.preflight(next)
+            }
+            fn compare_and_advance(
+                &mut self,
+                expected: Option<&Anchor>,
+                next: &Anchor,
+            ) -> Result<()> {
+                if self.after {
+                    self.inner.compare_and_advance(expected, next)?;
+                }
                 bail!("injected refence receipt loss")
             }
         }
         let (dir, fence, mut store) = fixture();
         let original = store.current().clone();
         let bytes = std::fs::read(dir.path().join(slot(&original))).unwrap();
-        let mut interrupted = InterruptedFence { inner: fence, after: committed_before_loss };
+        let mut interrupted = InterruptedFence {
+            inner: fence,
+            after: committed_before_loss,
+        };
         assert!(store.refence(25, &mut interrupted).is_err());
         assert!(store.refence(25, &mut interrupted).is_err());
         drop(store);
-        let (store, _) = ProtectedStore::recover(dir.path(), [7; 32], &mut interrupted.inner).unwrap();
+        let (store, _) =
+            ProtectedStore::recover(dir.path(), [7; 32], &mut interrupted.inner).unwrap();
         assert_eq!(store.current().watermark, 25);
         assert_eq!(store.current().digest, original.digest);
         assert_eq!(store.current().revision, original.revision);
-        assert_eq!(std::fs::read(dir.path().join(slot(&original))).unwrap(), bytes);
+        assert_eq!(
+            std::fs::read(dir.path().join(slot(&original))).unwrap(),
+            bytes
+        );
     }
 }
 
 #[test]
 fn refence_after_slow_durability_uses_fresh_time_and_never_extends_horizon() {
-    use crate::federation::clock_fence::{ClockFence, ClockSample, DurableFence, Fault,
-        OriginalHorizon, QualifiedClock, Watermark};
+    use crate::federation::clock_fence::{
+        ClockFence, ClockSample, DurableFence, Fault, OriginalHorizon, QualifiedClock, Watermark,
+    };
     use std::collections::VecDeque;
     use std::time::Duration;
     struct Clock(VecDeque<ClockSample>);
     impl QualifiedClock for Clock {
-        fn recover(&mut self, _: Watermark) -> std::result::Result<ClockSample, Fault> { self.sample() }
-        fn sample(&mut self) -> std::result::Result<ClockSample, Fault> { Ok(self.0.pop_front().unwrap()) }
+        fn recover(&mut self, _: Watermark) -> std::result::Result<ClockSample, Fault> {
+            self.sample()
+        }
+        fn sample(&mut self) -> std::result::Result<ClockSample, Fault> {
+            Ok(self.0.pop_front().unwrap())
+        }
     }
     struct DiskFloor(ProtectedStore, TestFence);
     impl DurableFence for DiskFloor {
         fn recover(&mut self) -> std::result::Result<Watermark, Fault> {
             Ok(Watermark::from_seconds(self.0.current().watermark))
         }
-        fn compare_and_commit(&mut self, expected: Watermark, next: Watermark)
-            -> std::result::Result<Watermark, Fault> {
+        fn compare_and_commit(
+            &mut self,
+            expected: Watermark,
+            next: Watermark,
+        ) -> std::result::Result<Watermark, Fault> {
             assert_eq!(self.0.current().watermark, expected.seconds());
-            self.0.refence(next.seconds(), &mut self.1).map_err(|_| Fault::FenceUnavailable)?;
+            self.0
+                .refence(next.seconds(), &mut self.1)
+                .map_err(|_| Fault::FenceUnavailable)?;
             Ok(next)
         }
     }
@@ -189,16 +223,36 @@ fn refence_after_slow_durability_uses_fresh_time_and_never_extends_horizon() {
         let original = store.current().clone();
         let bytes = std::fs::read(dir.path().join(slot(&original))).unwrap();
         // Deterministic two-second durable-write delay, not a wall-clock race.
-        let samples = [(start, 0), (start, 0), (start + 2, 2), (start + 2, 2), (start + 2, 2)]
-            .into_iter().map(|(wall, monotonic)| ClockSample { wall: Duration::from_secs(wall),
-                monotonic: Duration::from_secs(monotonic), domain: [4; 16] }).collect();
+        let samples = [
+            (start, 0),
+            (start, 0),
+            (start + 2, 2),
+            (start + 2, 2),
+            (start + 2, 2),
+        ]
+        .into_iter()
+        .map(|(wall, monotonic)| ClockSample {
+            wall: Duration::from_secs(wall),
+            monotonic: Duration::from_secs(monotonic),
+            domain: [4; 16],
+        })
+        .collect();
         let mut clock = ClockFence::recover(Clock(samples), DiskFloor(store, fence)).unwrap();
         let mut effects = 0;
-        let result = clock.at_final_live_effect_refenced(horizon, || { effects += 1; Ok(()) });
+        let result = clock.at_final_live_effect_refenced(horizon, || {
+            effects += 1;
+            Ok(())
+        });
         assert_eq!(result, if expired { Err(Fault::Expired) } else { Ok(()) });
         assert_eq!(effects, if expired { 0 } else { 1 });
-        assert_eq!(clock.durable_watermark().seconds(), if expired { start } else { start + 2 });
-        assert_eq!(std::fs::read(dir.path().join(slot(&original))).unwrap(), bytes);
+        assert_eq!(
+            clock.durable_watermark().seconds(),
+            if expired { start } else { start + 2 }
+        );
+        assert_eq!(
+            std::fs::read(dir.path().join(slot(&original))).unwrap(),
+            bytes
+        );
     }
 }
 

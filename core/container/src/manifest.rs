@@ -1031,8 +1031,9 @@ impl AppManifest {
                 }
                 match (&item.value, &item.secret_file) {
                     (Some(_), None) => {}
-                    (None, Some(file)) if owned.contains(file)
-                        && file.starts_with(&format!("{}-", self.app.id)) => {}
+                    (None, Some(file))
+                        if owned.contains(file)
+                            && file.starts_with(&format!("{}-", self.app.id)) => {}
                     (None, Some(file)) => {
                         return Err(ManifestError::Invalid(format!(
                             "credentials.items[{i}].secret_file '{file}' is not produced by this app's container.generated_secrets"
@@ -2083,7 +2084,11 @@ app:
     fn credentials_reject_secrets_the_app_does_not_own() {
         // Naming another app's secret file must fail closed, including the
         // bcrypt hash sibling-style and traversal shapes.
-        for file in ["bitcoin-rpc-password", "../secrets/demo-api-key", "demo-api-key.pw"] {
+        for file in [
+            "bitcoin-rpc-password",
+            "../secrets/demo-api-key",
+            "demo-api-key.pw",
+        ] {
             let yaml = credentials_manifest(&format!(
                 "      - {{ label: Key, secret_file: '{file}' }}\n"
             ));
@@ -2095,9 +2100,15 @@ app:
     #[test]
     fn credentials_items_need_exactly_one_source_and_a_label() {
         for (items, want) in [
-            ("      - { label: Both, value: x, secret_file: demo-api-key }\n", "exactly one"),
+            (
+                "      - { label: Both, value: x, secret_file: demo-api-key }\n",
+                "exactly one",
+            ),
             ("      - { label: Neither }\n", "exactly one"),
-            ("      - { label: '', value: x }\n", "label must not be empty"),
+            (
+                "      - { label: '', value: x }\n",
+                "label must not be empty",
+            ),
             ("      []\n", "at least one"),
         ] {
             let yaml = credentials_manifest(items).replace("    items:\n      []", "    items: []");

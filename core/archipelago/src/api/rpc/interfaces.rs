@@ -48,19 +48,14 @@ impl RpcHandler {
             .ok_or_else(|| anyhow::anyhow!("Missing required parameter: ssid"))?;
         let password = params
             .get("password")
-            .and_then(|v| v.as_str())
+            .map(|v| {
+                v.as_str()
+                    .ok_or_else(|| anyhow::anyhow!("Wi-Fi password must be a string"))
+            })
+            .transpose()?
             .unwrap_or("");
 
-        // Validate SSID (prevent command injection)
-        if ssid.len() > 64 || ssid.contains('\0') {
-            anyhow::bail!("Invalid SSID");
-        }
-        // Validate WiFi password
-        if password.len() > 63 || password.contains('\0') {
-            anyhow::bail!("Invalid WiFi password (max 63 chars, no null bytes)");
-        }
-
-        tracing::info!("Connecting to WiFi network: {}", ssid);
+        tracing::info!("Configuring WiFi profile");
         connect_wifi(ssid, password).await?;
 
         Ok(serde_json::json!({ "ok": true, "ssid": ssid }))
@@ -78,16 +73,12 @@ impl RpcHandler {
             .ok_or_else(|| anyhow::anyhow!("Missing required parameter: interface"))?;
         let mode = params
             .get("mode")
-            .and_then(|v| v.as_str())
+            .map(|v| {
+                v.as_str()
+                    .ok_or_else(|| anyhow::anyhow!("Network mode must be a string"))
+            })
+            .transpose()?
             .unwrap_or("dhcp");
-
-        // Validate interface name (alphanumeric + digits only)
-        if !interface
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        {
-            anyhow::bail!("Invalid interface name");
-        }
 
         match mode {
             "dhcp" => {
@@ -98,11 +89,21 @@ impl RpcHandler {
                 let ip = params.get("ip").and_then(|v| v.as_str()).ok_or_else(|| {
                     anyhow::anyhow!("Missing required parameter: ip for static mode")
                 })?;
-                let gateway = params.get("gateway").and_then(|v| v.as_str()).unwrap_or("");
+                let gateway = params
+                    .get("gateway")
+                    .map(|v| {
+                        v.as_str()
+                            .ok_or_else(|| anyhow::anyhow!("Gateway must be a string"))
+                    })
+                    .transpose()?
+                    .unwrap_or("");
                 let dns = params
                     .get("dns")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("1.1.1.1");
+                    .map(|v| {
+                        v.as_str()
+                            .ok_or_else(|| anyhow::anyhow!("DNS server must be a string"))
+                    })
+                    .transpose()?;
 
                 // Validate IP: must parse as IP or CIDR
                 let ip_part = ip.split('/').next().unwrap_or("");
@@ -116,7 +117,7 @@ impl RpcHandler {
                 }
 
                 // Validate DNS server IP
-                if dns.parse::<std::net::IpAddr>().is_err() {
+                if dns.is_some_and(|dns| dns.parse::<std::net::IpAddr>().is_err()) {
                     anyhow::bail!("Invalid DNS server IP address");
                 }
 
@@ -166,9 +167,14 @@ impl RpcHandler {
                 .and_then(|v| v.as_array())
                 .map(|arr| {
                     arr.iter()
-                        .filter_map(|v| v.as_str().map(String::from))
-                        .collect()
+                        .map(|v| {
+                            v.as_str()
+                                .map(String::from)
+                                .ok_or_else(|| anyhow::anyhow!("DNS servers must be strings"))
+                        })
+                        .collect::<Result<Vec<_>>>()
                 })
+                .transpose()?
                 .unwrap_or_default()
         } else {
             Vec::new()
@@ -349,6 +355,13 @@ fn split_nmcli_escaped(line: &str, limit: usize) -> Vec<String> {
 /// just disconnecting from the current network — the adapter stops scanning/
 /// associating entirely until switched back on).
 async fn set_wifi_radio(enabled: bool) -> Result<()> {
+    if crate::host_access::installed() {
+        crate::host_access::execute(crate::host_access::capabilities::Operation::WifiRadio {
+            enabled,
+        })
+        .await?;
+        return Ok(());
+    }
     let state = if enabled { "on" } else { "off" };
     let output = tokio::process::Command::new("nmcli")
         .args(["radio", "wifi", state])
@@ -366,122 +379,15 @@ async fn set_wifi_radio(enabled: bool) -> Result<()> {
     Ok(())
 }
 
-/// Connect to a WiFi network using nmcli.
+/// Credentials travel only in the typed protected IPC payload, never argv.
 async fn connect_wifi(ssid: &str, password: &str) -> Result<()> {
-    let conn_name = format!("archipelago-wifi-{ssid}");
-
-    // Delete prior profiles for this SSID/name first. Failed attempts can leave
-    // a profile with key-mgmt but no saved PSK, causing future retries to fail
-    // with "no secrets" before the supplied password is used.
-    let _ = tokio::process::Command::new("nmcli")
-        .args(["connection", "delete", &conn_name])
-        .output()
-        .await;
-    let _ = tokio::process::Command::new("nmcli")
-        .args(["connection", "delete", ssid])
-        .output()
-        .await;
-
-    let mut args = vec![
-        "connection",
-        "add",
-        "type",
-        "wifi",
-        "con-name",
-        &conn_name,
-        "ifname",
-        "*",
-        "ssid",
-        ssid,
-        "ipv4.method",
-        "auto",
-        "ipv6.method",
-        "auto",
-    ];
-    if !password.is_empty() {
-        args.extend(["wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.psk", password]);
-    }
-
-    let output = tokio::process::Command::new("nmcli")
-        .args(args)
-        .output()
-        .await
-        .context("Failed to run nmcli wifi profile create")?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        anyhow::bail!("WiFi profile create failed: {}", stderr);
-    }
-
-    let activate = tokio::process::Command::new("nmcli")
-        .args(["connection", "up", &conn_name])
-        .output()
-        .await
-        .context("Failed to run nmcli wifi connect")?;
-
-    if !activate.status.success() {
-        let stderr = String::from_utf8_lossy(&activate.stderr);
-        let _ = tokio::process::Command::new("nmcli")
-            .args(["connection", "delete", &conn_name])
-            .output()
-            .await;
-        anyhow::bail!("WiFi connection failed: {}", stderr);
-    }
-
-    Ok(())
+    use dns::settings::{Mutation, WifiProfile};
+    dns::settings::apply(Mutation::Wifi(WifiProfile::new(ssid, password)?)).await
 }
 
-/// Configure ethernet interface for DHCP using nmcli.
+/// Configure IPv4 DHCP while preserving unrelated profile settings and DNS.
 async fn configure_ethernet_dhcp(interface: &str) -> Result<()> {
-    // Find or create a connection for this interface
-    let conn_name = format!("archipelago-{}", interface);
-
-    // Delete existing connection if any
-    let _ = tokio::process::Command::new("nmcli")
-        .args(["connection", "delete", &conn_name])
-        .output()
-        .await;
-
-    // Create new DHCP connection
-    let output = tokio::process::Command::new("nmcli")
-        .args([
-            "connection",
-            "add",
-            "type",
-            "ethernet",
-            "con-name",
-            &conn_name,
-            "ifname",
-            interface,
-            "ipv4.method",
-            "auto",
-        ])
-        .output()
-        .await
-        .context("Failed to create DHCP connection")?;
-
-    if !output.status.success() {
-        anyhow::bail!(
-            "nmcli connection add failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-
-    // Activate the connection
-    let activate = tokio::process::Command::new("nmcli")
-        .args(["connection", "up", &conn_name])
-        .output()
-        .await
-        .context("Failed to activate connection")?;
-
-    if !activate.status.success() {
-        anyhow::bail!(
-            "nmcli connection up failed: {}",
-            String::from_utf8_lossy(&activate.stderr)
-        );
-    }
-
-    Ok(())
+    dns::settings::apply(dns::settings::Mutation::dhcp(interface)?).await
 }
 
 /// Configure ethernet interface with a static IP.
@@ -489,64 +395,10 @@ async fn configure_ethernet_static(
     interface: &str,
     ip: &str,
     gateway: &str,
-    dns: &str,
+    dns: Option<&str>,
 ) -> Result<()> {
-    let conn_name = format!("archipelago-{}", interface);
-
-    // Delete existing connection if any
-    let _ = tokio::process::Command::new("nmcli")
-        .args(["connection", "delete", &conn_name])
-        .output()
-        .await;
-
-    let mut args = vec![
-        "connection",
-        "add",
-        "type",
-        "ethernet",
-        "con-name",
-        &conn_name,
-        "ifname",
-        interface,
-        "ipv4.method",
-        "manual",
-        "ipv4.addresses",
-        ip,
-    ];
-
-    if !gateway.is_empty() {
-        args.push("ipv4.gateway");
-        args.push(gateway);
-    }
-
-    args.push("ipv4.dns");
-    args.push(dns);
-
-    let output = tokio::process::Command::new("nmcli")
-        .args(&args)
-        .output()
-        .await
-        .context("Failed to create static connection")?;
-
-    if !output.status.success() {
-        anyhow::bail!(
-            "nmcli connection add failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-
-    let activate = tokio::process::Command::new("nmcli")
-        .args(["connection", "up", &conn_name])
-        .output()
-        .await
-        .context("Failed to activate connection")?;
-
-    if !activate.status.success() {
-        anyhow::bail!(
-            "nmcli connection up failed: {}",
-            String::from_utf8_lossy(&activate.stderr)
-        );
-    }
-
-    Ok(())
+    dns::settings::apply(dns::settings::Mutation::static_ipv4(
+        interface, ip, gateway, dns,
+    )?)
+    .await
 }

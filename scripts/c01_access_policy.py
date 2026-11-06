@@ -56,7 +56,7 @@ def protected(path, private=False, directory=False):
     meta = path.lstat()
     require(meta.st_uid == 0 and not meta.st_mode & (0o077 if private else 0o022) and
             (stat.S_ISDIR(meta.st_mode) if directory else stat.S_ISREG(meta.st_mode)) and
-            (directory or meta.st_nlink == 1), 'unprotected access-policy object')
+            (directory or meta.st_nlink == 1), 'unprotected access-policy object: ' + str(path))
     return meta
 
 
@@ -142,6 +142,11 @@ def sudo_policy(operator):
 
 def polkit_policy(names):
     return ('polkit.addRule(function(action, subject) {\n' +
+            '  if (subject.user !== "root" && subject.user !== "archipelago-admin" &&\n' +
+            '      (action.id.indexOf("org.freedesktop.login1.") === 0 ||\n' +
+            '       action.id.indexOf("org.freedesktop.systemd1.") === 0 ||\n' +
+            '       action.id.indexOf("org.freedesktop.timedate1.") === 0 ||\n' +
+            '       action.id === "org.freedesktop.policykit.exec")) return polkit.Result.NO;\n' +
             '  if (' + ' || '.join('subject.user === ' + json.dumps(name) for name in names) +
             ') return polkit.Result.NO;\n});\n').encode()
 
@@ -158,7 +163,7 @@ def ssh_policy(baseline, names):
         text = line.strip()
         if not text or text.startswith('#'):
             continue
-        match = re.match(r'^([a-zA-Z]+)(?:\s|=|$)', text)
+        match = re.match(r'^([a-zA-Z][a-zA-Z0-9]*)(?:\s|=|$)', text)
         require(match is not None and match[1].lower() not in ('include', 'match', 'denyusers'),
                 'SSH baseline must be global, self-contained and without DenyUsers')
     return ('DenyUsers ' + ' '.join(names) + '\n').encode() + baseline
@@ -177,18 +182,27 @@ class Policy:
     def __init__(self):
         self.value, self.digest = json_read(CONFIG)
         v = self.value
-        require(set(v) == {'version', 'runtime_sha256', 'launch_sha256', 'operator', 'accounts',
-                           'files', 'trees', 'cohorts', 'copies', 'preserved', 'restart_units',
-                           'broker_cgroup', 'supervisor_cgroup', 'inventory_scope', 'authorization'},
+        fields = {'version', 'runtime_sha256', 'launch_sha256', 'operator', 'accounts',
+                            'files', 'trees', 'cohorts', 'copies', 'preserved', 'restart_units',
+                            'broker_cgroup', 'supervisor_cgroup', 'inventory_scope', 'authorization'}
+        if v.get('version') in (2,3): fields.add('d09_workspace')
+        if v.get('version')==3: fields.add('migration_layout')
+        require(set(v) == fields,
                 'access manifest schema')
-        require(type(v['version']) is int and v['version'] == 1 and
-                v['authorization'] == 'one-qualified-guarded-framework-migration' and
+        require(type(v['version']) is int and v['version'] in (1,2,3) and
+                v['authorization'] in ('one-qualified-guarded-framework-migration',
+                                       'one-qualified-guarded-yaya-migration') and
                 v['inventory_scope'] == 'complete-known-writers-and-copies-no-unresolved-signers',
                 'explicit migration authority/inventory required')
         self.runtime, digest = json_read(RUNTIME)
         require(digest == v['runtime_sha256'], 'runtime configuration binding changed')
         self.launch, digest = json_read(LAUNCH)
-        require(digest == v['launch_sha256'], 'launch configuration binding changed')
+        import c01_access_generation
+        self.generations = c01_access_generation.Generations(v, self.digest, self.launch, digest)
+        if v['version'] in (2,3):
+            require(all(not target.is_relative_to(canonical(path)) for path in v['trees']
+                        for target in (LAUNCH,Path('/usr/local/bin/archipelago'))),
+                    'native/launch must use explicit generation pins, not overlapping whole-tree pins')
         r, launch = self.runtime, self.launch
         require(v['operator'] == {'name': 'archipelago-admin', 'uid': 1001, 'gid': 1001},
                 'separate approved operator required')
@@ -236,7 +250,10 @@ class Policy:
                     'managed user manager must be masked')
         for field in ('broker_cgroup', 'supervisor_cgroup'):
             require(str(canonical(v[field])).startswith('/sys/fs/cgroup/') and v[field].endswith('.service'),
-                    'fixed service cgroup required')
+                     'fixed service cgroup required')
+        if v['version']==3:
+            import c01_migration_layout
+            c01_migration_layout.validate(v['migration_layout'],self.launch,self.runtime)
         self.validate_staged()
 
     @property
@@ -299,8 +316,17 @@ class Policy:
     def verify_files(self):
         for name, target in TARGETS.items():
             require(sha(read(target)) == self.value['files'][name]['after'], 'installed access policy changed: ' + name)
+        self.generations.check()
+        try:
+            launch_digest=json_read(LAUNCH)[1]
+        except FileNotFoundError:
+            # The exact launch pathname can be absent between the two admitted
+            # renames. Pending blocks all supervisor leases; runtime/data policy
+            # is invariant and must not be revoked by that legitimate interval.
+            require(self.generations.value['pending'] is not None,'active launch missing')
+            launch_digest=None
         require(json_read(RUNTIME)[1] == self.value['runtime_sha256'] and
-                json_read(LAUNCH)[1] == self.value['launch_sha256'] and
+                (launch_digest in self.generations.allowed() or (launch_digest is None and self.generations.value['pending'] is not None)) and
                 json_read(CONFIG)[1] == self.digest, 'protected configuration changed')
 
     def preflight_files(self):
@@ -349,11 +375,12 @@ class Policy:
                      '/etc/polkit-1', '/usr/share/polkit-1/rules.d', '/etc/systemd/system',
                      '/etc/cron.d', '/var/spool/cron', '/etc/subuid', '/etc/subgid'}
         require(mandatory <= set(self.value['trees']), 'effective policy inventory incomplete')
+        exclusions=self.generations.workspace_exclusions()
         for text, expected in self.value['trees'].items():
             path = canonical(text)
             require(path.is_relative_to('/etc') or path.is_relative_to('/usr') or
                     path == Path('/var/spool/cron'), 'unsupported policy inventory root')
-            require(tree_digest(path) == expected, 'policy inventory drift: ' + text)
+            require(tree_digest(path,exclusions) == expected, 'policy inventory drift: ' + text)
 
 
 def policy_link_target(parent, text):
@@ -378,7 +405,7 @@ def policy_link_target(parent, text):
     return cursor
 
 
-def tree_digest(path):
+def tree_digest(path, exclusions=()):
     """Canonical metadata+content digest; root-only writes; bounded, no links.
 
     /etc/systemd and distro trees often contain trusted links. They are recorded
@@ -387,6 +414,8 @@ def tree_digest(path):
     """
     rows = []
     def walk(item):
+        if item in exclusions:
+            return
         require(len(rows) < 16384, 'policy tree bound')
         meta = item.lstat()
         require(meta.st_uid == 0 and (stat.S_ISLNK(meta.st_mode) or not meta.st_mode & 0o022),

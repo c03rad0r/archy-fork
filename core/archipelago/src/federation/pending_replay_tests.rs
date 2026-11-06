@@ -7,16 +7,29 @@ async fn legacy_suppressed_event_survives_delete_and_disk_reload() {
     let dir = tempfile::tempdir().unwrap();
     let incoming = event(90001, 60);
     let legacy = insert_inbound(
-        dir.path(), "sender".into(), "npub-fixture".into(),
-        "did:key:fixture".into(), None, None,
-    ).await.unwrap().unwrap();
+        dir.path(),
+        "sender".into(),
+        "npub-fixture".into(),
+        "did:key:fixture".into(),
+        None,
+        None,
+    )
+    .await
+    .unwrap()
+    .unwrap();
     assert!(legacy.source_event_id.is_none());
-    assert!(receive(dir.path(), incoming.clone()).await.unwrap().is_none());
+    assert!(receive(dir.path(), incoming.clone())
+        .await
+        .unwrap()
+        .is_none());
     let stored = load_pending_file(dir.path()).await.unwrap();
     assert_eq!(stored.requests.len(), 1);
     assert_eq!(stored.request_receipts.len(), 1);
     assert_eq!(stored.request_receipts[0].event.id, incoming.id);
-    assert_eq!(stored.request_receipts[0].event.created_at, incoming.created_at);
+    assert_eq!(
+        stored.request_receipts[0].event.created_at,
+        incoming.created_at
+    );
     assert_eq!(stored.request_receipts[0].sender, "sender");
     assert_eq!(stored.requests[0].state, PendingState::Pending);
     // Exercise the same storage deletion used by PeerCancel, not a fake store.
@@ -25,11 +38,21 @@ async fn legacy_suppressed_event_survives_delete_and_disk_reload() {
     let reopened = load_pending_file(dir.path()).await.unwrap();
     assert!(reopened.requests.is_empty());
     assert_eq!(reopened.request_receipts.len(), 1);
-    assert!(receive(dir.path(), incoming.clone()).await.unwrap().is_none());
+    assert!(receive(dir.path(), incoming.clone())
+        .await
+        .unwrap()
+        .is_none());
     // A genuinely different event at the same signed second remains admissible.
-    assert!(receive(dir.path(), InboundRequestEvent {
-        id: format!("{:064x}", 90002), ..incoming
-    }).await.unwrap().is_some());
+    assert!(receive(
+        dir.path(),
+        InboundRequestEvent {
+            id: format!("{:064x}", 90002),
+            ..incoming
+        }
+    )
+    .await
+    .unwrap()
+    .is_some());
 }
 
 #[tokio::test]
@@ -37,23 +60,49 @@ async fn legacy_suppression_obeys_both_receipt_limits_without_modifying_disk() {
     for global_limit in [false, true] {
         let dir = tempfile::tempdir().unwrap();
         insert_inbound(
-            dir.path(), "sender".into(), "npub-fixture".into(),
-            "did:key:fixture".into(), None, None,
-        ).await.unwrap().unwrap();
+            dir.path(),
+            "sender".into(),
+            "npub-fixture".into(),
+            "did:key:fixture".into(),
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
         let mut file = load_pending_file(dir.path()).await.unwrap();
-        let limit = if global_limit { MAX_REQUEST_RECEIPTS } else { MAX_REQUEST_RECEIPTS_PER_SENDER };
-        file.request_receipts = (0..limit).map(|i| RequestReceipt {
-            event: event(i as u64, 60),
-            sender: if global_limit { format!("other-{i}") } else { "sender".into() },
-        }).collect();
+        let limit = if global_limit {
+            MAX_REQUEST_RECEIPTS
+        } else {
+            MAX_REQUEST_RECEIPTS_PER_SENDER
+        };
+        file.request_receipts = (0..limit)
+            .map(|i| RequestReceipt {
+                event: event(i as u64, 60),
+                sender: if global_limit {
+                    format!("other-{i}")
+                } else {
+                    "sender".into()
+                },
+            })
+            .collect();
         save_pending_file(dir.path(), &file).await.unwrap();
         let before = fs::read(dir.path().join(PENDING_FILE)).await.unwrap();
         let error = receive(dir.path(), event(90001, 60)).await.unwrap_err();
         assert!(error.to_string().contains("replay receipt capacity"));
-        assert_eq!(fs::read(dir.path().join(PENDING_FILE)).await.unwrap(), before);
+        assert_eq!(
+            fs::read(dir.path().join(PENDING_FILE)).await.unwrap(),
+            before
+        );
         // Known duplicates must still suppress at capacity, without appending.
-        assert!(receive(dir.path(), file.request_receipts[0].event.clone()).await.unwrap().is_none());
-        assert_eq!(fs::read(dir.path().join(PENDING_FILE)).await.unwrap(), before);
+        assert!(receive(dir.path(), file.request_receipts[0].event.clone())
+            .await
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            fs::read(dir.path().join(PENDING_FILE)).await.unwrap(),
+            before
+        );
     }
 }
 
@@ -61,18 +110,31 @@ async fn legacy_suppression_obeys_both_receipt_limits_without_modifying_disk() {
 async fn invalid_legacy_pending_timestamp_cannot_write_a_suppression_receipt() {
     let dir = tempfile::tempdir().unwrap();
     insert_inbound(
-        dir.path(), "sender".into(), "npub-fixture".into(),
-        "did:key:fixture".into(), None, None,
-    ).await.unwrap().unwrap();
+        dir.path(),
+        "sender".into(),
+        "npub-fixture".into(),
+        "did:key:fixture".into(),
+        None,
+        None,
+    )
+    .await
+    .unwrap()
+    .unwrap();
     let mut file = load_pending_file(dir.path()).await.unwrap();
     file.requests[0].received_at = "invalid-timestamp".into();
     save_pending_file(dir.path(), &file).await.unwrap();
     let before = fs::read(dir.path().join(PENDING_FILE)).await.unwrap();
     assert!(receive(dir.path(), event(90001, 60)).await.is_err());
-    assert_eq!(fs::read(dir.path().join(PENDING_FILE)).await.unwrap(), before);
-    assert!(load_pending_file(dir.path()).await.unwrap().request_receipts.is_empty());
+    assert_eq!(
+        fs::read(dir.path().join(PENDING_FILE)).await.unwrap(),
+        before
+    );
+    assert!(load_pending_file(dir.path())
+        .await
+        .unwrap()
+        .request_receipts
+        .is_empty());
 }
-
 
 fn event(number: u64, age: i64) -> InboundRequestEvent {
     InboundRequestEvent {

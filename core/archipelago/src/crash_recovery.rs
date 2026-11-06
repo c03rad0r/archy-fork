@@ -194,6 +194,134 @@ pub async fn clear_user_stopped(data_dir: &Path, name: &str) {
 // Installation is a decision, not a runtime observation, so it gets a record
 // of its own that no amount of downtime erodes.
 const INSTALLED_APPS_FILE: &str = "installed-apps.json";
+
+/// Read lifecycle decisions without converting damaged/unreadable state into
+/// permission to create an app (or overwrite the operator's decisions).
+pub async fn lifecycle_names(
+    data_dir: &Path,
+    file: &str,
+) -> anyhow::Result<std::collections::HashSet<String>> {
+    let path = data_dir.join(file);
+    match tokio::fs::read(&path).await {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map_err(|e| anyhow::anyhow!("Invalid lifecycle decision {}: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            match tokio::fs::symlink_metadata(&path).await {
+                Err(missing) if missing.kind() == std::io::ErrorKind::NotFound => {
+                    Ok(Default::default())
+                }
+                _ => Err(anyhow::anyhow!(
+                    "Unreadable lifecycle decision {}: {e}",
+                    path.display()
+                )),
+            }
+        }
+        Err(e) => Err(anyhow::anyhow!(
+            "Cannot read lifecycle decision {}: {e}",
+            path.display()
+        )),
+    }
+}
+
+pub fn lifecycle_package(name: &str) -> &str {
+    let name = name
+        .trim_start_matches('/')
+        .strip_prefix("archy-")
+        .unwrap_or(name.trim_start_matches('/'));
+    match name {
+        "bitcoin" => "bitcoin-knots",
+        "electrs" | "mempool-electrs" => "electrumx",
+        "home-assistant" => "homeassistant",
+        "immich_server" | "immich_postgres" | "immich_redis" => "immich",
+        "btcpay" | "btcpayserver" | "btcpay-db" | "nbxplorer" => "btcpay-server",
+        "mempool-web" | "mempool-db" | "mysql-mempool" => "mempool",
+        "penpot-frontend" | "penpot-postgres" | "penpot-valkey" | "penpot-backend"
+        | "penpot-exporter" => "penpot",
+        "fedimintd" | "fedimint-ui" => "fedimint",
+        "podsteadr-app" => "podsteadr",
+        _ => crate::app_ops::owning_package(name),
+    }
+}
+
+/// Uninstall intent wins over every kind of installation evidence. Check the
+/// stopped file too: start will edit it, and must not erase corrupt decisions.
+pub async fn start_installation_recorded(data_dir: &Path, app_id: &str) -> anyhow::Result<bool> {
+    let package = lifecycle_package(app_id);
+    let removed = lifecycle_names(data_dir, USER_UNINSTALLED_FILE).await?;
+    anyhow::ensure!(
+        !removed.iter().any(|id| lifecycle_package(id) == package),
+        "App {app_id} was uninstalled; use package.install explicitly"
+    );
+    lifecycle_names(data_dir, USER_STOPPED_FILE).await?;
+    let installed = lifecycle_names(data_dir, INSTALLED_APPS_FILE).await?;
+    if installed.iter().any(|id| lifecycle_package(id) == package) {
+        return Ok(true);
+    }
+    match fs::read(data_dir.join(CONTAINER_STATE_FILE)).await {
+        Ok(bytes) => {
+            let snapshot: ContainerSnapshot = serde_json::from_slice(&bytes)?;
+            Ok(snapshot
+                .containers
+                .iter()
+                .any(|c| lifecycle_package(&c.name) == package))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+#[cfg(test)]
+mod lifecycle_admission_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn lifecycle_admission_stack_aliases_and_uncertain_decisions() {
+        let dir = tempfile::tempdir().unwrap();
+        mark_installed(dir.path(), "mempool").await;
+        assert!(start_installation_recorded(dir.path(), "archy-mempool-web")
+            .await
+            .unwrap());
+        mark_user_uninstalled(dir.path(), "mempool-web").await;
+        assert!(start_installation_recorded(dir.path(), "mempool-api")
+            .await
+            .is_err());
+        mark_user_uninstalled(dir.path(), "unrelated").await;
+        clear_user_uninstalled(dir.path(), "mempool").await;
+        assert!(start_installation_recorded(dir.path(), "mempool-api")
+            .await
+            .unwrap());
+        assert!(load_user_uninstalled(dir.path())
+            .await
+            .contains("unrelated"));
+        mark_installed(dir.path(), "bitcoin-knots").await;
+        assert!(!start_installation_recorded(dir.path(), "bitcoin-core")
+            .await
+            .unwrap());
+        for file in [
+            USER_UNINSTALLED_FILE,
+            INSTALLED_APPS_FILE,
+            USER_STOPPED_FILE,
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(file);
+            tokio::fs::write(&path, b"not-json").await.unwrap();
+            assert!(start_installation_recorded(dir.path(), "immich")
+                .await
+                .is_err());
+            assert_eq!(tokio::fs::read(&path).await.unwrap(), b"not-json");
+            tokio::fs::remove_file(&path).await.unwrap();
+            tokio::fs::create_dir(&path).await.unwrap();
+            assert!(start_installation_recorded(dir.path(), "immich")
+                .await
+                .is_err());
+            tokio::fs::remove_dir(&path).await.unwrap();
+            std::os::unix::fs::symlink(dir.path().join("missing-target"), &path).unwrap();
+            assert!(start_installation_recorded(dir.path(), "immich")
+                .await
+                .is_err());
+        }
+    }
+}
 static INSTALLED_APPS_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Load the durable set of installed app ids / container names.
@@ -238,7 +366,13 @@ async fn save_installed_apps(data_dir: &Path, installed: &std::collections::Hash
 /// Record that an app is installed. Called when an install succeeds.
 pub async fn mark_installed(data_dir: &Path, name: &str) {
     let _guard = INSTALLED_APPS_LOCK.lock().await;
-    let mut installed = load_installed_apps(data_dir).await;
+    let mut installed = match lifecycle_names(data_dir, INSTALLED_APPS_FILE).await {
+        Ok(names) => names,
+        Err(error) => {
+            warn!(%error, "preserving uncertain installed decisions");
+            return;
+        }
+    };
     if installed.insert(name.to_string()) {
         save_installed_apps(data_dir, &installed).await;
     }
@@ -269,13 +403,24 @@ pub async fn backfill_installed_apps(data_dir: &Path, present_container_names: &
     if present_container_names.is_empty() {
         return;
     }
-    let mut installed = load_installed_apps(data_dir).await;
-    let uninstalled = load_user_uninstalled(data_dir).await;
+    let (mut installed, uninstalled) = match (
+        lifecycle_names(data_dir, INSTALLED_APPS_FILE).await,
+        lifecycle_names(data_dir, USER_UNINSTALLED_FILE).await,
+    ) {
+        (Ok(installed), Ok(uninstalled)) => (installed, uninstalled),
+        _ => {
+            warn!("preserving uncertain installation decisions during backfill");
+            return;
+        }
+    };
     let mut changed = false;
     for name in present_container_names {
         // Never re-claim something the operator deliberately removed: the
         // container can still be running under systemd after an uninstall.
-        if uninstalled.contains(name) {
+        if uninstalled
+            .iter()
+            .any(|id| lifecycle_package(id) == lifecycle_package(name))
+        {
             continue;
         }
         if installed.insert(name.clone()) {
@@ -315,10 +460,17 @@ pub async fn mark_user_uninstalled(data_dir: &Path, name: &str) {
     save_user_uninstalled(data_dir, &uninstalled).await;
 }
 
-/// Clear the user-uninstalled flag (app was explicitly (re)installed/started).
+/// Clear the user-uninstalled flag only for explicit (re)installation.
 pub async fn clear_user_uninstalled(data_dir: &Path, name: &str) {
-    let mut uninstalled = load_user_uninstalled(data_dir).await;
-    if uninstalled.remove(name) {
+    let Ok(mut uninstalled) = lifecycle_names(data_dir, USER_UNINSTALLED_FILE).await else {
+        warn!("preserving uncertain uninstall decisions during explicit installation");
+        return;
+    };
+    let before = uninstalled.len();
+    // This helper is installation-only. Reinstalling under a parent/legacy
+    // spelling must clear the same package's old aliases as well.
+    uninstalled.retain(|id| lifecycle_package(id) != lifecycle_package(name));
+    if uninstalled.len() != before {
         save_user_uninstalled(data_dir, &uninstalled).await;
     }
 }

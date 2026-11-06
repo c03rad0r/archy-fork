@@ -4,13 +4,12 @@
 #   Run:   bash scripts/sign-manifest.sh [path/to/manifest.json]
 #   Then:  paste your 24-word release master mnemonic, press Enter, then Ctrl-D.
 #
-# Signs the requested manifest (live by default) and cryptographically verifies the
+# Signs an explicitly selected pending manifest and cryptographically verifies the
 # result against the pinned release-root anchor. The mnemonic is read from the
 # terminal only (never stored, never in shell history, never passed to Claude).
 #
-# Normally create-release.sh signs the manifest inline; this script exists for
-# re-signing (e.g. a manifest edited after creation) or signing on a box where
-# the release run was non-interactive.
+# create-release.sh stages unsigned artifacts; signing is a separate operator
+# step after the exact pending byte domain has been reviewed.
 #
 # The release root was rotated 2026-08-05. From v1.7.123 this signs with the
 # NEW mnemonic and the signer's own anchor already pins that key, so no
@@ -18,21 +17,29 @@
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-MANIFEST="${1:-$REPO/releases/manifest.json}"
+MANIFEST="${1:?explicit pending manifest path required}"
 [[ "$MANIFEST" = /* ]] || MANIFEST="$REPO/$MANIFEST"
 [ -f "$MANIFEST" ] || { echo "Manifest not found: $MANIFEST" >&2; exit 1; }
+case "$(realpath "$MANIFEST")" in
+    "$REPO/releases/pending/"*/manifest.json) ;;
+    *) echo 'Only pending manifests may be signed' >&2; exit 1 ;;
+esac
+bash "$REPO/scripts/check-release-manifest.sh" "$MANIFEST"
 
 # Use ONLY a prebuilt signer — never compile here (compiling caused hangs in
 # the earlier catalog ceremony). Prefer the repo's release build.
 BIN=""
-for candidate in "$REPO/core/target/release/archipelago" /tmp/archy-sign-bin/release/archipelago; do
+VERSION=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$MANIFEST")
+SOURCE_COMMIT=$(python3 "$REPO/scripts/release_payload.py" source --version "$VERSION")
+test "$SOURCE_COMMIT" = "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["source_commit"])' "$MANIFEST")"
+for candidate in "$REPO/releases/v$VERSION/archipelago"; do
     if [[ -x "$candidate" ]]; then BIN="$candidate"; break; fi
 done
 if [[ -z "$BIN" ]]; then
     echo "⏳ No prebuilt signer found. Build one first:"
     echo "   (cd core && cargo build --release -p archipelago)"
     echo "   Nothing was changed."
-    exit 0
+    exit 1
 fi
 
 echo "════════════════════════════════════════════════════════════════"

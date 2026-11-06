@@ -110,7 +110,7 @@ const REGION_UNSET: u32 = 0;
 
 /// Async Meshtastic device handle.
 pub struct MeshtasticDevice {
-    port: serial2_tokio::SerialPort,
+    port: super::owned_serial::RadioPort,
     read_buf: Vec<u8>,
     node_num: Option<u32>,
     user_id: Option<String>,
@@ -205,14 +205,16 @@ impl MeshtasticDevice {
         }
     }
     pub async fn open(path: &str) -> Result<Self> {
-        match tokio::fs::metadata(path).await {
-            Ok(meta) => {
-                debug!(path = %path, permissions = ?meta.permissions(), "Device node exists")
+        if !crate::host_access::installed() {
+            match tokio::fs::metadata(path).await {
+                Ok(meta) => {
+                    debug!(path = %path, permissions = ?meta.permissions(), "Device node exists")
+                }
+                Err(e) => anyhow::bail!("Serial device {} not accessible: {}", path, e),
             }
-            Err(e) => anyhow::bail!("Serial device {} not accessible: {}", path, e),
         }
 
-        let port = serial2_tokio::SerialPort::open(path, BAUD_RATE).context(format!(
+        let port = super::owned_serial::RadioPort::open(path, BAUD_RATE).context(format!(
             "Failed to open serial port {} (permission denied? device busy?)",
             path
         ))?;

@@ -9,6 +9,7 @@ if [ ! -d .venv ]; then
     python3 -m venv .venv
 fi
 .venv/bin/pip install -q -r requirements.txt -r requirements-build.txt
+.venv/bin/pip install -q 'esptool==4.8.1'
 
 rm -rf build dist archy-reticulum-daemon.spec archy-rnodeconf.spec
 
@@ -47,19 +48,19 @@ if [ -n "$RNODECONF_SRC" ] && [ -f "$RNODECONF_SRC" ]; then
     # exit()/quit() builtins, which only exist in interactive Python (site.py
     # injects them) — a frozen app hits NameError right as it tries to quit
     # cleanly, after all the real work already succeeded. See
-    # pyi_rthook_exit_builtins.py. A second hook fixes rnodeconf's board-flash
-    # step, which shells out to a bundled esptool.py via `sys.executable` —
-    # under a frozen binary that's the binary itself, not a real interpreter,
-    # so the flash subprocess call breaks. See
-    # pyi_rthook_fix_flasher_executable.py.
+    # pyi_rthook_exit_builtins.py. The automation wrapper dispatches the writer
+    # to its own frozen esptool entry point, with no host Python dependency.
     .venv/bin/pyinstaller --onefile --name archy-rnodeconf --clean --noconfirm \
         --collect-submodules RNS \
         --collect-data RNS \
+        --collect-all esptool --copy-metadata esptool \
         --runtime-hook pyi_rthook_exit_builtins.py \
-        --runtime-hook pyi_rthook_fix_flasher_executable.py \
         -d noarchive \
-        "$RNODECONF_SRC"
+        archy_rnodeconf.py
     echo "Built dist/archy-rnodeconf ($(du -h dist/archy-rnodeconf | cut -f1))"
+    env -i PATH=/nonexistent dist/archy-rnodeconf --archy-capabilities
+    env -i PATH=/nonexistent dist/archy-rnodeconf --archy-esptool version
+    .venv/bin/python -B qualify_frozen_rnode.py "$PWD/dist/archy-rnodeconf"
 else
     echo "WARNING: rnodeconf.py not found at $RNODECONF_SRC (RNS version mismatch?) — skipping archy-rnodeconf build" >&2
 fi

@@ -268,7 +268,9 @@ async fn forward_chat(req: Request<Body>, data_dir: &Path) -> Result<Response<Bo
     }
     if let Some(peer) = settings.routstr_peer() {
         if budget.remaining_sats() == 0 {
-            return Ok(budget_refusal("This period's Routstr budget is spent.".into()));
+            return Ok(budget_refusal(
+                "This period's Routstr budget is spent.".into(),
+            ));
         }
         return forward_chat_to_peer(data_dir, &peer, body, &model_id, budget).await;
     }

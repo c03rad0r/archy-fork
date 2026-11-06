@@ -305,8 +305,14 @@ impl RpcHandler {
         session_token: &Option<String>,
         params: &Option<serde_json::Value>,
     ) -> Result<serde_json::Value> {
-        let session = session_token.as_deref().context("Authenticated session unavailable")?;
-        let app_id = params.as_ref().and_then(|p| p.get("app_id")).and_then(|v| v.as_str()).context("Missing app_id")?;
+        let session = session_token
+            .as_deref()
+            .context("Authenticated session unavailable")?;
+        let app_id = params
+            .as_ref()
+            .and_then(|p| p.get("app_id"))
+            .and_then(|v| v.as_str())
+            .context("Missing app_id")?;
         package::validate_app_id(app_id)?;
         let mut bytes = [0u8; 32];
         rand::rngs::OsRng.fill_bytes(&mut bytes);
@@ -314,11 +320,14 @@ impl RpcHandler {
         let mut entries = self.credential_capabilities.lock().await;
         let now = Instant::now();
         entries.retain(|_, entry| entry.expires_at > now);
-        entries.insert(capability.clone(), CredentialCapability {
-            session_fingerprint: blake3::hash(session.as_bytes()),
-            app_id: app_id.to_owned(),
-            expires_at: now + CREDENTIAL_CAPABILITY_TTL,
-        });
+        entries.insert(
+            capability.clone(),
+            CredentialCapability {
+                session_fingerprint: blake3::hash(session.as_bytes()),
+                app_id: app_id.to_owned(),
+                expires_at: now + CREDENTIAL_CAPABILITY_TTL,
+            },
+        );
         Ok(serde_json::json!({ "capability": capability, "expires_in_ms": 30_000 }))
     }
 
@@ -327,15 +336,31 @@ impl RpcHandler {
         session_token: &Option<String>,
         params: &Option<serde_json::Value>,
     ) -> Result<()> {
-        let session = session_token.as_deref().context("Authenticated session unavailable")?;
+        let session = session_token
+            .as_deref()
+            .context("Authenticated session unavailable")?;
         let params = params.as_ref().context("Missing credential parameters")?;
-        let app_id = params.get("app_id").and_then(|v| v.as_str()).context("Missing app_id")?;
-        let capability = params.get("capability").and_then(|v| v.as_str()).context("Credential capability required")?;
+        let app_id = params
+            .get("app_id")
+            .and_then(|v| v.as_str())
+            .context("Missing app_id")?;
+        let capability = params
+            .get("capability")
+            .and_then(|v| v.as_str())
+            .context("Credential capability required")?;
         let mut entries = self.credential_capabilities.lock().await;
-        let entry = entries.remove(capability).context("Credential capability invalid or already used")?;
-        anyhow::ensure!(entry.expires_at > Instant::now(), "Credential capability expired");
+        let entry = entries
+            .remove(capability)
+            .context("Credential capability invalid or already used")?;
+        anyhow::ensure!(
+            entry.expires_at > Instant::now(),
+            "Credential capability expired"
+        );
         anyhow::ensure!(entry.app_id == app_id, "Credential capability app mismatch");
-        anyhow::ensure!(entry.session_fingerprint == blake3::hash(session.as_bytes()), "Credential capability session mismatch");
+        anyhow::ensure!(
+            entry.session_fingerprint == blake3::hash(session.as_bytes()),
+            "Credential capability session mismatch"
+        );
         Ok(())
     }
 
@@ -351,8 +376,16 @@ impl RpcHandler {
         orchestrator: Option<Arc<dyn ContainerOrchestrator>>,
         dev_orchestrator: Option<Arc<DevContainerOrchestrator>>,
     ) -> Result<Self> {
-        Self::new_with_handshake_admission(config, state_manager, metrics_store, session_store, orchestrator, dev_orchestrator,
-            crate::nostr_handshake::HandshakeAdmission::default()).await
+        Self::new_with_handshake_admission(
+            config,
+            state_manager,
+            metrics_store,
+            session_store,
+            orchestrator,
+            dev_orchestrator,
+            crate::nostr_handshake::HandshakeAdmission::default(),
+        )
+        .await
     }
 
     pub(crate) async fn new_with_handshake_admission(
@@ -631,7 +664,12 @@ impl RpcHandler {
             let user = self.auth_manager.get_user().await;
             if matches!(
                 rpc_req.method.as_str(),
-                "package.credentials" | "package.credentials-authorize" | "lnd.connectpeer" | "handshake.discover" | "handshake.connect" | "handshake.poll"
+                "package.credentials"
+                    | "package.credentials-authorize"
+                    | "lnd.connectpeer"
+                    | "handshake.discover"
+                    | "handshake.connect"
+                    | "handshake.poll"
             ) && !matches!(&user, Ok(Some(user)) if user.role == crate::auth::UserRole::Admin)
             {
                 return Ok(self.error_response(
@@ -662,7 +700,12 @@ impl RpcHandler {
                 || rpc_req.method.starts_with("cloud.sources.")
                 || matches!(
                     rpc_req.method.as_str(),
-                    "package.credentials" | "package.credentials-authorize" | "lnd.connectpeer" | "handshake.discover" | "handshake.connect" | "handshake.poll"
+                    "package.credentials"
+                        | "package.credentials-authorize"
+                        | "lnd.connectpeer"
+                        | "handshake.discover"
+                        | "handshake.connect"
+                        | "handshake.poll"
                 ))
             && !csrf_exempt
         {
@@ -786,7 +829,8 @@ impl RpcHandler {
         // Route to handler (track latency for metrics)
         let rpc_start = std::time::Instant::now();
         let result = if rpc_req.method == "package.credentials-authorize" {
-            self.mint_credential_capability(&session_token, &params).await
+            self.mint_credential_capability(&session_token, &params)
+                .await
         } else if rpc_req.method == "package.credentials" {
             match self
                 .consume_credential_capability(&session_token, &params)
@@ -852,8 +896,13 @@ impl RpcHandler {
         let resp_body = serde_json::to_vec(&rpc_resp).context("Failed to serialize response")?;
 
         let mut response = json_response(StatusCode::OK, &resp_body);
-        if matches!(rpc_req.method.as_str(), "package.credentials" | "package.credentials-authorize") {
-            response.headers_mut().insert("Cache-Control", cookie_header("private, no-store"));
+        if matches!(
+            rpc_req.method.as_str(),
+            "package.credentials" | "package.credentials-authorize"
+        ) {
+            response
+                .headers_mut()
+                .insert("Cache-Control", cookie_header("private, no-store"));
         }
 
         // Post-dispatch: set cookies for auth-related methods

@@ -1048,25 +1048,51 @@ pub(crate) async fn prepare_paid(
 /// Cashu inspection reads the atomic retained lease without creating a lock,
 /// preparing media, or changing either payment journal.
 pub(crate) async fn inspect_paid_window(
-    data_dir: &Path, identity: &NodeIdentity, content_id: &str, purchase_id: &str,
-    buyer: &str, capability: &str,
+    data_dir: &Path,
+    identity: &NodeIdentity,
+    content_id: &str,
+    purchase_id: &str,
+    buyer: &str,
+    capability: &str,
 ) -> Result<Option<RentalWindow>> {
     uuid(purchase_id)?;
     registration_id(content_id)?;
     let contract = {
-        let journal = Journal::inspect(data_dir).await?.context("Original seller journal missing")?;
-        let record = journal.seller(purchase_id).await?.context("Original seller receipt missing")?;
-        anyhow::ensure!(record.contract.buyer_did == buyer && record.contract.seller_did == identity.did_key()?
-            && record.contract.content_id == content_id, "Original rental owner changed");
-        let SellerPhase::ReceiptSaved(receipt) = &record.phase else { anyhow::bail!("Original rental unsettled") };
-        anyhow::ensure!(constant_equal(capability, &receipt.capability), "Original capability changed");
+        let journal = Journal::inspect(data_dir)
+            .await?
+            .context("Original seller journal missing")?;
+        let record = journal
+            .seller(purchase_id)
+            .await?
+            .context("Original seller receipt missing")?;
+        anyhow::ensure!(
+            record.contract.buyer_did == buyer
+                && record.contract.seller_did == identity.did_key()?
+                && record.contract.content_id == content_id,
+            "Original rental owner changed"
+        );
+        let SellerPhase::ReceiptSaved(receipt) = &record.phase else {
+            anyhow::bail!("Original rental unsettled")
+        };
+        anyhow::ensure!(
+            constant_equal(capability, &receipt.capability),
+            "Original capability changed"
+        );
         SettledRental::from_cashu(&record.contract)?
     };
     let record = metadata_record(data_dir, identity, content_id)?;
     verify_settled_terms(&record, &contract)?;
     let held = store(data_dir, false)?;
     read::<Lease>(&held.path.join(format!("lease-{purchase_id}.json")))?
-        .map(|lease| verify_lease(&lease, &contract, capability, record.receipt.viewing_seconds)).transpose()
+        .map(|lease| {
+            verify_lease(
+                &lease,
+                &contract,
+                capability,
+                record.receipt.viewing_seconds,
+            )
+        })
+        .transpose()
 }
 
 pub(crate) async fn paid_window(
@@ -1521,27 +1547,83 @@ mod tests {
         let ready_id = f.ready(&receipt).await;
         let contract = f.contract(&receipt);
         let paid = f.settle_fixture(&contract).await;
-        assert!(inspect_paid_window(f.root.path(), &f.identity, &contract.content_id,
-            &contract.id, &contract.buyer_did, &paid.capability).await.unwrap().is_none());
-        assert!(!f.root.path().join(STORE).join(format!("lease-{}.lock", contract.id)).exists());
-        assert!(!f.root.path().join(STORE).join(format!("lease-{}.json", contract.id)).exists());
+        assert!(inspect_paid_window(
+            f.root.path(),
+            &f.identity,
+            &contract.content_id,
+            &contract.id,
+            &contract.buyer_did,
+            &paid.capability
+        )
+        .await
+        .unwrap()
+        .is_none());
+        assert!(!f
+            .root
+            .path()
+            .join(STORE)
+            .join(format!("lease-{}.lock", contract.id))
+            .exists());
+        assert!(!f
+            .root
+            .path()
+            .join(STORE)
+            .join(format!("lease-{}.json", contract.id))
+            .exists());
         let settled = SettledRental::from_cashu(&contract).unwrap();
-        let window = start_ready(f.root.path(), &f.identity, &settled, &paid.capability,
-            &ready_id, || Ok(2000), &StartCommitGate::new(), || {}).unwrap();
-        let lease_path = f.root.path().join(STORE).join(format!("lease-{}.json", contract.id));
-        let seller_path = f.root.path().join("content-purchases").join(format!("seller-{}.json", contract.id));
+        let window = start_ready(
+            f.root.path(),
+            &f.identity,
+            &settled,
+            &paid.capability,
+            &ready_id,
+            || Ok(2000),
+            &StartCommitGate::new(),
+            || {},
+        )
+        .unwrap();
+        let lease_path = f
+            .root
+            .path()
+            .join(STORE)
+            .join(format!("lease-{}.json", contract.id));
+        let seller_path = f
+            .root
+            .path()
+            .join("content-purchases")
+            .join(format!("seller-{}.json", contract.id));
         let before_lease = std::fs::read(&lease_path).unwrap();
         let before_seller = std::fs::read(&seller_path).unwrap();
         for _ in 0..2 {
-            let inspected = inspect_paid_window(f.root.path(), &f.identity, &contract.content_id,
-                &contract.id, &contract.buyer_did, &paid.capability).await.unwrap().unwrap();
-            assert_eq!((inspected.started_at, inspected.expires_at), (window.started_at, window.expires_at));
+            let inspected = inspect_paid_window(
+                f.root.path(),
+                &f.identity,
+                &contract.content_id,
+                &contract.id,
+                &contract.buyer_did,
+                &paid.capability,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(
+                (inspected.started_at, inspected.expires_at),
+                (window.started_at, window.expires_at)
+            );
             assert!(inspected.expires_at < chrono::Utc::now().timestamp() as u64);
             assert_eq!(std::fs::read(&lease_path).unwrap(), before_lease);
             assert_eq!(std::fs::read(&seller_path).unwrap(), before_seller);
         }
-        assert!(inspect_paid_window(f.root.path(), &f.identity, &contract.content_id,
-            &contract.id, &contract.seller_did, &paid.capability).await.is_err());
+        assert!(inspect_paid_window(
+            f.root.path(),
+            &f.identity,
+            &contract.content_id,
+            &contract.id,
+            &contract.seller_did,
+            &paid.capability
+        )
+        .await
+        .is_err());
         assert!(!f.root.path().join("wallet").exists());
     }
 

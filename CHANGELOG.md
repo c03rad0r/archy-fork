@@ -1,5 +1,28 @@
 # Changelog
 
+## v2.0.1-alpha (2026-10-31)
+
+- Integrate the approved October UAT work and all 20 reviewed ngit proposals, preserving their contribution history.
+- Use a higher numeric patch version than the 2.0.0 UAT builds so existing node updaters detect the published release.
+- Add linked NIP-46 identities and signer-assisted dashboard login, including matching-code approval, cancellation, late-response handling and password/TOTP fallback.
+- Keep app start, stop and restart requests in arrival order while background reconciliation yields to waiting commands.
+- Launch sideloaded gated apps over HTTPS and preserve dashboard-only authorization for private app credentials.
+- Add Routstr peer inference, model selling and listings, plus prepaid provider accounts that top up only the shortfall. Provider selection and spending remain explicit operator choices.
+- Include Qortal, Podsteadr, KithMoot and private inference runtime packaging; preserve managed settings, credential protections and existing app data.
+- Improve Cloud/media navigation, upload recovery, terminal ownership and paid-delivery recovery without a second payment.
+- Add inbound-first Lightning setup guidance with readiness checks; preparing a peer connection does not fund a channel or submit a payment.
+- Refresh GitWorkshop dependencies and include updated release/testing documentation.
+- Ship Companion 0.5.38-debug (build 58), retaining the existing Android package and signer. Add management-404 fallback to the saved mesh origin, with encoded deep links preserved.
+
+Known limitations and retained follow-ups:
+
+- C01/D09 protected isolation activation and migration remain disabled pending their separate installed qualification; included groundwork is not an activated isolation guarantee.
+- Actual remote-signer interoperability, paid Routstr/provider and relay flows, optional-app installation and physical Companion acceptance remain separate from automated test results.
+- Qortal retains its documented runtime/empty-cache provenance and packaging limitations. New backup-aware catalog entries require a supported node capability; no unsafe legacy fallback is fabricated.
+- Metered ecash playback is unavailable in this UAT scope. Existing paid receipts and rental deadlines must be preserved; recovery must never repay.
+- Historical Angor announcement recovery and the remaining post-1.8.22 regression items remain tracked follow-ups.
+- OTA/ISO artifact, canary and physical installation acceptance must be recorded separately before announcing completion of this release.
+
 ## v1.9.2-alpha (2026-10-10)
 
 - Ship the Archipelago companion 0.5.37 (build 57) APK so the downloadable app matches the Android source version and its local playback diagnostics.

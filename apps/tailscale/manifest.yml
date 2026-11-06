@@ -1,14 +1,17 @@
 app:
   id: tailscale
   name: Tailscale
-  version: 1.78.0
+  version: 1.104.4
   upstream:
     kind: github
     repo: tailscale/tailscale
   description: Zero-config VPN with WireGuard mesh networking.
 
   container:
-    image: source.archipelago-foundation.org/lfg2025/tailscale:stable
+    # Official immutable multi-platform index. The foundation mirror has no
+    # v1.104.4 manifest; never fall back to its stale floating :stable image.
+    # Verify both binaries for each architecture shipped by a release.
+    image: docker.io/tailscale/tailscale:v1.104.4@sha256:ed6480b33c6eb67c9cbd203ed42b9fb57e361986725b6856def71b7a3d9e276c
     pull_policy: if-not-present
     network: pasta
     # Mirrors the legacy curated install exactly: tailscaled in userspace

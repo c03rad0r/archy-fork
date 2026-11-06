@@ -1,0 +1,442 @@
+#[test]
+fn lnd_dependency_admits_imported_artifact_not_tag_or_preexport_digest() {
+    let imported = "source.archipelago-foundation.org/lfg2025/lnd-tor@sha256:f939e2e18f44fbcd547102e349e575ca70cb8de53716719e7e464ebb774e3904";
+    assert_eq!(
+        lnd_dependency::qualified_image(&pull_manifest("lnd-tor", imported)).unwrap(),
+        imported
+    );
+    for unqualified in [
+        "source.archipelago-foundation.org/lfg2025/lnd-tor:uat-20261101",
+        "source.archipelago-foundation.org/lfg2025/lnd-tor@sha256:72812ed85cda537953ba3020ce532ff17ce84b3e4c03f6c0eb2decc4c3f933be",
+        "docker.io/library/lnd-tor@sha256:f939e2e18f44fbcd547102e349e575ca70cb8de53716719e7e464ebb774e3904",
+    ] {
+        assert!(lnd_dependency::qualified_image(&pull_manifest("lnd-tor", unqualified)).is_err());
+    }
+}
+
+async fn lnd_dependency_fixture() -> (Arc<MockRuntime>, ProdContainerOrchestrator) {
+    let rt = Arc::new(MockRuntime::default());
+    let orch = orch_with(rt.clone()).await;
+    let parent = AppManifest::parse("app:\n  id: lnd\n  name: LND\n  version: 1.0.0\n  container:\n    image: docker.io/library/alpine:3.22\n    network: archy-net\n  dependencies:\n    - app_id: lnd-tor\n      version: '>=1.0.0'\n").unwrap();
+    orch.insert_manifest_for_test(parent, PathBuf::from("/synthetic"))
+        .await;
+    orch.insert_manifest_for_test(
+        pull_manifest(
+            "lnd-tor",
+            "source.archipelago-foundation.org/lfg2025/lnd-tor:1.0.0",
+        ),
+        PathBuf::from("/synthetic"),
+    )
+    .await;
+    (rt, orch)
+}
+
+fn assert_lnd_dependency_read_only(rt: &MockRuntime) {
+    assert!(
+        rt.calls()
+            .iter()
+            .all(|c| c == "list_containers" || c.starts_with("get_container_status:")),
+        "{:?}",
+        rt.calls()
+    );
+}
+
+#[tokio::test]
+async fn lnd_dependency_absent_stopped_paused_parent_never_acquires() {
+    for state in [
+        None,
+        Some(ContainerState::Stopped),
+        Some(ContainerState::Paused),
+        Some(ContainerState::Created),
+    ] {
+        let (rt, orch) = lnd_dependency_fixture().await;
+        if let Some(state) = state {
+            rt.set_state("lnd", state);
+        }
+        let parent = orch.loaded("lnd").await.unwrap();
+        let action = orch
+            .ensure_running_with_mode(&parent, ReconcileMode::ExistingOnly)
+            .await
+            .unwrap();
+        assert!(
+            matches!(action, ReconcileAction::Left(ref reason) if reason == "lnd-parent-not-running")
+        );
+        assert_lnd_dependency_read_only(&rt);
+        assert!(!orch.data_dir.join("installed-apps.json").exists());
+    }
+}
+
+#[tokio::test]
+async fn lnd_dependency_sidecar_observation_never_resurrects_or_repairs() {
+    for state in [
+        None,
+        Some(ContainerState::Stopped),
+        Some(ContainerState::Paused),
+        Some(ContainerState::Created),
+        Some(ContainerState::Running),
+    ] {
+        let (rt, orch) = lnd_dependency_fixture().await;
+        rt.set_state("lnd", ContainerState::Running);
+        if let Some(state) = state {
+            rt.set_state("lnd-tor", state);
+        }
+        let dep = orch.loaded("lnd-tor").await.unwrap();
+        for _ in 0..2 {
+            orch.ensure_running_with_mode(&dep, ReconcileMode::ExistingOnly)
+                .await
+                .unwrap();
+        }
+        assert_lnd_dependency_read_only(&rt);
+        assert!(!orch.data_dir.join("installed-apps.json").exists());
+    }
+}
+
+#[tokio::test]
+async fn lnd_dependency_running_parent_preserves_sidecar_stop_and_pause() {
+    for state in [
+        ContainerState::Stopped,
+        ContainerState::Paused,
+        ContainerState::Unknown("removing".into()),
+    ] {
+        let (rt, orch) = lnd_dependency_fixture().await;
+        rt.set_state("lnd", ContainerState::Running);
+        rt.set_state("lnd-tor", state.clone());
+        let parent = orch.loaded("lnd").await.unwrap();
+        let error = orch
+            .ensure_running_with_mode(&parent, ReconcileMode::ExistingOnly)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("preserving dependency state"));
+        assert_eq!(rt.containers.lock().unwrap().get("lnd-tor"), Some(&state));
+        assert_lnd_dependency_read_only(&rt);
+    }
+}
+
+#[tokio::test]
+async fn lnd_dependency_unqualified_tag_never_pulls_or_records_install() {
+    let units = tempfile::tempdir().unwrap();
+    quadlet::TEST_UNIT_DIR
+        .scope(units.path().to_owned(), async {
+            let (rt, orch) = lnd_dependency_fixture().await;
+            rt.set_state("lnd", ContainerState::Running);
+            let parent = orch.loaded("lnd").await.unwrap();
+            for _ in 0..2 {
+                assert!(orch
+                    .ensure_running_with_mode(&parent, ReconcileMode::ExistingOnly)
+                    .await
+                    .unwrap_err()
+                    .to_string()
+                    .contains("qualification"));
+            }
+            for id in ["lnd", "lnd-tor"] {
+                assert!(orch
+                    .install(id)
+                    .await
+                    .unwrap_err()
+                    .to_string()
+                    .contains("qualification"));
+            }
+            assert_lnd_dependency_read_only(&rt);
+            assert!(!orch.data_dir.join("installed-apps.json").exists());
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn lnd_dependency_strict_intent_preserves_markers_and_wallet() {
+    for id in ["lnd", "lnd-tor"] {
+        for marker in ["user-stopped.json", "user-uninstalled.json"] {
+            for bytes in [format!("[\"{id}\"]"), "not-json".into()] {
+                let (rt, orch) = lnd_dependency_fixture().await;
+                rt.set_state("lnd", ContainerState::Running);
+                let path = orch.data_dir.join(marker);
+                tokio::fs::write(&path, &bytes).await.unwrap();
+                let wallet = orch.data_dir.join("wallet-canary");
+                tokio::fs::write(&wallet, b"retained-wallet").await.unwrap();
+                let parent = orch.loaded("lnd").await.unwrap();
+                let result = orch
+                    .ensure_running_with_mode(&parent, ReconcileMode::ExistingOnly)
+                    .await;
+                assert!(result.is_err() || matches!(result, Ok(ReconcileAction::Left(_))));
+                assert_eq!(tokio::fs::read_to_string(path).await.unwrap(), bytes);
+                assert_eq!(tokio::fs::read(wallet).await.unwrap(), b"retained-wallet");
+                assert_lnd_dependency_read_only(&rt);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn lnd_dependency_existing_unit_and_disabled_dependency_are_preserved() {
+    let units = tempfile::tempdir().unwrap();
+    quadlet::TEST_UNIT_DIR
+        .scope(units.path().to_owned(), async {
+            let (rt, orch) = lnd_dependency_fixture().await;
+            rt.set_state("lnd", ContainerState::Running);
+            let unit = units.path().join("lnd-tor.container");
+            tokio::fs::write(&unit, "[Container]\nImage=retained\n")
+                .await
+                .unwrap();
+            let parent = orch.loaded("lnd").await.unwrap();
+            assert!(orch
+                .ensure_running_with_mode(&parent, ReconcileMode::ExistingOnly)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("saved unit"));
+            orch.state.write().await.disabled.insert("lnd-tor".into());
+            assert!(orch
+                .ensure_running_with_mode(&parent, ReconcileMode::ExistingOnly)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("lifecycle intent"));
+            assert_eq!(
+                tokio::fs::read_to_string(unit).await.unwrap(),
+                "[Container]\nImage=retained\n"
+            );
+            assert_lnd_dependency_read_only(&rt);
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn lnd_dependency_rootless_invalid_ownership_and_path_preserve_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let wallet = dir.path().join("wallet.db");
+    tokio::fs::write(&wallet, b"existing-wallet").await.unwrap();
+    for owner in ["100998:100998", "bad", "1:+2"] {
+        assert!(
+            chown_for_container_in_mode(owner, wallet.to_str().unwrap(), true)
+                .await
+                .is_err()
+        );
+    }
+    let traversal = dir.path().join("../unadmitted-runtime-dir");
+    assert!(create_dir_all_in_mode(&traversal, true).await.is_err());
+    assert!(
+        chown_for_container_in_mode("999:999", traversal.to_str().unwrap(), true)
+            .await
+            .is_err()
+    );
+    assert_eq!(tokio::fs::read(wallet).await.unwrap(), b"existing-wallet");
+}
+
+#[tokio::test]
+async fn lnd_dependency_inventory_failure_is_not_absence() {
+    let (rt, orch) = lnd_dependency_fixture().await;
+    *rt.fail_list.lock().unwrap() = Some("runtime unavailable".into());
+    for id in ["lnd", "lnd-tor"] {
+        let lm = orch.loaded(id).await.unwrap();
+        assert!(orch
+            .ensure_running_with_mode(&lm, ReconcileMode::ExistingOnly)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("runtime unavailable"));
+    }
+    assert_lnd_dependency_read_only(&rt);
+}
+
+#[tokio::test]
+async fn lnd_dependency_failed_install_does_not_publish_desired_installation() {
+    let rt = Arc::new(MockRuntime::default());
+    let orch = orch_with(rt.clone()).await;
+    orch.insert_manifest_for_test(
+        pull_manifest("failed-install-proof", "docker.io/library/alpine:3.22"),
+        PathBuf::from("/synthetic"),
+    )
+    .await;
+    *rt.fail_pull.lock().unwrap() = Some("synthetic pull failure".into());
+    assert!(orch.install("failed-install-proof").await.is_err());
+    assert!(!crate::crash_recovery::load_installed_apps(&orch.data_dir)
+        .await
+        .contains("failed-install-proof"));
+    assert!(!rt
+        .calls()
+        .iter()
+        .any(|c| c.starts_with("create_container:")));
+}
+
+#[tokio::test]
+async fn lnd_dependency_inflight_parent_and_dependency_are_preserved() {
+    for id in ["lnd", "lnd-tor"] {
+        let (rt, orch) = lnd_dependency_fixture().await;
+        rt.set_state("lnd", ContainerState::Running);
+        let op = crate::app_ops::op_lock(id);
+        let _guard = op.lock().await;
+        let parent = orch.loaded("lnd").await.unwrap();
+        let result = orch
+            .ensure_running_with_mode(&parent, ReconcileMode::ExistingOnly)
+            .await;
+        assert!(result.is_err() || matches!(result, Ok(ReconcileAction::Left(_))));
+        assert_lnd_dependency_read_only(&rt);
+        assert!(!orch.data_dir.join("installed-apps.json").exists());
+    }
+}
+
+#[tokio::test]
+async fn lnd_dependency_reviewed_recipes_refuse_catalog_migration() {
+    for id in ["lnd", "lnd-tor"] {
+        let (rt, orch) = lnd_dependency_fixture().await;
+        rt.set_state("lnd", ContainerState::Running);
+        let path = orch
+            .data_dir
+            .join("update-transactions/installed-units")
+            .join(format!("{id}.json"));
+        tokio::fs::create_dir_all(path.parent().unwrap())
+            .await
+            .unwrap();
+        let record = serde_json::to_vec(&serde_json::json!({
+            "schema": 1, "operation": uuid::Uuid::new_v4().to_string(),
+            "name": id, "body": "[Container]\nImage=retained-reviewed-image\n", "mode": 0o600,
+        }))
+        .unwrap();
+        tokio::fs::write(&path, &record).await.unwrap();
+        let parent = orch.loaded("lnd").await.unwrap();
+        assert!(orch.ensure_lnd_tor(&parent).await.is_err());
+        assert_eq!(tokio::fs::read(path).await.unwrap(), record);
+        assert_lnd_dependency_read_only(&rt);
+        assert!(!orch.data_dir.join("installed-apps.json").exists());
+    }
+}
+
+#[tokio::test]
+async fn lnd_dependency_waiting_parent_lock_rechecks_stop_decision() {
+    let (rt, orch) = lnd_dependency_fixture().await;
+    let orch = Arc::new(orch);
+    rt.set_state("lnd", ContainerState::Running);
+    let parent_lock = orch.app_lock("lnd").await;
+    let guard = parent_lock.lock().await;
+    let task = {
+        let orch = orch.clone();
+        tokio::spawn(async move {
+            let parent = orch.loaded("lnd").await.unwrap();
+            orch.ensure_running_with_mode(&parent, ReconcileMode::ExistingOnly)
+                .await
+        })
+    };
+    tokio::task::yield_now().await;
+    assert!(!task.is_finished());
+    crate::crash_recovery::mark_user_stopped(&orch.data_dir, "lnd").await;
+    drop(guard);
+    assert!(
+        matches!(task.await.unwrap().unwrap(), ReconcileAction::Left(reason) if reason == "user-stopped")
+    );
+    assert_lnd_dependency_read_only(&rt);
+}
+
+#[tokio::test]
+async fn lnd_dependency_global_lifecycle_lease_excludes_reconcile_during_uninstall() {
+    let (rt, orch) = lnd_dependency_fixture().await;
+    rt.set_state("lnd", ContainerState::Running);
+    let guard = crate::container::update_transaction::Guard::acquire(&orch.data_dir).unwrap();
+    let report = orch.reconcile_existing().await;
+    assert_eq!(report.failures.len(), 1);
+    assert_eq!(report.failures[0].0, "update-recovery");
+    assert!(rt.calls().is_empty());
+    crate::crash_recovery::mark_user_uninstalled(&orch.data_dir, "lnd").await;
+    drop(guard);
+    let report = fixture_reconcile_when_idle(&orch).await;
+    assert!(report.failures.is_empty(), "{report:?}");
+    assert_lnd_dependency_read_only(&rt);
+    assert!(!orch.data_dir.join("installed-apps.json").exists());
+}
+
+#[tokio::test]
+async fn lnd_dependency_staged_dependency_is_not_started_or_replaced() {
+    let (rt, orch) = lnd_dependency_fixture().await;
+    rt.set_state("lnd", ContainerState::Running);
+    let image = format!("docker.io/library/alpine@sha256:{}", "a".repeat(64));
+    let record = staged_update::StagedUpdate {
+        manifest: pull_manifest("lnd-tor", &image),
+        manifest_dir: PathBuf::from("/synthetic"),
+        ready: true,
+    };
+    staged_update::save(&orch.data_dir, &record).await.unwrap();
+    let parent = orch.loaded("lnd").await.unwrap();
+    assert!(orch
+        .ensure_running_with_mode(&parent, ReconcileMode::ExistingOnly)
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("lifecycle intent"));
+    assert_eq!(
+        staged_update::load(&orch.data_dir, "lnd-tor")
+            .await
+            .unwrap()
+            .unwrap()
+            .image()
+            .unwrap(),
+        image
+    );
+    assert_lnd_dependency_read_only(&rt);
+}
+
+#[tokio::test]
+async fn lnd_dependency_synthetic_admission_pull_failure_and_repeat_preserve_parent() {
+    // This is a fake runtime and task-local synthetic admission, NOT image
+    // qualification. Exercise real install ordering and failure propagation.
+    for fail in [true, false] {
+        let units = tempfile::tempdir().unwrap();
+        let image = format!("docker.io/library/alpine@sha256:{}", "b".repeat(64));
+        lnd_dependency::TEST_QUALIFIED_IMAGE
+            .scope(
+                image.clone(),
+                quadlet::TEST_UNIT_DIR.scope(units.path().to_owned(), async {
+                    let (rt, orch) = lnd_dependency_fixture().await;
+                    rt.set_state("lnd", ContainerState::Running);
+                    orch.insert_manifest_for_test(
+                        pull_manifest("lnd-tor", &image),
+                        PathBuf::from("/synthetic"),
+                    )
+                    .await;
+                    if fail {
+                        *rt.fail_pull.lock().unwrap() = Some("synthetic pull failure".into());
+                    }
+                    let parent = orch.loaded("lnd").await.unwrap();
+                    let error = orch
+                        .ensure_running_with_mode(&parent, ReconcileMode::ExistingOnly)
+                        .await
+                        .unwrap_err();
+                    if fail {
+                        assert!(format!("{error:#}").contains("synthetic pull failure"));
+                        assert!(!orch.data_dir.join("installed-apps.json").exists());
+                        assert!(!rt
+                            .calls()
+                            .iter()
+                            .any(|c| c.starts_with("create_container:")));
+                    } else {
+                        // Installation succeeds but engine identity evidence is absent.
+                        // A Running state alone must never let LND activate.
+                        assert!(error.to_string().contains("Unknown accepted image"));
+                        assert!(crate::crash_recovery::load_installed_apps(&orch.data_dir)
+                            .await
+                            .contains("lnd-tor"));
+                        assert!(orch
+                            .ensure_running_with_mode(&parent, ReconcileMode::ExistingOnly)
+                            .await
+                            .is_err());
+                        assert_eq!(
+                            rt.calls()
+                                .iter()
+                                .filter(|c| c.starts_with("pull_image:"))
+                                .count(),
+                            1
+                        );
+                        assert_eq!(
+                            rt.calls()
+                                .iter()
+                                .filter(|c| c.starts_with("create_container:lnd-tor:"))
+                                .count(),
+                            1
+                        );
+                    }
+                    assert!(!rt.calls().iter().any(|c| c == "stop_container:lnd"
+                        || c == "start_container:lnd"
+                        || c == "remove_container:lnd"));
+                }),
+            )
+            .await;
+    }
+}

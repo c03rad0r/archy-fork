@@ -21,10 +21,19 @@ mod retained_source_tests {
     use crate::content_server::retained_offer_test_support::{self as support, Fixture, Swap};
 
     async fn synthetic_purse(manager: &std::path::Path) -> (std::path::PathBuf, Vec<u8>) {
-        use crate::wallet::ecash::{self, EcashNetwork, AcceptedMints, WalletState};
-        ecash::save_network(manager, EcashNetwork::Testnet).await.unwrap();
+        use crate::wallet::ecash::{self, AcceptedMints, EcashNetwork, WalletState};
+        ecash::save_network(manager, EcashNetwork::Testnet)
+            .await
+            .unwrap();
         let mint = "https://mint.example.test";
-        ecash::save_accepted_mints(manager, &AcceptedMints { mints: vec![mint.into()] }).await.unwrap();
+        ecash::save_accepted_mints(
+            manager,
+            &AcceptedMints {
+                mints: vec![mint.into()],
+            },
+        )
+        .await
+        .unwrap();
         let mut purse = WalletState::default();
         purse.mint_url = mint.into();
         let path = manager.join("wallet/ecash.testnet.json");
@@ -43,20 +52,41 @@ mod retained_source_tests {
             let binding = fixture.binding();
             let body = serde_json::json!({"id":binding.id.clone(), "content_id":binding.content_id.clone(), "expected":null});
             let hook = fixture.arm_swap(swap);
-            let response = fixture.handler.handle_purchase_request(fixture.request(protocol::OFFER_ROUTE, &body)).await.unwrap();
+            let response = fixture
+                .handler
+                .handle_purchase_request(fixture.request(protocol::OFFER_ROUTE, &body))
+                .await
+                .unwrap();
             assert!(hook.fired());
-            let offer: protocol::Offer = serde_json::from_slice(&hyper::body::to_bytes(response.into_body()).await.unwrap()).unwrap();
+            let offer: protocol::Offer =
+                serde_json::from_slice(&hyper::body::to_bytes(response.into_body()).await.unwrap())
+                    .unwrap();
             fixture.assert_snapshots(&offer.content_sha256, offer.content_size);
-            let saved = Journal::open(&fixture.manager).await.unwrap().protocol_offer(&binding.id).await.unwrap().unwrap();
+            let saved = Journal::open(&fixture.manager)
+                .await
+                .unwrap()
+                .protocol_offer(&binding.id)
+                .await
+                .unwrap()
+                .unwrap();
             assert_eq!(saved.content_sha256, offer.content_sha256);
             assert_eq!(tokio::fs::read(&purse_path).await.unwrap(), purse_bytes);
             // Lost original reply: replay the same operation after unsharing
             // and replacing its source. Recover the exact original offer.
             fixture.unshare().await;
             let no_readmission = fixture.forbid_readmission();
-            let response = fixture.handler.handle_purchase_request(fixture.request(protocol::OFFER_ROUTE, &body)).await.unwrap();
-            let recovered: protocol::Offer = serde_json::from_slice(&hyper::body::to_bytes(response.into_body()).await.unwrap()).unwrap();
-            assert_eq!(serde_json::to_value(&recovered).unwrap(), serde_json::to_value(&offer).unwrap());
+            let response = fixture
+                .handler
+                .handle_purchase_request(fixture.request(protocol::OFFER_ROUTE, &body))
+                .await
+                .unwrap();
+            let recovered: protocol::Offer =
+                serde_json::from_slice(&hyper::body::to_bytes(response.into_body()).await.unwrap())
+                    .unwrap();
+            assert_eq!(
+                serde_json::to_value(&recovered).unwrap(),
+                serde_json::to_value(&offer).unwrap()
+            );
             assert!(!no_readmission.fired());
             fixture.assert_snapshots(&recovered.content_sha256, recovered.content_size);
             assert_eq!(tokio::fs::read(purse_path).await.unwrap(), purse_bytes);
@@ -70,10 +100,22 @@ mod retained_source_tests {
         let binding = fixture.binding();
         let body = serde_json::json!({"id":binding.id.clone(), "content_id":binding.content_id.clone(), "expected":null});
         let path = fixture.runtime.join("filebrowser/node_key");
-        let hook = support::install(&fixture.manager, move || std::fs::write(path, b"changed size").unwrap());
-        assert!(fixture.handler.handle_purchase_request(fixture.request(protocol::OFFER_ROUTE, &body)).await.is_err());
+        let hook = support::install(&fixture.manager, move || {
+            std::fs::write(path, b"changed size").unwrap()
+        });
+        assert!(fixture
+            .handler
+            .handle_purchase_request(fixture.request(protocol::OFFER_ROUTE, &body))
+            .await
+            .is_err());
         assert!(hook.fired());
-        assert!(Journal::open(&fixture.manager).await.unwrap().protocol_offer(&binding.id).await.unwrap().is_none());
+        assert!(Journal::open(&fixture.manager)
+            .await
+            .unwrap()
+            .protocol_offer(&binding.id)
+            .await
+            .unwrap()
+            .is_none());
         assert!(!fixture.manager.join("content-snapshots").exists());
         assert_eq!(tokio::fs::read(purse_path).await.unwrap(), purse_bytes);
     }

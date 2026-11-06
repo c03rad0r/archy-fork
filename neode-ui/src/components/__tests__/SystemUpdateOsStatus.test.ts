@@ -1,0 +1,68 @@
+import { flushPromises, shallowMount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import SystemUpdate from '@/views/SystemUpdate.vue'
+
+const mocks = vi.hoisted(() => ({
+  call: vi.fn(), connection: undefined as undefined | ((state: string) => void),
+}))
+vi.mock('@/api/rpc-client', () => ({ rpcClient: { call: mocks.call } }))
+vi.mock('@/api/websocket', () => ({ wsClient: { onConnectionStateChange: (callback: (state: string) => void) => {
+  mocks.connection = callback
+  return () => { mocks.connection = undefined }
+} } }))
+vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
+
+describe('System Update OS status polling', () => {
+  let status: Record<string, unknown>
+  beforeEach(() => {
+    vi.useFakeTimers()
+    status = {
+      current_version: '2.0.1-alpha', last_check: null, update_available: false,
+      update_in_progress: false, rollback_available: false, manifest_mirror: null,
+      terminal_workspace: { schema_version: 1, state: 'NO_D09_TRANSACTION', reason: 'NONE' },
+      os_update: { version: 1, supported: true, phase: 'REBOOT_REQUIRED',
+        installed_os: 'Debian trixie', installed_kernel: 'new-kernel', running_kernel: 'old-kernel',
+        reboot_required: true, post_boot_verified: false },
+    }
+    mocks.call.mockReset().mockImplementation(async ({ method }: { method: string }) => {
+      if (method === 'update.status') return status
+      if (method === 'update.check') return { current_version: '2.0.1-alpha', update_available: false }
+      if (method === 'update.list-mirrors') return { mirrors: [] }
+      if (method === 'update.get-schedule') return { schedule: 'manual' }
+      if (method === 'update.get-source') return { source: 'origin', provide_dht: false, swarm_available: false, swarm_enabled: false }
+      throw new Error(`Unexpected mutation: ${method}`)
+    })
+  })
+  afterEach(() => { vi.useRealTimers() })
+
+  it('renders RPC evidence, clears it on disconnect, and refuses stale postboot success', async () => {
+    const wrapper = shallowMount(SystemUpdate, { global: {
+      mocks: { $ver: (v: string) => v },
+      stubs: { OsUpdateStatus: false, Teleport: true },
+    } })
+    await flushPromises()
+    expect(wrapper.get('[data-testid="os-update-status"]').text()).toContain('Packages installed — reboot required')
+    expect(wrapper.text()).toContain('No newer application release offered')
+    mocks.connection?.('disconnected')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="os-update-status"]').text()).toContain('OS update status unavailable')
+    status.os_update = { ...(status.os_update as object), phase: 'POSTBOOT_CONFIRMED', post_boot_verified: true }
+    mocks.connection?.('connected')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="os-update-status"]').text()).toContain('OS update status unavailable')
+    expect(mocks.call.mock.calls.every(([request]) => !/reboot|shutdown|apply|rollback/.test(request.method))).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('shows the actionable legacy refusal from the apply handler', async () => {
+    const wrapper = shallowMount(SystemUpdate, { global: {
+      mocks: { $ver: (v: string) => v }, stubs: { OsUpdateStatus: false, Teleport: true },
+    } })
+    await flushPromises()
+    mocks.call.mockRejectedValueOnce(new Error('OS updater upgrade required: provision the supported protected updater first'))
+    await (wrapper.vm as unknown as { applyUpdate: () => Promise<void> }).applyUpdate()
+    await flushPromises()
+    expect(wrapper.text()).toContain('OS updater upgrade required: provision the supported protected updater first')
+    wrapper.unmount()
+  })
+})

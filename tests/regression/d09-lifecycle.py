@@ -59,6 +59,7 @@ class Lifecycle(unittest.TestCase):
                             ('UPDATER', 'AUTOMATIC', 'MANUAL', 'GUARD', 'OBSERVER')})
         self.binding['prerequisite'] = dict(grant_digest='0' * 64, backend_sha256='e' * 64,
                                            effective_config_digest='f' * 64)
+        self.binding['release_identity'] = ['B', [['archipelago', 'B', 'e' * 64, 1]]]
         value = store.initial(self.binding)
         # These transaction tests begin after the separately tested grant-A
         # activation. No production grant/continuity bypass is installed.
@@ -90,7 +91,9 @@ class Lifecycle(unittest.TestCase):
                     reason='APPLY_REQUEST' if operation == 'APPLY' else 'MANUAL_REQUEST',
                     transaction_id='1' * 32, request_id=request_id, requester_invocation_id='5' * 32,
                     target_binding_digest='a' * 64, composition_digest='b' * 64, grant_digest='c' * 64,
-                    expected_sequence=self.o.store.value['sequence'], observer_receipt_digest=None)
+                    expected_sequence=self.o.store.value['sequence'], observer_receipt_digest=None,
+                    selected_release_digest=wire.release_digest(self.binding['release_identity']) if operation == 'APPLY' else None,
+                    staging_generation='a' * 32 if operation == 'APPLY' else None)
 
     def submit(self, request):
         response = self.o.submit(request, self.peer)
@@ -231,6 +234,7 @@ class Lifecycle(unittest.TestCase):
             self.o.store.commit(v, r)
             w.value = self.o.store.value
         w.transition = transition
+        w.refresh = lambda: None  # live-owner adapter above publishes w.value
         return w, dest, staged
 
     def test_checked_frontend_move_and_reopen_after_first_rename(self):
@@ -303,7 +307,7 @@ class Lifecycle(unittest.TestCase):
         acceptance = self.submit(req)['acceptance']
         v = self.o.store.value
         index = {k: self.binding[k] for k in ('target_binding_digest', 'composition_digest', 'transaction_id')}
-        history = {k: v[k] for k in ('requests', 'consumed', 'grants', 'epochs', 'readmissions')}
+        history = owner.consumption_history(v)
         record = dict(index, schema_version=1, predecessor_epoch_id=v['epoch'], head_sequence=v['sequence'],
                       observed_boot_id=owner.boot_id(), preserved_head_digest=wire.digest(wire.canonical(v['receipt'])),
                       preserved_journal_digest=wire.digest(wire.canonical({'receipts': v['journal'], 'intents': v['intents']})),
@@ -316,8 +320,6 @@ class Lifecycle(unittest.TestCase):
         self.o.store.anchor = None
         old_store = self.o.store
         self.assertTrue(self.o.readmit()['readmitted'])
-        os.close(old_store.fd)
-        os.close(old_store.head_fd)
         response = self.submit(req)
         self.assertEqual(response['acceptance'], acceptance)
         self.assertEqual(response['receipt']['admission_epoch_id'], '8' * 32)
@@ -458,6 +460,7 @@ class Lifecycle(unittest.TestCase):
             w.value = self.o.store.value
         w.transition = transition
         w.observed_start = lambda action: '7' * 32 if action == 'APPLY' else '8' * 32
+        w.refresh = lambda: None
         state = dict(MainPID='42', InvocationID='5' * 32, ActiveState='active', Job='0 /')
         events = []
         def command(*args):

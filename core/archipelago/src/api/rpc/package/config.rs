@@ -56,7 +56,9 @@ async fn dynamic_app_config(
     if is_platform_managed_app(app_id) {
         return None;
     }
-    let config_path = data_dir.join("app-configs").join(format!("{}.json", app_id));
+    let config_path = data_dir
+        .join("app-configs")
+        .join(format!("{}.json", app_id));
     let data = tokio::fs::read_to_string(&config_path).await.ok()?;
     let cfg = serde_json::from_str::<serde_json::Value>(&data).ok()?;
     let string_array = |key: &str| -> Vec<String> {
@@ -1286,7 +1288,12 @@ pub(super) async fn get_app_config(
 fn resolve_volume_roots(volumes: &mut [String], root: &std::path::Path) -> Result<()> {
     for volume in volumes {
         if let Some((source, target_and_options)) = volume.split_once(':') {
-            *volume = format!("{}:{}", crate::container::data_manager::resolve_declared_runtime_path(root, source)?.display(), target_and_options);
+            *volume = format!(
+                "{}:{}",
+                crate::container::data_manager::resolve_declared_runtime_path(root, source)?
+                    .display(),
+                target_and_options
+            );
         }
     }
     Ok(())
@@ -1302,14 +1309,27 @@ mod data_root_split_tests {
         validate_app_id("runtime-view").unwrap();
         let root = Path::new("/var/lib/archipelago/runtime-view");
         let templates = get_data_dirs_for_app("runtime-view");
-        let targets = templates.iter().map(|template|
-            crate::container::data_manager::app_cleanup_target(root, Path::new("/srv/manager"), template))
-            .collect::<Result<Vec<_>>>().unwrap();
+        let targets = templates
+            .iter()
+            .map(|template| {
+                crate::container::data_manager::app_cleanup_target(
+                    root,
+                    Path::new("/srv/manager"),
+                    template,
+                )
+            })
+            .collect::<Result<Vec<_>>>()
+            .unwrap();
         assert_eq!(targets, vec![root.join("runtime-view")]);
         assert!(!targets.contains(&root.to_path_buf()));
         assert!(!targets.contains(&root.join("lnd")));
         for template in get_data_dirs_for_app("btcpay-server") {
-            let target = crate::container::data_manager::app_cleanup_target(root, Path::new("/srv/manager"), &template).unwrap();
+            let target = crate::container::data_manager::app_cleanup_target(
+                root,
+                Path::new("/srv/manager"),
+                &template,
+            )
+            .unwrap();
             assert!(target.starts_with(root));
             assert_ne!(target, root);
         }
@@ -1319,16 +1339,28 @@ mod data_root_split_tests {
     async fn repeated_saved_config_loads_resolve_colliding_raw_path_once() {
         let manager = tempfile::tempdir().unwrap();
         let root = std::path::Path::new("/var/lib/archipelago/runtime-view");
-        let config = crate::config::Config { data_dir: manager.path().to_owned(),
-            runtime_data_dir: Some(root.to_owned()), ..crate::config::Config::default() };
-        tokio::fs::create_dir(manager.path().join("app-configs")).await.unwrap();
+        let config = crate::config::Config {
+            data_dir: manager.path().to_owned(),
+            runtime_data_dir: Some(root.to_owned()),
+            ..crate::config::Config::default()
+        };
+        tokio::fs::create_dir(manager.path().join("app-configs"))
+            .await
+            .unwrap();
         let path = manager.path().join("app-configs/runtime-view.json");
-        let raw = serde_json::json!({"volumes":["/var/lib/archipelago/runtime-view:/data:ro"]}).to_string();
+        let raw = serde_json::json!({"volumes":["/var/lib/archipelago/runtime-view:/data:ro"]})
+            .to_string();
         tokio::fs::write(&path, &raw).await.unwrap();
         let mut allocator = PortAllocator::new(manager.path()).await.unwrap();
         for _ in 0..2 {
-            let (_, volumes, _, _, _) = get_app_config(&config, "runtime-view", "127.0.0.1", &mut allocator, "", "").await.unwrap();
-            assert_eq!(volumes, vec![format!("{}:/data:ro", root.join("runtime-view").display())]);
+            let (_, volumes, _, _, _) =
+                get_app_config(&config, "runtime-view", "127.0.0.1", &mut allocator, "", "")
+                    .await
+                    .unwrap();
+            assert_eq!(
+                volumes,
+                vec![format!("{}:/data:ro", root.join("runtime-view").display())]
+            );
         }
         assert_eq!(tokio::fs::read_to_string(path).await.unwrap(), raw);
     }
@@ -1342,14 +1374,31 @@ mod data_root_split_tests {
             runtime_data_dir: Some(runtime.path().to_owned()),
             ..crate::config::Config::default()
         };
-        tokio::fs::create_dir(manager.path().join("app-configs")).await.unwrap();
-        tokio::fs::write(manager.path().join("app-configs/example.json"), serde_json::json!({
-            "volumes": ["/var/lib/archipelago/example:/data:ro", "/opt/external:/external"],
-            "ports": ["1234:80"], "env": []
-        }).to_string()).await.unwrap();
+        tokio::fs::create_dir(manager.path().join("app-configs"))
+            .await
+            .unwrap();
+        tokio::fs::write(
+            manager.path().join("app-configs/example.json"),
+            serde_json::json!({
+                "volumes": ["/var/lib/archipelago/example:/data:ro", "/opt/external:/external"],
+                "ports": ["1234:80"], "env": []
+            })
+            .to_string(),
+        )
+        .await
+        .unwrap();
         let mut allocator = PortAllocator::new(manager.path()).await.unwrap();
-        let (_, volumes, _, _, _) = get_app_config(&config, "example", "127.0.0.1", &mut allocator, "", "").await.unwrap();
-        assert_eq!(volumes, vec![format!("{}:/data:ro", runtime.path().join("example").display()), "/opt/external:/external".to_string()]);
+        let (_, volumes, _, _, _) =
+            get_app_config(&config, "example", "127.0.0.1", &mut allocator, "", "")
+                .await
+                .unwrap();
+        assert_eq!(
+            volumes,
+            vec![
+                format!("{}:/data:ro", runtime.path().join("example").display()),
+                "/opt/external:/external".to_string()
+            ]
+        );
         assert!(!runtime.path().join("app-configs").exists());
         assert!(manager.path().join("app-configs/example.json").exists());
     }

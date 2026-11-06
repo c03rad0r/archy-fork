@@ -241,7 +241,9 @@ struct LockedDirectory(File);
 
 impl std::ops::Deref for LockedDirectory {
     type Target = File;
-    fn deref(&self) -> &File { &self.0 }
+    fn deref(&self) -> &File {
+        &self.0
+    }
 }
 
 impl Drop for LockedDirectory {
@@ -250,7 +252,9 @@ impl Drop for LockedDirectory {
         // closing our File can leave that child's reference holding the flock
         // across immediate provision -> recover, including failed constructors.
         // SAFETY: self.0 owns the live descriptor for this exact lock.
-        unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN); }
+        unsafe {
+            libc::flock(self.0.as_raw_fd(), libc::LOCK_UN);
+        }
     }
 }
 
@@ -418,26 +422,59 @@ impl ProtectedStore {
         let mut next = self.current.clone();
         next.watermark = watermark;
         validate_transition(Some(&self.current), &next)?;
-        ensure!(fence.load()?.as_ref() == Some(&self.current), "fence mismatch before refence");
-        validate_inventory_cached(&self.dir, &self.key, &self.current, None, &mut self.verified)?;
+        ensure!(
+            fence.load()?.as_ref() == Some(&self.current),
+            "fence mismatch before refence"
+        );
+        validate_inventory_cached(
+            &self.dir,
+            &self.key,
+            &self.current,
+            None,
+            &mut self.verified,
+        )?;
         capacity(&self.dir)?;
         self.poisoned = true;
         fence.preflight(&next)?;
-        write_control(&self.dir, &self.key, &Control {
-            format: FORMAT, current: Some(self.current.clone()), next: Some(next.clone()),
-        })?;
+        write_control(
+            &self.dir,
+            &self.key,
+            &Control {
+                format: FORMAT,
+                current: Some(self.current.clone()),
+                next: Some(next.clone()),
+            },
+        )?;
         verify_snapshot_bytes(&self.dir, &next, &self.verified)?;
         fence.compare_and_advance(Some(&self.current), &next)?;
-        ensure!(fence.load()?.as_ref() == Some(&next), "refence advance not durable");
-        write_control(&self.dir, &self.key, &Control {
-            format: FORMAT, current: Some(next.clone()), next: None,
-        })?;
+        ensure!(
+            fence.load()?.as_ref() == Some(&next),
+            "refence advance not durable"
+        );
+        write_control(
+            &self.dir,
+            &self.key,
+            &Control {
+                format: FORMAT,
+                current: Some(next.clone()),
+                next: None,
+            },
+        )?;
         let control: Control = serde_json::from_slice(&crate::storage_crypto::open(
-            &read_file(&self.dir, CONTROL, CONTROL_ONE)?, &self.key)?)?;
-        ensure!(control.format == FORMAT && control.current.as_ref() == Some(&next)
-            && control.next.is_none(), "refence control readback");
+            &read_file(&self.dir, CONTROL, CONTROL_ONE)?,
+            &self.key,
+        )?)?;
+        ensure!(
+            control.format == FORMAT
+                && control.current.as_ref() == Some(&next)
+                && control.next.is_none(),
+            "refence control readback"
+        );
         verify_snapshot_bytes(&self.dir, &next, &self.verified)?;
-        ensure!(fence.load()?.as_ref() == Some(&next), "refence final anchor changed");
+        ensure!(
+            fence.load()?.as_ref() == Some(&next),
+            "refence final anchor changed"
+        );
         self.current = next;
         self.poisoned = false;
         Ok(self.current.clone())
@@ -451,7 +488,13 @@ impl ProtectedStore {
             fence.load()?.as_ref() == Some(&self.current),
             "fence mismatch before commit"
         );
-        validate_inventory_cached(&self.dir, &self.key, &self.current, None, &mut self.verified)?;
+        validate_inventory_cached(
+            &self.dir,
+            &self.key,
+            &self.current,
+            None,
+            &mut self.verified,
+        )?;
         remember_verified(&mut self.verified, prepared.anchor.clone());
         capacity(&self.dir)?;
         fence.preflight(&prepared.anchor)?;
@@ -493,7 +536,13 @@ impl ProtectedStore {
         )?;
         // Read back exact persisted bytes, not just the successful write call.
         verify_snapshot_bytes(&self.dir, &prepared.anchor, &self.verified)?;
-        validate_inventory_cached(&self.dir, &self.key, &prepared.anchor, None, &mut self.verified)?;
+        validate_inventory_cached(
+            &self.dir,
+            &self.key,
+            &prepared.anchor,
+            None,
+            &mut self.verified,
+        )?;
         retire_old_slot(&self.dir, &prepared.anchor)?;
         self.current = prepared.anchor;
         self.poisoned = false;
@@ -600,7 +649,8 @@ fn sync_recovery_target(dir: &File, key: &[u8; 32], anchor: &Anchor) -> Result<F
     r1_tests::event("recovery-authenticated")?;
     #[cfg(test)]
     r1_tests::event("recovery-target-sync")?;
-    file.sync_all().context("sync authenticated recovery target")?;
+    file.sync_all()
+        .context("sync authenticated recovery target")?;
     #[cfg(test)]
     r1_tests::event("recovery-target-synced")?;
     bind_recovery_target(dir, name, &file, &identity)?;
@@ -655,7 +705,10 @@ fn failed_construction_releases_only_its_directory_lock_with_retained_descriptor
     assert!(fail_before_store.is_err());
     let recovered = open_directory(root.path()).unwrap();
     drop(inherited);
-    assert!(open_directory(root.path()).is_err(), "old descriptor drop must not release the recovered owner");
+    assert!(
+        open_directory(root.path()).is_err(),
+        "old descriptor drop must not release the recovered owner"
+    );
     drop(recovered);
     assert!(open_directory(root.path()).is_ok());
 }
@@ -756,9 +809,15 @@ fn remember_verified(cache: &mut Vec<Anchor>, anchor: Anchor) {
 }
 
 fn verify_snapshot_bytes(dir: &File, anchor: &Anchor, cache: &[Anchor]) -> Result<()> {
-    ensure!(cache.iter().any(|verified| verified.incarnation == anchor.incarnation
-        && verified.revision == anchor.revision && verified.digest == anchor.digest
-        && verified.watermark <= anchor.watermark), "snapshot has not been authenticated and accounted");
+    ensure!(
+        cache
+            .iter()
+            .any(|verified| verified.incarnation == anchor.incarnation
+                && verified.revision == anchor.revision
+                && verified.digest == anchor.digest
+                && verified.watermark <= anchor.watermark),
+        "snapshot has not been authenticated and accounted"
+    );
     let raw = read_file(dir, slot(anchor), SNAPSHOT_BYTES)?;
     let digest: [u8; 32] = Sha256::digest(&raw).into();
     ensure!(digest == anchor.digest, "snapshot digest mismatch");
@@ -766,7 +825,10 @@ fn verify_snapshot_bytes(dir: &File, anchor: &Anchor, cache: &[Anchor]) -> Resul
 }
 
 fn validate_inventory_cached(
-    dir: &File, key: &[u8; 32], current: &Anchor, previous: Option<&Anchor>,
+    dir: &File,
+    key: &[u8; 32],
+    current: &Anchor,
+    previous: Option<&Anchor>,
     cache: &mut Vec<Anchor>,
 ) -> Result<()> {
     let names = inventory(dir)?;
@@ -791,12 +853,21 @@ fn validate_inventory_cached(
             let envelope: Envelope = serde_json::from_slice(&plain)?;
             ensure!(envelope.format == FORMAT, "foreign snapshot format");
             let sizes = envelope.snapshot.account()?;
-            ensure!(plain.len() <= PLAINTEXT_BYTES
-                && plain.len().checked_sub(sizes.known + sizes.payloads + sizes.unknown)
-                    .context("invalid recovered accounting")? <= ENVELOPE_BYTES,
-                "recovered envelope limit");
-            Anchor { incarnation: envelope.incarnation, revision: envelope.revision,
-                watermark: envelope.watermark, digest }
+            ensure!(
+                plain.len() <= PLAINTEXT_BYTES
+                    && plain
+                        .len()
+                        .checked_sub(sizes.known + sizes.payloads + sizes.unknown)
+                        .context("invalid recovered accounting")?
+                        <= ENVELOPE_BYTES,
+                "recovered envelope limit"
+            );
+            Anchor {
+                incarnation: envelope.incarnation,
+                revision: envelope.revision,
+                watermark: envelope.watermark,
+                digest,
+            }
         };
         ensure!(
             anchor.incarnation == current.incarnation

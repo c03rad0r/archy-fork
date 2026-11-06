@@ -13,6 +13,7 @@ const state = reactive({
   flashDevice: vi.fn(),
   flashStatus: vi.fn(),
   closeFlashFlow: vi.fn(),
+  probeDevice: vi.fn(),
 })
 vi.mock('@/stores/mesh', () => ({ useMeshStore: () => state }))
 vi.mock('@/stores/app', () => ({ useAppStore: () => ({ serverName: 'Fixture' }) }))
@@ -31,6 +32,10 @@ describe('LoRa firmware board selection', () => {
   beforeEach(() => {
     state.flashFlowPath = null
     state.flashDevice.mockReset()
+    state.flashStatus.mockReset()
+    state.flashStatus.mockResolvedValue({ active: false })
+    state.probeDevice.mockReset()
+    state.undismissedDetectedDevices = []
   })
 
   it('does not infer Heltec V3 from a generic CP2102 adapter', async () => {
@@ -56,7 +61,70 @@ describe('LoRa firmware board selection', () => {
     await flushPromises()
     expect(wrapper.text()).toContain('Radio flashing tools are missing')
     expect(wrapper.text()).toContain('Erase & Flash Now')
-    expect(state.flashStatus).not.toHaveBeenCalled()
+    expect(state.flashStatus).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+
+  it('blocks duplicate submission and shows the accepted queue', async () => {
+    let accept!: () => void
+    state.flashDevice.mockReturnValue(new Promise<void>(resolve => { accept = resolve }))
+    const wrapper = await open()
+    await wrapper.findAll('select')[1]!.setValue('heltec-v4')
+    await wrapper.find('input[type="checkbox"]').setValue(true)
+    const button = wrapper.findAll('button').find(b => b.text().includes('Erase & Flash Now'))!
+    await button.trigger('click')
+    await button.trigger('click')
+    expect(state.flashDevice).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain('Starting…')
+    accept()
+    await flushPromises()
+    expect(wrapper.text()).toContain('Queued — waiting for radio operation to finish')
+    expect(wrapper.text()).toContain('Cancel')
+    wrapper.unmount()
+  })
+
+  it('recovers a running server job instead of offering another flash', async () => {
+    state.flashStatus.mockResolvedValue({ active: true, stage: 'verifying', log_tail: [] })
+    const wrapper = await open()
+    expect(wrapper.text()).toContain('Verifying firmware and device signature')
+    expect(wrapper.text()).not.toContain('Erase & Flash Now')
+    expect(state.flashDevice).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('recovers an accepted job when the submission response is lost', async () => {
+    state.flashDevice.mockRejectedValueOnce(new Error('RPC timeout'))
+    const wrapper = await open()
+    state.flashStatus.mockResolvedValue({ active: true, stage: 'queued', log_tail: [] })
+    await wrapper.findAll('select')[1]!.setValue('heltec-v4')
+    await wrapper.find('input[type="checkbox"]').setValue(true)
+    await wrapper.findAll('button').find(b => b.text() === 'Erase & Flash Now')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('Queued — waiting')
+    expect(wrapper.text()).not.toContain('Erase & Flash Now')
+    expect(state.flashDevice).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('disables destructive submission while the detection probe is pending', async () => {
+    let finish!: (value: unknown) => void
+    state.probeDevice.mockReturnValue(new Promise(resolve => { finish = resolve }))
+    const wrapper = mount(MeshDeviceSetupModal, {
+      global: { stubs: { BaseModal: { template: '<div><slot /></div>' } } },
+    })
+    state.undismissedDetectedDevices = ['/dev/fixture']
+    await flushPromises()
+    await wrapper.findAll('button').find(b => b.text() === 'Flash Firmware…')!.trigger('click')
+    await wrapper.findAll('select')[0]!.setValue('reticulum')
+    await wrapper.findAll('select')[1]!.setValue('heltec-v4')
+    await wrapper.find('input[type="checkbox"]').setValue(true)
+    const button = wrapper.findAll('button').find(b => b.text() === 'Probing radio…')!
+    expect((button.element as HTMLButtonElement).disabled).toBe(true)
+    await button.trigger('click')
+    expect(state.flashDevice).not.toHaveBeenCalled()
+    finish({ kind: 'reticulum' })
+    await flushPromises()
+    expect(wrapper.text()).toContain('Erase & Flash Now')
     wrapper.unmount()
   })
 })

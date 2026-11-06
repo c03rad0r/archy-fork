@@ -4,7 +4,9 @@ Description=Archipelago FIPS mesh transport (wraps upstream fips daemon)
 # backend unmasks + starts this unit via `sudo systemctl` once the key is
 # present; pre-onboarding the unit must be masked so no traffic is sent
 # from an ephemeral identity.
-ConditionPathExists=/var/lib/archipelago/identity/fips_key
+# The protected daemon key remains stable when manager metadata moves into its
+# private backing. Never depend on a legacy shared-manager path after migration.
+ConditionPathExists=/etc/fips/fips.key
 After=network-online.target
 Wants=network-online.target
 

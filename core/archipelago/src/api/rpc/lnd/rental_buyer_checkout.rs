@@ -42,10 +42,7 @@ impl RpcHandler {
         let data = &self.config.data_dir;
         let identity = crate::identity::NodeIdentity::load_existing(&data.join("identity")).await?;
         let buyer = identity.did_key()?;
-        anyhow::ensure!(
-            buyer != expected.seller_did,
-            "Owner preview required"
-        );
+        anyhow::ensure!(buyer != expected.seller_did, "Owner preview required");
         let debit = expected
             .price_sats
             .checked_add(fee_limit_sats)

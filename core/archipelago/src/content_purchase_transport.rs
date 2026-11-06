@@ -57,14 +57,28 @@ impl FipsPurchaseTransport {
         capability: &str,
         viewing_seconds: u64,
     ) -> Result<(u64, u64)> {
-        let value = self.inspect_rental_window(contract, capability, viewing_seconds).await?;
-        anyhow::ensure!(value["state"] == "expired", "Original rental viewing period is still available");
-        Ok((value["started_at"].as_u64().context("Missing rental start")?,
-            value["expires_at"].as_u64().context("Missing rental expiry")?))
+        let value = self
+            .inspect_rental_window(contract, capability, viewing_seconds)
+            .await?;
+        anyhow::ensure!(
+            value["state"] == "expired",
+            "Original rental viewing period is still available"
+        );
+        Ok((
+            value["started_at"]
+                .as_u64()
+                .context("Missing rental start")?,
+            value["expires_at"]
+                .as_u64()
+                .context("Missing rental expiry")?,
+        ))
     }
 
     pub async fn inspect_rental_window(
-        &self, contract: &crate::content_purchase::Contract, capability: &str, viewing_seconds: u64,
+        &self,
+        contract: &crate::content_purchase::Contract,
+        capability: &str,
+        viewing_seconds: u64,
     ) -> Result<serde_json::Value> {
         let route = format!(
             "/content/{}/rental/{}/inspect",
@@ -94,9 +108,18 @@ impl FipsPurchaseTransport {
             bytes.extend_from_slice(&chunk);
         }
         let value: serde_json::Value = serde_json::from_slice(&bytes)?;
-        anyhow::ensure!(value["state"] == "expired" || value["state"] == "active", "Unknown original rental state");
-        anyhow::ensure!(value["viewing_seconds"].as_u64() == Some(viewing_seconds), "Original rental duration changed");
-        if value["state"] == "active" && value["started_at"].is_null() && value["expires_at"].is_null() {
+        anyhow::ensure!(
+            value["state"] == "expired" || value["state"] == "active",
+            "Unknown original rental state"
+        );
+        anyhow::ensure!(
+            value["viewing_seconds"].as_u64() == Some(viewing_seconds),
+            "Original rental duration changed"
+        );
+        if value["state"] == "active"
+            && value["started_at"].is_null()
+            && value["expires_at"].is_null()
+        {
             return Ok(serde_json::json!({"state":"active","started_at":null,"expires_at":null}));
         }
         let started = value["started_at"]
@@ -107,7 +130,8 @@ impl FipsPurchaseTransport {
             .context("Missing rental expiry")?;
         anyhow::ensure!(
             value["viewing_seconds"].as_u64() == Some(viewing_seconds)
-                && started > 0 && started.checked_add(viewing_seconds) == Some(expires),
+                && started > 0
+                && started.checked_add(viewing_seconds) == Some(expires),
             "Seller changed the original rental window"
         );
         Ok(serde_json::json!({"state":value["state"],"started_at":started,"expires_at":expires}))

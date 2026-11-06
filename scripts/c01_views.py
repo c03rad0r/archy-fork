@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import stat
 import subprocess
+import signal
 
 LIBC = ctypes.CDLL(None, use_errno=True)
 LIBC.mount.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_ulong, ctypes.c_char_p]
@@ -130,14 +131,29 @@ def require_private_backing(path):
     return pin_directory(path)
 
 
-def swap_map(original, target):
+def swap_map(original, target, extents=((0, 2**32 - 1),)):
     require(type(original) is int and type(target) is int and
             0 < original < 2**32 - 1 and 0 < target < 2**32 - 1 and original != target,
             'distinct nonroot mount identities required')
-    low, high = sorted((original, target))
-    rows = [(0, 0, low), (low, high, 1), (low + 1, low + 1, high - low - 1),
-            (high, low, 1), (high + 1, high + 1, 2**32 - high - 2)]
-    return [row for row in rows if row[2]]
+    # A nested owner may map only the IDs actually available in its parent
+    # namespace. Asking mount(8) to map all UINT32 IDs in a rootless PID1 realm
+    # fails even though both appointed principals are valid. Preserve EVERY
+    # available identity except the exact two-way swap; never add unmapped IDs.
+    extents = sorted(extents)
+    end = 0
+    for start, count in extents:
+        require(type(start) is int and type(count) is int and start >= end and count > 0 and
+                start + count <= 2**32 - 1, 'invalid parent identity extents')
+        end = start + count
+    require(all(any(start <= uid < start + count for start, count in extents)
+                for uid in (original, target)), 'mount principal outside parent identity map')
+    rows = []
+    for start, count in extents:
+        stops = sorted({start, start + count} | {n for n in (original, original+1, target, target+1)
+                                                if start < n < start + count})
+        for a, b in zip(stops, stops[1:]):
+            rows.append((a, target if a == original else original if a == target else a, b-a))
+    return rows
 
 
 class PrivateMounts:
@@ -191,13 +207,21 @@ class PrivateMounts:
             if readonly:
                 command.append('--read-only')
             for option, old, new in (('--map-users', original_uid, target_uid), ('--map-groups', original_gid, target_gid)):
-                for inside, outside, count in swap_map(old, new):
+                map_name = 'uid_map' if option == '--map-users' else 'gid_map'
+                extents = [(int(row[0]), int(row[2])) for row in
+                           (line.split() for line in Path('/proc/self', map_name).read_text().splitlines())]
+                for inside, outside, count in swap_map(old, new, extents):
                     command.extend((option, f'{inside}:{outside}:{count}'))
-            # Resolve only retained directory capabilities, not caller-selected
-            # pathnames, in the mount helper's inherited namespace.
             command.extend(('--', f'/proc/self/fd/{current_source}/.', f'/proc/self/fd/{destination}/.'))
+            parent=os.getpid()
+            def child_guard():
+                if LIBC.prctl(1,signal.SIGKILL,0,0,0) or os.getppid()!=parent:os._exit(125)
             result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=10,
-                                    pass_fds=(current_source, destination), env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'})
+                                    pass_fds=(current_source, destination), close_fds=True,preexec_fn=child_guard,
+                                    env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'})
+            if result.returncode:
+                os.write(2,('C01_IDMAP_REFUSED exit='+str(result.returncode)+' '+
+                            result.stderr.decode(errors='replace')[:1024]+'\n').encode())
             require(result.returncode == 0, 'idmapped role view refused')
             source.checked_protections()
             require(identity(current_source) == before, 'source ownership/mode/inode changed during mount')

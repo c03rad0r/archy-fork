@@ -156,12 +156,18 @@ pub(crate) async fn patch_indeedhub_nostr_provider() {
     // and startup injects a second (unscoped) signer into every page.
     let index_path = format!("{tmp_dir}/index.html");
     let index_copy = tokio::process::Command::new("podman")
-        .args(["cp", "indeedhub:/usr/share/nginx/html/index.html", &index_path])
+        .args([
+            "cp",
+            "indeedhub:/usr/share/nginx/html/index.html",
+            &index_path,
+        ])
         .output()
         .await;
     let provider_is_bundled = match index_copy {
         Ok(out) if out.status.success() => tokio::fs::read_to_string(&index_path)
-            .await.ok().map(|html| html.contains("src=\"/nostr-provider.js")),
+            .await
+            .ok()
+            .map(|html| html.contains("src=\"/nostr-provider.js")),
         _ => None,
     };
     let _ = tokio::fs::remove_file(&index_path).await;
@@ -194,20 +200,21 @@ pub(crate) async fn patch_indeedhub_nostr_provider() {
     let provider_dest = format!("{container_root}/usr/share/nginx/html/nostr-provider.js");
     // A bundled provider belongs to the reviewed app artifact. Keep its bytes
     // paired with that app rather than overwriting an unrelated overlay inode.
-    let provider_copied = provider_is_bundled || (tokio::fs::metadata(provider_src).await.is_ok()
-        && tokio::process::Command::new("podman")
-            .args([
-                "unshare",
-                "install",
-                "-m",
-                "644",
-                provider_src,
-                &provider_dest,
-            ])
-            .output()
-            .await
-            .map(|out| out.status.success())
-            .unwrap_or(false));
+    let provider_copied = provider_is_bundled
+        || (tokio::fs::metadata(provider_src).await.is_ok()
+            && tokio::process::Command::new("podman")
+                .args([
+                    "unshare",
+                    "install",
+                    "-m",
+                    "644",
+                    provider_src,
+                    &provider_dest,
+                ])
+                .output()
+                .await
+                .map(|out| out.status.success())
+                .unwrap_or(false));
 
     let copy_out = tokio::process::Command::new("podman")
         .args(["cp", "indeedhub:/etc/nginx/conf.d/default.conf", &tmp_path])
@@ -690,7 +697,9 @@ impl RpcHandler {
             // ensure_gateway_credential above, so the secret is guaranteed to
             // exist here; re-reading it (rather than threading the value
             // through) keeps one canonical read site in container::secrets.
-            let fedi_hash = crate::container::secrets::gateway_bcrypt_hash(&self.config.data_dir.join("secrets"))?;
+            let fedi_hash = crate::container::secrets::gateway_bcrypt_hash(
+                &self.config.data_dir.join("secrets"),
+            )?;
             configure_fedimint_lnd(
                 &self.config.host_ip,
                 &mut ports,
@@ -819,7 +828,7 @@ impl RpcHandler {
         }
 
         if package_id == "lnd" {
-            self.write_lnd_conf(&rpc_user, &rpc_pass).await?;
+            self.write_lnd_conf(&rpc_pass).await?;
         }
 
         // Pre-install: SearXNG settings.yml (required or container exits immediately)
@@ -1548,54 +1557,20 @@ impl RpcHandler {
     // `remove_stale_bitcoin_conf` below, which replaces both this and
     // `ensure_bitcoin_rpc_config`.
 
-    /// Write LND config file with Bitcoin RPC credentials.
-    async fn write_lnd_conf(&self, rpc_user: &str, rpc_pass: &str) -> Result<()> {
+    /// Reconcile LND through the same policy-preserving writer as the orchestrator.
+    async fn write_lnd_conf(&self, rpc_pass: &str) -> Result<()> {
+        use crate::container::lnd::{ensure_config, EnsurePaths};
+
         let lnd_dir = self.config.runtime_data_dir().join("lnd");
-        let conf_path = lnd_dir.join("lnd.conf");
-
-        // Don't overwrite existing config (user may have customized it)
-        if tokio::fs::try_exists(&conf_path).await.unwrap_or(false) {
-            info!("lnd.conf already exists, skipping write");
-            return Ok(());
-        }
-
-        let lnd_conf = format!(
-            "\
-[Application Options]\n\
-listen=0.0.0.0:9735\n\
-rpclisten=0.0.0.0:10009\n\
-restlisten=0.0.0.0:8080\n\
-debuglevel=info\n\
-noseedbackup=true\n\
-tlsextraip=0.0.0.0\n\
-tlsextradomain=lnd\n\
-tor.active=true\n\
-tor.socks=host.containers.internal:9050\n\
-tor.streamisolation=true\n\
-\n\
-[Bitcoin]\n\
-bitcoin.mainnet=true\n\
-bitcoin.node=bitcoind\n\
-\n\
-[Bitcoind]\n\
-bitcoind.rpchost=host.containers.internal:8332\n\
-bitcoind.rpcuser={user}\n\
-bitcoind.rpcpass={pass}\n\
-bitcoind.rpcpolling=true\n\
-bitcoind.estimatemode=ECONOMICAL\n\
-\n\
-[autopilot]\n\
-autopilot.active=false\n",
-            user = rpc_user,
-            pass = rpc_pass,
-        );
-        tokio::fs::create_dir_all(lnd_dir)
+        let paths = EnsurePaths {
+            conf_path: lnd_dir.join("lnd.conf"),
+            data_dir: lnd_dir,
+        };
+        let bitcoin_host = super::dependencies::detect_bitcoin_rpc_host().await;
+        let outcome = ensure_config(&paths, rpc_pass, &bitcoin_host)
             .await
-            .context("Failed to create LND data directory")?;
-        tokio::fs::write(&conf_path, lnd_conf)
-            .await
-            .context("Failed to write lnd.conf")?;
-        info!("Created lnd.conf with Bitcoin RPC credentials");
+            .context("Failed to reconcile lnd.conf")?;
+        info!(?outcome, "Reconciled LND configuration");
         Ok(())
     }
 
@@ -2030,13 +2005,16 @@ autopilot.active=false\n",
                                 .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
                                 .open(path)?;
                             let metadata = source.metadata()?;
-                            anyhow::ensure!(metadata.is_file() && metadata.permissions().mode() & 0o077 == 0,
-                                "Credential storage requires review");
+                            anyhow::ensure!(
+                                metadata.is_file() && metadata.permissions().mode() & 0o077 == 0,
+                                "Credential storage requires review"
+                            );
                             let mut value = String::new();
                             source.by_ref().take(4097).read_to_string(&mut value)?;
                             anyhow::ensure!(value.len() <= 4096, "Credential exceeds size limit");
                             Ok(value)
-                        }).await??;
+                        })
+                        .await??;
                         let value = raw.trim().to_string();
                         anyhow::ensure!(!value.is_empty(), "{} is empty", item.label);
                         value

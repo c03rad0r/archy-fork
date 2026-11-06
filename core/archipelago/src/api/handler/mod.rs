@@ -1,11 +1,9 @@
 mod blob;
 mod cdp;
-mod cloud_purchase;
-mod cloud_sources;
 #[cfg(test)]
 mod cloud_browser_tests;
-#[cfg(test)]
-mod terminal_transport_tests;
+mod cloud_purchase;
+mod cloud_sources;
 mod content;
 mod dwn;
 pub(crate) mod lightning_purchase;
@@ -21,6 +19,8 @@ mod rental_playback;
 pub(crate) mod routstr_gateway;
 mod routstr_proxy;
 mod terminal;
+#[cfg(test)]
+mod terminal_transport_tests;
 mod websocket;
 
 use crate::api::rpc::RpcHandler;
@@ -120,8 +120,15 @@ impl ApiHandler {
         orchestrator: Option<Arc<dyn ContainerOrchestrator>>,
         dev_orchestrator: Option<Arc<DevContainerOrchestrator>>,
     ) -> Result<Self> {
-        Self::new_with_handshake_admission(config, state_manager, metrics_store, orchestrator, dev_orchestrator,
-            crate::nostr_handshake::HandshakeAdmission::default()).await
+        Self::new_with_handshake_admission(
+            config,
+            state_manager,
+            metrics_store,
+            orchestrator,
+            dev_orchestrator,
+            crate::nostr_handshake::HandshakeAdmission::default(),
+        )
+        .await
     }
 
     pub(crate) async fn new_with_handshake_admission(
@@ -132,7 +139,7 @@ impl ApiHandler {
         dev_orchestrator: Option<Arc<DevContainerOrchestrator>>,
         handshake_admission: crate::nostr_handshake::HandshakeAdmission,
     ) -> Result<Self> {
-        let session_store = SessionStore::new().await;
+        let session_store = SessionStore::new().await?;
         let rpc_handler = Arc::new(
             RpcHandler::new_with_handshake_admission(
                 config.clone(),
@@ -978,7 +985,11 @@ impl ApiHandler {
         if method == Method::POST && crate::native_rental_peer::is_path(&path) {
             return match self.rpc_handler.native_rental_peer_request(req).await {
                 Ok(response) => Ok(response),
-                Err(_) => Ok(build_response(StatusCode::SERVICE_UNAVAILABLE, "application/json", hyper::Body::from("{\"error\":\"Not offered.\"}"))),
+                Err(_) => Ok(build_response(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "application/json",
+                    hyper::Body::from("{\"error\":\"Not offered.\"}"),
+                )),
             };
         }
 
@@ -1003,7 +1014,9 @@ impl ApiHandler {
         if method == Method::POST
             && path.starts_with("/content/registered_")
             && path.contains("/rental/")
-            && (path.ends_with("/inspect") || path.ends_with("/prepare") || path.ends_with("/start"))
+            && (path.ends_with("/inspect")
+                || path.ends_with("/prepare")
+                || path.ends_with("/start"))
         {
             return self.handle_rental_control(req).await;
         }

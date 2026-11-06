@@ -91,6 +91,18 @@ async fn sudo_systemctl(verb: &str, unit: &str) -> Result<()> {
 /// Unmask + start + enable the FIPS service. Idempotent — safe to call
 /// on every backend startup once the key is on disk.
 pub async fn activate(unit: &str) -> Result<()> {
+    if crate::host_access::installed() {
+        anyhow::ensure!(
+            matches!(unit, super::SERVICE_UNIT | super::UPSTREAM_SERVICE_UNIT),
+            "unknown FIPS unit"
+        );
+        // Explicit deployment activation precedes application startup. A stopped
+        // daemon is never resurrected by the application's periodic supervisor.
+        return super::config::protected_owner::request(
+            super::config::protected_owner::Operation::FipsActive,
+        )
+        .await;
+    }
     kill_stale_daemons().await?;
     // Order matters: unmask before enable/start, otherwise enable fails
     // on a masked unit.
@@ -101,12 +113,50 @@ pub async fn activate(unit: &str) -> Result<()> {
 }
 
 pub async fn stop(unit: &str) -> Result<()> {
+    if crate::host_access::installed() {
+        return protected_service(unit, crate::host_access::capabilities::ServiceAction::Stop)
+            .await;
+    }
     sudo_systemctl("stop", unit).await
 }
 
 pub async fn restart(unit: &str) -> Result<()> {
+    if crate::host_access::installed() {
+        return protected_service(
+            unit,
+            crate::host_access::capabilities::ServiceAction::TryRestart,
+        )
+        .await;
+    }
     kill_stale_daemons().await?;
     sudo_systemctl("restart", unit).await
+}
+
+async fn protected_service(
+    unit: &str,
+    action: crate::host_access::capabilities::ServiceAction,
+) -> Result<()> {
+    use crate::host_access::capabilities::{FipsUnit, Operation};
+    let unit = match unit {
+        super::SERVICE_UNIT => FipsUnit::Managed,
+        super::UPSTREAM_SERVICE_UNIT => FipsUnit::Upstream,
+        _ => anyhow::bail!("unknown FIPS service unit"),
+    };
+    crate::host_access::execute(Operation::FipsService { unit, action }).await?;
+    Ok(())
+}
+
+async fn read_peers() -> Result<Vec<u8>> {
+    if crate::host_access::installed() {
+        return crate::host_access::execute(crate::host_access::capabilities::Operation::FipsPeers)
+            .await;
+    }
+    let output = Command::new("sudo")
+        .args(["-n", "fipsctl", "show", "peers"])
+        .output()
+        .await?;
+    anyhow::ensure!(output.status.success(), "FIPS peer query failed");
+    Ok(output.stdout)
 }
 
 /// Kill orphaned `fips` processes not owned by either known systemd unit.
@@ -117,6 +167,10 @@ pub async fn restart(unit: &str) -> Result<()> {
 /// on 5G could not discover the node. We keep the cleanup narrow: preserve the
 /// MainPID of both units and terminate only extra `pgrep -x fips` matches.
 pub async fn kill_stale_daemons() -> Result<()> {
+    anyhow::ensure!(
+        !crate::host_access::installed(),
+        "stale FIPS process disposition belongs to deployment owner"
+    );
     let script = format!(
         r#"keep="$(systemctl show -p MainPID --value {managed} 2>/dev/null; systemctl show -p MainPID --value {upstream} 2>/dev/null)"
 for pid in $(pgrep -x fips 2>/dev/null || true); do
@@ -174,6 +228,10 @@ pub async fn active_unit() -> &'static str {
 }
 
 pub async fn mask(unit: &str) -> Result<()> {
+    anyhow::ensure!(
+        !crate::host_access::installed(),
+        "FIPS unit policy belongs to deployment owner"
+    );
     let _ = sudo_systemctl("stop", unit).await;
     let _ = sudo_systemctl("disable", unit).await;
     sudo_systemctl("mask", unit).await
@@ -197,12 +255,8 @@ pub const PUBLIC_ANCHOR_NPUB: &str =
 /// it, and the card lied to users whose mesh was federated through
 /// their own seed anchors instead.
 pub async fn peer_connectivity_summary(anchor_candidates: &[String]) -> (u32, bool) {
-    let peers_json = match Command::new("sudo")
-        .args(["-n", "fipsctl", "show", "peers"])
-        .output()
-        .await
-    {
-        Ok(o) if o.status.success() => o.stdout,
+    let peers_json = match read_peers().await {
+        Ok(bytes) => bytes,
         _ => return (0, false),
     };
     let parsed: serde_json::Value = match serde_json::from_slice(&peers_json) {
@@ -231,12 +285,8 @@ pub async fn peer_connectivity_summary(anchor_candidates: &[String]) -> (u32, bo
 /// `fipsctl show peers` (`transport_addr`/`transport_type`). Feeds the
 /// last-known-good endpoint store (A3.10); empty on any failure.
 pub async fn connected_peer_endpoints() -> Vec<crate::fips::endpoints::ConnectedPeer> {
-    let peers_json = match Command::new("sudo")
-        .args(["-n", "fipsctl", "show", "peers"])
-        .output()
-        .await
-    {
-        Ok(o) if o.status.success() => o.stdout,
+    let peers_json = match read_peers().await {
+        Ok(bytes) => bytes,
         _ => return Vec::new(),
     };
     let parsed: serde_json::Value = match serde_json::from_slice(&peers_json) {

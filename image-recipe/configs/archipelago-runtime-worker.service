@@ -6,6 +6,7 @@ After=archipelago-runtime-tmux.service archipelago-runtime-podman.service dbus.s
 
 [Service]
 Type=notify
+ExecCondition=/usr/bin/python3 -I -S /usr/libexec/runtime_uplink.py --c01 --runtime-dir=%t --timeout=5
 ExecStart=/usr/bin/python3 -I -S /usr/lib/archipelago/c01_runtime.py worker
 Delegate=yes
 KillMode=control-group

@@ -743,6 +743,26 @@ mod tests {
     }
 
     #[test]
+    fn new_app_requires_supported_variant_without_legacy_fallback() {
+        let mut raw = serde_json::json!({
+            "version": "6.1.9",
+            "manifest_variants": [{"requires": ["runtime-migration-backup-v1"],
+                "manifest": {"app": {"id": "qortal", "backup_before_runtime_change": true}}}]
+        });
+        #[derive(Deserialize)]
+        struct OldEntry {
+            manifest: Option<serde_json::Value>,
+            image: Option<String>,
+        }
+        let old: OldEntry = serde_json::from_value(raw.clone()).unwrap();
+        assert!(old.manifest.is_none() && old.image.is_none());
+        let current = selected_manifest(serde_json::from_value(raw.clone()).unwrap()).unwrap();
+        assert_eq!(current["app"]["backup_before_runtime_change"], true);
+        raw["manifest_variants"][0]["requires"][0] = serde_json::json!("unsupported-backup-v2");
+        assert!(selected_manifest(serde_json::from_value(raw).unwrap()).is_none());
+    }
+
+    #[test]
     fn npm_gateway_variant_requires_explicit_runtime_support() {
         let mut raw = serde_json::json!({
             "version": "2.12.1", "manifest": {"network":"pasta"},

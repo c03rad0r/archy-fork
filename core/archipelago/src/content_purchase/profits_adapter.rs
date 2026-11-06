@@ -23,8 +23,14 @@ struct RetryBinding {
 }
 impl RetryBinding {
     fn ensure_same_retry(&self, original: &Self) -> Result<()> {
-        ensure!(self.version == 1 && original.version == 1, "Unsupported profit retry binding");
-        ensure!(self == original, "Original profit operation changed; do not allocate a new operation");
+        ensure!(
+            self.version == 1 && original.version == 1,
+            "Unsupported profit retry binding"
+        );
+        ensure!(
+            self == original,
+            "Original profit operation changed; do not allocate a new operation"
+        );
         Ok(())
     }
 }
@@ -36,8 +42,12 @@ struct MissingProfitEvidence {
 }
 impl std::fmt::Display for MissingProfitEvidence {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Content settlement cannot become profit: missing {} (original operation {})",
-            self.fields.join(", "), self.binding.operation_id)
+        write!(
+            f,
+            "Content settlement cannot become profit: missing {} (original operation {})",
+            self.fields.join(", "),
+            self.binding.operation_id
+        )
     }
 }
 impl std::error::Error for MissingProfitEvidence {}
@@ -47,12 +57,20 @@ fn settlement_binding(record: &SellerRecord, local_seller_did: &str) -> Result<R
     // durable token binding and receipt contract hash. Do not reimplement a model.
     record.validate()?;
     let contract = &record.contract;
-    ensure!(contract.seller_did == local_seller_did, "Settlement belongs to another recipient");
-    ensure!(contract.network == EcashNetwork::Mainnet, "Unsupported profit settlement network");
+    ensure!(
+        contract.seller_did == local_seller_did,
+        "Settlement belongs to another recipient"
+    );
+    ensure!(
+        contract.network == EcashNetwork::Mainnet,
+        "Unsupported profit settlement network"
+    );
     let received = match &record.phase {
         SellerPhase::Settled { amount_received } => *amount_received,
         SellerPhase::ReceiptSaved(receipt) => receipt.amount_received,
-        SellerPhase::Intent | SellerPhase::Cancelled => anyhow::bail!("Original purchase is not settled"),
+        SellerPhase::Intent | SellerPhase::Cancelled => {
+            anyhow::bail!("Original purchase is not settled")
+        }
     };
     // Only this Cashu producer is supported: its validated PreparedToken and
     // receive_token_recoverable path bind the mint/unit/amount to the contract.
@@ -83,8 +101,13 @@ fn prepare_receipt(record: &SellerRecord, local_seller_did: &str) -> Result<Prof
     // revenue/fee split. Neither a filename nor a fee-funded token supplies it.
     Err(MissingProfitEvidence {
         binding,
-        fields: ["contract_bound_profit_source", "original_settled_at", "recipient_revenue_gross_sats"],
-    }.into())
+        fields: [
+            "contract_bound_profit_source",
+            "original_settled_at",
+            "recipient_revenue_gross_sats",
+        ],
+    }
+    .into())
 }
 
 impl Journal {
@@ -99,11 +122,16 @@ impl Journal {
         identity: &crate::identity::NodeIdentity,
         original_purchase_id: &str,
     ) -> Result<bool> {
-        let record = self.seller(original_purchase_id).await?
+        let record = self
+            .seller(original_purchase_id)
+            .await?
             .context("Original seller settlement is not durable")?;
         let entry = prepare_receipt(&record, &identity.did_key()?)?;
         // No caller-selectable destination: keep the ledger in this journal's root.
-        let data_dir = self.directory.parent().context("Purchase journal root missing")?;
+        let data_dir = self
+            .directory
+            .parent()
+            .context("Purchase journal root missing")?;
         crate::wallet::profits::record_receipt(data_dir, entry).await
     }
 }
@@ -221,7 +249,8 @@ mod tests {
         let other = settlement_binding(&changed, &changed.contract.seller_did).unwrap();
         assert_ne!(original.operation_id, other.operation_id);
         changed = record.clone();
-        changed.contract.seller_did = crate::identity::did_key_from_pubkey_hex(&hex::encode([3; 32])).unwrap();
+        changed.contract.seller_did =
+            crate::identity::did_key_from_pubkey_hex(&hex::encode([3; 32])).unwrap();
         let other = settlement_binding(&changed, &changed.contract.seller_did).unwrap();
         assert_ne!(original.operation_id, other.operation_id);
         changed.contract.id = changed.contract.id.to_uppercase();
@@ -236,11 +265,14 @@ mod tests {
         for record in [record.clone(), receipt_saved(&record)] {
             let error = prepare_receipt(&record, &record.contract.seller_did).unwrap_err();
             let refusal = error.downcast_ref::<MissingProfitEvidence>().unwrap();
-            assert_eq!(refusal.fields, [
-                "contract_bound_profit_source",
-                "original_settled_at",
-                "recipient_revenue_gross_sats",
-            ]);
+            assert_eq!(
+                refusal.fields,
+                [
+                    "contract_bound_profit_source",
+                    "original_settled_at",
+                    "recipient_revenue_gross_sats",
+                ]
+            );
             assert_eq!(refusal.binding.amount_received_sats, 7);
             assert_eq!(refusal.binding.gross_token_sats, 8);
         }
@@ -262,11 +294,16 @@ mod tests {
     #[tokio::test]
     async fn refusal_retries_preserve_nonempty_wallet_and_purchase_bytes() {
         let root = tempfile::TempDir::new().unwrap();
-        let identity = crate::identity::NodeIdentity::load_or_create(&root.path().join("identity")).await.unwrap();
+        let identity = crate::identity::NodeIdentity::load_or_create(&root.path().join("identity"))
+            .await
+            .unwrap();
         let mut record = settled();
         record.contract.seller_did = identity.did_key().unwrap();
         let journal = Journal::open(root.path()).await.unwrap();
-        journal.write("seller", &record.contract.id, &record).await.unwrap();
+        journal
+            .write("seller", &record.contract.id, &record)
+            .await
+            .unwrap();
         let seller_path = journal.path("seller", &record.contract.id).unwrap();
         let seller_before = std::fs::read(&seller_path).unwrap();
         std::fs::create_dir(root.path().join("wallet")).unwrap();
@@ -283,14 +320,26 @@ mod tests {
             // Reopen the actual journal: response-loss/restart retries must not
             // allocate a new profit identity or repair existing wallet bytes.
             let journal = Journal::open(root.path()).await.unwrap();
-            let error = journal.record_settled_profit(&identity, &record.contract.id).await.unwrap_err();
+            let error = journal
+                .record_settled_profit(&identity, &record.contract.id)
+                .await
+                .unwrap_err();
             assert!(error.downcast_ref::<MissingProfitEvidence>().is_some());
         }
         assert_eq!(std::fs::read(seller_path).unwrap(), seller_before);
         for (name, bytes) in &histories {
-            assert_eq!(std::fs::read(root.path().join("wallet").join(name)).unwrap().as_slice(), *bytes);
+            assert_eq!(
+                std::fs::read(root.path().join("wallet").join(name))
+                    .unwrap()
+                    .as_slice(),
+                *bytes
+            );
         }
-        for name in ["profits-receipts-v2.lock", "profits-receipts-v2.pending", "profits-receipts-v2.initialized"] {
+        for name in [
+            "profits-receipts-v2.lock",
+            "profits-receipts-v2.pending",
+            "profits-receipts-v2.initialized",
+        ] {
             assert!(!root.path().join("wallet").join(name).exists());
         }
     }

@@ -80,8 +80,10 @@ pub(crate) fn prepare(
     let root = io::private_directory(&data, "content-snapshots")?;
     // One copy admission decision at a time also makes quota accounting exact.
     io::lock_operation(&root, limits, Instant::now() + Duration::from_secs(30))?;
-    anyhow::ensure!(SourceStamp::read(&source)? == source_stamp,
-        "Admitted shared source changed while waiting for snapshot storage");
+    anyhow::ensure!(
+        SourceStamp::read(&source)? == source_stamp,
+        "Admitted shared source changed while waiting for snapshot storage"
+    );
     let size = source.metadata()?.len();
     anyhow::ensure!(
         size > 0 && size <= limits.max_bytes,
@@ -292,10 +294,17 @@ mod tests {
     use std::{io::Read, sync::atomic::AtomicBool};
 
     fn prepare_fixture(
-        data: &Path, cloud: &Path, id: &str, relative: &Path, limits: &Limits<'_>,
-        max_total: u64, minimum_free: u64, progress: impl FnMut(u64) -> Result<()>,
+        data: &Path,
+        cloud: &Path,
+        id: &str,
+        relative: &Path,
+        limits: &Limits<'_>,
+        max_total: u64,
+        minimum_free: u64,
+        progress: impl FnMut(u64) -> Result<()>,
     ) -> Result<Snapshot> {
-        let source = crate::content_server::AdmittedPaymentSource::from_test_root(cloud, id, relative)?;
+        let source =
+            crate::content_server::AdmittedPaymentSource::from_test_root(cloud, id, relative)?;
         super::prepare(data, id, source, limits, max_total, minimum_free, progress)
     }
 
@@ -306,13 +315,44 @@ mod tests {
         let path = cloud.path().join("film");
         std::fs::write(&path, b"approved").unwrap();
         let cancelled = AtomicBool::new(false);
-        let limits = Limits { max_bytes: 1024, cancelled: &cancelled };
-        let source = crate::content_server::AdmittedPaymentSource::from_test_root(cloud.path(), "film", Path::new("film")).unwrap();
-        assert!(super::prepare(data.path(), "another-share", source, &limits, 1024 * 1024, 0, |_| Ok(())).is_err());
+        let limits = Limits {
+            max_bytes: 1024,
+            cancelled: &cancelled,
+        };
+        let source = crate::content_server::AdmittedPaymentSource::from_test_root(
+            cloud.path(),
+            "film",
+            Path::new("film"),
+        )
+        .unwrap();
+        assert!(super::prepare(
+            data.path(),
+            "another-share",
+            source,
+            &limits,
+            1024 * 1024,
+            0,
+            |_| Ok(())
+        )
+        .is_err());
         assert!(!data.path().join("content-snapshots").exists());
-        let source = crate::content_server::AdmittedPaymentSource::from_test_root(cloud.path(), "film", Path::new("film")).unwrap();
+        let source = crate::content_server::AdmittedPaymentSource::from_test_root(
+            cloud.path(),
+            "film",
+            Path::new("film"),
+        )
+        .unwrap();
         std::fs::write(&path, b"changed source length").unwrap();
-        assert!(super::prepare(data.path(), "film", source, &limits, 1024 * 1024, 0, |_| Ok(())).is_err());
+        assert!(super::prepare(
+            data.path(),
+            "film",
+            source,
+            &limits,
+            1024 * 1024,
+            0,
+            |_| Ok(())
+        )
+        .is_err());
         assert!(!data.path().join("content-snapshots").exists());
     }
     #[test]

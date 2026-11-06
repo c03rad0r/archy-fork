@@ -110,7 +110,10 @@ pub enum HandshakeMessage {
         command: Option<RequestCommandBinding>,
     },
     #[serde(rename = "peer-decision-event-v1")]
-    CorrelatedDecision { original_request: Event, decision: PeerDecision },
+    CorrelatedDecision {
+        original_request: Event,
+        decision: PeerDecision,
+    },
     /// Inbound peer-discovery request. The sender proves they hold the
     /// nostr secret key by signing the kind-4 envelope (Nostr does this
     /// at the protocol layer). They claim a `from_did` here, but we do
@@ -190,14 +193,18 @@ pub const POLICY_PENDING: &str = "Not supported: C01_POLICY_PENDING. Protected i
 /// Deliberately no runtime switch or guessed defaults. A separately reviewed
 /// activation patch must implement the adopted D4 policy and migration checks.
 /// Discovery and unrelated existing peer connectivity remain available.
-pub fn require_activation() -> Result<()> { anyhow::bail!(POLICY_PENDING) }
+pub fn require_activation() -> Result<()> {
+    anyhow::bail!(POLICY_PENDING)
+}
 
 /// Path-bound readiness, not a transferable final-effect permit. The protected
 /// owner can exist only after launcher-bound recovery; it rechecks the live
 /// independent anchor, clock, schema, journal and local signing identity here.
 pub async fn require_activation_for(data_dir: &Path) -> Result<()> {
     async {
-        let keys = load_nostr_keys(&data_dir.join("identity")).await?.context("C01 identity unavailable")?;
+        let keys = load_nostr_keys(&data_dir.join("identity"))
+            .await?
+            .context("C01 identity unavailable")?;
         // Installing an owner does not authorize ignoring an obsolete plaintext
         // C01 writer/snapshot beside it. Preserve the bytes and refuse coexistence.
         match fs::read(data_dir.join("federation/pending_requests.json")).await {
@@ -206,40 +213,79 @@ pub async fn require_activation_for(data_dir: &Path) -> Result<()> {
                 anyhow::ensure!(value.is_object(), MIGRATION_REQUIRED);
                 for key in ["protected", "unknown_cancels", "reservations"] {
                     if let Some(records) = value.get(key) {
-                        anyhow::ensure!(records.as_array().map(|v| v.is_empty()) == Some(true), MIGRATION_REQUIRED);
+                        anyhow::ensure!(
+                            records.as_array().map(|v| v.is_empty()) == Some(true),
+                            MIGRATION_REQUIRED
+                        );
                     }
                 }
                 if let Some(rows) = value.get("requests") {
-                    anyhow::ensure!(rows.as_array().context(MIGRATION_REQUIRED)?.iter()
-                        .all(|r| r.get("source_event_id").map(|v| v.is_null()).unwrap_or(true)), MIGRATION_REQUIRED);
+                    anyhow::ensure!(
+                        rows.as_array()
+                            .context(MIGRATION_REQUIRED)?
+                            .iter()
+                            .all(|r| r
+                                .get("source_event_id")
+                                .map(|v| v.is_null())
+                                .unwrap_or(true)),
+                        MIGRATION_REQUIRED
+                    );
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.into()),
         }
         crate::federation::pending::correlation::protected_owner::require_ready(
-            data_dir, &keys.public_key().to_hex()).await
-    }.await.context(POLICY_PENDING)
+            data_dir,
+            &keys.public_key().to_hex(),
+        )
+        .await
+    }
+    .await
+    .context(POLICY_PENDING)
 }
 
-pub(crate) fn prepare_with_keys(keys: &Keys, recipient: &PublicKey, msg: &HandshakeMessage) -> Result<Event> {
+pub(crate) fn prepare_with_keys(
+    keys: &Keys,
+    recipient: &PublicKey,
+    msg: &HandshakeMessage,
+) -> Result<Event> {
     let plaintext = serde_json::to_string(msg)?;
-    let cap = match msg { HandshakeMessage::CorrelatedRequest { .. } => Some(4096),
-        HandshakeMessage::CorrelatedDecision { .. } => Some(12288), _ => None };
-    if let Some(cap) = cap { anyhow::ensure!(plaintext.len() <= cap, "C01_CAPACITY: handshake plaintext"); }
-    let encrypted = nip44::encrypt(keys.secret_key(), recipient,
-        plaintext, nip44::Version::V2)
+    let cap = match msg {
+        HandshakeMessage::CorrelatedRequest { .. } => Some(4096),
+        HandshakeMessage::CorrelatedDecision { .. } => Some(12288),
+        _ => None,
+    };
+    if let Some(cap) = cap {
+        anyhow::ensure!(plaintext.len() <= cap, "C01_CAPACITY: handshake plaintext");
+    }
+    let encrypted = nip44::encrypt(keys.secret_key(), recipient, plaintext, nip44::Version::V2)
         .map_err(|e| anyhow::anyhow!("NIP-44 encrypt failed: {e}"))?;
     let event = EventBuilder::new(Kind::EncryptedDirectMessage, encrypted)
-        .tag(Tag::public_key(*recipient)).sign_with_keys(keys)?;
-    let signed_cap = match msg { HandshakeMessage::CorrelatedRequest { .. } => Some(8192),
-        HandshakeMessage::CorrelatedDecision { .. } => Some(24576), _ => None };
-    if let Some(cap) = signed_cap { anyhow::ensure!(serde_json::to_vec(&event)?.len() <= cap, "C01_CAPACITY: signed handshake"); }
+        .tag(Tag::public_key(*recipient))
+        .sign_with_keys(keys)?;
+    let signed_cap = match msg {
+        HandshakeMessage::CorrelatedRequest { .. } => Some(8192),
+        HandshakeMessage::CorrelatedDecision { .. } => Some(24576),
+        _ => None,
+    };
+    if let Some(cap) = signed_cap {
+        anyhow::ensure!(
+            serde_json::to_vec(&event)?.len() <= cap,
+            "C01_CAPACITY: signed handshake"
+        );
+    }
     Ok(event)
 }
 
-pub(crate) async fn prepare_message(identity_dir: &Path, recipient: &str, msg: &HandshakeMessage) -> Result<Event> {
-    let keys = load_nostr_keys(identity_dir).await?.context("No Nostr keys")?;
+pub(crate) async fn prepare_message(
+    identity_dir: &Path,
+    recipient: &str,
+    msg: &HandshakeMessage,
+) -> Result<Event> {
+    let keys = load_nostr_keys(identity_dir)
+        .await?
+        .context("No Nostr keys")?;
     prepare_with_keys(&keys, &PublicKey::from_hex(recipient)?, msg)
 }
 
@@ -247,85 +293,181 @@ pub(crate) async fn prepare_message(identity_dir: &Path, recipient: &str, msg: &
 /// nonrenewable independently of the replay map; it is signed as created_at, and
 /// operation/explicit-new intent remain INSIDE the encrypted signed request.
 /// This local command binding never substitutes for exact request EventId.
-pub(crate) async fn prepare_command_request(identity_dir: &Path, recipient: &str,
-    payload: &RequestPayload, operation_id: &str, created_at: u64,
-    rpc_name: Option<&RpcNameInput>) -> Result<Event> {
-    let keys = load_nostr_keys(identity_dir).await?.context("No Nostr keys")?;
+pub(crate) async fn prepare_command_request(
+    identity_dir: &Path,
+    recipient: &str,
+    payload: &RequestPayload,
+    operation_id: &str,
+    created_at: u64,
+    rpc_name: Option<&RpcNameInput>,
+) -> Result<Event> {
+    let keys = load_nostr_keys(identity_dir)
+        .await?
+        .context("No Nostr keys")?;
     let recipient = PublicKey::from_hex(recipient)?;
-    anyhow::ensure!(recipient != keys.public_key(), "Cannot request local identity");
-    let plaintext = serde_json::to_string(&HandshakeMessage::CorrelatedRequest { request: payload.clone(),
-        command: Some(RequestCommandBinding { operation_id: operation_id.to_owned(), new_request: true, created_at,
-            rpc_name: rpc_name.cloned() }) })?;
+    anyhow::ensure!(
+        recipient != keys.public_key(),
+        "Cannot request local identity"
+    );
+    let plaintext = serde_json::to_string(&HandshakeMessage::CorrelatedRequest {
+        request: payload.clone(),
+        command: Some(RequestCommandBinding {
+            operation_id: operation_id.to_owned(),
+            new_request: true,
+            created_at,
+            rpc_name: rpc_name.cloned(),
+        }),
+    })?;
     anyhow::ensure!(plaintext.len() <= 4096, "C01_CAPACITY: request plaintext");
     let encrypted = nip44::encrypt(keys.secret_key(), &recipient, plaintext, nip44::Version::V2)
         .map_err(|e| anyhow::anyhow!("NIP-44 encrypt failed: {e}"))?;
     let event = EventBuilder::new(Kind::EncryptedDirectMessage, encrypted)
         .tag(Tag::public_key(recipient))
-        .custom_created_at(Timestamp::from(created_at)).sign_with_keys(&keys)?;
-    anyhow::ensure!(serde_json::to_vec(&event)?.len() <= 8192, "C01_CAPACITY: signed request");
+        .custom_created_at(Timestamp::from(created_at))
+        .sign_with_keys(&keys)?;
+    anyhow::ensure!(
+        serde_json::to_vec(&event)?.len() <= 8192,
+        "C01_CAPACITY: signed request"
+    );
     Ok(event)
 }
-pub(crate) async fn verify_command_binding(identity_dir: &Path, event: &Event, operation_id: &str,
-    new_request: bool, created_at: u64, rpc_name: Option<&RpcNameInput>) -> Result<()> {
-    let keys = load_nostr_keys(identity_dir).await?.context("No Nostr keys")?;
+pub(crate) async fn verify_command_binding(
+    identity_dir: &Path,
+    event: &Event,
+    operation_id: &str,
+    new_request: bool,
+    created_at: u64,
+    rpc_name: Option<&RpcNameInput>,
+) -> Result<()> {
+    let keys = load_nostr_keys(identity_dir)
+        .await?
+        .context("No Nostr keys")?;
     let recipient = envelope_recipient(event)?;
-    anyhow::ensure!(event.pubkey == keys.public_key(), "Command must be signed by local identity");
+    anyhow::ensure!(
+        event.pubkey == keys.public_key(),
+        "Command must be signed by local identity"
+    );
     let plaintext = nip44::decrypt(keys.secret_key(), &recipient, &event.content)
         .map_err(|e| anyhow::anyhow!("Command decrypt failed: {e}"))?;
     anyhow::ensure!(plaintext.len() <= 4096, "C01_CAPACITY: command plaintext");
-    let HandshakeMessage::CorrelatedRequest { command: Some(binding), .. } = serde_json::from_str(&plaintext)? else {
+    let HandshakeMessage::CorrelatedRequest {
+        command: Some(binding),
+        ..
+    } = serde_json::from_str(&plaintext)?
+    else {
         anyhow::bail!("Command signed binding missing");
     };
-    anyhow::ensure!(new_request && binding.new_request && binding.operation_id == operation_id
-        && binding.created_at == created_at && event.created_at.as_u64() == created_at
-        && binding.rpc_name.as_ref() == rpc_name, "Command signed binding mismatch");
+    anyhow::ensure!(
+        new_request
+            && binding.new_request
+            && binding.operation_id == operation_id
+            && binding.created_at == created_at
+            && event.created_at.as_u64() == created_at
+            && binding.rpc_name.as_ref() == rpc_name,
+        "Command signed binding mismatch"
+    );
     Ok(())
 }
 
 /// Exactly one recipient and the signed kind are part of the proof context.
 pub(crate) fn envelope_recipient(event: &Event) -> Result<PublicKey> {
     event.verify()?;
-    anyhow::ensure!(event.kind == Kind::EncryptedDirectMessage, "Not a handshake envelope");
-    let recipients: Vec<_> = event.tags.iter().filter(|tag| tag.as_slice().first().map(String::as_str) == Some("p")).collect();
-    anyhow::ensure!(recipients.len() == 1 && recipients[0].as_slice().len() == 2, "Ambiguous handshake recipient");
+    anyhow::ensure!(
+        event.kind == Kind::EncryptedDirectMessage,
+        "Not a handshake envelope"
+    );
+    let recipients: Vec<_> = event
+        .tags
+        .iter()
+        .filter(|tag| tag.as_slice().first().map(String::as_str) == Some("p"))
+        .collect();
+    anyhow::ensure!(
+        recipients.len() == 1 && recipients[0].as_slice().len() == 2,
+        "Ambiguous handshake recipient"
+    );
     Ok(PublicKey::from_hex(&recipients[0].as_slice()[1])?)
 }
 
-pub(crate) fn verify_request_proof(keys: &Keys, event: &Event, requester: &PublicKey, recipient: &PublicKey) -> Result<RequestPayload> {
-    anyhow::ensure!(serde_json::to_vec(event)?.len() <= 8192, "C01_CAPACITY: request proof");
+pub(crate) fn verify_request_proof(
+    keys: &Keys,
+    event: &Event,
+    requester: &PublicKey,
+    recipient: &PublicKey,
+) -> Result<RequestPayload> {
+    anyhow::ensure!(
+        serde_json::to_vec(event)?.len() <= 8192,
+        "C01_CAPACITY: request proof"
+    );
     event.verify()?;
-    anyhow::ensure!(requester != recipient && event.pubkey == *requester && envelope_recipient(event)? == *recipient, "Request proof endpoint mismatch");
+    anyhow::ensure!(
+        requester != recipient
+            && event.pubkey == *requester
+            && envelope_recipient(event)? == *recipient,
+        "Request proof endpoint mismatch"
+    );
     let local = keys.public_key();
-    let other = if local == *requester { recipient } else {
-        anyhow::ensure!(local == *recipient, "Not a request endpoint"); requester
+    let other = if local == *requester {
+        recipient
+    } else {
+        anyhow::ensure!(local == *recipient, "Not a request endpoint");
+        requester
     };
     let plaintext = nip44::decrypt(keys.secret_key(), other, &event.content)
         .map_err(|e| anyhow::anyhow!("Request proof decrypt failed: {e}"))?;
-    anyhow::ensure!(plaintext.len() <= 4096, "C01_CAPACITY: original request plaintext");
+    anyhow::ensure!(
+        plaintext.len() <= 4096,
+        "C01_CAPACITY: original request plaintext"
+    );
     match serde_json::from_str::<HandshakeMessage>(&plaintext)? {
         HandshakeMessage::CorrelatedRequest { request, .. } => Ok(request),
         _ => anyhow::bail!("Original proof is not a protected PeerRequest"),
     }
 }
 
-pub(crate) async fn authenticate_request(identity_dir: &Path, event: &Event) -> Result<RequestPayload> {
-    let keys = load_nostr_keys(identity_dir).await?.context("No Nostr keys")?;
+pub(crate) async fn authenticate_request(
+    identity_dir: &Path,
+    event: &Event,
+) -> Result<RequestPayload> {
+    let keys = load_nostr_keys(identity_dir)
+        .await?
+        .context("No Nostr keys")?;
     verify_request_proof(&keys, event, &event.pubkey, &envelope_recipient(event)?)
 }
 
-pub(crate) async fn authenticate_decision(identity_dir: &Path, event: &Event, incoming: bool) -> Result<(Event, RequestPayload, PeerDecision)> {
-    anyhow::ensure!(serde_json::to_vec(event)?.len() <= 24576, "C01_CAPACITY: signed decision");
-    let keys = load_nostr_keys(identity_dir).await?.context("No Nostr keys")?;
+pub(crate) async fn authenticate_decision(
+    identity_dir: &Path,
+    event: &Event,
+    incoming: bool,
+) -> Result<(Event, RequestPayload, PeerDecision)> {
+    anyhow::ensure!(
+        serde_json::to_vec(event)?.len() <= 24576,
+        "C01_CAPACITY: signed decision"
+    );
+    let keys = load_nostr_keys(identity_dir)
+        .await?
+        .context("No Nostr keys")?;
     let recipient = envelope_recipient(event)?;
     let local = keys.public_key();
-    if incoming { anyhow::ensure!(recipient == local && event.pubkey != local, "Decision not addressed to this node"); }
-    let other = if event.pubkey == local { recipient } else {
-        anyhow::ensure!(recipient == local, "Not a decision endpoint"); event.pubkey
+    if incoming {
+        anyhow::ensure!(
+            recipient == local && event.pubkey != local,
+            "Decision not addressed to this node"
+        );
+    }
+    let other = if event.pubkey == local {
+        recipient
+    } else {
+        anyhow::ensure!(recipient == local, "Not a decision endpoint");
+        event.pubkey
     };
     let plaintext = nip44::decrypt(keys.secret_key(), &other, &event.content)
         .map_err(|e| anyhow::anyhow!("Decision decrypt failed: {e}"))?;
     anyhow::ensure!(plaintext.len() <= 12288, "C01_CAPACITY: decision plaintext");
-    let HandshakeMessage::CorrelatedDecision { original_request, decision } = serde_json::from_str(&plaintext)? else {
+    let HandshakeMessage::CorrelatedDecision {
+        original_request,
+        decision,
+    } = serde_json::from_str(&plaintext)?
+    else {
         anyhow::bail!(MIGRATION_REQUIRED);
     };
     let requester = original_request.pubkey;
@@ -334,25 +476,46 @@ pub(crate) async fn authenticate_decision(identity_dir: &Path, event: &Event, in
         PeerDecision::Cancel { .. } => (requester, target),
         _ => (target, requester),
     };
-    anyhow::ensure!(event.pubkey == actor && recipient == receiver, "Decision actor/direction mismatch");
+    anyhow::ensure!(
+        event.pubkey == actor && recipient == receiver,
+        "Decision actor/direction mismatch"
+    );
     let payload = verify_request_proof(&keys, &original_request, &requester, &target)?;
     Ok((original_request, payload, decision))
 }
 
-pub(crate) async fn authenticate_incoming_request(identity_dir: &Path, event: &Event) -> Result<RequestPayload> {
-    let keys = load_nostr_keys(identity_dir).await?.context("No Nostr keys")?;
+pub(crate) async fn authenticate_incoming_request(
+    identity_dir: &Path,
+    event: &Event,
+) -> Result<RequestPayload> {
+    let keys = load_nostr_keys(identity_dir)
+        .await?
+        .context("No Nostr keys")?;
     verify_request_proof(&keys, event, &event.pubkey, &keys.public_key())
 }
 
 /// Publish only an already durably recorded signed event. Never rebuild or
 /// re-encrypt it on retry. Caller must re-establish durable save before calling.
-pub(crate) async fn publish_prepared(identity_dir: &Path, event: &Event, relays: &[String], tor_proxy: Option<&str>) -> Result<()> {
+pub(crate) async fn publish_prepared(
+    identity_dir: &Path,
+    event: &Event,
+    relays: &[String],
+    tor_proxy: Option<&str>,
+) -> Result<()> {
     require_activation_for(identity_dir.parent().context("C01 identity root missing")?).await?;
-    let keys = load_nostr_keys(identity_dir).await?.context("No Nostr keys")?;
+    let keys = load_nostr_keys(identity_dir)
+        .await?
+        .context("No Nostr keys")?;
     envelope_recipient(event)?;
-    anyhow::ensure!(event.pubkey == keys.public_key(), "Prepared event signer changed");
-    let proof = if authenticate_request(identity_dir, event).await.is_ok() { event.clone() }
-        else { authenticate_decision(identity_dir, event, false).await?.0 };
+    anyhow::ensure!(
+        event.pubkey == keys.public_key(),
+        "Prepared event signer changed"
+    );
+    let proof = if authenticate_request(identity_dir, event).await.is_ok() {
+        event.clone()
+    } else {
+        authenticate_decision(identity_dir, event, false).await?.0
+    };
     crate::federation::pending::correlation::require_action_time(&proof)?;
     publication::publish(identity_dir, &proof, event, relays, tor_proxy).await
 }
@@ -776,7 +939,9 @@ pub(crate) use lifecycle::{HandshakeAdmission, HandshakeLifecycle};
 
 // C01 source-only integration. The persistent process gate conservatively serializes
 // all handshake identities; never create a fresh gate per RPC or relay.
-use crate::handshake_transport::{Failure, IdentityTransport, PollTransport, QUEUED_MESSAGES, RAW_LIMIT};
+use crate::handshake_transport::{
+    Failure, IdentityTransport, PollTransport, QUEUED_MESSAGES, RAW_LIMIT,
+};
 static HANDSHAKE_TRANSPORT: std::sync::OnceLock<IdentityTransport> = std::sync::OnceLock::new();
 // Disposable tests share the real process-wide transport, just as service
 // admissions do. Serialize fixture polls without replacing or reopening it.
@@ -797,47 +962,84 @@ impl HandshakeSnapshot {
         // Bound borrowed upstream configuration before parsing/copying URLs.
         let mut bytes = 0usize;
         for relay in relays {
-            bytes = bytes.checked_add(relay.len()).and_then(|n| n.checked_add(ID.len()))
-                .filter(|n| *n <= RAW_LIMIT).ok_or(Failure::InvalidExpectations)?;
+            bytes = bytes
+                .checked_add(relay.len())
+                .and_then(|n| n.checked_add(ID.len()))
+                .filter(|n| *n <= RAW_LIMIT)
+                .ok_or(Failure::InvalidExpectations)?;
         }
         let mut urls = Vec::with_capacity(relays.len());
         for relay in relays {
             let url = RelayUrl::parse(relay).map_err(|_| Failure::InvalidExpectations)?;
-            if urls.contains(&url) { return Err(Failure::InvalidExpectations); }
+            if urls.contains(&url) {
+                return Err(Failure::InvalidExpectations);
+            }
             urls.push(url);
         }
-        Ok(Self { eose: vec![false; urls.len()], relays: urls, subscription: SubscriptionId::new(ID) })
+        Ok(Self {
+            eose: vec![false; urls.len()],
+            relays: urls,
+            subscription: SubscriptionId::new(ID),
+        })
     }
     fn freeze(&self, transport: &PollTransport) -> Result<(), Failure> {
-        let pairs: Vec<_> = self.relays.iter()
-            .map(|relay| (relay.as_str(), self.subscription.as_str())).collect();
+        let pairs: Vec<_> = self
+            .relays
+            .iter()
+            .map(|relay| (relay.as_str(), self.subscription.as_str()))
+            .collect();
         transport.expect_subscriptions(&pairs)
     }
-    fn check_setup(&self, transport: &PollTransport, output: &nostr_sdk::pool::Output<()>) -> Result<(), Failure> {
+    fn check_setup(
+        &self,
+        transport: &PollTransport,
+        output: &nostr_sdk::pool::Output<()>,
+    ) -> Result<(), Failure> {
         // Inspect all entries, including an explicit failed entry for a relay
         // that is also present in success. Do not accept partial success.
         let mut refused = false;
         for relay in &self.relays {
             if output.failed.contains_key(relay) || !output.success.contains(relay) {
-                let _ = transport.subscription_failed(relay.as_str(), self.subscription.as_str(), Failure::SubscriptionRefused);
+                let _ = transport.subscription_failed(
+                    relay.as_str(),
+                    self.subscription.as_str(),
+                    Failure::SubscriptionRefused,
+                );
                 refused = true;
             }
         }
-        if output.failed.keys().chain(output.success.iter()).any(|url| !self.relays.contains(url)) {
+        if output
+            .failed
+            .keys()
+            .chain(output.success.iter())
+            .any(|url| !self.relays.contains(url))
+        {
             transport.fail(Failure::UnexpectedSubscription);
             return Err(Failure::UnexpectedSubscription);
         }
-        if refused { Err(Failure::SubscriptionRefused) } else { Ok(()) }
+        if refused {
+            Err(Failure::SubscriptionRefused)
+        } else {
+            Ok(())
+        }
     }
     fn deadline_failed(&self, transport: &PollTransport) {
         for (relay, complete) in self.relays.iter().zip(&self.eose) {
             if !complete {
-                let _ = transport.subscription_failed(relay.as_str(), self.subscription.as_str(), Failure::Timeout);
+                let _ = transport.subscription_failed(
+                    relay.as_str(),
+                    self.subscription.as_str(),
+                    Failure::Timeout,
+                );
             }
         }
     }
-    fn notification(&mut self, transport: &PollTransport, notification: RelayPoolNotification,
-        events: &mut Vec<Event>) -> Result<(), Failure> {
+    fn notification(
+        &mut self,
+        transport: &PollTransport,
+        notification: RelayPoolNotification,
+        events: &mut Vec<Event>,
+    ) -> Result<(), Failure> {
         match notification {
             RelayPoolNotification::Message { relay_url, message } => {
                 // Pass the ORIGINAL SDK relay/message exactly once. Event-only
@@ -845,12 +1047,17 @@ impl HandshakeSnapshot {
                 transport.acknowledge_sdk_message(relay_url.as_str(), &message)?;
                 match message {
                     RelayMessage::EndOfStoredEvents(_) => {
-                        let index = self.relays.iter().position(|url| url == &relay_url)
+                        let index = self
+                            .relays
+                            .iter()
+                            .position(|url| url == &relay_url)
                             .ok_or(Failure::UnexpectedSubscription)?;
                         self.eose[index] = true;
                     }
                     RelayMessage::Event { event, .. } => {
-                        if events.len() == QUEUED_MESSAGES { return Err(Failure::AdmissionOverflow); }
+                        if events.len() == QUEUED_MESSAGES {
+                            return Err(Failure::AdmissionOverflow);
+                        }
                         // Separate bounded staging, not an unbounded SDK fetch stream.
                         events.push(event.into_owned());
                     }
@@ -864,16 +1071,23 @@ impl HandshakeSnapshot {
     }
 }
 
-fn build_handshake_snapshot_client(tor_proxy: Option<&str>, transport: PollTransport) -> Result<Client> {
+fn build_handshake_snapshot_client(
+    tor_proxy: Option<&str>,
+    transport: PollTransport,
+) -> Result<Client> {
     // No signer is installed; this dedicated read-only client cannot sign AUTH.
-    let mut opts = ClientOptions::new().automatic_authentication(false)
+    let mut opts = ClientOptions::new()
+        .automatic_authentication(false)
         .autoconnect(false)
         .sleep_when_idle(SleepWhenIdle::Disabled);
     if let Some(proxy) = tor_proxy {
         let addr = parse_proxy_addr(proxy).context("Invalid Nostr Tor proxy")?;
         opts = opts.connection(Connection::new().proxy(addr).target(ConnectionTarget::All));
     }
-    Ok(Client::builder().opts(opts).websocket_transport(transport).build())
+    Ok(Client::builder()
+        .opts(opts)
+        .websocket_transport(transport)
+        .build())
 }
 
 // Actual lane135 connection-task APIs, retained only for this dedicated caller.
@@ -886,14 +1100,20 @@ struct HandshakeRelayOwners {
 }
 impl HandshakeRelayOwners {
     async fn prepare(&mut self, client: &Client, expected: &[RelayUrl]) -> Result<(), Failure> {
-        if self.attempted { return Err(Failure::NotQuiescent); }
+        if self.attempted {
+            return Err(Failure::NotQuiescent);
+        }
         self.attempted = true;
         // all_relays, not the READ/WRITE-filtered view. Keep even unexpected
         // handles for cleanup; never reduce the frozen expectations to successes.
         self.relays = client.pool().all_relays().await.into_values().collect();
         self.relays.sort_by(|a, b| a.url().cmp(b.url()));
-        if expected.is_empty() || self.relays.len() != expected.len()
-            || expected.iter().any(|url| !self.relays.iter().any(|relay| relay.url() == url)) {
+        if expected.is_empty()
+            || self.relays.len() != expected.len()
+            || expected
+                .iter()
+                .any(|url| !self.relays.iter().any(|relay| relay.url() == url))
+        {
             return Err(Failure::NotQuiescent);
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -901,26 +1121,42 @@ impl HandshakeRelayOwners {
             let mut all_owned = true;
             // Do not short-circuit: every exact handle must opt in BEFORE connect.
             for relay in &self.relays {
-                if !relay.enable_connection_task_ownership() { all_owned = false; }
+                if !relay.enable_connection_task_ownership() {
+                    all_owned = false;
+                }
             }
             self.complete = all_owned;
         }
-        if self.complete { Ok(()) } else { Err(Failure::NotQuiescent) }
+        if self.complete {
+            Ok(())
+        } else {
+            Err(Failure::NotQuiescent)
+        }
     }
 
     async fn shutdown(&self) -> Result<(), Failure> {
         // Signal the entire retained set before waiting for any one producer.
         // Each lane135 shutdown then seals that relay's spawn admission before
         // signaling again and polling its actual retained handle to completion.
-        for relay in &self.relays { relay.disconnect(); }
+        for relay in &self.relays {
+            relay.disconnect();
+        }
         let mut joined = self.complete;
         #[cfg(not(target_arch = "wasm32"))]
         for relay in &self.relays {
-            if relay.shutdown_connection_task().await.is_err() { joined = false; }
+            if relay.shutdown_connection_task().await.is_err() {
+                joined = false;
+            }
         }
         #[cfg(target_arch = "wasm32")]
-        { joined = false; }
-        if joined { Ok(()) } else { Err(Failure::NotQuiescent) }
+        {
+            joined = false;
+        }
+        if joined {
+            Ok(())
+        } else {
+            Err(Failure::NotQuiescent)
+        }
     }
 }
 
@@ -932,8 +1168,12 @@ fn require_sdk_task_join(receipt: Option<&lifecycle::Quiescence>) -> Result<(), 
     receipt.map(|_| ()).ok_or(Failure::NotQuiescent)
 }
 
-fn release_handshake_batch<T>(collection: Result<(), Failure>, cleanup: Result<(), Failure>,
-    sdk_join: Result<(), Failure>, batch: Vec<T>) -> Result<Vec<T>, Failure> {
+fn release_handshake_batch<T>(
+    collection: Result<(), Failure>,
+    cleanup: Result<(), Failure>,
+    sdk_join: Result<(), Failure>,
+    batch: Vec<T>,
+) -> Result<Vec<T>, Failure> {
     // finish carries the adapter's FIRST sticky failure, including a transport
     // error that preceded a later SDK subscription-refusal summary.
     cleanup?;
@@ -942,25 +1182,54 @@ fn release_handshake_batch<T>(collection: Result<(), Failure>, cleanup: Result<(
     Ok(batch)
 }
 
-async fn collect_handshake_snapshot(resources: &mut lifecycle::PollResources,
-    transport: &PollTransport) -> Result<(), Failure> {
+async fn collect_handshake_snapshot(
+    resources: &mut lifecycle::PollResources,
+    transport: &PollTransport,
+) -> Result<(), Failure> {
     // Every object created before the next suspension point lives in the slot,
     // not in this cancellable subfuture. The supervisor owns its cleanup.
-    resources.keys = Some(load_nostr_keys(&resources.identity_dir).await
-        .map_err(|_| Failure::ParserRefused)?.ok_or(Failure::ParserRefused)?);
-    resources.client = Some(build_handshake_snapshot_client(resources.proxy.as_deref(), transport.clone())
-        .map_err(|_| Failure::Transport)?);
-    resources.notifications = Some(resources.client.as_ref().ok_or(Failure::NotQuiescent)?.notifications());
-    let lifecycle::PollResources { keys, snapshot, client, notifications,
-        relay_owners, connect_started, events, handshakes, since, .. } = resources;
+    resources.keys = Some(
+        load_nostr_keys(&resources.identity_dir)
+            .await
+            .map_err(|_| Failure::ParserRefused)?
+            .ok_or(Failure::ParserRefused)?,
+    );
+    resources.client = Some(
+        build_handshake_snapshot_client(resources.proxy.as_deref(), transport.clone())
+            .map_err(|_| Failure::Transport)?,
+    );
+    resources.notifications = Some(
+        resources
+            .client
+            .as_ref()
+            .ok_or(Failure::NotQuiescent)?
+            .notifications(),
+    );
+    let lifecycle::PollResources {
+        keys,
+        snapshot,
+        client,
+        notifications,
+        relay_owners,
+        connect_started,
+        events,
+        handshakes,
+        since,
+        ..
+    } = resources;
     let keys = keys.as_ref().ok_or(Failure::NotQuiescent)?;
     let snapshot = snapshot.as_mut().ok_or(Failure::NotQuiescent)?;
     let client = client.as_ref().ok_or(Failure::NotQuiescent)?;
     let notifications = notifications.as_mut().ok_or(Failure::NotQuiescent)?;
     let since = *since;
     let our_pk = keys.public_key();
-    let mut filter = Filter::new().kind(Kind::EncryptedDirectMessage).pubkey(our_pk).limit(50);
-    if let Some(ts) = since { filter = filter.since(ts); }
+    let mut filter = Filter::new()
+        .kind(Kind::EncryptedDirectMessage)
+        .pubkey(our_pk)
+        .limit(50);
+    if let Some(ts) = since {
+        filter = filter.since(ts);
+    }
     async {
         for relay in &snapshot.relays {
             if !matches!(client.add_relay(relay.clone()).await, Ok(true)) {
@@ -1031,21 +1300,36 @@ async fn collect_handshake_snapshot(resources: &mut lifecycle::PollResources,
     }.await
 }
 
-fn decode_handshake_event(keys: &Keys, event: &Event, since: Option<Timestamp>)
-    -> Result<Option<IncomingHandshake>, Failure> {
-    if event.verify().is_err() || event.kind != Kind::EncryptedDirectMessage
+fn decode_handshake_event(
+    keys: &Keys,
+    event: &Event,
+    since: Option<Timestamp>,
+) -> Result<Option<IncomingHandshake>, Failure> {
+    if event.verify().is_err()
+        || event.kind != Kind::EncryptedDirectMessage
         || envelope_recipient(event).ok() != Some(keys.public_key())
-        || since.map(|ts| event.created_at < ts).unwrap_or(false) {
+        || since.map(|ts| event.created_at < ts).unwrap_or(false)
+    {
         return Err(Failure::ParserRefused);
     }
-    if event.pubkey == keys.public_key() { return Ok(None); }
+    if event.pubkey == keys.public_key() {
+        return Ok(None);
+    }
     // Unrelated ciphertext / unknown legacy payload remains non-actionable.
-    let Ok(plaintext) = nip44::decrypt(keys.secret_key(), &event.pubkey, &event.content) else { return Ok(None); };
-    let Ok(message) = serde_json::from_str::<HandshakeMessage>(&plaintext) else { return Ok(None); };
+    let Ok(plaintext) = nip44::decrypt(keys.secret_key(), &event.pubkey, &event.content) else {
+        return Ok(None);
+    };
+    let Ok(message) = serde_json::from_str::<HandshakeMessage>(&plaintext) else {
+        return Ok(None);
+    };
     Ok(Some(IncomingHandshake {
-        signed_event: event.clone(), event_id: event.id.to_hex(), event_created_at: event.created_at.as_u64(),
-        from_nostr_pubkey: event.pubkey.to_hex(), from_nostr_npub: event.pubkey.to_bech32().unwrap_or_default(),
-        message, timestamp: event.created_at.to_human_datetime(),
+        signed_event: event.clone(),
+        event_id: event.id.to_hex(),
+        event_created_at: event.created_at.as_u64(),
+        from_nostr_pubkey: event.pubkey.to_hex(),
+        from_nostr_npub: event.pubkey.to_bech32().unwrap_or_default(),
+        message,
+        timestamp: event.created_at.to_human_datetime(),
     }))
 }
 

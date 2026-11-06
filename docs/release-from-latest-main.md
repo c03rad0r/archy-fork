@@ -1,159 +1,120 @@
-# Release OTA and ISO from latest `main`
+# Release OTA and ISO from immutable reviewed source
 
-This is the operator handoff for producing a release from whatever commit is
-the reviewed tip of `main` at the time. A release is not ready merely because
-the artifacts build. Every active regression, live-node acceptance, mirror and
-publication gate below must pass.
+Current target: **2.0.1-alpha**. The numeric patch must exceed deployed
+`2.0.0-alpha+uat`: the updater ignores suffixes when comparing versions.
 
-## 1. Freeze an exact reviewed source revision
+## 1. Lead-owned review and freeze
 
-Use a fresh clone or clean worktree. Do not build from an UAT node or a dirty
-tree.
+Read unresolved entries in `docs/post-1.8.22-regressions-20261001.md` and the
+current operator acceptance ledger. Record every ngit proposal disposition and
+accepted merge commit. The original 20 proposals plus aggregate are applied at
+`c32a925647eab63ba0f1cac7e6bd135b857d5b7b`; subsequent dirty fixes need separate
+review and acceptance. Ref parity does not prove proposal disposition.
+
+Prepare version declarations, lockfiles, generated catalogs and curated release
+notes **before** the source freeze. Review/merge once on ngit and mirror the
+exact accepted commits to Gitea. The lead creates the annotated release tag on
+that immutable versioned commit, under separate publication authority. Never
+retarget a published tag. Use a fresh clean checkout (detached at the tag is
+supported). Record HEAD and the annotated tag object, not just its peeled commit.
 
 ```bash
-git switch main
-git pull --ff-only ngit main
 git status --short
-git rev-parse HEAD
+git rev-parse HEAD refs/tags/v2.0.1-alpha refs/tags/v2.0.1-alpha^{commit}
+python3 scripts/check-git-mirrors.py --local --ref refs/tags/v2.0.1-alpha
 python3 scripts/check-git-mirrors.py --local --all
+python3 scripts/release_payload.py source --version 2.0.1-alpha
 ```
 
-`git status --short` must be empty. The full mirror audit must show matching
-advertised branches/tags on ngit and Gitea. Inventory and resolve any unrelated
-drift; never force-push, delete refs, or rewrite published history merely to
-make the check green. Record the accepted ngit proposal and merge commit in the
-release acceptance ledger.
+Both reviewed main and annotated tag objects must match both mirrors before
+publication. Inventory unrelated advertised-history drift explicitly. No
+independent mirror merges, force pushes, or rewriting published history.
 
-Read and retain every unchecked item in:
+## 2. Prepare unsigned pending OTA artifacts
 
-- `docs/post-1.8.22-regressions-20261001.md`
-- the current release acceptance ledger and UAT checklist
-
-Run the source gates and the documented live-node matrix. On a node with
-installed apps, backend tests must run only through the isolation wrapper:
+Set `AAPT` and `APKSIGNER` to the installed Android SDK tools if they are not on
+PATH. Packaging checks the APK's actual version against node metadata, v1/v2/v3
+signatures (including the min-SDK-21 v1 path), and existing certificate pin.
+Qualified code58 is `0.5.38-debug`, SHA256
+`02a743a022900e21e054cf795570f82415f1fd02ab30a76c149064d187d6bd7e`.
 
 ```bash
-scripts/test-backend-isolated.sh
-tests/release/run.sh
-python3 scripts/check-app-catalog-drift.py --release --strict
+bash scripts/create-release.sh 2.0.1-alpha --dry-run
+flock /tmp/opencode/release-heavy.lock bash scripts/create-release.sh 2.0.1-alpha
 ```
 
-Keep source/unit results separate from actual-node acceptance. In particular,
-prove that paid-file recovery never makes a second payment and that app cleanup
-preserves wallets, persistent data, and uninstall decisions.
+This runs the release harness, locked/offline native backend build, frontend,
+AIUI and radio builds, then stages artifacts under `releases/v2.0.1-alpha/` and
+an **unsigned** manifest under `releases/pending/v2.0.1-alpha/manifest.json`.
+There are no test bypass flags. Backend tests use the isolated runner. All full
+UI/Rust/ISO builds and heavy fixtures take the shared lock for the entire run.
 
-## 2. Prepare and sign the OTA release
+Preparation does not bump source versions, commit, create a tag, sign, or promote
+the public feed. It refuses existing candidate paths: retain failed attempts
+and investigate rather than overwrite possibly signed evidence. AIUI BUILD-INFO
+records the same clean commit as the manifest and annotated tag. Source mutation
+during builds is a failure, not permission to attribute dirty bytes to HEAD.
 
-Choose a new SemVer that has never been published. Do not move or replace an
-existing release tag. Curate the new top entry in `CHANGELOG.md`, then preview:
+The frontend archive is flat. It carries exact Companion APK/JSON bytes and all
+runtime scripts/configs, including newly added D09/C01/network/typed helpers.
+`archipelago-runtime/RELEASE-PAYLOAD.json` declares the version, source commit and
+per-file SHA256. Archive verification rejects missing, stale, duplicate, linked,
+mis-permissioned or nested payloads. Payload delivery is not privileged
+installation/admission authority.
+
+## 3. Operator signing, then ISO build
+
+Only after artifact inputs exist, preparation prints the exact pending-manifest
+signing command. Run that command on the operator terminal. `sign-manifest.sh`
+requires an explicit pending path, validates staged bytes and frozen source, and
+uses the staged native verifier. Missing signers fail. Never provide mnemonic
+material to an agent, command line, report or file.
+
+The ISO wrapper consumes the signed **pending** manifest; publishing the live
+feed first is neither needed nor permitted as a build prerequisite.
 
 ```bash
-release_version=X.Y.Z-alpha
-scripts/create-release.sh "$release_version" --dry-run
+flock /tmp/opencode/release-heavy.lock bash scripts/build-iso-release.sh
 ```
 
-When all gates and review are complete, run the real preparation from clean
-`main` in an interactive terminal:
+The wrapper rechecks source/tag, manifest bytes/signature, release tests, catalog
+and Companion. It extracts the exact verified frontend archive for the builder,
+then compares its entire web payload against the ISO's extracted bytes. Only a
+newly created unambiguous ISO is accepted. Smoke and QEMU gates are mandatory.
+The successful build prints the exact ISO signing command once its input exists.
+The ISO signer refuses to overwrite an existing checksum document.
+
+Kernel-lane checks must prove the selected ISO boot kernel and installed kernel
+are fixed Debian `6.12.113-1` or later. Installed and **running** evidence are
+distinct; an installed update does not fix a still-running vulnerable kernel.
+QEMU boot is not physical install/reboot acceptance.
+
+## 4. Upload and verify; lead promotes the feed separately
+
+After signing, artifact acceptance and explicit publication authority:
 
 ```bash
-scripts/create-release.sh "$release_version"
+flock /tmp/opencode/release-heavy.lock bash scripts/publish-release-assets.sh 2.0.1-alpha gitea-vps2
 ```
 
-The script builds the backend, frontend, AIUI and radio tools, creates a signed
-pending manifest and staged OTA artifacts, commits the release preparation, and
-creates annotated tag `v$release_version`. During the signing prompt, paste the
-24-word release master mnemonic **once**, press Enter, then Ctrl-D on the next
-line. Never put the mnemonic in a command, file, chat, log, or Git. Do not use
-`RELEASE_MASTER_MNEMONIC` for the normal operator ceremony.
+The uploader checks clean tagged source, manifest source, exact mirrored refs,
+local hashes and cryptographic signatures. It uploads OTA and signed ISO assets,
+verifies public OTA downloads, release links, and full ISO/checksum/signature
+download hashes. It never merges branches, pushes tags, commits, or promotes the
+feed. Credentials stay in the credential helper. ISO signed JSON must describe
+the actual ISO, independently of the text checksum file.
 
-If an already-prepared pending manifest needs signing on the offline/operator
-terminal, first ensure the release binary was built from the exact frozen
-commit, then run:
+The lead retains the upload receipts and required installed/physical/UAT
+acceptance, then prepares a canonical reviewed feed-promotion commit containing
+the exact verified signed manifest in both feed paths. Mirror that exact accepted
+commit, keeping the immutable build tag unchanged. Recheck both mirrors and public
+downloads after promotion. Do not rebuild/tag from the feed-promotion commit.
 
-```bash
-bash scripts/sign-manifest.sh \
-  "releases/pending/v${release_version}/manifest.json"
-```
+## 5. Acceptance remains separate
 
-The script cryptographically verifies the result against the public release
-root pinned in the binary. A failed verification is a hard stop.
-
-Review the preparation commit, tag target, staged artifacts and signature. Push
-the exact reviewed commit/tag to both publication mirrors according to the
-ngit-first workflow; do not create independent merges on each platform.
-
-## 3. Build and sign the installer ISO
-
-The ISO builder requires clean `main`, matching versions, the annotated tag and
-the signed live manifest. After OTA publication has safely promoted the live
-manifest (next section), return to the exact tagged clean tree and run:
-
-```bash
-scripts/build-iso-release.sh
-```
-
-For a normal release, do **not** pass `--skip-gates` or `--no-qemu`. The command
-runs the release harness, strict catalog check, artifact checks, ISO build,
-mount-level smoke test and headless QEMU boot. Keep its final PASS summary as
-release evidence.
-
-Sign the generated ISO checksum document in the operator ceremony:
-
-```bash
-iso_path=/absolute/path/to/archipelago-${release_version}.iso
-bash scripts/sign-iso-checksums.sh "$iso_path"
-core/target/release/archipelago ceremony verify \
-  "$iso_path.sha256.json"
-sha256sum -c "$iso_path.sha256"
-```
-
-The signing script again expects one mnemonic paste, Enter, then Ctrl-D. It
-does not place the mnemonic on disk.
-
-## 4. Publish without exposing incomplete updates
-
-Configure the Gitea remote with a public HTTPS URL and keep its credentials in
-Git's credential helper, never in the remote URL. Then run:
-
-```bash
-scripts/publish-release-assets.sh "$release_version" gitea-vps2
-```
-
-This script deliberately pushes the tag first, creates the release, uploads and
-byte-verifies the OTA assets, and pushes the manifest-bearing `main` last. When
-the signed ISO files exist, the same command attaches and verifies them. Never
-manually publish `releases/manifest.json` before its referenced assets are
-downloadable and verified.
-
-After publishing, mirror the exact accepted `main` commit and annotated tag to
-ngit and Gitea, then verify both:
-
-```bash
-python3 scripts/check-git-mirrors.py --local \
-  --ref "refs/tags/v${release_version}"
-python3 scripts/check-git-mirrors.py --local --all
-scripts/check-release-assets.sh releases/manifest.json
-```
-
-A failed push, missing ref, tag-object mismatch, unavailable mirror, incomplete
-asset, or mismatched byte hash blocks publication. A main-only check is not full
-historical mirror parity.
-
-## 5. Canary and final acceptance
-
-Before announcing the release:
-
-1. Apply OTA to one non-critical canary from the signed manifest.
-2. Reboot it and verify management health, signer/native identity, installed and
-   deliberately removed apps, wallet state, persistent app data, terminal,
-   networking/FIPS, and the active regression checklist.
-3. Exercise rollback/recovery without changing wallets or app data.
-4. Boot the ISO in QEMU and on representative physical hardware; perform a clean
-   install and an upgrade-path check, then repeat the same acceptance matrix.
-5. Verify public release downloads and both Git mirrors once more. Record exact
-   commit, annotated tag object, artifact hashes, signer verification, node
-   evidence, ngit proposal/merge, known deferrals and operator acceptance in the
-   release ledger.
-
-Do not call the release complete if any required live acceptance, signature,
-mirror, asset, OTA reboot/rollback, or ISO boot/install result is missing.
+Source tests, synthetic artifacts and healthy services do not establish release
+acceptance. Retain independent evidence for immutable artifacts, normal native
+startup, guarded installed migration, OTA canary/reboot/rollback, clean ISO
+install, physical hardware and operator acceptance. Paid-file recovery must never
+repay; preserve wallets, persistent data and uninstall decisions. Record remaining
+deferrals honestly. No missing acceptance becomes a pass through this workflow.

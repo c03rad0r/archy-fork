@@ -154,7 +154,7 @@ class Corrections(unittest.TestCase):
         # Use the actual readmission path, not a synthetic grant override.
         v = self.o.store.value
         index = {k: self.binding[k] for k in ('target_binding_digest', 'composition_digest', 'transaction_id')}
-        history = {k: v[k] for k in ('requests', 'consumed', 'grants', 'epochs', 'readmissions')}
+        history = owner.consumption_history(v)
         record = dict(index, schema_version=1, predecessor_epoch_id=v['epoch'], head_sequence=v['sequence'],
                       observed_boot_id=owner.boot_id(), preserved_head_digest=wire.digest(wire.canonical(v['receipt'])),
                       preserved_journal_digest=wire.digest(wire.canonical({'receipts': v['journal'], 'intents': v['intents']})),
@@ -165,8 +165,6 @@ class Corrections(unittest.TestCase):
         store.atomic(self.root / 'readmission.json', wire.canonical(record))
         old = self.o.store
         self.o.readmit()
-        os.close(old.fd)
-        os.close(old.head_fd)
         with self.assertRaisesRegex(PermissionError, 'GRANT_INVALID'):
             client.convenience(self.binding, 'recover', 'manual')
         refreshed = dict(self.binding, grants={r: 'd' * 64 for r in self.binding['grants']})
@@ -223,10 +221,14 @@ class Corrections(unittest.TestCase):
                 self.state.update(ActiveState='inactive', MainPID='0', InvocationID='')
                 return ''
             raise AssertionError('unexpected manager command: ' + str(args))
+        def process(pid):
+            if self.state['MainPID'] != str(pid):
+                raise FileNotFoundError('fixture process exited')
+            return dict(pid=pid, start_ticks=123, boot_id=self.o.boot)
         new = [patch.dict(owner.DESTINATIONS, paths, clear=True),
                patch.object(owner, 'service', side_effect=lambda: dict(self.state)),
                patch.object(owner, 'command', side_effect=command),
-               patch.object(owner, 'process', return_value=dict(pid=4242, start_ticks=123, boot_id=self.o.boot)),
+               patch.object(owner, 'process', side_effect=process),
                patch.object(owner, 'read', side_effect=lambda p: b'helper' if str(p) == '/usr/libexec/archipelago-d09-prepare-workspace' else original_read(p)),
                patch('builtins.open', side_effect=lambda p, *a, **kw: io.BytesIO(b'prerequisite backend') if str(p) == '/proc/4242/exe' else original_open(p, *a, **kw))]
         for p in new:
@@ -237,7 +239,7 @@ class Corrections(unittest.TestCase):
     def test_grant_a_starts_once_then_real_client_can_submit_apply(self):
         self.prerequisite_fixture()
         with self.assertRaisesRegex(PermissionError, 'DISPATCH_PENDING'):
-            client.convenience(self.binding, 'prepare', None)
+            client.convenience(self.binding, 'prepare', None, self.binding['release_identity'], 'a' * 32)
         self.assertEqual(self.o.store.value['sequence'], 0)
         first = self.o.worker_call({'method': 'activate_prerequisite'}, (1, 0, 0))
         self.assertTrue(first['prerequisite_started'])
@@ -253,7 +255,7 @@ class Corrections(unittest.TestCase):
                 return '0::/system.slice/archipelago.service\n'
             return original(path, *args, **kwargs)
         with patch.object(pathlib.Path, 'read_text', cgroup):
-            self.assertEqual(client.convenience(self.binding, 'prepare', None)['status'], 'ACCEPTED')
+            self.assertEqual(client.convenience(self.binding, 'prepare', None, self.binding['release_identity'], 'a' * 32)['status'], 'ACCEPTED')
         with self.assertRaises(PermissionError):
             self.o.worker_call({'method': 'activate_prerequisite'}, (1, 0, 0))
         self.assertEqual(sum(c[1] == 'start' for c in self.commands), 1)
@@ -277,7 +279,7 @@ class Corrections(unittest.TestCase):
         self.assertFalse(owner.PERMIT.exists())
         self.assertFalse(self.commands)
 
-    def test_grant_a_lost_manager_reply_is_held_never_restarted(self):
+    def test_grant_a_lost_submission_reply_is_observed_never_restarted(self):
         self.prerequisite_fixture()
         original = owner.command.side_effect
         def lost(*args):
@@ -287,12 +289,12 @@ class Corrections(unittest.TestCase):
             return value
         with patch.object(owner, 'command', side_effect=lost), self.assertRaises(TimeoutError):
             self.o.worker_call({'method': 'activate_prerequisite'}, (1, 0, 0))
-        self.assertEqual(self.o.store.value['prerequisite']['state'], 'START_UNCERTAIN')
-        with self.assertRaises(PermissionError):
-            self.o.worker_call({'method': 'activate_prerequisite'}, (1, 0, 0))
+        self.assertEqual(self.o.store.value['prerequisite']['state'], 'START_INTENT')
+        self.assertTrue(owner.PERMIT.exists())
+        self.assertTrue(self.o.worker_call({'method': 'activate_prerequisite'}, (1, 0, 0))['prerequisite_started'])
         self.assertFalse(owner.PERMIT.exists())
         self.assertEqual(sum(c[1] == 'start' for c in self.commands), 1)
-        self.assertEqual(self.state['ActiveState'], 'inactive')
+        self.assertEqual(self.state['ActiveState'], 'active')
 
 
 if __name__ == '__main__':

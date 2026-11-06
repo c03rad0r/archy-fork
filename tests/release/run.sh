@@ -78,6 +78,7 @@ stage "first-boot-retry" python3 tests/regression/first-boot-retry.py
 stage "demo-rpc-parity" timeout 120 node neode-ui/scripts/mock-rpc-parity.mjs
 stage "demo-resumable-uploads" timeout 120 node --test neode-ui/scripts/demo-upload-test.mjs
 stage "companion-signature-regression" python3 scripts/tests/test_companion_apk_verification.py
+stage "release-payload-regression" python3 scripts/tests/test_release_payload.py
 stage "cargo-fmt"        timeout 240 cargo fmt --manifest-path core/Cargo.toml --all --check
 stage "app-build-contexts" python3 tests/regression/app-build-contexts.py
 stage "ota-runtime-firstboot" python3 tests/regression/ota-runtime-firstboot.py
@@ -152,7 +153,7 @@ stage "ui-type-check"    bash -c 'cd neode-ui && npm run --silent type-check'
 # failure (kept on disk so a scrolled-off terminal is not the end of it).
 ui_unit_tests() {
   local log; log=$(mktemp -t vitest-gate.XXXXXX.log)
-  if ( cd neode-ui && npx vitest run --silent ) >"$log" 2>&1; then
+  if ( cd neode-ui && npx vitest run --silent --maxWorkers=1 ) >"$log" 2>&1; then
     tail -4 "$log"; rm -f "$log"; return 0
   fi
   echo "──── vitest FAILED — full log kept at $log ────"

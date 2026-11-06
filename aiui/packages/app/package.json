@@ -47,6 +47,7 @@
     "@types/markdown-it": "^14.1.2",
     "@vitejs/plugin-basic-ssl": "^2.1.4",
     "@vitejs/plugin-vue": "^6.0.4",
+    "@vue/test-utils": "2.4.6",
     "duck-duck-scrape": "^2.2.7",
     "eslint": "^10.0.2",
     "eslint-plugin-vue": "^10.8.0",

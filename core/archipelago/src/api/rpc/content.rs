@@ -398,7 +398,13 @@ impl RpcHandler {
         };
 
         // Resolve actual file size from disk
-        if let Ok(file) = content_server::open_shared_content(&self.config.data_dir, self.config.runtime_data_dir(), &item.filename).await {
+        if let Ok(file) = content_server::open_shared_content(
+            &self.config.data_dir,
+            self.config.runtime_data_dir(),
+            &item.filename,
+        )
+        .await
+        {
             item.size_bytes = file.metadata().await?.len();
         }
 
@@ -986,7 +992,13 @@ impl RpcHandler {
         )
         .await
         .context("Paid file could not be saved; retry delivery without paying again")?;
-        if let Err(error) = file_cached_purchase_in_files(&self.config.data_dir, self.config.runtime_data_dir(), &item).await {
+        if let Err(error) = file_cached_purchase_in_files(
+            &self.config.data_dir,
+            self.config.runtime_data_dir(),
+            &item,
+        )
+        .await
+        {
             tracing::warn!("Lightning purchase cached; optional Files copy failed: {error:#}");
         }
         cached_purchase_response(&self.config.data_dir, onion, content_id, cache_only, 0).await
@@ -1185,7 +1197,13 @@ impl RpcHandler {
         )
         .await
         .context("Paid file could not be saved; retry delivery without paying again")?;
-        if let Err(error) = file_cached_purchase_in_files(&self.config.data_dir, self.config.runtime_data_dir(), &item).await {
+        if let Err(error) = file_cached_purchase_in_files(
+            &self.config.data_dir,
+            self.config.runtime_data_dir(),
+            &item,
+        )
+        .await
+        {
             tracing::warn!("On-chain purchase cached; optional Files copy failed: {error:#}");
         }
         cached_purchase_response(&self.config.data_dir, onion, content_id, cache_only, 0).await

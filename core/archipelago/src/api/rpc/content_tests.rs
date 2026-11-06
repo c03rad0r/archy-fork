@@ -61,7 +61,10 @@ async fn files_copy_routes_media_and_sanitizes_the_filename() {
         );
     }
     assert!(!dir.path().join("filebrowser").exists());
-    assert!(crate::content_owned::list_owned_checked(runtime.path()).await.unwrap().is_empty());
+    assert!(crate::content_owned::list_owned_checked(runtime.path())
+        .await
+        .unwrap()
+        .is_empty());
 }
 
 #[tokio::test]
@@ -121,17 +124,49 @@ async fn data_root_split_shared_file_uses_runtime_but_retains_private_catalog() 
         description: String::new(),
         added_at: "now".into(),
     };
-    tokio::fs::create_dir(runtime.path().join("filebrowser")).await.unwrap();
-    tokio::fs::write(runtime.path().join("filebrowser/clip.bin"), b"bytes").await.unwrap();
-    content_server::add_item(manager.path(), item.clone()).await.unwrap();
-    content_server::ensure_payment_source_available_with_runtime(manager.path(), runtime.path(), &item).await.unwrap();
-    let mut file = content_server::open_shared_content(manager.path(), runtime.path(), &item.filename).await.unwrap();
+    tokio::fs::create_dir(runtime.path().join("filebrowser"))
+        .await
+        .unwrap();
+    tokio::fs::write(runtime.path().join("filebrowser/clip.bin"), b"bytes")
+        .await
+        .unwrap();
+    content_server::add_item(manager.path(), item.clone())
+        .await
+        .unwrap();
+    content_server::ensure_payment_source_available_with_runtime(
+        manager.path(),
+        runtime.path(),
+        &item,
+    )
+    .await
+    .unwrap();
+    let mut file =
+        content_server::open_shared_content(manager.path(), runtime.path(), &item.filename)
+            .await
+            .unwrap();
     let mut bytes = Vec::new();
-    tokio::io::AsyncReadExt::read_to_end(&mut file, &mut bytes).await.unwrap();
+    tokio::io::AsyncReadExt::read_to_end(&mut file, &mut bytes)
+        .await
+        .unwrap();
     assert_eq!(bytes, b"bytes");
-    assert!(content_server::ensure_payment_source_available(manager.path(), &item).await.is_err());
-    assert_eq!(content_server::load_catalog(manager.path()).await.unwrap().items.len(), 1);
-    assert!(content_server::load_catalog(runtime.path()).await.unwrap().items.is_empty());
+    assert!(
+        content_server::ensure_payment_source_available(manager.path(), &item)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        content_server::load_catalog(manager.path())
+            .await
+            .unwrap()
+            .items
+            .len(),
+        1
+    );
+    assert!(content_server::load_catalog(runtime.path())
+        .await
+        .unwrap()
+        .items
+        .is_empty());
     assert!(!manager.path().join("filebrowser").exists());
 }
 

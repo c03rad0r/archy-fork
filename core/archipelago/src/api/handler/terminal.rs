@@ -58,8 +58,11 @@ struct ClientMessage {
     rows: Option<u16>,
 }
 
-pub(crate) fn state_dir() -> PathBuf {
-    std::env::var_os("ARCHY_SESSION_STATE_DIR")
+pub(crate) fn state_dir() -> Result<PathBuf> {
+    if crate::host_access::installed() {
+        return Ok(crate::session::session_root()?.join("sessions"));
+    }
+    Ok(std::env::var_os("ARCHY_SESSION_STATE_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             if let Some(xdg) = std::env::var_os("XDG_STATE_HOME") {
@@ -74,7 +77,7 @@ pub(crate) fn state_dir() -> PathBuf {
             } else {
                 PathBuf::from("/var/lib/archipelago/sessions")
             }
-        })
+        }))
 }
 
 fn valid_id(id: &str) -> bool {
@@ -147,7 +150,7 @@ pub(crate) async fn list_response() -> Result<Response<hyper::Body>> {
         .status(StatusCode::OK)
         .header("Content-Type", "application/json")
         .body(hyper::Body::from(serde_json::to_vec(
-            &list(&state_dir()).await?,
+            &list(&state_dir()?).await?,
         )?))?)
 }
 
@@ -238,6 +241,7 @@ async fn pane_in_workspace(target: &str, workspace: &str) -> bool {
 }
 
 pub(crate) async fn create(body: &[u8]) -> Result<Response<hyper::Body>> {
+    let metadata_dir = state_dir()?;
     let request: CreateRequest = serde_json::from_slice(body).unwrap_or(CreateRequest {
         name: None,
         workspace: None,
@@ -260,7 +264,17 @@ pub(crate) async fn create(body: &[u8]) -> Result<Response<hyper::Body>> {
     let literal_workspace = workspace.replace('#', "##");
     let output = match Command::new("tmux")
         .current_dir("/")
-        .args(["new-session", "-d", "-P", "-F", "#{pane_id}", "-s", &tmux_name, "-c", &literal_workspace])
+        .args([
+            "new-session",
+            "-d",
+            "-P",
+            "-F",
+            "#{pane_id}",
+            "-s",
+            &tmux_name,
+            "-c",
+            &literal_workspace,
+        ])
         .output()
         .await
     {
@@ -284,8 +298,13 @@ pub(crate) async fn create(body: &[u8]) -> Result<Response<hyper::Body>> {
     // tmux silently falls back to HOME or / if -c cannot be entered. Check the
     // actual pane before claiming/persisting a workspace, including a directory
     // disappearing between runtime validation and the server's spawn.
-    let pane = std::str::from_utf8(&output.stdout).ok().and_then(|s| s.strip_suffix('\n'));
-    let pane = pane.filter(|s| s.strip_prefix('%').is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())));
+    let pane = std::str::from_utf8(&output.stdout)
+        .ok()
+        .and_then(|s| s.strip_suffix('\n'));
+    let pane = pane.filter(|s| {
+        s.strip_prefix('%')
+            .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+    });
     if pane.is_none() || !pane_in_workspace(pane.unwrap(), &workspace).await {
         remove_new_session(&tmux_name).await?;
         return Ok(build_response(
@@ -307,7 +326,7 @@ pub(crate) async fn create(body: &[u8]) -> Result<Response<hyper::Body>> {
         tmux: tmux_name,
         updated_at: chrono::Utc::now().timestamp(),
     };
-    if let Err(error) = write_record(&state_dir(), &record).await {
+    if let Err(error) = write_record(&metadata_dir, &record).await {
         // This request created exactly this session. Failed persistence must
         // not leave an untracked shell, or disturb any pre-existing session.
         match remove_new_session(&record.tmux).await {
@@ -339,7 +358,7 @@ pub(crate) async fn websocket(req: Request<hyper::Body>) -> Result<Response<hype
         })
         .unwrap_or("")
         .to_string();
-    let record = read_record(&state_dir(), &id).await?;
+    let record = read_record(&state_dir()?, &id).await?;
     if !tmux_alive(&record.tmux).await {
         return Ok(build_response(
             StatusCode::CONFLICT,
@@ -417,8 +436,13 @@ mod runtime_workspace_tests {
         );
         ensure!(!Path::new("/run/archipelago-c01/manager/Work").exists());
         for option in ["base-index", "pane-base-index"] {
-            ensure!(Command::new("tmux").current_dir("/")
-                .args(["set-option", "-g", option, "1"]).output().await?.status.success());
+            ensure!(Command::new("tmux")
+                .current_dir("/")
+                .args(["set-option", "-g", option, "1"])
+                .output()
+                .await?
+                .status
+                .success());
         }
         let mut records = Vec::new();
         for body in [
@@ -468,7 +492,7 @@ mod runtime_workspace_tests {
                 }
             })
             .await??;
-            let saved = read_record(&state_dir(), &record.id).await?;
+            let saved = read_record(&state_dir()?, &record.id).await?;
             ensure!(saved.workspace == expected && saved.tmux == record.tmux);
             records.push(record);
         }
@@ -511,7 +535,7 @@ mod runtime_workspace_tests {
             runtime_workspace("/home/runtime-fixture/created-default", true).await?
                 == Some("/home/runtime-fixture/created-default".into())
         );
-        let listed = list(&state_dir()).await?;
+        let listed = list(&state_dir()?).await?;
         ensure!(listed.len() == records.len());
         for record in records {
             let reconnected = listed.iter().find(|item| item.id == record.id).unwrap();

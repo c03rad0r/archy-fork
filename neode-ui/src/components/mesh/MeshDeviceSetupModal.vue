@@ -24,12 +24,10 @@
         <div v-if="probing" class="py-1">
           <div class="flex items-center justify-between text-white/60 text-sm mb-1.5">
             <span>{{ probeStage }}</span>
-            <span class="text-white/40 text-xs tabular-nums">{{ Math.round(probeProgress) }}%</span>
           </div>
           <div class="h-1.5 rounded-full bg-white/10 overflow-hidden">
             <div
-              class="h-full rounded-full bg-orange-400/80 transition-[width] duration-500 ease-linear"
-              :style="{ width: probeProgress + '%' }"
+              class="h-full w-1/3 animate-pulse rounded-full bg-orange-400/80"
             ></div>
           </div>
         </div>
@@ -157,10 +155,10 @@
           <button class="glass-button px-4 py-2 rounded-lg text-sm" @click="step = 1">Back</button>
           <button
             class="flex-1 glass-button px-4 py-2 rounded-lg text-sm font-medium bg-red-500/80 hover:bg-red-500 text-white disabled:opacity-50"
-            :disabled="!flashFamily || !flashBoard || !flashConfirmed || starting"
+            :disabled="!flashFamily || !flashBoard || !flashConfirmed || starting || probing || checkingFlash"
             @click="startFlash"
           >
-            {{ starting ? 'Starting…' : 'Erase & Flash Now' }}
+            {{ probing ? 'Probing radio…' : checkingFlash ? 'Checking flash status…' : starting ? 'Starting…' : 'Erase & Flash Now' }}
           </button>
         </div>
       </template>
@@ -176,13 +174,14 @@
             ></div>
           </div>
           <p v-if="flashJob?.error" class="text-xs text-red-400 mt-3">{{ flashJob.error }}</p>
+          <p v-if="error" class="text-xs text-red-400 mt-3">{{ error }}</p>
         </div>
         <div class="mt-3 rounded-xl bg-black/30 border border-white/10 p-2 h-32 overflow-y-auto font-mono text-[10px] text-white/50 leading-relaxed">
           <div v-for="(line, i) in (flashJob?.log_tail ?? []).slice(-40)" :key="i">{{ line }}</div>
         </div>
         <div class="flex gap-2 mt-4">
           <button
-            v-if="flashJob?.stage === 'downloading' && flashJob?.active"
+            v-if="['queued', 'downloading'].includes(flashJob?.stage ?? '') && flashJob?.active"
             class="glass-button px-4 py-2 rounded-lg text-sm"
             @click="cancelFlash"
           >
@@ -304,29 +303,24 @@ const error = ref('')
 const probing = ref(false)
 const probe = ref<MeshDeviceProbe | null>(null)
 const probeError = ref('')
+let flashViewGeneration = 0
 
-// Time-driven probe progress: the probe RPC is a single opaque call that can
-// take ~5-30s (boot settle + up to three firmware handshakes), so the bar
-// advances on a clock toward 92% and snaps to 100% when the result lands.
-const probeProgress = ref(0)
+// The probe has no measurable percentage. Show an indeterminate indicator
+// and elapsed-time guidance until the bounded RPC supplies a result.
 const probeStage = ref('Waiting for the radio to boot…')
 let probeTicker: ReturnType<typeof setInterval> | null = null
 function startProbeProgress() {
   stopProbeProgress()
-  probeProgress.value = 0
   probeStage.value = 'Waiting for the radio to boot…'
   const startedAt = Date.now()
   probeTicker = setInterval(() => {
     const elapsed = (Date.now() - startedAt) / 1000
-    // ~92% at 30s, decelerating — never looks stuck, never lies "done".
-    probeProgress.value = Math.min(92, 100 * (1 - Math.exp(-elapsed / 11)))
     if (elapsed >= 4) probeStage.value = 'Detecting firmware…'
     if (elapsed >= 18) probeStage.value = 'Still checking (radios can be slow to answer)…'
   }, 400)
 }
-function stopProbeProgress(done = false) {
+function stopProbeProgress() {
   if (probeTicker) { clearInterval(probeTicker); probeTicker = null }
-  if (done) probeProgress.value = 100
 }
 
 const devicePath = computed(() => mesh.flashFlowPath ?? mesh.undismissedDetectedDevices[0] ?? '')
@@ -389,7 +383,10 @@ const rfPreset = computed(() => {
 })
 
 // (Re)probe + (re)apply presets each time a new device surfaces the modal
-watch([show, devicePath], async ([visible]) => {
+watch([show, devicePath], async ([visible], _old, onCleanup) => {
+  flashViewGeneration++
+  let current = true
+  onCleanup(() => { current = false; stopProbeProgress() })
   if (!visible) {
     stopFlashPoll()
     return
@@ -423,18 +420,21 @@ watch([show, devicePath], async ([visible]) => {
   const path = devicePath.value
   try {
     const res = await mesh.probeDevice(path)
-    if (devicePath.value === path) probe.value = res
+    if (current && devicePath.value === path) probe.value = res
   } catch (e) {
-    if (devicePath.value === path) {
+    if (current && devicePath.value === path) {
       probeError.value = e instanceof Error ? e.message : String(e)
     }
   } finally {
-    stopProbeProgress(true)
-    if (devicePath.value === path) probing.value = false
+    if (current) {
+      stopProbeProgress()
+      probing.value = false
+    }
   }
 }, { immediate: false })
 
 function dismiss() {
+  if (starting.value || flashJob.value?.active) return
   if (mesh.flashFlowPath) {
     mesh.closeFlashFlow()
     return
@@ -516,17 +516,20 @@ const flashFamily = ref<FlashFirmwareFamily | ''>('')
 const flashBoard = ref<FlashBoard | ''>('')
 const flashConfirmed = ref(false)
 const starting = ref(false)
+const checkingFlash = ref(false)
 const flashJob = ref<FlashJobStatus | null>(null)
 let flashPollTimer: ReturnType<typeof setInterval> | null = null
 
 
 const flashStageLabel = computed(() => {
   switch (flashJob.value?.stage) {
+    case 'queued': return 'Queued — waiting for radio operation to finish…'
     case 'downloading': return 'Downloading firmware…'
     case 'preparing': return 'Preparing radio…'
     case 'erasing': return 'Erasing chip…'
     case 'writing': return 'Writing firmware…'
     case 'autoinstalling': return 'Installing (rnodeconf)…'
+    case 'verifying': return 'Verifying firmware and device signature…'
     case 'done': return 'Flash complete'
     case 'failed': return 'Flash failed'
     default: return ''
@@ -534,12 +537,31 @@ const flashStageLabel = computed(() => {
 })
 
 function openFlashStep() {
+  if (starting.value || flashJob.value?.active) {
+    step.value = 'flash'
+    return
+  }
   flashFamily.value = (probe.value?.kind as FlashFirmwareFamily) ?? ''
   flashBoard.value = ''
   flashConfirmed.value = false
   flashJob.value = null
   error.value = ''
   step.value = 'flash'
+  const generation = ++flashViewGeneration
+  // Recover a server job after navigation/reopening before allowing another
+  // submission. The job outlives the modal and the original HTTP request.
+  checkingFlash.value = true
+  void mesh.flashStatus().then(status => {
+    if (generation !== flashViewGeneration) return
+    if (status?.active) {
+      flashJob.value = status
+      stopFlashPoll()
+      flashPollTimer = setInterval(pollFlashStatus, 1500)
+    }
+  }).catch(e => {
+    if (generation !== flashViewGeneration) return
+    error.value = `Could not check existing flash job: ${e instanceof Error ? e.message : String(e)}`
+  }).finally(() => { if (generation === flashViewGeneration) checkingFlash.value = false })
 }
 
 function stopFlashPoll() {
@@ -549,10 +571,16 @@ function stopFlashPoll() {
   }
 }
 
+let polling = false
 async function pollFlashStatus() {
+  if (polling) return
+  polling = true
+  const generation = flashViewGeneration
   try {
     const status = await mesh.flashStatus()
+    if (generation !== flashViewGeneration) return
     flashJob.value = status
+    error.value = ''
     if (!status.active) {
       stopFlashPoll()
       if (status.done && !status.error) {
@@ -569,22 +597,34 @@ async function pollFlashStatus() {
         }
       }
     }
-  } catch {
-    stopFlashPoll()
+  } catch (e) {
+    if (generation !== flashViewGeneration) return
+    error.value = `Unable to read flash status; checking again. ${e instanceof Error ? e.message : String(e)}`
+  } finally {
+    polling = false
   }
 }
 
 async function startFlash() {
-  if (!flashFamily.value || !flashBoard.value || !flashConfirmed.value) return
+  if (starting.value || checkingFlash.value || probing.value || flashJob.value?.active || !flashFamily.value || !flashBoard.value || !flashConfirmed.value) return
   starting.value = true
   error.value = ''
   try {
     await mesh.flashDevice(devicePath.value, flashFamily.value, flashBoard.value)
-    flashJob.value = { active: true, stage: 'downloading', log_tail: [] }
+    flashJob.value = { active: true, stage: 'queued', log_tail: [] }
     stopFlashPoll()
     flashPollTimer = setInterval(pollFlashStatus, 1500)
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Failed to start flashing'
+    // A lost RPC response is not proof the background job was rejected.
+    try {
+      const status = await mesh.flashStatus()
+      if (status?.active) {
+        flashJob.value = status
+        stopFlashPoll()
+        flashPollTimer = setInterval(pollFlashStatus, 1500)
+      }
+    } catch { /* Keep the original submission error visible. */ }
   } finally {
     starting.value = false
   }
@@ -599,6 +639,7 @@ async function cancelFlash() {
 }
 
 onBeforeUnmount(() => {
+  flashViewGeneration++
   stopFlashPoll()
   stopProbeProgress()
 })

@@ -392,6 +392,11 @@ fn parse_and_verify_manifest(raw: serde_json::Value) -> Result<(UpdateManifest, 
         crate::trust::SignatureStatus::Unsigned => false,
     };
     let manifest: UpdateManifest = serde_json::from_value(raw).context("parse update manifest")?;
+    validate_os_release(&manifest)?;
+    anyhow::ensure!(
+        manifest.os_update.is_none() || signed,
+        "OS updates require a signed release manifest; obtain the authenticated release"
+    );
     Ok((manifest, signed))
 }
 
@@ -406,10 +411,43 @@ fn update_manifest_url() -> String {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateManifest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os_update: Option<OsUpdateRequirement>,
     pub version: String,
     pub release_date: String,
     pub changelog: Vec<String>,
     pub components: Vec<ComponentUpdate>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OsUpdateRequirement {
+    pub version: u32,
+    pub plan_sha256: String,
+}
+
+const OS_PLAN_COMPONENT: &str = "os-update-plan.json";
+
+fn validate_os_release(manifest: &UpdateManifest) -> Result<()> {
+    let plans: Vec<_> = manifest
+        .components
+        .iter()
+        .filter(|c| c.name == OS_PLAN_COMPONENT)
+        .collect();
+    match &manifest.os_update {
+        None => anyhow::ensure!(
+            plans.is_empty(),
+            "OS plan lacks authenticated manifest requirement"
+        ),
+        Some(os) => {
+            let bound = os.version == 1
+                && plans.len() == 1
+                && plans[0].sha256 == os.plan_sha256
+                && plans[0].new_version == manifest.version;
+            anyhow::ensure!(bound, "OS plan must match the signed release component; obtain a corrected signed release");
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -763,9 +801,11 @@ pub async fn load_state(data_dir: &Path) -> Result<UpdateState> {
         // which would surface as a "downgrade" offer in the UI). Clear
         // it unconditionally; the next check_for_updates will repopulate
         // if there's genuinely something newer.
-        state.available_update = None;
-        state.manifest_mirror = None;
-        state.manifest_signed = false;
+        if !has_staged_update(data_dir).await && !state.update_in_progress {
+            state.available_update = None;
+            state.manifest_mirror = None;
+            state.manifest_signed = false;
+        }
         changed = true;
     }
 
@@ -773,14 +813,8 @@ pub async fn load_state(data_dir: &Path) -> Result<UpdateState> {
     // ready for apply. Older git/self-build update paths could leave this
     // flag stuck true without a staging directory, which traps the UI in an
     // unrecoverable state. Heal that on every state load.
-    if state.update_in_progress && !has_staged_update(data_dir).await {
-        warn!(
-            staging = %data_dir.join("update-staging").display(),
-            "Clearing stale update_in_progress without staged OTA files"
-        );
-        state.update_in_progress = false;
-        changed = true;
-    }
+    // Missing staging is not proof of a completed D09 disposition. Pending or
+    // unknown authority must retain the update flag and its recovery evidence.
 
     if changed {
         save_state(data_dir, &state).await?;
@@ -792,12 +826,76 @@ pub async fn load_state(data_dir: &Path) -> Result<UpdateState> {
 /// Distinguishes a complete, install-ready staging from the partial files a
 /// resumable-but-failed download leaves behind.
 const STAGED_COMPLETE_MARKER: &str = ".download-complete";
+const STAGED_ATTEMPT_MARKER: &str = ".download-attempt";
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct D09StagingGeneration {
+    release_identity: String,
+    generation: String,
+}
+
+impl D09StagingGeneration {
+    fn matches(&self, identity: &str, generation: Option<&str>) -> bool {
+        self.release_identity == identity && generation == Some(self.generation.as_str())
+    }
+}
+
+/// Allocate identity before touching component bytes, including failed retries.
+/// Retain the previous marker as evidence, but never present it as completion of
+/// the replacement download. Callers hold UPDATE_OP_LOCK.
+async fn begin_staging_generation(
+    staging: &Path,
+    manifest: &UpdateManifest,
+) -> Result<D09StagingGeneration> {
+    let generation = D09StagingGeneration {
+        release_identity: d09_release_identity(manifest)?,
+        generation: uuid::Uuid::new_v4().simple().to_string(),
+    };
+    fs::write(
+        staging.join(STAGED_ATTEMPT_MARKER),
+        serde_json::to_vec(&generation)?,
+    )
+    .await?;
+    match fs::rename(
+        staging.join(STAGED_COMPLETE_MARKER),
+        staging.join(format!(
+            ".download-complete-before-{}",
+            generation.generation
+        )),
+    )
+    .await
+    {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    Ok(generation)
+}
+
+async fn completed_staging_generation(staging: &Path) -> Option<D09StagingGeneration> {
+    let marker: D09StagingGeneration =
+        serde_json::from_slice(&fs::read(staging.join(STAGED_COMPLETE_MARKER)).await.ok()?).ok()?;
+    match fs::read(staging.join(STAGED_ATTEMPT_MARKER)).await {
+        Ok(raw) => {
+            let attempt: D09StagingGeneration = serde_json::from_slice(&raw).ok()?;
+            if !attempt.matches(&marker.release_identity, Some(&marker.generation)) {
+                return None;
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return None,
+    }
+    Some(marker)
+}
 
 async fn has_staged_update(data_dir: &Path) -> bool {
-    // A *complete* staged update carries the marker. A partial/failed download
-    // leaves component files (kept for resume) but no marker, so it reads as
-    // "not staged" — the state self-heal then clears update_in_progress and the
-    // UI returns to Download instead of stranding the user on Install.
+    let staging = data_dir.join("update-staging");
+    if staging.join(STAGED_ATTEMPT_MARKER).exists() {
+        return completed_staging_generation(&staging).await.is_some();
+    }
+    // Older markers without an attempt record remain readable. New downloads
+    // must have matching attempt/completion identities before they are ready.
     fs::metadata(data_dir.join("update-staging").join(STAGED_COMPLETE_MARKER))
         .await
         .is_ok()
@@ -820,6 +918,13 @@ pub async fn save_state(data_dir: &Path, state: &UpdateState) -> Result<()> {
 /// component downloads come from — even if the publisher baked an
 /// absolute URL pointing at a different server into the manifest.
 pub async fn check_for_updates(data_dir: &Path) -> Result<UpdateState> {
+    // Serialize the entire read/check/save with completion projection. A slow
+    // check must never save an old update_in_progress flag after reconciliation.
+    let _op = UPDATE_OP_LOCK.lock().await;
+    check_for_updates_locked(data_dir).await
+}
+
+async fn check_for_updates_locked(data_dir: &Path) -> Result<UpdateState> {
     let mut state = load_state(data_dir).await?;
 
     info!("Checking for updates...");
@@ -988,11 +1093,95 @@ pub async fn test_mirror(url: &str) -> MirrorTestResult {
 
 /// Get current update status without checking remote.
 pub async fn get_status(data_dir: &Path) -> Result<UpdateState> {
-    load_state(data_dir).await
+    // Do not hold the download/apply lock while waiting on the owner. Exact
+    // staging-generation comparison below rejects a download completed meanwhile.
+    let disposition = crate::d09_lifecycle::inspect().await;
+    status_from_d09_disposition(data_dir, disposition).await
+}
+
+async fn status_from_d09_disposition(
+    data_dir: &Path,
+    disposition: Result<crate::d09_lifecycle::Status>,
+) -> Result<UpdateState> {
+    let Ok(_op) = UPDATE_OP_LOCK.try_lock() else {
+        // Polling an active download/check is read-only: load_state's version
+        // repair must not race a serialized state write with an old snapshot.
+        return match fs::read(data_dir.join(UPDATE_STATE_FILE)).await {
+            Ok(raw) => Ok(serde_json::from_slice(&raw)?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(UpdateState::default()),
+            Err(e) => Err(e.into()),
+        };
+    };
+    let mut state = load_state(data_dir).await?;
+    if let Ok(status) = disposition {
+        reconcile_d09_completion(data_dir, &mut state, &status).await?;
+    }
+    Ok(state)
+}
+
+async fn reconcile_d09_completion(
+    data_dir: &Path,
+    state: &mut UpdateState,
+    status: &crate::d09_lifecycle::Status,
+) -> Result<()> {
+    use sha2::{Digest, Sha256};
+    if !status.recovery_complete() {
+        return Ok(());
+    }
+    // A later manual restore can complete after the APPLY staging was already
+    // reconciled. Rollback availability describes the authenticated running
+    // disposition, independently of whether a newer download is staged.
+    let rollback_available = status.config_action == "APPLY";
+    if state.rollback_available != rollback_available {
+        state.rollback_available = rollback_available;
+        save_state(data_dir, state).await?;
+    }
+    let staging = data_dir.join("update-staging");
+    // The caller holds UPDATE_OP_LOCK. Retain evidence rather than delete it;
+    // a successor download cannot be mistaken for this completed generation.
+    let retained = data_dir.join(format!(
+        "update-completed-{}-{}",
+        status.transaction_id.as_deref().unwrap_or("unknown"),
+        status.staging_generation.as_deref().unwrap_or("unknown")
+    ));
+    // The persisted staging identity survives checks/dismissals of the remote
+    // offer. A C offer is not evidence that C has actually been downloaded.
+    let source = if staging.exists() {
+        &staging
+    } else {
+        &retained
+    };
+    let Some(marker) = completed_staging_generation(source).await else {
+        return Ok(());
+    };
+    if status.staging_generation.as_deref() != Some(marker.generation.as_str())
+        || hex::encode(Sha256::digest(marker.release_identity.as_bytes()))
+            != status.selected_release_digest
+    {
+        return Ok(());
+    }
+    if staging.exists() {
+        anyhow::ensure!(
+            !retained.exists(),
+            "completed staging evidence already exists"
+        );
+        fs::rename(&staging, &retained).await?;
+    }
+    state.update_in_progress = false;
+    state.rollback_available = status.config_action == "APPLY";
+    if state.available_update.as_ref().is_none_or(|offer| {
+        d09_release_identity(offer).ok().as_deref() == Some(marker.release_identity.as_str())
+    }) {
+        state.available_update = None;
+        state.manifest_mirror = None;
+        state.manifest_signed = false;
+    }
+    save_state(data_dir, state).await
 }
 
 /// Dismiss the available update notification.
 pub async fn dismiss_update(data_dir: &Path) -> Result<()> {
+    let _op = UPDATE_OP_LOCK.lock().await;
     let mut state = load_state(data_dir).await?;
     state.available_update = None;
     save_state(data_dir, &state).await
@@ -1014,17 +1203,24 @@ pub async fn download_update(data_dir: &Path) -> Result<DownloadProgress> {
     })?;
     let mut state = load_state(data_dir).await?;
     if state.available_update.is_none() {
-        state = check_for_updates(data_dir).await?;
+        state = check_for_updates_locked(data_dir).await?;
     }
     let manifest = state
         .available_update
         .as_ref()
         .ok_or_else(|| anyhow::anyhow!("No update is available to download"))?;
 
+    validate_os_release(manifest)?;
+    anyhow::ensure!(
+        manifest.os_update.is_none() || state.manifest_signed,
+        "OS updates require a signed release manifest; no unsigned OS fallback is available"
+    );
+
     let staging_dir = data_dir.join("update-staging");
     fs::create_dir_all(&staging_dir)
         .await
         .context("Failed to create staging dir")?;
+    let generation = begin_staging_generation(&staging_dir, manifest).await?;
 
     let client = reqwest::Client::builder()
         // Per-request budget; each attempt gets the full window, and a retry
@@ -1143,10 +1339,13 @@ pub async fn download_update(data_dir: &Path) -> Result<DownloadProgress> {
         );
     }
 
-    // Mark update as downloaded. Write the completion marker FIRST so a crash
-    // between the two can't leave update_in_progress=true without the marker
-    // (which the self-heal would then clear, harmlessly forcing a re-download).
-    let _ = fs::write(staging_dir.join(STAGED_COMPLETE_MARKER), b"1").await;
+    // Publish completion only after verification, using the identity allocated
+    // before component writes. A failed replacement never inherits completion.
+    fs::write(
+        staging_dir.join(STAGED_COMPLETE_MARKER),
+        serde_json::to_vec(&generation)?,
+    )
+    .await?;
     let mut state = load_state(data_dir).await?;
     state.update_in_progress = true;
     save_state(data_dir, &state).await?;
@@ -1478,7 +1677,10 @@ pub async fn cancel_download(data_dir: &Path) -> Result<()> {
 /// service unit that inherits systemd's default protections (i.e. none
 /// of ours), escaping the namespace.
 pub(crate) async fn host_sudo(args: &[&str]) -> Result<std::process::ExitStatus> {
-    anyhow::ensure!(!crate::host_access::installed(), "protected manager requires a typed host operation");
+    anyhow::ensure!(
+        !crate::host_access::installed(),
+        "protected manager requires a typed host operation"
+    );
     #[cfg(test)]
     {
         anyhow::ensure!(
@@ -1525,7 +1727,10 @@ pub(crate) async fn host_sudo_with_input(
     input: &[u8],
 ) -> Result<std::process::ExitStatus> {
     use std::process::Stdio;
-    anyhow::ensure!(!crate::host_access::installed(), "protected manager requires a typed host operation");
+    anyhow::ensure!(
+        !crate::host_access::installed(),
+        "protected manager requires a typed host operation"
+    );
     use tokio::io::AsyncWriteExt;
     #[cfg(test)]
     let mut command = {
@@ -1574,7 +1779,10 @@ pub(crate) async fn host_sudo_with_input(
 /// Same mechanism as `host_sudo` but captures stdout — for read-only probes
 /// (e.g. `stat`) where the answer is in the output, not the exit status.
 pub(crate) async fn host_sudo_output(args: &[&str]) -> Result<std::process::Output> {
-    anyhow::ensure!(!crate::host_access::installed(), "protected manager requires a typed host operation");
+    anyhow::ensure!(
+        !crate::host_access::installed(),
+        "protected manager requires a typed host operation"
+    );
     #[cfg(test)]
     {
         anyhow::ensure!(
@@ -1618,9 +1826,70 @@ pub async fn apply_update(data_dir: &Path) -> Result<()> {
     // Read-only admission comes before invoking the privileged owner. It is not
     // installation authority: D09 must still acquire and validate its protected
     // transaction before any mutation, including revalidating its exact bytes.
-    validate_staged_update(data_dir).await?;
-    crate::d09_lifecycle::prepare_apply().await?;
+    let manifest = validate_staged_update(data_dir).await?;
+    let selected = d09_release_identity(&manifest)?;
+    if let Some(required) = &manifest.os_update {
+        let owner = crate::d09_lifecycle::inspect().await
+            .context("OS updater status unavailable; ask the administrator to check the protected updater before applying")?;
+        owner.os_update.context("OS updater upgrade required: legacy updater cannot apply Debian/kernel releases; provision the supported protected updater first")?
+            .require_plan(&required.plan_sha256)?;
+    }
+    let stage: D09StagingGeneration = serde_json::from_slice(
+        &fs::read(data_dir.join("update-staging").join(STAGED_COMPLETE_MARKER)).await?,
+    )
+    .context("staging lacks an exact D09 generation; download again")?;
+    anyhow::ensure!(
+        stage.release_identity == selected,
+        "staging generation differs from selected manifest"
+    );
+    crate::d09_lifecycle::prepare_apply(&selected, &stage.generation).await?;
     Ok(())
+}
+
+/// Canonical archive-domain identity shared with d09_wire.release_digest.
+/// The external admission binds this to protected extracted object digests;
+/// an archive SHA256 is never treated as a frontend directory digest.
+fn d09_release_identity(manifest: &UpdateManifest) -> Result<String> {
+    validate_os_release(manifest)?;
+    let token = |s: &str| {
+        !s.is_empty()
+            && s.len() <= 128
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_.+-".contains(&b))
+    };
+    anyhow::ensure!(token(&manifest.version), "invalid release version");
+    anyhow::ensure!(
+        !manifest.components.is_empty() && manifest.components.len() <= 16,
+        "invalid component count"
+    );
+    let mut components = manifest
+        .components
+        .iter()
+        .map(|c| {
+            anyhow::ensure!(
+                token(&c.name) && token(&c.new_version),
+                "invalid component identity"
+            );
+            anyhow::ensure!(
+                c.sha256.len() == 64
+                    && c.sha256
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+                "invalid component digest"
+            );
+            anyhow::ensure!(
+                c.size_bytes > 0 && c.size_bytes <= 9007199254740991,
+                "invalid component size"
+            );
+            Ok((&c.name, &c.new_version, &c.sha256, c.size_bytes))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    components.sort_by(|a, b| a.0.cmp(b.0));
+    anyhow::ensure!(
+        components.windows(2).all(|w| w[0].0 != w[1].0),
+        "duplicate component"
+    );
+    Ok(serde_json::to_string(&(&manifest.version, components))?)
 }
 
 /// Pure staging validation. Do not use load_state here: its version/flag repair
@@ -1642,13 +1911,17 @@ async fn validate_staged_update(data_dir: &Path) -> Result<UpdateManifest> {
 
     // Gate 2: re-verify the actual staged bytes against the manifest.
     let state: UpdateState = serde_json::from_slice(
-        &fs::read(data_dir.join(UPDATE_STATE_FILE)).await.context("Reading update state")?
-    ).context("Parsing update state")?;
-    let manifest = state
-        .available_update
-        .ok_or_else(|| {
-            anyhow::anyhow!("Update manifest missing from state — re-download the update")
-        })?;
+        &fs::read(data_dir.join(UPDATE_STATE_FILE))
+            .await
+            .context("Reading update state")?,
+    )
+    .context("Parsing update state")?;
+    let manifest = state.available_update.ok_or_else(|| {
+        anyhow::anyhow!("Update manifest missing from state — re-download the update")
+    })?;
+    validate_os_release(&manifest)?;
+    anyhow::ensure!(manifest.os_update.is_none() || state.manifest_signed,
+        "OS updates require a signed release manifest; obtain the authenticated release before applying");
     verify_staged_components(&staging_dir, &manifest).await?;
     Ok(manifest)
 }
@@ -2559,6 +2832,7 @@ mod tests {
     #[test]
     fn test_rewrite_manifest_origins_swaps_all_components() {
         let mut manifest = UpdateManifest {
+            os_update: None,
             version: "1.7.26-alpha".into(),
             release_date: "2026-04-21".into(),
             changelog: vec![],
@@ -2768,6 +3042,7 @@ mod tests {
             current_version: "1.7.16-alpha".to_string(),
             available_update: Some(UpdateManifest {
                 version: "1.7.17-alpha".to_string(),
+                os_update: None,
                 release_date: "2026-04-20".to_string(),
                 changelog: vec![],
                 components: vec![],
@@ -2813,6 +3088,7 @@ mod tests {
             last_check: Some("2025-06-15T12:00:00Z".to_string()),
             available_update: Some(UpdateManifest {
                 version: "1.1.0".to_string(),
+                os_update: None,
                 release_date: "2025-06-20".to_string(),
                 changelog: vec!["Fix bugs".to_string(), "New feature".to_string()],
                 components: vec![ComponentUpdate {
@@ -2843,11 +3119,14 @@ mod tests {
         assert_eq!(loaded.current_version, env!("CARGO_PKG_VERSION"));
         assert!(loaded.update_in_progress);
         assert_eq!(loaded.schedule, UpdateSchedule::Manual);
-        assert!(loaded.available_update.is_none());
+        assert!(
+            loaded.available_update.is_some(),
+            "retain staged identity until authenticated completion"
+        );
     }
 
     #[tokio::test]
-    async fn test_load_state_clears_stale_in_progress_without_staging() {
+    async fn test_load_state_retains_unknown_in_progress_without_staging() {
         let dir = tempfile::tempdir().unwrap();
         let state = UpdateState {
             update_in_progress: true,
@@ -2857,9 +3136,543 @@ mod tests {
 
         let loaded = load_state(dir.path()).await.unwrap();
 
-        assert!(!loaded.update_in_progress);
+        assert!(loaded.update_in_progress);
         let persisted = load_state(dir.path()).await.unwrap();
-        assert!(!persisted.update_in_progress);
+        assert!(persisted.update_in_progress);
+    }
+
+    fn d09_manifest(version: &str) -> UpdateManifest {
+        UpdateManifest {
+            version: version.into(),
+            os_update: None,
+            release_date: "fixture".into(),
+            changelog: vec![],
+            components: vec![ComponentUpdate {
+                name: "archipelago".into(),
+                current_version: "A".into(),
+                new_version: version.into(),
+                download_url: "https://fixture.invalid/backend".into(),
+                sha256: "e".repeat(64),
+                size_bytes: 1,
+                blake3: None,
+            }],
+        }
+    }
+
+    #[test]
+    fn os_plan_is_bound_to_selected_release_identity() {
+        let mut manifest = d09_manifest("2.0.1-alpha");
+        let old = d09_release_identity(&manifest).unwrap();
+        let mut component = manifest.components[0].clone();
+        component.name = OS_PLAN_COMPONENT.into();
+        component.sha256 = "a".repeat(64);
+        manifest.components.push(component);
+        assert!(d09_release_identity(&manifest).is_err());
+        manifest.os_update = Some(OsUpdateRequirement {
+            version: 1,
+            plan_sha256: "a".repeat(64),
+        });
+        let selected = d09_release_identity(&manifest).unwrap();
+        assert_ne!(old, selected);
+        manifest.os_update.as_mut().unwrap().plan_sha256 = "b".repeat(64);
+        assert!(d09_release_identity(&manifest).is_err());
+        manifest.components[1].sha256 = "b".repeat(64);
+        assert_ne!(selected, d09_release_identity(&manifest).unwrap());
+        manifest.os_update.as_mut().unwrap().version = 2;
+        assert!(d09_release_identity(&manifest).is_err());
+    }
+
+    #[test]
+    fn os_signed_manifest_roundtrip_retains_identity_and_rejects_mutated_inputs() {
+        // Disposable signing fixture, using the same test-only anchor as trust's
+        // own tests. No release key, ceremony CLI or production artifact is used.
+        let key = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
+        std::env::set_var(
+            "ARCHY_RELEASE_ROOT_PUBKEY",
+            hex::encode(key.verifying_key().to_bytes()),
+        );
+        let mut manifest = d09_manifest("2.0.1-alpha");
+        let mut plan = manifest.components[0].clone();
+        plan.name = OS_PLAN_COMPONENT.into();
+        manifest.os_update = Some(OsUpdateRequirement {
+            version: 1,
+            plan_sha256: plan.sha256.clone(),
+        });
+        manifest.components.push(plan);
+        let identity = d09_release_identity(&manifest).unwrap();
+        let mut doc = serde_json::to_value(&manifest).unwrap();
+        doc["source_commit"] = serde_json::json!("1".repeat(40));
+        let (signature, signer) = crate::trust::signed_doc::sign_detached(&key, &doc).unwrap();
+        doc["signature"] = serde_json::json!(signature);
+        doc["signed_by"] = serde_json::json!(signer);
+        let raw = serde_json::to_vec_pretty(&doc).unwrap();
+        let (mut parsed, anchored) =
+            parse_and_verify_manifest(serde_json::from_slice(&raw).unwrap()).unwrap();
+        assert!(anchored);
+        rewrite_manifest_origins(&mut parsed, "https://mirror.invalid/manifest.json");
+        let state = UpdateState {
+            available_update: Some(parsed),
+            manifest_signed: anchored,
+            ..UpdateState::default()
+        };
+        let restored: UpdateState =
+            serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+        assert_eq!(
+            d09_release_identity(restored.available_update.as_ref().unwrap()).unwrap(),
+            identity
+        );
+        // Mirror rewriting and mutable UI state never replace the original
+        // signed document supplied to independent owner admission.
+        assert!(parse_and_verify_manifest(serde_json::from_slice(&raw).unwrap()).is_ok());
+        for pointer in [
+            "/os_update/plan_sha256",
+            "/components/1/sha256",
+            "/components/0/sha256",
+            "/source_commit",
+        ] {
+            let mut tampered = doc.clone();
+            *tampered.pointer_mut(pointer).unwrap() = serde_json::json!("a".repeat(64));
+            assert!(parse_and_verify_manifest(tampered).is_err(), "{pointer}");
+        }
+        doc.as_object_mut().unwrap().remove("signature");
+        doc.as_object_mut().unwrap().remove("signed_by");
+        assert!(parse_and_verify_manifest(doc).is_err());
+        // App-only historical documents retain their explicitly legacy behavior.
+        let legacy = serde_json::to_value(d09_manifest("1.9.0-alpha")).unwrap();
+        assert!(!parse_and_verify_manifest(legacy).unwrap().1);
+    }
+
+    #[tokio::test]
+    async fn os_unsigned_staged_release_refuses_without_changing_evidence() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut manifest = d09_manifest("2.0.1-alpha");
+        let mut plan = manifest.components[0].clone();
+        plan.name = OS_PLAN_COMPONENT.into();
+        manifest.os_update = Some(OsUpdateRequirement {
+            version: 1,
+            plan_sha256: plan.sha256.clone(),
+        });
+        manifest.components.push(plan);
+        let staging = dir.path().join("update-staging");
+        fs::create_dir_all(&staging).await.unwrap();
+        fs::write(staging.join("archipelago"), b"unchanged")
+            .await
+            .unwrap();
+        fs::write(staging.join(STAGED_COMPLETE_MARKER), b"complete")
+            .await
+            .unwrap();
+        save_state(
+            dir.path(),
+            &UpdateState {
+                available_update: Some(manifest),
+                update_in_progress: true,
+                manifest_signed: false,
+                ..UpdateState::default()
+            },
+        )
+        .await
+        .unwrap();
+        let before = fs::read(dir.path().join(UPDATE_STATE_FILE)).await.unwrap();
+        let error = validate_staged_update(dir.path()).await.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("require a signed release manifest"),
+            "{error:#}"
+        );
+        assert_eq!(
+            fs::read(dir.path().join(UPDATE_STATE_FILE)).await.unwrap(),
+            before
+        );
+        assert_eq!(
+            fs::read(staging.join("archipelago")).await.unwrap(),
+            b"unchanged"
+        );
+        assert!(!dir.path().join("update-backup").exists());
+    }
+
+    fn d09_completed(manifest: &UpdateManifest, action: &str) -> crate::d09_lifecycle::Status {
+        use sha2::{Digest, Sha256};
+        crate::d09_lifecycle::Status {
+            os_update: None,
+            schema_version: 1,
+            state: "NARROW_ACTIVATION_OBSERVED".into(),
+            reason: "NONE".into(),
+            transaction_id: Some("1".repeat(32)),
+            target_binding_digest: "a".repeat(64),
+            composition_digest: "b".repeat(64),
+            receipt_digest: Some("c".repeat(64)),
+            sequence: 10,
+            service_invocation_id: Some("2".repeat(32)),
+            observed_at: Some("fixture".into()),
+            receiving_backend_sha256: "e".repeat(64),
+            paired_frontend_sha256: "f".repeat(64),
+            selected_release_digest: hex::encode(Sha256::digest(
+                d09_release_identity(manifest).unwrap().as_bytes(),
+            )),
+            config_action: action.into(),
+            staging_generation: Some("a".repeat(32)),
+        }
+    }
+
+    fn d09_marker(manifest: &UpdateManifest, generation: &str) -> String {
+        serde_json::to_string(&D09StagingGeneration {
+            release_identity: d09_release_identity(manifest).unwrap(),
+            generation: generation.into(),
+        })
+        .unwrap()
+    }
+
+    async fn d09_seed_staging(data_dir: &Path, manifest: &UpdateManifest) {
+        let staging = data_dir.join("update-staging");
+        fs::create_dir_all(&staging).await.unwrap();
+        fs::write(
+            staging.join(STAGED_COMPLETE_MARKER),
+            d09_marker(manifest, &"a".repeat(32)),
+        )
+        .await
+        .unwrap();
+        fs::write(staging.join("archipelago"), b"retained generation evidence")
+            .await
+            .unwrap();
+        save_state(
+            data_dir,
+            &UpdateState {
+                current_version: "0.0.1".into(),
+                available_update: Some(manifest.clone()),
+                update_in_progress: true,
+                ..UpdateState::default()
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    // Loopback only, executed inside the repository's isolated test namespace.
+    // A response barrier makes the check/status ordering deterministic.
+    async fn d09_offer_server(
+        manifest: &UpdateManifest,
+    ) -> (
+        String,
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        assert!(
+            std::env::var_os("ARCHIPELAGO_UPDATE_URL").is_none(),
+            "fixture must not use an external override"
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/manifest.json", listener.local_addr().unwrap());
+        let body = serde_json::to_vec(manifest).unwrap();
+        let (arrived_tx, arrived) = tokio::sync::oneshot::channel();
+        let (release, release_rx) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = vec![];
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(stream.read_u8().await.unwrap());
+                assert!(request.len() < 16384);
+            }
+            let _ = arrived_tx.send(());
+            release_rx.await.unwrap();
+            stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes()).await.unwrap();
+            stream.write_all(&body).await.unwrap();
+        });
+        (url, arrived, release, task)
+    }
+
+    #[tokio::test]
+    async fn d09_check_or_dismiss_before_status_uses_persisted_generation_not_offer() {
+        let _serial = APPLY_TEST_SERIAL.lock().await;
+        let installed = d09_manifest(env!("CARGO_PKG_VERSION"));
+        for offer in [None, Some(installed.clone()), Some(d09_manifest("999.0.0"))] {
+            let dir = tempfile::tempdir().unwrap();
+            d09_seed_staging(dir.path(), &installed).await;
+            if let Some(remote) = offer.as_ref() {
+                let (url, _, release, server) = d09_offer_server(remote).await;
+                save_mirrors(
+                    dir.path(),
+                    &[UpdateMirror {
+                        url,
+                        label: "isolated".into(),
+                    }],
+                )
+                .await
+                .unwrap();
+                release.send(()).unwrap();
+                let checked = check_for_updates(dir.path()).await.unwrap();
+                assert_eq!(
+                    checked.available_update.is_some(),
+                    remote.version == "999.0.0"
+                );
+                server.await.unwrap();
+            } else {
+                dismiss_update(dir.path()).await.unwrap();
+            }
+            let before = fs::read(
+                dir.path()
+                    .join("update-staging")
+                    .join(STAGED_COMPLETE_MARKER),
+            )
+            .await
+            .unwrap();
+            // Same post-authentication production status path as get_status;
+            // only the external authority transport is a supplied test fixture.
+            for phase in ["UNKNOWN", "PENDING"] {
+                let mut pending = d09_completed(&installed, "APPLY");
+                pending.state = phase.into();
+                assert!(
+                    status_from_d09_disposition(dir.path(), Ok(pending))
+                        .await
+                        .unwrap()
+                        .update_in_progress
+                );
+                assert_eq!(
+                    fs::read(
+                        dir.path()
+                            .join("update-staging")
+                            .join(STAGED_COMPLETE_MARKER)
+                    )
+                    .await
+                    .unwrap(),
+                    before
+                );
+            }
+            let projected =
+                status_from_d09_disposition(dir.path(), Ok(d09_completed(&installed, "APPLY")))
+                    .await
+                    .unwrap();
+            assert!(!projected.update_in_progress);
+            assert!(!dir.path().join("update-staging").exists());
+            assert_eq!(
+                projected
+                    .available_update
+                    .as_ref()
+                    .map(|m| m.version.as_str()),
+                offer
+                    .as_ref()
+                    .filter(|m| m.version == "999.0.0")
+                    .map(|m| m.version.as_str())
+            );
+            if projected.available_update.is_some() {
+                assert!(projected.manifest_mirror.is_some());
+            }
+            assert!(!load_state(dir.path()).await.unwrap().update_in_progress);
+        }
+    }
+
+    #[tokio::test]
+    async fn d09_inflight_check_cannot_overwrite_reconciled_flags() {
+        let _serial = APPLY_TEST_SERIAL.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = d09_manifest(env!("CARGO_PKG_VERSION"));
+        d09_seed_staging(dir.path(), &manifest).await;
+        let (url, arrived, release, server) = d09_offer_server(&manifest).await;
+        save_mirrors(
+            dir.path(),
+            &[UpdateMirror {
+                url,
+                label: "isolated".into(),
+            }],
+        )
+        .await
+        .unwrap();
+        let path = dir.path().to_path_buf();
+        let check = tokio::spawn(async move { check_for_updates(&path).await });
+        arrived.await.unwrap();
+        let raw = fs::read(dir.path().join(UPDATE_STATE_FILE)).await.unwrap();
+        let poll = status_from_d09_disposition(dir.path(), Ok(d09_completed(&manifest, "APPLY")))
+            .await
+            .unwrap();
+        assert!(poll.update_in_progress); // check owns lock: status defers mutation
+        assert_eq!(
+            raw,
+            fs::read(dir.path().join(UPDATE_STATE_FILE)).await.unwrap()
+        );
+        release.send(()).unwrap();
+        assert!(check.await.unwrap().unwrap().available_update.is_none());
+        server.await.unwrap();
+        let projected =
+            status_from_d09_disposition(dir.path(), Ok(d09_completed(&manifest, "APPLY")))
+                .await
+                .unwrap();
+        assert!(!projected.update_in_progress);
+        assert!(!load_state(dir.path()).await.unwrap().update_in_progress);
+    }
+
+    #[tokio::test]
+    async fn d09_check_before_status_preserves_newer_download_and_interrupted_attempt() {
+        let _serial = APPLY_TEST_SERIAL.lock().await;
+        let installed = d09_manifest(env!("CARGO_PKG_VERSION"));
+        for replacement in [installed.clone(), d09_manifest("999.0.0")] {
+            for complete in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                d09_seed_staging(dir.path(), &installed).await;
+                let staging = dir.path().join("update-staging");
+                // Production download boundary, before any component mutation.
+                let newer = begin_staging_generation(&staging, &replacement)
+                    .await
+                    .unwrap();
+                fs::write(
+                    staging.join("archipelago"),
+                    b"newer or interrupted component bytes",
+                )
+                .await
+                .unwrap();
+                if complete {
+                    fs::write(
+                        staging.join(STAGED_COMPLETE_MARKER),
+                        serde_json::to_vec(&newer).unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                }
+                let (url, _, release, server) = d09_offer_server(&installed).await;
+                save_mirrors(
+                    dir.path(),
+                    &[UpdateMirror {
+                        url,
+                        label: "isolated".into(),
+                    }],
+                )
+                .await
+                .unwrap();
+                release.send(()).unwrap();
+                assert!(check_for_updates(dir.path())
+                    .await
+                    .unwrap()
+                    .available_update
+                    .is_none());
+                server.await.unwrap();
+                let projected =
+                    status_from_d09_disposition(dir.path(), Ok(d09_completed(&installed, "APPLY")))
+                        .await
+                        .unwrap();
+                assert!(projected.update_in_progress);
+                assert_eq!(
+                    fs::read(staging.join("archipelago")).await.unwrap(),
+                    b"newer or interrupted component bytes"
+                );
+                assert_eq!(has_staged_update(dir.path()).await, complete);
+            }
+        }
+    }
+
+    #[test]
+    fn d09_selected_identity_matches_python_domain_and_rejects_duplicates() {
+        let mut manifest = d09_manifest("B");
+        let expected = format!("[\"B\",[[\"archipelago\",\"B\",\"{}\",1]]]", "e".repeat(64));
+        assert_eq!(d09_release_identity(&manifest).unwrap(), expected);
+        manifest.components[0].download_url = "https://another-mirror.invalid/backend".into();
+        assert_eq!(d09_release_identity(&manifest).unwrap(), expected);
+        manifest.components.push(manifest.components[0].clone());
+        assert!(d09_release_identity(&manifest).is_err());
+        manifest.components.pop();
+        manifest.components[0].size_bytes = 0;
+        assert!(d09_release_identity(&manifest).is_err());
+    }
+
+    #[tokio::test]
+    async fn d09_completion_projects_apply_restore_and_lost_save_ack() {
+        for action in ["APPLY", "RESTORE"] {
+            let dir = tempfile::tempdir().unwrap();
+            let manifest = d09_manifest("B");
+            let status = d09_completed(&manifest, action);
+            let mut state = UpdateState {
+                available_update: Some(manifest.clone()),
+                update_in_progress: true,
+                ..UpdateState::default()
+            };
+            let staging = dir.path().join("update-staging");
+            fs::create_dir(&staging).await.unwrap();
+            fs::write(
+                staging.join(STAGED_COMPLETE_MARKER),
+                d09_marker(&manifest, &"a".repeat(32)),
+            )
+            .await
+            .unwrap();
+            fs::write(staging.join("archipelago"), b"evidence")
+                .await
+                .unwrap();
+            let before = state.clone();
+            reconcile_d09_completion(dir.path(), &mut state, &status)
+                .await
+                .unwrap();
+            assert!(!state.update_in_progress);
+            assert_eq!(state.rollback_available, action == "APPLY");
+            assert!(state.available_update.is_none());
+            assert!(!staging.exists());
+            // Simulate a crash after rename but before saving native state.
+            let mut restarted = before;
+            reconcile_d09_completion(dir.path(), &mut restarted, &status)
+                .await
+                .unwrap();
+            assert!(!restarted.update_in_progress);
+            assert!(restarted.available_update.is_none());
+            let restored = d09_completed(&manifest, "RESTORE");
+            reconcile_d09_completion(dir.path(), &mut restarted, &restored)
+                .await
+                .unwrap();
+            assert!(
+                !restarted.rollback_available,
+                "later restore projects even after staging was archived"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn d09_pending_unknown_missing_and_newer_generation_preserve_evidence() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = d09_manifest("B");
+        let mut status = d09_completed(&manifest, "APPLY");
+        let mut state = UpdateState {
+            available_update: Some(manifest.clone()),
+            update_in_progress: true,
+            ..UpdateState::default()
+        };
+        let staging = dir.path().join("update-staging");
+        fs::create_dir(&staging).await.unwrap();
+        for phase in ["PENDING", "UNKNOWN", "NARROW_ACTIVATION_OBSERVED"] {
+            status.state = phase.into();
+            reconcile_d09_completion(dir.path(), &mut state, &status)
+                .await
+                .unwrap();
+            assert!(state.update_in_progress); // even COMPLETE needs the matching marker
+            assert!(state.available_update.is_some());
+        }
+        // A newer download of the SAME immutable bytes is a different attempt.
+        let marker = d09_marker(&manifest, &"b".repeat(32));
+        fs::write(staging.join(STAGED_COMPLETE_MARKER), &marker)
+            .await
+            .unwrap();
+        reconcile_d09_completion(dir.path(), &mut state, &status)
+            .await
+            .unwrap();
+        assert!(state.update_in_progress);
+        assert!(staging.exists());
+        let newer = d09_manifest("C");
+        let marker = d09_marker(&newer, &"b".repeat(32));
+        fs::write(staging.join(STAGED_COMPLETE_MARKER), &marker)
+            .await
+            .unwrap();
+        reconcile_d09_completion(dir.path(), &mut state, &status)
+            .await
+            .unwrap();
+        assert!(state.update_in_progress);
+        state.available_update = Some(newer);
+        reconcile_d09_completion(dir.path(), &mut state, &status)
+            .await
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(staging.join(STAGED_COMPLETE_MARKER))
+                .await
+                .unwrap(),
+            marker
+        );
+        assert!(state.update_in_progress);
+        assert_eq!(state.available_update.unwrap().version, "C");
     }
 
     /// apply_update takes the global single-flight UPDATE_OP_LOCK, so tests
@@ -2905,6 +3718,7 @@ mod tests {
         let state = UpdateState {
             available_update: Some(UpdateManifest {
                 version: "999.0.0".to_string(),
+                os_update: None,
                 release_date: "2026-07-18".to_string(),
                 changelog: vec![],
                 components: vec![ComponentUpdate {
@@ -2946,18 +3760,26 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let staging = dir.path().join("update-staging");
         fs::create_dir_all(&staging).await.unwrap();
-        fs::write(staging.join(STAGED_COMPLETE_MARKER), b"1").await.unwrap();
+        fs::write(staging.join(STAGED_COMPLETE_MARKER), b"1")
+            .await
+            .unwrap();
         let bytes = b"verified fixture bytes";
         fs::write(staging.join("archipelago"), bytes).await.unwrap();
         let state = UpdateState {
             // load_state would repair this version and erase the manifest.
             current_version: "old-fixture-version".into(),
             available_update: Some(UpdateManifest {
-                version: "999.0.0".into(), release_date: "2026-10-26".into(), changelog: vec![],
+                version: "999.0.0".into(),
+                os_update: None,
+                release_date: "2026-10-26".into(),
+                changelog: vec![],
                 components: vec![ComponentUpdate {
-                    name: "archipelago".into(), current_version: "1.0.0".into(),
-                    new_version: "999.0.0".into(), download_url: "https://example.invalid/binary".into(),
-                    sha256: hex::encode(sha2::Sha256::digest(bytes)), size_bytes: bytes.len() as u64,
+                    name: "archipelago".into(),
+                    current_version: "1.0.0".into(),
+                    new_version: "999.0.0".into(),
+                    download_url: "https://example.invalid/binary".into(),
+                    sha256: hex::encode(sha2::Sha256::digest(bytes)),
+                    size_bytes: bytes.len() as u64,
                     blake3: None,
                 }],
             }),
@@ -2966,23 +3788,36 @@ mod tests {
         };
         save_state(dir.path(), &state).await.unwrap();
         let before = fs::read(dir.path().join(UPDATE_STATE_FILE)).await.unwrap();
-        assert_eq!(validate_staged_update(dir.path()).await.unwrap().version, "999.0.0");
+        assert_eq!(
+            validate_staged_update(dir.path()).await.unwrap().version,
+            "999.0.0"
+        );
         let mut corrupt = bytes.to_vec();
         corrupt[0] ^= 1;
-        fs::write(staging.join("archipelago"), &corrupt).await.unwrap();
+        fs::write(staging.join("archipelago"), &corrupt)
+            .await
+            .unwrap();
         let error = apply_update(dir.path()).await.unwrap_err();
         assert!(format!("{error:#}").contains("verification"), "{error:#}");
-        assert_eq!(fs::read(dir.path().join(UPDATE_STATE_FILE)).await.unwrap(), before);
-        assert_eq!(fs::read(staging.join("archipelago")).await.unwrap(), corrupt);
+        assert_eq!(
+            fs::read(dir.path().join(UPDATE_STATE_FILE)).await.unwrap(),
+            before
+        );
+        assert_eq!(
+            fs::read(staging.join("archipelago")).await.unwrap(),
+            corrupt
+        );
         assert!(!dir.path().join("update-backup").exists());
     }
 
     #[tokio::test]
     async fn test_dismiss_update_clears_available() {
+        let _serial = APPLY_TEST_SERIAL.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let state = UpdateState {
             available_update: Some(UpdateManifest {
                 version: "2.0.0".to_string(),
+                os_update: None,
                 release_date: "2025-07-01".to_string(),
                 changelog: vec![],
                 components: vec![],
@@ -3016,6 +3851,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_get_status_returns_current_state() {
+        let _serial = APPLY_TEST_SERIAL.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let state = UpdateState {
             current_version: "3.0.0".to_string(),

@@ -43,8 +43,11 @@ impl SharedOwner {
         self.close();
     }
     fn failure(&self, failure: &str) {
-        self.state.lock().unwrap_or_else(|e| e.into_inner())
-            .last_failure.get_or_insert_with(|| failure.to_owned());
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .last_failure
+            .get_or_insert_with(|| failure.to_owned());
     }
 }
 
@@ -63,19 +66,28 @@ impl HandshakeLifecycle {
     pub(crate) fn start() -> Self {
         let (stop, _) = watch::channel(false);
         let owner = Arc::new(SharedOwner {
-            state: Mutex::new(OwnerState::default()), wake: Notify::new(), stop,
+            state: Mutex::new(OwnerState::default()),
+            wake: Notify::new(),
+            stop,
         });
         let retained = owner.clone();
         let supervisor = tokio::spawn(async move { supervise(retained).await });
-        Self { owner, supervisor: tokio::sync::Mutex::new(Some(supervisor)) }
+        Self {
+            owner,
+            supervisor: tokio::sync::Mutex::new(Some(supervisor)),
+        }
     }
     pub(crate) fn admission(&self) -> HandshakeAdmission {
-        HandshakeAdmission { owner: Some(self.owner.clone()) }
+        HandshakeAdmission {
+            owner: Some(self.owner.clone()),
+        }
     }
     pub(crate) fn subscribe_stop(&self) -> watch::Receiver<bool> {
         self.owner.stop.subscribe()
     }
-    pub(crate) fn close(&self) { self.owner.close(); }
+    pub(crate) fn close(&self) {
+        self.owner.close();
+    }
 
     pub(crate) async fn join(&self) -> Result<()> {
         self.close();
@@ -95,7 +107,12 @@ impl HandshakeLifecycle {
                 // next await. Waiters only borrow its handle, never own cleanup.
                 // The same loop also retains recovery after another JoinError.
                 *handle = Some(tokio::spawn(async move {
-                    let slot = owner.state.lock().unwrap_or_else(|e| e.into_inner()).slot.clone();
+                    let slot = owner
+                        .state
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .slot
+                        .clone();
                     if let Some(slot) = slot {
                         let _cleanup = AssertUnwindSafe(cleanup_slot(&slot)).catch_unwind().await;
                     }
@@ -158,35 +175,63 @@ pub(super) struct PollResources {
 pub(super) struct Quiescence(());
 
 impl HandshakeAdmission {
-    pub(crate) async fn poll(&self, identity_dir: &Path, relays: &[String],
-        tor_proxy: Option<&str>, since: Option<Timestamp>) -> Reply {
+    pub(crate) async fn poll(
+        &self,
+        identity_dir: &Path,
+        relays: &[String],
+        tor_proxy: Option<&str>,
+        since: Option<Timestamp>,
+    ) -> Reply {
         require_activation_for(identity_dir.parent().context("C01 identity root missing")?).await?;
         // No await between entering admit and publishing the service-owned slot.
         let reply = self.admit(identity_dir, relays, tor_proxy, since)?;
-        reply.await.map_err(|_| anyhow::anyhow!(Failure::WorkerCancelled))?
+        reply
+            .await
+            .map_err(|_| anyhow::anyhow!(Failure::WorkerCancelled))?
     }
 
-    fn admit(&self, identity_dir: &Path, relays: &[String],
-        tor_proxy: Option<&str>, since: Option<Timestamp>) -> Result<oneshot::Receiver<Reply>> {
+    fn admit(
+        &self,
+        identity_dir: &Path,
+        relays: &[String],
+        tor_proxy: Option<&str>,
+        since: Option<Timestamp>,
+    ) -> Result<oneshot::Receiver<Reply>> {
         let owner = self.owner.as_ref().ok_or(Failure::Sealed)?;
         let mut state = owner.state.lock().unwrap_or_else(|e| e.into_inner());
-        if state.closing { return Err(Failure::Sealed.into()); }
-        if state.slot.is_some() { return Err(Failure::PollAlreadyActive.into()); }
+        if state.closing {
+            return Err(Failure::Sealed.into());
+        }
+        if state.slot.is_some() {
+            return Err(Failure::PollAlreadyActive.into());
+        }
         // Validate borrowed relay configuration before copying it. No SDK work,
         // snapshot or transport exists before winning the admission lock.
         let snapshot = HandshakeSnapshot::new(relays)?;
-        let transport = HANDSHAKE_TRANSPORT.get_or_init(IdentityTransport::default).begin()?;
+        let transport = HANDSHAKE_TRANSPORT
+            .get_or_init(IdentityTransport::default)
+            .begin()?;
         snapshot.freeze(&transport)?;
         let (reply, receiver) = oneshot::channel();
         state.slot = Some(Arc::new(PollSlot {
             transport,
             resources: tokio::sync::Mutex::new(PollResources {
-                identity_dir: identity_dir.to_owned(), relays: relays.to_vec(),
-                proxy: tor_proxy.map(str::to_owned), since, keys: None,
-                snapshot: Some(snapshot), client: None, notifications: None,
-                relay_owners: HandshakeRelayOwners::default(), connect_started: false,
-                events: Vec::new(), handshakes: Vec::new(), collection: Ok(()),
-                cleanup_done: false, cleanup_result: Ok(()), quiescence: None,
+                identity_dir: identity_dir.to_owned(),
+                relays: relays.to_vec(),
+                proxy: tor_proxy.map(str::to_owned),
+                since,
+                keys: None,
+                snapshot: Some(snapshot),
+                client: None,
+                notifications: None,
+                relay_owners: HandshakeRelayOwners::default(),
+                connect_started: false,
+                events: Vec::new(),
+                handshakes: Vec::new(),
+                collection: Ok(()),
+                cleanup_done: false,
+                cleanup_result: Ok(()),
+                quiescence: None,
             }),
             reply: tokio::sync::Mutex::new(Some(reply)),
         }));
@@ -198,8 +243,12 @@ impl HandshakeAdmission {
 
 async fn stopping(stop: &mut watch::Receiver<bool>) {
     loop {
-        if *stop.borrow_and_update() { return; }
-        if stop.changed().await.is_err() { return; }
+        if *stop.borrow_and_update() {
+            return;
+        }
+        if stop.changed().await.is_err() {
+            return;
+        }
     }
 }
 
@@ -209,11 +258,18 @@ async fn supervise(owner: Arc<SharedOwner>) {
         // cannot be lost. There is exactly one supervisor, no waiter mailbox.
         let slot = {
             let state = owner.state.lock().unwrap_or_else(|e| e.into_inner());
-            if state.slot.is_none() && state.closing { return; }
+            if state.slot.is_none() && state.closing {
+                return;
+            }
             state.slot.clone()
         };
-        let Some(slot) = slot else { owner.wake.notified().await; continue; };
-        let outcome = AssertUnwindSafe(run_slot(&owner, &slot)).catch_unwind().await;
+        let Some(slot) = slot else {
+            owner.wake.notified().await;
+            continue;
+        };
+        let outcome = AssertUnwindSafe(run_slot(&owner, &slot))
+            .catch_unwind()
+            .await;
         match outcome {
             Ok(Ok(())) => {
                 // run_slot proved ownership terminal (not protocol success).
@@ -222,7 +278,9 @@ async fn supervise(owner: Arc<SharedOwner>) {
             }
             Ok(Err(error)) => {
                 owner.unresolved(&error.to_string());
-                tracing::error!("STOPPING/cleanup-unresolved: handshake cleanup could not prove ownership");
+                tracing::error!(
+                    "STOPPING/cleanup-unresolved: handshake cleanup could not prove ownership"
+                );
                 // All returned-error joins were attempted. Sticky native join
                 // failure has no retry-to-success path; retain resources and
                 // exclusion. Pending joins never reach this branch at all.
@@ -237,7 +295,9 @@ async fn supervise(owner: Arc<SharedOwner>) {
                 let _cleanup = AssertUnwindSafe(async {
                     slot.transport.fail(Failure::WorkerCancelled);
                     cleanup_slot(&slot).await
-                }).catch_unwind().await;
+                })
+                .catch_unwind()
+                .await;
                 std::future::pending::<()>().await;
             }
         }
@@ -275,13 +335,19 @@ async fn run_slot(owner: &SharedOwner, slot: &PollSlot) -> Result<(), Failure> {
     if state.closing || sender.is_closed() {
         slot.transport.fail(Failure::WorkerCancelled);
         resources.handshakes.clear();
-        state.last_failure.get_or_insert_with(|| Failure::WorkerCancelled.to_string());
+        state
+            .last_failure
+            .get_or_insert_with(|| Failure::WorkerCancelled.to_string());
         return Ok(()); // ownership terminal, cancellation is not protocol success
     }
     let batch = std::mem::take(&mut resources.handshakes);
-    let result = release_handshake_batch(resources.collection,
-        resources.cleanup_result, require_sdk_task_join(resources.quiescence.as_ref()), batch)
-        .map_err(anyhow::Error::from);
+    let result = release_handshake_batch(
+        resources.collection,
+        resources.cleanup_result,
+        require_sdk_task_join(resources.quiescence.as_ref()),
+        batch,
+    )
+    .map_err(anyhow::Error::from);
     if let Err(error) = &result {
         state.last_failure.get_or_insert_with(|| error.to_string());
     }
@@ -290,7 +356,9 @@ async fn run_slot(owner: &SharedOwner, slot: &PollSlot) -> Result<(), Failure> {
         // undelivered value; no caller effects can follow a dropped receiver.
         if sender.send(result).is_err() {
             slot.transport.fail(Failure::WorkerCancelled);
-            state.last_failure.get_or_insert_with(|| Failure::WorkerCancelled.to_string());
+            state
+                .last_failure
+                .get_or_insert_with(|| Failure::WorkerCancelled.to_string());
         }
     }
     Ok(())
@@ -298,10 +366,21 @@ async fn run_slot(owner: &SharedOwner, slot: &PollSlot) -> Result<(), Failure> {
 
 async fn cleanup_slot(slot: &PollSlot) -> Result<(), Failure> {
     let mut resources = slot.resources.lock().await;
-    if resources.cleanup_done { return Ok(()); }
+    if resources.cleanup_done {
+        return Ok(());
+    }
     slot.transport.seal();
-    let PollResources { client, notifications, relay_owners, connect_started,
-        snapshot, events, cleanup_result, cleanup_done, .. } = &mut *resources;
+    let PollResources {
+        client,
+        notifications,
+        relay_owners,
+        connect_started,
+        snapshot,
+        events,
+        cleanup_result,
+        cleanup_done,
+        ..
+    } = &mut *resources;
     if let Some(client) = client.as_ref() {
         if !*connect_started {
             // A cancelled add/prepare can leave a partial pool, but no connect
@@ -313,10 +392,14 @@ async fn cleanup_slot(slot: &PollSlot) -> Result<(), Failure> {
             let mut all_owned = true;
             #[cfg(not(target_arch = "wasm32"))]
             for relay in &relay_owners.relays {
-                if !relay.enable_connection_task_ownership() { all_owned = false; }
+                if !relay.enable_connection_task_ownership() {
+                    all_owned = false;
+                }
             }
             #[cfg(target_arch = "wasm32")]
-            { all_owned = false; }
+            {
+                all_owned = false;
+            }
             relay_owners.complete = all_owned;
         }
         client.disconnect().await; // signal, not join
@@ -335,15 +418,20 @@ async fn cleanup_slot(slot: &PollSlot) -> Result<(), Failure> {
                         slot.transport.fail(error);
                     }
                 }
-                Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => slot.transport.fail(Failure::BroadcastLag),
+                Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {
+                    slot.transport.fail(Failure::BroadcastLag)
+                }
                 Err(tokio::sync::broadcast::error::TryRecvError::Closed) => {
-                    slot.transport.fail(Failure::Disconnected); break;
+                    slot.transport.fail(Failure::Disconnected);
+                    break;
                 }
                 Err(tokio::sync::broadcast::error::TryRecvError::Empty) => break,
             }
         }
     }
-    if !events.is_empty() { slot.transport.fail(Failure::Undrained); }
+    if !events.is_empty() {
+        slot.transport.fail(Failure::Undrained);
+    }
     // finish's first protocol failure precedes its counter checks. Establish
     // ownership separately, after actual producer joins and semantic drain;
     // zero counters alone are NEVER used as an SDK/supervisor join receipt.
@@ -355,7 +443,9 @@ async fn cleanup_slot(slot: &PollSlot) -> Result<(), Failure> {
     // Producers are joined and the semantic drain is complete. Await the pool's
     // structural shutdown too: its ordinary destructor spawns a cleanup task
     // retaining SharedState/transport, which is not a quiescent completion.
-    if let Some(client) = client.as_ref() { client.pool().shutdown().await; }
+    if let Some(client) = client.as_ref() {
+        client.pool().shutdown().await;
+    }
     notifications.take();
     relay_owners.relays.clear();
     client.take();

@@ -204,24 +204,44 @@ impl RpcHandler {
 
         // Canonical UUIDv7 required by correlation: capture ONCE for the explicit
         // action, reuse byte-for-byte after lost replies. Never renew on retry.
-        let operation_id = params.get("operation_id").and_then(|v| v.as_str())
+        let operation_id = params
+            .get("operation_id")
+            .and_then(|v| v.as_str())
             .context(nostr_handshake::MIGRATION_REQUIRED)?;
-        let new_request = params.get("new_request").and_then(|v| v.as_bool())
+        let new_request = params
+            .get("new_request")
+            .and_then(|v| v.as_bool())
             .context("Explicit new_request intent is required")?;
         nostr_handshake::require_activation_for(&self.config.data_dir).await?;
         let _decision = pending::outbound_decision_guard().await;
         let identity_dir = self.config.data_dir.join("identity");
-        let (row, event) = pending::correlation::prepare_outbound(&self.config.data_dir,
+        let (row, event) = pending::correlation::prepare_outbound(
+            &self.config.data_dir,
             pending::correlation::Command {
-                operation_id: operation_id.to_owned(), recipient: recipient_hex.clone(), new_request,
-                rpc_name: Some(nostr_handshake::RpcNameInput { name: optional_name.map(String::from) }),
-                payload: nostr_handshake::RequestPayload { from_did: our_did, version: our_version.clone(),
-                    name: our_name.map(String::from), message: message.map(String::from) },
-            }).await?;
+                operation_id: operation_id.to_owned(),
+                recipient: recipient_hex.clone(),
+                new_request,
+                rpc_name: Some(nostr_handshake::RpcNameInput {
+                    name: optional_name.map(String::from),
+                }),
+                payload: nostr_handshake::RequestPayload {
+                    from_did: our_did,
+                    version: our_version.clone(),
+                    name: our_name.map(String::from),
+                    message: message.map(String::from),
+                },
+            },
+        )
+        .await?;
         // The operation survives failure/lost RPC reply. Retry its operation_id;
         // relay acknowledgement is not remote approval or membership.
-        nostr_handshake::publish_prepared(&identity_dir, &event, &self.handshake_relays().await,
-            self.config.nostr_tor_proxy.as_deref()).await?;
+        nostr_handshake::publish_prepared(
+            &identity_dir,
+            &event,
+            &self.handshake_relays().await,
+            self.config.nostr_tor_proxy.as_deref(),
+        )
+        .await?;
 
         Ok(serde_json::json!({
             "ok": true,
@@ -256,8 +276,10 @@ impl RpcHandler {
                     .and_then(|v| v.as_array())
                     .map(|a| a.len())
                     .unwrap_or(0);
-                let terminal = ["rejected_outbound", "cancelled_inbound"].iter()
-                    .filter_map(|key| res.get(*key).and_then(|v| v.as_array())).any(|rows| !rows.is_empty());
+                let terminal = ["rejected_outbound", "cancelled_inbound"]
+                    .iter()
+                    .filter_map(|key| res.get(*key).and_then(|v| v.as_array()))
+                    .any(|rows| !rows.is_empty());
                 if new > 0 || applied > 0 || terminal {
                     tracing::info!(
                         new_requests = new,
@@ -314,48 +336,105 @@ impl RpcHandler {
             let _decision = std::sync::Arc::new(pending::outbound_decision_guard().await);
             match &hs.message {
                 HandshakeMessage::CorrelatedRequest { .. } => {
-                    if let Some(row) = pending::correlation::receive_request(&self.config.data_dir, &hs.signed_event).await? {
+                    if let Some(row) = pending::correlation::receive_request(
+                        &self.config.data_dir,
+                        &hs.signed_event,
+                    )
+                    .await?
+                    {
                         new_requests.push(row);
                     }
                 }
-                HandshakeMessage::CorrelatedDecision { original_request, decision } => {
-                    let prior = pending::load_pending(&self.config.data_dir).await?.into_iter()
-                        .find(|r| r.source_event_id.as_deref() == Some(original_request.id.to_hex().as_str()));
+                HandshakeMessage::CorrelatedDecision {
+                    original_request,
+                    decision,
+                } => {
+                    let prior = pending::load_pending(&self.config.data_dir)
+                        .await?
+                        .into_iter()
+                        .find(|r| {
+                            r.source_event_id.as_deref()
+                                == Some(original_request.id.to_hex().as_str())
+                        });
                     // Accepting may mean the rename committed but its reply or
                     // completion journal was lost. Authenticate the exact same
                     // envelope and reconcile stable membership truth; never call
                     // the grant path again, even after the original horizon.
-                    if let (Some(row), nostr_handshake::PeerDecision::Accept { .. }) = (&prior, decision) {
-                        if pending::correlation::recovery_required(&self.config.data_dir).await?.contains(&row.id) {
+                    if let (Some(row), nostr_handshake::PeerDecision::Accept { .. }) =
+                        (&prior, decision)
+                    {
+                        if pending::correlation::recovery_required(&self.config.data_dir)
+                            .await?
+                            .contains(&row.id)
+                        {
                             let (proof, _, authenticated) = nostr_handshake::authenticate_decision(
-                                &identity_dir, &hs.signed_event, true).await?;
-                            anyhow::ensure!(proof.id == original_request.id, "C01 recovery generation mismatch");
-                            let nostr_handshake::PeerDecision::Accept { invite_code } = authenticated else {
+                                &identity_dir,
+                                &hs.signed_event,
+                                true,
+                            )
+                            .await?;
+                            anyhow::ensure!(
+                                proof.id == original_request.id,
+                                "C01 recovery generation mismatch"
+                            );
+                            let nostr_handshake::PeerDecision::Accept { invite_code } =
+                                authenticated
+                            else {
                                 anyhow::bail!("C01 recovery decision mismatch");
                             };
-                            let code = crate::federation::restrict_discovery_invite(&invite_code, &row.from_did)?;
-                            if let Some((node, _store)) = crate::federation::reconcile_correlated_membership(
-                                &self.config.data_dir, &code).await? {
+                            let code = crate::federation::restrict_discovery_invite(
+                                &invite_code,
+                                &row.from_did,
+                            )?;
+                            if let Some((node, _store)) =
+                                crate::federation::reconcile_correlated_membership(
+                                    &self.config.data_dir,
+                                    &code,
+                                )
+                                .await?
+                            {
                                 let (data, _) = self.state_manager.get_snapshot().await;
-                                crate::federation::correlated_membership::notify(&self.config.data_dir, &proof,
-                                    &hs.signed_event.id.to_hex(), &invite_code,
-                                    data.server_info.tor_address.as_deref().context("C01 local onion missing")?).await?;
-                                pending::correlation::complete_acceptance(&self.config.data_dir, &row.id,
-                                    &hs.signed_event.id.to_hex(), &node.did).await?;
+                                crate::federation::correlated_membership::notify(
+                                    &self.config.data_dir,
+                                    &proof,
+                                    &hs.signed_event.id.to_hex(),
+                                    &invite_code,
+                                    data.server_info
+                                        .tor_address
+                                        .as_deref()
+                                        .context("C01 local onion missing")?,
+                                )
+                                .await?;
+                                pending::correlation::complete_acceptance(
+                                    &self.config.data_dir,
+                                    &row.id,
+                                    &hs.signed_event.id.to_hex(),
+                                    &node.did,
+                                )
+                                .await?;
                                 applied_invites.push(node.did);
                                 continue;
                             }
                         }
                     }
-                    let effect = pending::correlation::receive_decision(&self.config.data_dir, &hs.signed_event).await?;
+                    let effect = pending::correlation::receive_decision(
+                        &self.config.data_dir,
+                        &hs.signed_event,
+                    )
+                    .await?;
                     if let Some(row) = prior {
                         match decision {
-                            nostr_handshake::PeerDecision::Reject { .. } => rejected_outbound.push(row.id),
-                            nostr_handshake::PeerDecision::Cancel { .. } => cancelled_inbound.push(row.id),
+                            nostr_handshake::PeerDecision::Reject { .. } => {
+                                rejected_outbound.push(row.id)
+                            }
+                            nostr_handshake::PeerDecision::Cancel { .. } => {
+                                cancelled_inbound.push(row.id)
+                            }
                             _ => {}
                         }
                     }
-                    let pending::correlation::DecisionEffect::Apply { row, invite_code } = effect else {
+                    let pending::correlation::DecisionEffect::Apply { row, invite_code } = effect
+                    else {
                         continue;
                     };
                     let scoped_invite = match crate::federation::restrict_discovery_invite(
@@ -376,8 +455,12 @@ impl RpcHandler {
                     let local_pubkey = data.server_info.pubkey.clone();
 
                     let target = crate::federation::parse_invite(&scoped_invite)?;
-                    let removed = crate::federation::load_removed_dids(&self.config.data_dir).await?;
-                    anyhow::ensure!(!removed.contains(&target.did), "C01_ACCEPTANCE_RECOVERY_REQUIRED: peer removed; no new grant");
+                    let removed =
+                        crate::federation::load_removed_dids(&self.config.data_dir).await?;
+                    anyhow::ensure!(
+                        !removed.contains(&target.did),
+                        "C01_ACCEPTANCE_RECOVERY_REQUIRED: peer removed; no new grant"
+                    );
                     // Admission was checked before durable Accepting. From here,
                     // time belongs to the final owner gate: an outer clock check
                     // could refuse after the claim without recording deferral.
@@ -400,8 +483,14 @@ impl RpcHandler {
                             // Complete both actual commits before marking the
                             // requester Accepted. Failure retains Accepting for
                             // exact truth reconciliation and acknowledgement retry.
-                            crate::federation::correlated_membership::notify(&self.config.data_dir,
-                                original_request, &hs.event_id, &invite_code, &local_onion).await?;
+                            crate::federation::correlated_membership::notify(
+                                &self.config.data_dir,
+                                original_request,
+                                &hs.event_id,
+                                &invite_code,
+                                &local_onion,
+                            )
+                            .await?;
                             // Mirror into the mesh peer table immediately so the
                             // chat UI can address the new peer without waiting
                             // for the next mesh restart.
@@ -439,8 +528,10 @@ impl RpcHandler {
                         }
                     }
                 }
-                HandshakeMessage::PeerRequest { .. } | HandshakeMessage::PeerInvite { .. }
-                | HandshakeMessage::PeerReject { .. } | HandshakeMessage::PeerCancel { .. } => {
+                HandshakeMessage::PeerRequest { .. }
+                | HandshakeMessage::PeerInvite { .. }
+                | HandshakeMessage::PeerReject { .. }
+                | HandshakeMessage::PeerCancel { .. } => {
                     anyhow::bail!(nostr_handshake::MIGRATION_REQUIRED);
                 }
             }

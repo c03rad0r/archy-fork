@@ -1,5 +1,22 @@
 #!/bin/bash
 
+# C01 splits the existing root display owner from its unprivileged browser.
+# The browser is started ONLY by the original UID's qualified user manager;
+# the root launcher neither drops credentials nor enters that user's bus.
+C01_BROWSER=false
+if [ "${1:-}" = --c01-browser ] && [ "$#" -eq 1 ]; then
+    C01_BROWSER=true
+    [ "$(id -u)" = 1000 ] && [ "$(id -g)" = 1000 ] || exit 77
+    [ -S /tmp/.X11-unix/X0 ] || exit 75
+    for required in KIOSK_WIN_W KIOSK_WIN_H KIOSK_SCALE ENABLE_FEATURES ARCHIPELAGO_UID; do
+        [ -n "${!required:-}" ] || exit 75
+    done
+    [ "$ARCHIPELAGO_UID" = 1000 ] || exit 77
+    export DISPLAY=:0 HOME=/home/archipelago
+elif [ "$#" -ne 0 ]; then
+    exit 64
+else
+
 # TearFree BEFORE X starts: bare Xorg with the stock modesetting driver has
 # no vsync and no compositor, so video page-flips land mid-scanout — visible
 # tearing on every kiosk (reported 2026-08-11, "really bad" on IndeedHub
@@ -241,6 +258,23 @@ fi
 
 ARCHIPELAGO_UID=$(id -u archipelago)
 
+if [ "${ARCHIPELAGO_C01_KIOSK:-0}" = 1 ]; then
+    [ "$(id -u)" = 0 ] && [ "$ARCHIPELAGO_UID" = 1000 ] || exit 77
+    # Values are computed by the existing display/graphics policy above. The
+    # user unit reads a data-only EnvironmentFile, never a user-provided script.
+    install -d -m 0755 -o root -g root /run/archipelago-kiosk
+    settings=$(mktemp /run/archipelago-kiosk/browser.env.XXXXXX) || exit 1
+    for name in ARCHIPELAGO_UID KIOSK_SAFE_AREA_X_PX KIOSK_SAFE_AREA_Y_PX \
+        KIOSK_WIN_W KIOSK_WIN_H KIOSK_SCALE GPU_FLAGS EXTRA_DISABLED_FEATURES ENABLE_FEATURES; do
+        printf '%s=%s\n' "$name" "${!name}" >> "$settings" || exit 1
+    done
+    chmod 0644 "$settings" && mv -T "$settings" /run/archipelago-kiosk/browser.env || exit 1
+    trap 'rm -f /run/archipelago-kiosk/browser.env; kill "$XPID" 2>/dev/null || true' EXIT
+    wait "$XPID"
+    exit $?
+fi
+fi
+
 while true; do
     # A profile lock left by a previous boot encodes <hostname>-<pid>; after a
     # hostname change (node rename) Chromium reads it as another computer
@@ -263,7 +297,11 @@ while true; do
     # independent and can never force light (worst case: no effect), and the
     # blink-settings flag (0 = kDark in modern Chromium) reinforces it. Neither
     # can regress the always-dark main UI.
-    sudo -u archipelago env DISPLAY=:0 HOME=/home/archipelago GTK_THEME=Adwaita:dark XDG_RUNTIME_DIR=/run/user/$ARCHIPELAGO_UID chromium --kiosk \
+    browser_command=(env DISPLAY=:0 HOME=/home/archipelago GTK_THEME=Adwaita:dark XDG_RUNTIME_DIR=/run/user/$ARCHIPELAGO_UID chromium)
+    if [ "$C01_BROWSER" != true ]; then
+        browser_command=(sudo -u archipelago "${browser_command[@]}")
+    fi
+    "${browser_command[@]}" --kiosk \
       --app=http://localhost/kiosk?safe_area_x=${KIOSK_SAFE_AREA_X_PX:-0}\&safe_area_y=${KIOSK_SAFE_AREA_Y_PX:-0} \
       --blink-settings=preferredColorScheme=0 \
       --noerrdialogs \
@@ -299,6 +337,9 @@ while true; do
       # taps/keys/scrolls reach inside cross-origin app iframes. Chromium's
       # default origin check stays on (no --remote-allow-origins), so web
       # pages cannot open the debug socket.
+    # In C01 the user service owns restarts and reloads the display owner's
+    # current environment after each Xorg/Chromium incarnation.
+    if [ "$C01_BROWSER" = true ]; then exit 0; fi
     sleep 3
 done
 

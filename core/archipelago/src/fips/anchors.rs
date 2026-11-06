@@ -232,6 +232,20 @@ pub async fn remove(data_dir: &Path, npub: &str) -> Result<Vec<SeedAnchor>> {
 /// leaving `anchor_connected=false` and every peer dial falling back to
 /// a slow Tor timeout.
 pub async fn apply(anchors: &[SeedAnchor]) -> Vec<ApplyResult> {
+    if crate::host_access::installed() {
+        // One outstanding host transaction. Resolve names without root, then
+        // pass only a parsed key, transport enum and socket address to the owner.
+        let mut results = Vec::with_capacity(anchors.len());
+        for anchor in anchors {
+            let result = apply_protected(anchor).await;
+            results.push(ApplyResult {
+                npub: anchor.npub.clone(),
+                ok: result.is_ok(),
+                message: match result { Ok(()) => "Anchor connected".into(), Err(e) => e.to_string() },
+            });
+        }
+        return results;
+    }
     // Concurrent, each connect hard-capped: the old serial loop waited
     // unbounded on every `sudo fipsctl connect`, so one hung subprocess
     // stalled the whole apply — and the periodic anchor tick behind it,
@@ -289,6 +303,20 @@ pub async fn apply(anchors: &[SeedAnchor]) -> Vec<ApplyResult> {
         result
     });
     futures_util::future::join_all(futs).await
+}
+
+async fn apply_protected(anchor: &SeedAnchor) -> anyhow::Result<()> {
+    use crate::host_access::capabilities::{Operation, Transport};
+    let key = nostr_sdk::PublicKey::parse(&anchor.npub)?.to_bytes();
+    let transport = match anchor.transport.as_str() {
+        "tcp" => Transport::Tcp,
+        "udp" => Transport::Udp,
+        _ => anyhow::bail!("unsupported FIPS anchor transport"),
+    };
+    let address = tokio::time::timeout(std::time::Duration::from_secs(2), tokio::net::lookup_host(&anchor.address))
+        .await??.next().ok_or_else(|| anyhow::anyhow!("FIPS anchor has no resolved address"))?;
+    crate::host_access::execute(Operation::FipsConnect { key, address, transport }).await?;
+    Ok(())
 }
 
 /// Outcome of a single `fipsctl connect` call.

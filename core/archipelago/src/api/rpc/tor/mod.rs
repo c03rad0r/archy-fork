@@ -1,4 +1,5 @@
 mod handlers;
+pub(crate) mod owner;
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -91,7 +92,7 @@ pub(super) async fn dispatch_tor_action(action: serde_json::Value) -> Result<()>
                     .unwrap_or("Unknown error");
                 return Err(anyhow::anyhow!("Tor helper: {}", err));
             }
-            return Ok(());
+            return Err(anyhow::anyhow!("Tor helper returned an invalid result"));
         }
     }
     Err(anyhow::anyhow!(
@@ -224,6 +225,10 @@ async fn archy_net_gateway_and_subnet() -> Option<(String, String)> {
 /// staged torrc differs from the live one or Tor is not answering on 9050.
 /// A healthy node with a matching torrc is left completely alone.
 pub(crate) async fn heal_on_boot(data_dir: &Path) -> Result<bool> {
+    if crate::host_access::installed() {
+        let outcome = owner::request(owner::Operation::Heal).await?;
+        return Ok(outcome.changed && outcome.active);
+    }
     let config_dir = data_dir.join("tor-config");
     let config = load_services_config(&config_dir).await;
 
@@ -423,6 +428,12 @@ mod torrc_tests {
 // ─── Hostname Sync ───────────────────────────────────────────────
 
 pub(in crate::api::rpc) async fn sync_single_hostname(name: &str, address: &str) {
+    if crate::host_access::installed() {
+        if let Err(error) = owner::request(owner::Operation::Export).await {
+            warn!(%error, "Protected Tor hostname export failed");
+        }
+        return;
+    }
     let hostnames_dir = Path::new("/var/lib/archipelago/tor-hostnames");
     if let Err(e) = tokio::fs::create_dir_all(hostnames_dir).await {
         warn!("Failed to create tor-hostnames dir: {}", e);
@@ -434,6 +445,12 @@ pub(in crate::api::rpc) async fn sync_single_hostname(name: &str, address: &str)
 }
 
 pub(super) async fn sync_all_hostname_copies(config: &ServicesConfig) {
+    if crate::host_access::installed() {
+        if let Err(error) = owner::request(owner::Operation::Export).await {
+            warn!(%error, "Protected Tor hostname export failed");
+        }
+        return;
+    }
     for svc in &config.services {
         if !svc.enabled {
             continue;
@@ -556,6 +573,11 @@ pub(super) async fn list_services(
 // ─── Onion Address Reading ───────────────────────────────────────
 
 pub(super) async fn read_onion_address(service_name: &str) -> Option<String> {
+    if crate::host_access::installed() {
+        let service = crate::host_access::capabilities::OnionService::parse(service_name).ok()?;
+        return String::from_utf8(crate::host_access::read_tor_hostname(service).await.ok()?).ok()
+            .map(|s| s.trim().to_owned()).filter(|s| is_valid_v3_onion(s));
+    }
     let hostnames_path = Path::new("/var/lib/archipelago/tor-hostnames").join(service_name);
     if let Some(addr) = read_and_validate_onion(&hostnames_path).await {
         return Some(addr);
@@ -603,7 +625,9 @@ fn is_valid_v3_onion(s: &str) -> bool {
     s.len() == 62
         && s.ends_with(".onion")
         && !s.contains(':')
-        && s[..56].chars().all(|c| c.is_ascii_alphanumeric())
+        && s.as_bytes()[..56]
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || (b'2'..=b'7').contains(b))
 }
 
 // ─── Known Ports ─────────────────────────────────────────────────

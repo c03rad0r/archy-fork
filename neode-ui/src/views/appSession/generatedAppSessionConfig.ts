@@ -25,6 +25,7 @@ export const GENERATED_APP_PORTS: Record<string, number> = {
   "indeedhub": 7778,
   "jellyfin": 8096,
   "justworks": 8340,
+  "kithmoot": 8189,
   "lnd-ui": 18083,
   "mempool": 4080,
   "mempool-api": 8999,
@@ -90,6 +91,8 @@ export const GENERATED_APP_TITLES: Record<string, string> = {
   "indeedhub-relay": "IndeedHub Nostr Relay",
   "jellyfin": "Jellyfin",
   "justworks": "Just Works",
+  "kithmoot": "KithMoot",
+  "llama-server": "Llama Inference Runtime",
   "lnd": "LND",
   "lnd-ui": "LND UI",
   "mempool": "Mempool Explorer",
@@ -115,6 +118,7 @@ export const GENERATED_APP_TITLES: Record<string, string> = {
   "public-web-router": "Public Web Router",
   "qortal": "Qortal",
   "router": "Mesh Router",
+  "routstr": "Routstr Provider",
   "searxng": "SearXNG",
   "strfry": "Strfry Nostr Relay",
   "tailscale": "Tailscale",
@@ -139,4 +143,5 @@ export const GENERATED_NEW_TAB_APPS = new Set<string>([
 
 export const GENERATED_HOST_FRAME_APPS = new Set<string>([
   "justworks",
+  "kithmoot",
 ])

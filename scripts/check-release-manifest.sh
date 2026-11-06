@@ -34,7 +34,7 @@ if [ "$MANIFEST_VERSION" != "$CARGO_VERSION" ] && [ "$MANIFEST" = "$REPO_ROOT/re
     if [ -f "$PENDING" ]; then
         ok "live manifest remains v${MANIFEST_VERSION} while v${CARGO_VERSION} is pending"
         MANIFEST="$PENDING"
-        MANIFEST_VERSION="$CARGO_VERSION"
+        MANIFEST_VERSION=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$MANIFEST")
     fi
 fi
 
@@ -88,6 +88,21 @@ if [ ! -d "$VERSION_DIR" ]; then
 fi
 
 COMPONENT_COUNT=$(python3 -c "import json; print(len(json.load(open('$MANIFEST'))['components']))")
+python3 - "$MANIFEST" <<'PY'
+import json, re, sys
+m = json.load(open(sys.argv[1]))
+v = m['version']
+assert re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.]+)?', v), 'invalid version'
+assert re.fullmatch(r'[0-9a-f]{40}', m.get('source_commit', '')), 'missing source commit'
+assert sorted(c['name'] for c in m['components']) == sorted(['archipelago', f'archipelago-frontend-{v}.tar.gz', 'os-update-plan.json']), 'exact backend/frontend/OS plan required'
+plan = next(c for c in m['components'] if c['name'] == 'os-update-plan.json')
+assert m.get('os_update') == {'version': 1, 'plan_sha256': plan['sha256']}, 'authenticated OS plan binding required'
+for c in m['components']:
+    assert c['new_version'] == v, 'component version mismatch'
+    assert re.fullmatch(r'[0-9a-f]{64}', c['sha256']), 'invalid hash'
+    assert type(c['size_bytes']) is int and c['size_bytes'] > 0, 'invalid size'
+    assert c['download_url'].startswith('https://') and c['download_url'].endswith(f'/v{v}/' + c['name']), 'URL version/name mismatch'
+PY
 for i in $(seq 0 $((COMPONENT_COUNT - 1))); do
     NAME=$(python3 -c "import json; print(json.load(open('$MANIFEST'))['components'][$i]['name'])")
     DECLARED_SHA=$(python3 -c "import json; print(json.load(open('$MANIFEST'))['components'][$i]['sha256'])")
@@ -115,11 +130,24 @@ for i in $(seq 0 $((COMPONENT_COUNT - 1))); do
         fail "component '$NAME' size mismatch (declared=$DECLARED_SIZE actual=$ACTUAL_SIZE)"
     fi
     if [[ "$NAME" == *frontend*.tar.gz ]]; then
+        SOURCE_COMMIT=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["source_commit"])' "$MANIFEST")
+        python3 "$REPO_ROOT/scripts/release_payload.py" archive "$FILE" --version "$MANIFEST_VERSION" --commit "$SOURCE_COMMIT"
         python3 "$REPO_ROOT/scripts/check-ota-runtime.py" "$FILE" \
             || fail "frontend runtime payload is stale or incomplete"
+    fi
+    if [ "$NAME" = archipelago ]; then
+        python3 "$REPO_ROOT/scripts/release_payload.py" native "$FILE"
+    fi
+    if [ "$NAME" = os-update-plan.json ]; then
+        python3 - "$REPO_ROOT/scripts" "$FILE" <<'PY'
+import json, sys
+sys.path.insert(0, sys.argv[1])
+from os_update_plan import validate
+validate(json.load(open(sys.argv[2])))
+PY
     fi
     ok "component '$NAME': sha256 + size match on-disk artifact"
 done
 
 echo
-ok "$MANIFEST passes all checks — safe to publish v${MANIFEST_VERSION}"
+ok "$MANIFEST local bytes pass — signature, mirrors, uploaded assets and acceptance remain separate gates"

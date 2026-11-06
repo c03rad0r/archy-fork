@@ -48,6 +48,10 @@ AIUI_MOUNT_PATH="/aiui/"
 # Source archives/container contexts omit .git. Require their caller to supply
 # the exact checkout revision; normal node builds always use the real checkout.
 if git -C "$PROJECT_DIR" rev-parse --verify HEAD >/dev/null 2>&1; then
+    if [ -n "$(git -C "$PROJECT_DIR" status --porcelain --untracked-files=all)" ]; then
+        echo 'FATAL: cannot attribute AIUI to HEAD with dirty source.' >&2
+        exit 1
+    fi
     SOURCE_REVISION="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
 else
     SOURCE_REVISION="${ARCHY_SOURCE_REVISION:-}"
@@ -188,6 +192,12 @@ echo "$(timestamp) Building AIUI (vue-tsc --noEmit && vite build)..."
 (cd "$AIUI_APP_DIR" && VITE_BASE_PATH="$VITE_BASE_PATH" pnpm build)
 
 echo "$(timestamp) Verifying dist..."
+if git -C "$PROJECT_DIR" rev-parse --verify HEAD >/dev/null 2>&1; then
+    [ "$SOURCE_REVISION" = "$(git -C "$PROJECT_DIR" rev-parse HEAD)" ] && \
+    [ -z "$(git -C "$PROJECT_DIR" status --porcelain --untracked-files=all)" ] || {
+        echo 'FATAL: source changed during AIUI build.' >&2; exit 1;
+    }
+fi
 verify_dist
 
 echo "$(timestamp) AIUI build OK — $AIUI_DIST attributable to ${SOURCE_REVISION:0:8}"

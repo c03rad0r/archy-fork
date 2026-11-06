@@ -37,8 +37,12 @@ pub enum Fault {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Watermark(u64);
 impl Watermark {
-    pub fn from_seconds(seconds: u64) -> Self { Self(seconds) }
-    pub fn seconds(self) -> u64 { self.0 }
+    pub fn from_seconds(seconds: u64) -> Self {
+        Self(seconds)
+    }
+    pub fn seconds(self) -> u64 {
+        self.0
+    }
 
     /// Fixed 16-byte payload only: C01W + big-endian schema 1 + u64 W.
     /// NOT the full storage/fence envelope and NOT authenticated by this codec.
@@ -72,6 +76,11 @@ pub struct ClockSample {
 }
 
 pub trait QualifiedClock {
+    /// Only a bounded time-window refusal may request a fresh clock epoch.
+    /// This is not authorization and cannot clear storage/effect uncertainty.
+    fn renewal_due(&self) -> Result<bool, Fault> {
+        Ok(false)
+    }
     /// MUST establish a qualified persistent time source OR authenticated
     /// explicit local recovery, at/above minimum. Mere OS wall plausibility,
     /// relay/peer timestamps and default-zero fallback do not qualify.
@@ -82,7 +91,9 @@ pub trait QualifiedClock {
     /// sample, including anchor, elapsed-time and sampling-representative error.
     /// Point-valued qualified sources may use zero; uncertain adapters must
     /// preserve their bound instead of discarding it during transport/wrapping.
-    fn uncertainty(&self, _: &ClockSample) -> Result<Duration, Fault> { Ok(Duration::ZERO) }
+    fn uncertainty(&self, _: &ClockSample) -> Result<Duration, Fault> {
+        Ok(Duration::ZERO)
+    }
 }
 
 pub trait DurableFence {
@@ -99,27 +110,50 @@ pub trait DurableFence {
     /// stale writers. On uncertain fsync or commit return Err. No pruning here.
     /// The caller's subsequent transaction must preserve this floor atomically
     /// with its own snapshot and fence. A raw restorable JSON W is insufficient.
-    fn compare_and_commit(&mut self, expected: Watermark, next: Watermark)
-        -> Result<Watermark, Fault>;
+    fn compare_and_commit(
+        &mut self,
+        expected: Watermark,
+        next: Watermark,
+    ) -> Result<Watermark, Fault>;
 }
 
 /// Construct ONLY from authenticated original PeerRequest created_at. This
 /// arithmetic type does not authenticate proofs/commands/endpoints itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct OriginalHorizon { origin: u64, horizon: u64, retain_through: u64 }
+pub struct OriginalHorizon {
+    origin: u64,
+    horizon: u64,
+    retain_through: u64,
+}
 impl OriginalHorizon {
     pub fn from_signed_origin(origin: u64) -> Result<Self, Fault> {
-        let horizon = origin.checked_add(LIFETIME_SECONDS).ok_or(Fault::ArithmeticOverflow)?;
-        let retain_through = horizon.checked_add(RETENTION_SECONDS).ok_or(Fault::ArithmeticOverflow)?;
-        Ok(Self { origin, horizon, retain_through })
+        let horizon = origin
+            .checked_add(LIFETIME_SECONDS)
+            .ok_or(Fault::ArithmeticOverflow)?;
+        let retain_through = horizon
+            .checked_add(RETENTION_SECONDS)
+            .ok_or(Fault::ArithmeticOverflow)?;
+        Ok(Self {
+            origin,
+            horizon,
+            retain_through,
+        })
     }
-    pub fn horizon(self) -> u64 { self.horizon }
-    pub fn retain_through(self) -> u64 { self.retain_through }
+    pub fn horizon(self) -> u64 {
+        self.horizon
+    }
+    pub fn retain_through(self) -> u64 {
+        self.retain_through
+    }
     fn require_live(self, now: u64) -> Result<(), Fault> {
         let horizon = self;
-        if now < horizon.origin { return Err(Fault::FutureOrigin); }
+        if now < horizon.origin {
+            return Err(Fault::FutureOrigin);
+        }
         // Explicit inclusive contract retained pending owner wording resolution.
-        if now > horizon.horizon { return Err(Fault::Expired); }
+        if now > horizon.horizon {
+            return Err(Fault::Expired);
+        }
         Ok(())
     }
 }
@@ -134,6 +168,7 @@ pub struct ClockFence<C, F> {
     last_monotonic: Duration,
     watermark: Watermark,
     frozen: bool,
+    retirement_safe: bool,
     #[cfg(test)]
     deferred_sample: Option<u8>,
 }
@@ -141,24 +176,64 @@ impl<C: QualifiedClock, F: DurableFence> ClockFence<C, F> {
     pub fn recover(mut clock: C, mut fence: F) -> Result<Self, Fault> {
         let watermark = fence.recover()?;
         let anchor = clock.recover(watermark)?;
-        let lower = anchor.wall.checked_sub(clock.uncertainty(&anchor)?)
+        let lower = anchor
+            .wall
+            .checked_sub(clock.uncertainty(&anchor)?)
             .ok_or(Fault::RecoveryBelowWatermark)?;
-        if lower.as_secs() < watermark.seconds() { return Err(Fault::RecoveryBelowWatermark); }
-        Ok(Self { clock, fence, anchor, last_monotonic: anchor.monotonic, watermark, frozen: false,
-            #[cfg(test)] deferred_sample: None })
+        if lower.as_secs() < watermark.seconds() {
+            return Err(Fault::RecoveryBelowWatermark);
+        }
+        Ok(Self {
+            clock,
+            fence,
+            anchor,
+            last_monotonic: anchor.monotonic,
+            watermark,
+            frozen: false,
+            retirement_safe: true,
+            #[cfg(test)]
+            deferred_sample: None,
+        })
     }
 
     /// Refusal-only fault injection for composed effect-owner regressions. It
     /// cannot substitute a clock value, authorize an effect or clear a failure.
     #[cfg(test)]
-    pub(crate) fn fixture_defer_sample_after(&mut self, samples: u8) { self.deferred_sample = Some(samples); }
+    pub(crate) fn fixture_defer_sample_after(&mut self, samples: u8) {
+        self.deferred_sample = Some(samples);
+    }
 
-    pub fn is_frozen(&self) -> bool { self.frozen }
-    pub fn durable_watermark(&self) -> Watermark { self.watermark }
+    pub fn is_frozen(&self) -> bool {
+        self.frozen
+    }
+    pub fn durable_watermark(&self) -> Watermark {
+        self.watermark
+    }
+    #[cfg(test)]
+    pub(crate) fn fixture_domain(&self) -> [u8; 16] {
+        self.anchor.domain
+    }
+
+    pub(crate) fn renewal_due(&self) -> Result<bool, Fault> {
+        if !self.retirement_safe {
+            return Err(Fault::EffectUncertain);
+        }
+        self.clock.renewal_due()
+    }
+
+    pub(crate) fn retire_clock(&mut self) -> Result<([u8; 16], Watermark), Fault> {
+        if !self.retirement_safe {
+            return Err(Fault::EffectUncertain);
+        }
+        self.frozen = true;
+        Ok((self.anchor.domain, self.watermark))
+    }
 
     /// Read-only inspection of history. Not admission or effect authority; it
     /// cannot advance persisted time, prune, sign or authorize a later mutation.
-    pub fn inspect_time(&mut self) -> Result<u64, Fault> { self.observe() }
+    pub fn inspect_time(&mut self) -> Result<u64, Fault> {
+        self.observe()
+    }
 
     /// Admission/housekeeping observation, never an external-effect permit.
     /// Persist the floor before returning and refuse a crossed second. Keep the
@@ -167,7 +242,9 @@ impl<C: QualifiedClock, F: DurableFence> ClockFence<C, F> {
         let now = self.observe()?;
         self.commit_floor(now)?;
         let final_now = self.observe()?;
-        if final_now > self.watermark.seconds() { return Err(Fault::RefenceRequired); }
+        if final_now > self.watermark.seconds() {
+            return Err(Fault::RefenceRequired);
+        }
         Ok(final_now)
     }
 
@@ -175,14 +252,18 @@ impl<C: QualifiedClock, F: DurableFence> ClockFence<C, F> {
     /// been invoked. No retry of an uncertain effect, no anchor reset or expiry
     /// relaxation. The original entry point remains useful to callers that own
     /// their own re-fencing scheduling.
-    pub fn at_final_live_effect_refenced(&mut self, horizon: OriginalHorizon,
-        effect: impl FnOnce() -> Result<(), Fault>) -> Result<(), Fault> {
+    pub fn at_final_live_effect_refenced(
+        &mut self,
+        horizon: OriginalHorizon,
+        effect: impl FnOnce() -> Result<(), Fault>,
+    ) -> Result<(), Fault> {
         let mut effect = Some(effect);
         for _ in 0..2 {
-            let result = self.at_final_live_effect(horizon, || {
-                (effect.take().ok_or(Fault::EffectUncertain)?)()
-            });
-            if result == Err(Fault::RefenceRequired) && effect.is_some() { continue; }
+            let result = self
+                .at_final_live_effect(horizon, || (effect.take().ok_or(Fault::EffectUncertain)?)());
+            if result == Err(Fault::RefenceRequired) && effect.is_some() {
+                continue;
+            }
             return result;
         }
         Err(Fault::RefenceRequired)
@@ -194,13 +275,19 @@ impl<C: QualifiedClock, F: DurableFence> ClockFence<C, F> {
     }
 
     fn observe(&mut self) -> Result<u64, Fault> {
-        if self.frozen { return Err(Fault::Frozen); }
+        if self.frozen {
+            return Err(Fault::Frozen);
+        }
         let sample = match self.clock.sample() {
             Ok(sample) => sample,
             Err(_) => return self.freeze(Fault::ClockUnavailable),
         };
-        if sample.domain != self.anchor.domain { return self.freeze(Fault::ClockDomainChanged); }
-        if sample.monotonic < self.last_monotonic { return self.freeze(Fault::MonotonicRegression); }
+        if sample.domain != self.anchor.domain {
+            return self.freeze(Fault::ClockDomainChanged);
+        }
+        if sample.monotonic < self.last_monotonic {
+            return self.freeze(Fault::MonotonicRegression);
+        }
         let elapsed = match sample.monotonic.checked_sub(self.anchor.monotonic) {
             Some(elapsed) => elapsed,
             None => return self.freeze(Fault::MonotonicRegression),
@@ -213,13 +300,22 @@ impl<C: QualifiedClock, F: DurableFence> ClockFence<C, F> {
             Ok(error) => error,
             Err(_) => return self.freeze(Fault::ClockUnavailable),
         };
-        let (lower, upper) = match (trajectory.checked_sub(uncertainty), trajectory.checked_add(uncertainty)) {
+        let (lower, upper) = match (
+            trajectory.checked_sub(uncertainty),
+            trajectory.checked_add(uncertainty),
+        ) {
             (Some(lower), Some(upper)) => (lower, upper),
             _ => return self.freeze(Fault::ArithmeticOverflow),
         };
         for endpoint in [lower, upper] {
-            let drift = if sample.wall >= endpoint { sample.wall - endpoint } else { endpoint - sample.wall };
-            if drift > DISCONTINUITY { return self.freeze(Fault::ClockDiscontinuity); }
+            let drift = if sample.wall >= endpoint {
+                sample.wall - endpoint
+            } else {
+                endpoint - sample.wall
+            };
+            if drift > DISCONTINUITY {
+                return self.freeze(Fault::ClockDiscontinuity);
+            }
         }
         self.last_monotonic = sample.monotonic;
         #[cfg(test)]
@@ -233,7 +329,9 @@ impl<C: QualifiedClock, F: DurableFence> ClockFence<C, F> {
         // Every admission/effect/prune consumer uses integer logical seconds.
         // Proceed only when ALL qualified times agree on that integer. Refusal
         // is transient, not permission to reanchor, clamp or extend a horizon.
-        if lower.as_secs() != upper.as_secs() { return Err(Fault::ClockUncertain); }
+        if lower.as_secs() != upper.as_secs() {
+            return Err(Fault::ClockUncertain);
+        }
         // Wall samples CHECK the original trajectory; they do not reset it or
         // advance authority. Floor integer logical seconds only AFTER drift.
         let candidate = trajectory.as_secs();
@@ -245,10 +343,12 @@ impl<C: QualifiedClock, F: DurableFence> ClockFence<C, F> {
         // Poison BEFORE entering adapter code: it may commit and then unwind.
         // Only the exact successful receipt permits reuse; do not catch panics.
         self.frozen = true;
+        self.retirement_safe = false;
         match self.fence.compare_and_commit(self.watermark, next) {
             Ok(committed) if committed == next => {
                 self.watermark = committed;
                 self.frozen = false;
+                self.retirement_safe = true;
                 Ok(())
             }
             _ => self.freeze(Fault::FenceUnavailable),
@@ -261,21 +361,38 @@ impl<C: QualifiedClock, F: DurableFence> ClockFence<C, F> {
     /// Like live effects, the deletion must be synchronous and immediately
     /// committed by the protected storage owner, preserving the durable floor.
     pub fn at_final_prune(
-        &mut self, horizon: OriginalHorizon, unresolved_effects: bool,
+        &mut self,
+        horizon: OriginalHorizon,
+        unresolved_effects: bool,
         prune: impl FnOnce() -> Result<(), Fault>,
     ) -> Result<(), Fault> {
-        if self.frozen { return Err(Fault::Frozen); }
-        if unresolved_effects { return Err(Fault::UnresolvedEffects); }
+        if self.frozen {
+            return Err(Fault::Frozen);
+        }
+        if unresolved_effects {
+            return Err(Fault::UnresolvedEffects);
+        }
         let now = self.observe()?;
-        if now <= horizon.retain_through { return Err(Fault::Retained); }
+        if now <= horizon.retain_through {
+            return Err(Fault::Retained);
+        }
         self.commit_floor(now)?;
         let final_now = self.observe()?;
-        if final_now <= horizon.retain_through { return Err(Fault::Retained); }
-        if final_now > self.watermark.seconds() { return Err(Fault::RefenceRequired); }
+        if final_now <= horizon.retain_through {
+            return Err(Fault::Retained);
+        }
+        if final_now > self.watermark.seconds() {
+            return Err(Fault::RefenceRequired);
+        }
         // A deletion can commit before unwinding; uncertainty must stay sticky.
         self.frozen = true;
+        self.retirement_safe = false;
         match prune() {
-            Ok(()) => { self.frozen = false; Ok(()) }
+            Ok(()) => {
+                self.frozen = false;
+                self.retirement_safe = true;
+                Ok(())
+            }
             Err(_) => self.freeze(Fault::EffectUncertain),
         }
     }
@@ -289,7 +406,8 @@ impl<C: QualifiedClock, F: DurableFence> ClockFence<C, F> {
     /// Effect errors freeze (possibly committed external effects need journal
     /// reconciliation). Reconciliation is NOT implemented as a live-effect bypass.
     pub fn at_final_live_effect(
-        &mut self, horizon: OriginalHorizon,
+        &mut self,
+        horizon: OriginalHorizon,
         effect: impl FnOnce() -> Result<(), Fault>,
     ) -> Result<(), Fault> {
         let now = self.observe()?;
@@ -297,11 +415,18 @@ impl<C: QualifiedClock, F: DurableFence> ClockFence<C, F> {
         self.commit_floor(now)?;
         let final_now = self.observe()?;
         horizon.require_live(final_now)?;
-        if final_now > self.watermark.seconds() { return Err(Fault::RefenceRequired); }
+        if final_now > self.watermark.seconds() {
+            return Err(Fault::RefenceRequired);
+        }
         // A live effect can commit before unwinding; only success clears poison.
         self.frozen = true;
+        self.retirement_safe = false;
         match effect() {
-            Ok(()) => { self.frozen = false; Ok(()) }
+            Ok(()) => {
+                self.frozen = false;
+                self.retirement_safe = true;
+                Ok(())
+            }
             Err(_) => self.freeze(Fault::EffectUncertain),
         }
     }

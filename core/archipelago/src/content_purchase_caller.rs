@@ -152,7 +152,9 @@ pub(crate) async fn purchase_bound(
     // reconciliation, not this creation/payment entrypoint.
     if content_id.starts_with("registered_") {
         let expected = expected.context("Signed rental publication required")?;
-        expected.publication.as_ref()
+        expected
+            .publication
+            .as_ref()
             .context("Signed rental publication required")?
             .verify(expected)
             .context("Published rental signature or terms changed")?;

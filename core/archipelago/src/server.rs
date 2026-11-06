@@ -63,7 +63,8 @@ impl Server {
     ) -> Result<Self> {
         Self::initialize_with_handshakes(|lifecycle| {
             Self::new_inner(config, orchestrator, dev_orchestrator, lifecycle)
-        }).await
+        })
+        .await
     }
 
     // This is the actual startup error continuation, shared by normal startup
@@ -1073,7 +1074,10 @@ impl Server {
         // rewrites them as bech32 nsec the first time they're read).
         // Pre-onboarding nodes: ConditionPathExists on the service unit
         // + the `fips_key_exists` guard here keep this quiet.
-        {
+        // Protected startup already verified the independently owned service,
+        // key and config before this point. Comparing a hidden host path with
+        // the default renderer must not restart that admitted producer.
+        if !crate::host_access::installed() {
             let data_dir = config.data_dir.clone();
             tokio::spawn(async move {
                 let identity_dir = data_dir.join("identity");
@@ -1137,7 +1141,9 @@ impl Server {
             let mut tick = tokio::time::interval(std::time::Duration::from_secs(30));
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
-                if *stop.borrow_and_update() { break; }
+                if *stop.borrow_and_update() {
+                    break;
+                }
                 tokio::select! {
                     biased;
                     _ = stop.changed() => break,
@@ -1153,7 +1159,10 @@ impl Server {
 
         Ok(Self {
             handshake_lifecycle,
-            handshake_background: tokio::sync::Mutex::new(HandshakeBackground { task: Some(handshake_background), failed: false }),
+            handshake_background: tokio::sync::Mutex::new(HandshakeBackground {
+                task: Some(handshake_background),
+                failed: false,
+            }),
             _config: config,
             _identity: identity,
             api_handler,
@@ -1216,6 +1225,7 @@ impl Server {
                 return Err(error.into());
             }
         };
+        crate::c01_launcher::application_listening(&listener)?;
         let main_task = tokio::spawn(accept_loop(
             self.api_handler.clone(),
             listener,
@@ -1224,7 +1234,6 @@ impl Server {
             rx_main,
             main_addr,
         ));
-        crate::c01_launcher::application_listening()?;
 
         // The mesh is IPv6-only: a phone reaching the node over its fips0
         // ULA lands on port 80 over v6, where a 0.0.0.0 listener never
@@ -1615,7 +1624,10 @@ fn request_surface_allowed(
     // never a Host/forwarded header or a claimed peer address. Native clients
     // require FIPS too, but that alone cannot constrain other callers.
     let path = request.uri().path();
-    if ((path.starts_with("/content/registered_") && path.contains("/rental/")) || crate::native_rental_peer::is_path(path)) && !peer_only {
+    if ((path.starts_with("/content/registered_") && path.contains("/rental/"))
+        || crate::native_rental_peer::is_path(path))
+        && !peer_only
+    {
         return false;
     }
     if peer_only {

@@ -1,6 +1,6 @@
 """Root-only live runtime lease and detached socket-mount capability.
 
-Capture BEFORE covering /run. open_tree clones the exact granted socket path;
+Capture BEFORE covering /run. The root broker clones its exact socket mount;
 move_mount later installs that detached mount without a foreign /proc/fd pathname
 or reopening a now-covered locator. No saved readiness bit is accepted.
 """
@@ -25,11 +25,11 @@ class RuntimeLease:
         self.path_fd = self.pidfd = self.tree = None
         try:
             self.channel = wire.root_connect(wire.PUBLIC / 'readiness.sock')
-            value, rights = wire.receive(self.channel, 2)
-            self.path_fd, self.pidfd = rights
+            value, rights = wire.receive(self.channel, 3)
+            self.path_fd, self.pidfd, self.tree = rights
             fields = {'version', 'configuration_sha256', 'pid', 'uid', 'gid', 'cgroup', 'mount_namespace',
                       'listener_device', 'listener_inode', 'manager_uid', 'manager_gid', 'alive_until_boottime_ns'}
-            require(type(value) is dict and set(value) == fields and value['version'] == 1 and
+            require(type(value) is dict and set(value) == fields and value['version'] == 2 and
                     (value['manager_uid'], value['manager_gid'], value['uid'], value['gid']) ==
                     (manager_uid, manager_gid, runtime_uid, runtime_gid) and
                     value['configuration_sha256'] == digest, 'runtime live identity binding mismatch')
@@ -46,10 +46,12 @@ class RuntimeLease:
             self.expiry = value['alive_until_boottime_ns']
             self.channel.setblocking(False)
             self.check()
-            # Linux open_tree(2): CLONE | CLOEXEC | AT_EMPTY_PATH. Fail closed on
-            # unsupported kernels; no proc-fd path or weakened bind fallback.
-            self.tree = LIBC.syscall(428, self.path_fd, ctypes.c_char_p(b''), 1 | os.O_CLOEXEC | 0x1000)
-            require(self.tree >= 0, 'detached runtime socket mount unavailable')
+            # Readiness v2 supplies the producer-created detached mount. Never
+            # reopen a foreign proc-fd path or fall back to a pathname bind.
+            tree_meta = os.fstat(self.tree)
+            require((tree_meta.st_dev, tree_meta.st_ino, tree_meta.st_mode, tree_meta.st_uid, tree_meta.st_gid) ==
+                    (meta.st_dev, meta.st_ino, meta.st_mode, meta.st_uid, meta.st_gid),
+                    'detached runtime socket grant mismatch')
         except BaseException:
             self.close()
             raise
@@ -74,8 +76,12 @@ class RuntimeLease:
     def install(self):
         self.check()
         target = wire.PUBLIC
-        target.mkdir(mode=0o755, exist_ok=True)
+        created=False
+        try:target.mkdir(mode=0o755);created=True
+        except FileExistsError:pass
         wire.protected(target, directory=True)
+        if created:target.chmod(0o755)
+        require(stat.S_IMODE(target.stat().st_mode)==0o755,'runtime socket directory traversal differs')
         path = target / 'runtime.sock'
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
         os.close(fd)

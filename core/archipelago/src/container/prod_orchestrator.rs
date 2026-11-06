@@ -48,6 +48,9 @@ use crate::container::traits::ContainerOrchestrator;
 use crate::container::{filebrowser, lnd};
 use crate::update::host_sudo;
 
+#[path = "lnd_dependency.rs"]
+mod lnd_dependency;
+
 /// App IDs whose containers are named `archy-<id>` rather than bare `<id>`.
 ///
 /// Keep in sync with the running fixture on .116. Centralized as a constant
@@ -363,6 +366,14 @@ fn build_fingerprint_stamp_path(data_dir: &Path, tag: &str) -> PathBuf {
 }
 
 async fn chown_for_rootless_container(uid_gid: &str, path: &str) -> Result<()> {
+    chown_for_container_in_mode(uid_gid, path, crate::host_access::installed()).await
+}
+
+async fn chown_for_container_in_mode(uid_gid: &str, path: &str, protected: bool) -> Result<()> {
+    if protected {
+        let owner = crate::host_access::rootless::ContainerOwner::parse(uid_gid)?;
+        return crate::host_access::rootless::chown(Path::new(path), owner).await;
+    }
     let (uid, gid) = uid_gid
         .split_once(':')
         .map(|(u, g)| (u.parse::<u32>().unwrap_or(0), g.parse::<u32>().unwrap_or(0)))
@@ -470,7 +481,14 @@ fn ownership_already_correct(path: &str, host_uid_gid: &str) -> bool {
 /// afterwards. That keeps the loud failure for the case it was written for (a
 /// genuinely mis-owned volume the app cannot open) and drops it for the case
 /// that only ever produced noise.
-async fn repair_dir_ownership(dir: &str, host_uid_gid: &str) -> Result<()> {
+async fn repair_dir_ownership(
+    dir: &str,
+    host_uid_gid: &str,
+    container_uid_gid: &str,
+) -> Result<()> {
+    if crate::host_access::installed() {
+        return chown_for_rootless_container(container_uid_gid, dir).await;
+    }
     if ownership_already_correct_from_host(dir, host_uid_gid).await {
         return Ok(());
     }
@@ -1437,8 +1455,15 @@ fn host_port_collisions<'m>(
     let mut by_port: std::collections::BTreeMap<(u16, &str), Vec<&str>> = Default::default();
     for m in manifests {
         for p in &m.app.ports {
-            let protocol = if p.protocol.is_empty() { "tcp" } else { p.protocol.as_str() };
-            by_port.entry((p.host, protocol)).or_default().push(m.app.id.as_str());
+            let protocol = if p.protocol.is_empty() {
+                "tcp"
+            } else {
+                p.protocol.as_str()
+            };
+            by_port
+                .entry((p.host, protocol))
+                .or_default()
+                .push(m.app.id.as_str());
         }
     }
     let mut out = Vec::new();
@@ -1633,7 +1658,9 @@ impl ProdContainerOrchestrator {
             filebrowser_paths: filebrowser::EnsurePaths {
                 srv_root: config.runtime_data_dir().join("filebrowser"),
                 data_dir: config.runtime_data_dir().join("filebrowser-data"),
-                config_path: config.runtime_data_dir().join("filebrowser-data/.filebrowser.json"),
+                config_path: config
+                    .runtime_data_dir()
+                    .join("filebrowser-data/.filebrowser.json"),
             },
             lnd_paths: lnd::EnsurePaths {
                 data_dir: config.runtime_data_dir().join("lnd"),
@@ -2104,8 +2131,9 @@ impl ProdContainerOrchestrator {
         // rest of the catalog. Each app still honors stopped/uninstalled markers.
         manifests.sort_by_key(|lm| match lm.manifest.app.id.as_str() {
             "bitcoin-knots" | "bitcoin-core" | "bitcoin" => 0,
-            "lnd" => 1,
-            _ => 2,
+            "lnd-tor" => 1,
+            "lnd" => 2,
+            _ => 3,
         });
         // Live container names (any state), for the same recovery check.
         let listed_containers = self.runtime.list_containers().await.ok();
@@ -2311,6 +2339,11 @@ impl ProdContainerOrchestrator {
                 .iter()
                 .filter(|c| matches!(c.state, ContainerState::Running))
             {
+                if crate::host_access::installed() {
+                    // Protected ownership preparation is a stopped-runtime
+                    // lifecycle operation, never a recursive live-DB sweep.
+                    continue;
+                }
                 // Same in-flight guard as the main loop: don't podman-restart
                 // a container a lifecycle worker is mid-way through cycling.
                 if crate::app_ops::lifecycle_op_in_flight(&c.name) {
@@ -2456,6 +2489,32 @@ impl ProdContainerOrchestrator {
         let lock = self.app_lock(&app_id).await;
         let _guard = lock.lock().await;
 
+        self.ensure_running_locked(lm, mode).await
+    }
+
+    /// Caller holds the manifest's app lock. Explicit start uses this entry so
+    /// installation validation and marker edits cannot race a direct removal.
+    async fn ensure_running_locked(
+        &self,
+        lm: &LoadedManifest,
+        mode: ReconcileMode,
+    ) -> Result<ReconcileAction> {
+        let app_id = lm.manifest.app.id.clone();
+
+        // Background dependency reconciliation is observational. In particular a
+        // stopped/paused sidecar is not a fault to repair, even without a marker.
+        // Acquisition is owned by the parent below, under parent -> dependency
+        // locks, so resume rotation cannot bypass its admission checks.
+        if app_id == "lnd-tor" && mode == ReconcileMode::ExistingOnly {
+            return self.observe_lnd_tor(lm).await;
+        }
+        if app_id == "lnd"
+            && mode == ReconcileMode::ExistingOnly
+            && crate::app_ops::lifecycle_op_in_flight("lnd")
+        {
+            return Ok(ReconcileAction::Left("lifecycle-op-in-flight".into()));
+        }
+
         let managed_name = compute_container_name(&lm.manifest);
         if super::supervised_update::installed_unit(&self.data_dir, &managed_name)?.is_some() {
             // A reviewed recipe owns this runtime, including its original writable
@@ -2486,6 +2545,37 @@ impl ProdContainerOrchestrator {
             return Ok(ReconcileAction::Left("staged-update-awaiting-start".into()));
         }
 
+        if app_id == "lnd"
+            && manifest_dependency_app_ids(&lm.manifest)
+                .iter()
+                .any(|id| id == "lnd-tor")
+        {
+            if let Some(reason) = self.lnd_dependency_intent(lm).await? {
+                return Ok(ReconcileAction::Left(reason));
+            }
+            let inventory = self.runtime.list_containers().await?;
+            let parent = inventory
+                .iter()
+                .find(|c| c.name.trim_start_matches('/') == managed_name);
+            if mode == ReconcileMode::ExistingOnly
+                && !matches!(parent, Some(c) if matches!(c.state, ContainerState::Running))
+            {
+                // Do not fall into generic desired-state recovery from "absent".
+                return Ok(ReconcileAction::Left("lnd-parent-not-running".into()));
+            }
+            anyhow::ensure!(
+                !matches!(parent, Some(c) if matches!(c.state, ContainerState::Paused)),
+                "LND is paused; dependency activation refused"
+            );
+            self.ensure_lnd_tor(lm).await?;
+            if mode == ReconcileMode::ExistingOnly {
+                // Config migration must not become an implicit wallet restart.
+                // Explicit lifecycle actions own LND activation/config repair.
+                self.run_post_start_hooks(&app_id).await?;
+                return Ok(ReconcileAction::NoOp);
+            }
+        }
+
         self.ensure_app_secrets(&app_id).await?;
 
         // Don't fight the Bitcoin-implementation switch: bitcoin-core and
@@ -2514,7 +2604,8 @@ impl ProdContainerOrchestrator {
             }
         }
 
-        let mut resolved_manifest = super::data_manager::resolve_runtime_paths(&lm.manifest, &self.runtime_data_dir)?;
+        let mut resolved_manifest =
+            super::data_manager::resolve_runtime_paths(&lm.manifest, &self.runtime_data_dir)?;
         let name = compute_container_name(&lm.manifest);
         if let Err(e) = self.resolve_dynamic_env(&mut resolved_manifest).await {
             // A catalog-only app has nothing to reconcile, and its env may
@@ -3132,13 +3223,10 @@ impl ProdContainerOrchestrator {
         };
         let result = async {
             self.remove_quadlet_unit_if_present(&name).await?;
-            if self
-                .runtime
-                .list_containers()
-                .await?
-                .iter()
-                .any(|c| c.name.trim_start_matches('/') == name)
-            {
+            if self.runtime.list_containers().await?.iter().any(|c| {
+                crate::crash_recovery::lifecycle_package(&c.name)
+                    == crate::crash_recovery::lifecycle_package(&name)
+            }) {
                 self.runtime.stop_container(&name).await?;
                 self.runtime.remove_container(&name).await?;
             }
@@ -3180,11 +3268,18 @@ impl ProdContainerOrchestrator {
 
     async fn install_fresh_with_pin(&self, lm: &LoadedManifest, pinned: bool) -> Result<()> {
         anyhow::ensure!(super::supervised_update::installed_unit(&self.data_dir, &compute_container_name(&lm.manifest))?.is_none(), "Reviewed managed runtime is missing; restore its saved unit/image explicitly instead of recreating from the current catalog");
+        if lm.manifest.app.id == "lnd" {
+            self.ensure_lnd_tor(lm).await?;
+        }
         self.ensure_app_secrets(&lm.manifest.app.id).await?;
-        let mut resolved_manifest = super::data_manager::resolve_runtime_paths(&lm.manifest, &self.runtime_data_dir)?;
+        let mut resolved_manifest =
+            super::data_manager::resolve_runtime_paths(&lm.manifest, &self.runtime_data_dir)?;
         self.resolve_dynamic_env(&mut resolved_manifest).await?;
         if !pinned {
             resolve_catalog_image(&mut resolved_manifest);
+        }
+        if lm.manifest.app.id == "lnd-tor" {
+            lnd_dependency::qualified_image(&resolved_manifest)?;
         }
 
         let resolved = resolved_manifest.app.container.resolve().ok_or_else(|| {
@@ -3348,8 +3443,12 @@ impl ProdContainerOrchestrator {
             )
             .await?;
         } else {
-            crate::container::hooks::run_post_install(&resolved_manifest, &name, &self.runtime_data_dir)
-                .await;
+            crate::container::hooks::run_post_install(
+                &resolved_manifest,
+                &name,
+                &self.runtime_data_dir,
+            )
+            .await;
         }
         if uses_pasta_network(&resolved_manifest) {
             if let Err(err) = wait_for_manifest_host_ports(
@@ -3394,6 +3493,15 @@ impl ProdContainerOrchestrator {
     }
 
     async fn run_post_start_hooks(&self, app_id: &str) -> Result<()> {
+        if app_id == "lnd" {
+            let lm = self.loaded(app_id).await?;
+            if manifest_dependency_app_ids(&lm.manifest)
+                .iter()
+                .any(|id| id == "lnd-tor")
+            {
+                self.ensure_lnd_tor(&lm).await?;
+            }
+        }
         if cfg!(test) {
             return Ok(());
         }
@@ -3416,6 +3524,17 @@ impl ProdContainerOrchestrator {
             // Already-reviewed managed configuration is authoritative. Applying
             // today's catalog files/mount preparation could mutate restored data.
             return Ok(());
+        }
+        if crate::host_access::installed() {
+            let name = compute_container_name(manifest);
+            let inventory = self.runtime.list_containers().await?;
+            if inventory.iter().any(|c| {
+                c.name.trim_start_matches('/') == name
+                    && matches!(c.state, ContainerState::Running | ContainerState::Paused)
+            }) {
+                // Never recursively repair ownership underneath an active DB.
+                return Ok(());
+            }
         }
         self.run_pre_start_hooks(&manifest.app.id).await?;
         self.ensure_bind_mount_sockets(manifest).await?;
@@ -3453,12 +3572,9 @@ impl ProdContainerOrchestrator {
         let dir = self.runtime_data_dir.join("grafana");
         let dir = dir.to_string_lossy();
         let dir = dir.as_ref();
-        let mkdir = host_sudo(&["mkdir", "-p", dir])
+        create_dir_all_or_sudo(Path::new(dir))
             .await
             .context("mkdir grafana data dir")?;
-        if !mkdir.success() {
-            return Err(anyhow::anyhow!("mkdir -p {dir} failed with status {mkdir}"));
-        }
         chown_for_rootless_container("472:472", dir)
             .await
             .context("chown grafana data dir for rootless uid 472")
@@ -3542,7 +3658,8 @@ impl ProdContainerOrchestrator {
         );
         // Resolve active persistent mounts before the old inspect record is
         // removed. NPM may use a legacy or operator-selected data directory.
-        let mut resolved = super::data_manager::resolve_runtime_paths(&lm.manifest, &self.runtime_data_dir)?;
+        let mut resolved =
+            super::data_manager::resolve_runtime_paths(&lm.manifest, &self.runtime_data_dir)?;
         self.resolve_dynamic_env(&mut resolved).await?;
         self.backup_runtime_change(name, &resolved).await?;
         // Stop+remove the old container record. Volumes survive (host
@@ -3562,9 +3679,13 @@ impl ProdContainerOrchestrator {
     }
 
     async fn quadlet_unit_exists(&self, name: &str) -> Result<bool> {
+        #[cfg(test)]
         let unit_dir = quadlet::unit_dir()
             .await
             .context("locate user quadlet unit dir for existing unit check")?;
+        #[cfg(not(test))]
+        let unit_dir = PathBuf::from(std::env::var_os("HOME").context("HOME not set")?)
+            .join(".config/containers/systemd");
         let unit_path = unit_dir.join(format!("{name}.container"));
         tokio::fs::try_exists(&unit_path)
             .await
@@ -3626,7 +3747,8 @@ impl ProdContainerOrchestrator {
             .with_context(|| format!("read existing quadlet for {name}"))?;
         let restart_required = quadlet::contains_stale_health_gate(&old_body);
 
-        let mut resolved = super::data_manager::resolve_runtime_paths(&lm.manifest, &self.runtime_data_dir)?;
+        let mut resolved =
+            super::data_manager::resolve_runtime_paths(&lm.manifest, &self.runtime_data_dir)?;
         self.resolve_dynamic_env(&mut resolved).await?;
         // Same catalog/pinned-version image resolution the installer applies, so
         // the drift re-render doesn't revert a pinned version back to the
@@ -3713,7 +3835,8 @@ impl ProdContainerOrchestrator {
         };
 
         for dep in dependencies {
-            let mut resolved = super::data_manager::resolve_runtime_paths(&dep.manifest, &self.runtime_data_dir)?;
+            let mut resolved =
+                super::data_manager::resolve_runtime_paths(&dep.manifest, &self.runtime_data_dir)?;
             self.resolve_dynamic_env(&mut resolved).await?;
             let name = compute_container_name(&dep.manifest);
             if self.runtime.get_container_status(&name).await.is_err() {
@@ -3894,6 +4017,17 @@ impl ProdContainerOrchestrator {
     /// yet) because there's exactly one hook today — a generic pre-start
     /// mechanism is worth adding when the second hook appears, not now.
     async fn run_pre_start_hooks(&self, app_id: &str) -> Result<Option<HookOutcome>> {
+        if crate::host_access::installed() && app_id == "fedimint-clientd" {
+            let lm = self.loaded(app_id).await?;
+            let name = compute_container_name(&lm.manifest);
+            let inventory = self.runtime.list_containers().await?;
+            if inventory.iter().any(|c| {
+                c.name.trim_start_matches('/') == name
+                    && matches!(c.state, ContainerState::Running | ContainerState::Paused)
+            }) {
+                return Ok(Some(HookOutcome::Unchanged));
+            }
+        }
         match app_id {
             "bitcoin-ui" => {
                 let paths = self.bitcoin_ui_paths.clone();
@@ -3945,11 +4079,10 @@ impl ProdContainerOrchestrator {
                 let dir = self.runtime_data_dir.join("fmcd");
                 let dir = dir.to_string_lossy();
                 let dir = dir.as_ref();
-                let mkdir = host_sudo(&["mkdir", "-p", dir])
-                    .await
-                    .with_context(|| format!("mkdir {dir}"))?;
-                if !mkdir.success() {
-                    return Err(anyhow::anyhow!("mkdir -p {dir} failed with status {mkdir}"));
+                create_dir_all_or_sudo(Path::new(dir)).await?;
+                if crate::host_access::installed() {
+                    chown_for_rootless_container("0:0", dir).await?;
+                    return Ok(Some(HookOutcome::Unchanged));
                 }
                 // Drift-gated like the other ownership hooks.
                 if ownership_already_correct_from_host(dir, "1000:1000").await {
@@ -3972,20 +4105,42 @@ impl ProdContainerOrchestrator {
     }
 
     async fn ensure_btcpay_stack_dirs(&self) -> Result<()> {
+        if crate::host_access::installed() {
+            for (app, dir) in [
+                ("btcpay-server", "btcpay"),
+                ("archy-nbxplorer", "nbxplorer"),
+                ("archy-btcpay-db", "postgres-btcpay"),
+            ] {
+                let lm = self.loaded(app).await?;
+                let name = compute_container_name(&lm.manifest);
+                let inventory = self.runtime.list_containers().await?;
+                if inventory.iter().any(|c| {
+                    c.name.trim_start_matches('/') == name
+                        && matches!(c.state, ContainerState::Running | ContainerState::Paused)
+                }) {
+                    continue;
+                }
+                let owner = lm
+                    .manifest
+                    .app
+                    .container
+                    .data_uid
+                    .as_deref()
+                    .unwrap_or("0:0");
+                crate::host_access::rootless::ContainerOwner::parse(owner)?;
+                let path = self.runtime_data_dir.join(dir);
+                create_dir_all_or_sudo(&path).await?;
+                chown_for_rootless_container(owner, &path.to_string_lossy()).await?;
+            }
+            return Ok(());
+        }
         for dir in [
             self.runtime_data_dir.join("btcpay/Main"),
             self.runtime_data_dir.join("nbxplorer/Main"),
         ] {
             let dir = dir.to_string_lossy();
             let dir = dir.as_ref();
-            let status = host_sudo(&["mkdir", "-p", dir])
-                .await
-                .with_context(|| format!("mkdir {dir}"))?;
-            if !status.success() {
-                return Err(anyhow::anyhow!(
-                    "mkdir -p {dir} failed with status {status}"
-                ));
-            }
+            create_dir_all_or_sudo(Path::new(dir)).await?;
         }
 
         // These hooks exist to repair old installs, not to churn on every
@@ -3997,10 +4152,18 @@ impl ProdContainerOrchestrator {
             self.runtime_data_dir.join("btcpay"),
             self.runtime_data_dir.join("nbxplorer"),
         ] {
-            repair_dir_ownership(&dir.to_string_lossy(), "1000:1000").await?;
+            repair_dir_ownership(&dir.to_string_lossy(), "1000:1000", "0:0").await?;
         }
 
-        repair_dir_ownership(&self.runtime_data_dir.join("postgres-btcpay").to_string_lossy(), "100998:100998").await?;
+        repair_dir_ownership(
+            &self
+                .runtime_data_dir
+                .join("postgres-btcpay")
+                .to_string_lossy(),
+            "100998:100998",
+            "999:999",
+        )
+        .await?;
         Ok(())
     }
 
@@ -4009,21 +4172,31 @@ impl ProdContainerOrchestrator {
             self.runtime_data_dir.join("fedimint"),
             self.runtime_data_dir.join("fedimint-gateway"),
         ] {
+            if crate::host_access::installed() {
+                let app_id = dir
+                    .file_name()
+                    .and_then(|v| v.to_str())
+                    .context("Fedimint directory name")?;
+                let lm = self.loaded(app_id).await?;
+                let name = compute_container_name(&lm.manifest);
+                let inventory = self.runtime.list_containers().await?;
+                if inventory.iter().any(|c| {
+                    c.name.trim_start_matches('/') == name
+                        && matches!(c.state, ContainerState::Running | ContainerState::Paused)
+                }) {
+                    continue;
+                }
+            }
             let dir = dir.to_string_lossy();
             let dir = dir.as_ref();
-            let mkdir = host_sudo(&["mkdir", "-p", dir])
-                .await
-                .with_context(|| format!("mkdir {dir}"))?;
-            if !mkdir.success() {
-                return Err(anyhow::anyhow!("mkdir -p {dir} failed with status {mkdir}"));
-            }
+            create_dir_all_or_sudo(Path::new(dir)).await?;
 
             // Fedimint images currently run as root inside the rootless
             // container. Container uid 0 maps to the Archipelago host user
             // (1000), not to subuid 100000. Repair old installs that were
             // chowned into the subuid range and crash on database.db.lock.
             // Drift-gated like the btcpay hook — see ensure_btcpay_stack_dirs.
-            repair_dir_ownership(dir, "1000:1000").await?;
+            repair_dir_ownership(dir, "1000:1000", "0:0").await?;
         }
         Ok(())
     }
@@ -4280,8 +4453,11 @@ impl ProdContainerOrchestrator {
             // Derived secret (LND macaroon + cert thumbprint), consumed by an
             // `optional` secret_env — btcpay must still start when LND is
             // absent or the derivation fails, so log-and-continue.
-            if let Err(e) =
-                crate::container::lnd::ensure_btcpay_lnd_connection_secret_at(&self.secrets_dir, &self.runtime_data_dir).await
+            if let Err(e) = crate::container::lnd::ensure_btcpay_lnd_connection_secret_at(
+                &self.secrets_dir,
+                &self.runtime_data_dir,
+            )
+            .await
             {
                 tracing::warn!(error = %e, "btcpay-lnd-connection secret not generated; btcpay will run without the internal LND node");
             }
@@ -4848,6 +5024,12 @@ impl ProdContainerOrchestrator {
         let Some(uid_gid) = manifest.app.container.data_uid.as_ref() else {
             return Ok(());
         };
+        if crate::host_access::installed() {
+            // Reject legacy host-mapped declarations before even creating a
+            // directory. Their replacement needs the image's declared owner,
+            // not arithmetic against a guessed subordinate-ID range.
+            crate::host_access::rootless::ContainerOwner::parse(uid_gid)?;
+        }
 
         for volume in &manifest.app.volumes {
             if volume.volume_type == "tmpfs" || volume.source.is_empty() {
@@ -4861,16 +5043,7 @@ impl ProdContainerOrchestrator {
             // File bind sources need ownership repair too, but mkdir on an
             // existing regular file fails (e.g. Blossom's config.yml).
             if !Path::new(&volume.source).is_file() {
-                let mkdir_status = host_sudo(&["mkdir", "-p", &volume.source])
-                    .await
-                    .with_context(|| format!("mkdir {}", volume.source))?;
-                if !mkdir_status.success() {
-                    return Err(anyhow::anyhow!(
-                        "mkdir -p {} failed with status {:?}",
-                        volume.source,
-                        mkdir_status.code()
-                    ));
-                }
+                create_dir_all_or_sudo(Path::new(&volume.source)).await?;
             }
 
             if let Err(err) = chown_for_rootless_container(uid_gid, &volume.source).await {
@@ -4901,6 +5074,14 @@ impl ProdContainerOrchestrator {
             // File mounts are rendered by app-specific hooks; everything else
             // must exist before the Podman API accepts the bind mount.
             if volume.target.contains('.') || volume.source.contains('.') {
+                continue;
+            }
+
+            if crate::host_access::installed() {
+                // mkdir in the runtime user namespace creates uid 0 directories.
+                // Existing trees keep their owner; declared data_uid is applied
+                // separately, after stopped-runtime lifecycle admission.
+                create_dir_all_or_sudo(Path::new(&volume.source)).await?;
                 continue;
             }
 
@@ -5187,6 +5368,13 @@ async fn ensure_rendered_file(path: &str, content: &str, overwrite: bool) -> Res
 }
 
 async fn create_dir_all_or_sudo(path: &Path) -> Result<()> {
+    create_dir_all_in_mode(path, crate::host_access::installed()).await
+}
+
+async fn create_dir_all_in_mode(path: &Path, protected: bool) -> Result<()> {
+    if protected {
+        return crate::host_access::rootless::create_dir_all(path).await;
+    }
     match tokio::fs::create_dir_all(path).await {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
@@ -5277,6 +5465,16 @@ impl ContainerOrchestrator for ProdContainerOrchestrator {
         anyhow::ensure!(super::staged_update::load(&self.data_dir, app_id).await?.is_none(),
             "An update is staged; use explicit start, or uninstall before selecting another installation");
         let lm = self.loaded(app_id).await?;
+        if app_id == "lnd-tor"
+            || (app_id == "lnd"
+                && manifest_dependency_app_ids(&lm.manifest)
+                    .iter()
+                    .any(|id| id == "lnd-tor"))
+        {
+            let mut dependency = self.loaded("lnd-tor").await?;
+            resolve_catalog_image(&mut dependency.manifest);
+            lnd_dependency::qualified_image(&dependency.manifest)?;
+        }
         // Optional shared-service preconditions are checked before recording
         // installation or creating anything. A headless adapter must not claim
         // successful installation against a missing indexing stack.
@@ -5328,10 +5526,9 @@ impl ContainerOrchestrator for ProdContainerOrchestrator {
         // baseline app the user had previously uninstalled would hit the
         // same reconcile guard and silently no-op.
         crate::crash_recovery::clear_user_uninstalled(&self.data_dir, app_id).await;
-        // Durable record that this app is installed, so a container that later
-        // vanishes is recovered however long it has been gone — the
-        // `was_running` snapshot alone forgets after a few daemon restarts.
-        crate::crash_recovery::mark_installed(&self.data_dir, app_id).await;
+        // Publish installed intent only after preparation and activation succeed.
+        // A failed rootless mkdir/chown/pull must not make background recovery
+        // treat a never-installed application as an installed one.
         // Idempotent: if the container is already up and healthy, just
         // refresh hooks and return. If it's stopped, start it. If it's
         // missing or in a wedged state, install fresh.
@@ -5345,7 +5542,9 @@ impl ContainerOrchestrator for ProdContainerOrchestrator {
         // ensure_running takes the per-app lock itself; release the install
         // path lock first if we hold one (we don't — install is the entry
         // point). Just delegate.
-        self.prepare_for_start(&lm.manifest).await?;
+        if app_id != "lnd" {
+            self.prepare_for_start(&lm.manifest).await?;
+        }
         let action = self.ensure_running(&lm).await?;
         let result = match action {
             ReconcileAction::NoOp | ReconcileAction::Started | ReconcileAction::Installed => {
@@ -5369,11 +5568,46 @@ impl ContainerOrchestrator for ProdContainerOrchestrator {
         };
         if result.is_ok() {
             super::staged_update::clear_installed(&self.data_dir, app_id).await?;
+            crate::crash_recovery::mark_installed(&self.data_dir, app_id).await;
         }
         result
     }
 
     async fn validate_start(&self, app_id: &str) -> Result<()> {
+        let recorded =
+            crate::crash_recovery::start_installation_recorded(&self.data_dir, app_id).await?;
+        if let Some(members) = self.mempool_umbrella_members(app_id).await {
+            for member in members {
+                Box::pin(self.validate_start(&member)).await?;
+            }
+            return Ok(());
+        }
+        let loaded = self.loaded(app_id).await;
+        let name = loaded
+            .as_ref()
+            .map(|lm| compute_container_name(&lm.manifest))
+            .unwrap_or_else(|_| app_id.to_owned());
+        let name_recorded =
+            crate::crash_recovery::start_installation_recorded(&self.data_dir, &name).await?;
+        let recorded = recorded || name_recorded;
+        let staged = super::staged_update::load(&self.data_dir, app_id)
+            .await?
+            .is_some();
+        let managed = super::supervised_update::installed_unit(&self.data_dir, &name)?.is_some();
+        let unit = self.quadlet_unit_exists(&name).await?;
+        let present = if recorded || staged || managed || unit {
+            true
+        } else {
+            self.runtime
+                .list_containers()
+                .await?
+                .iter()
+                .any(|c| c.name.trim_start_matches('/') == name)
+        };
+        anyhow::ensure!(
+            present,
+            "App {app_id} is not installed; use package.install explicitly"
+        );
         let lm = match self.loaded(app_id).await {
             Ok(lm) => lm,
             Err(error) => {
@@ -5392,11 +5626,31 @@ impl ContainerOrchestrator for ProdContainerOrchestrator {
             );
             self.sync_quadlet_unit(&lm, &name).await?;
             self.ensure_resolved_source_available(&lm).await?;
+        } else if app_id == "lnd"
+            && manifest_dependency_app_ids(&lm.manifest)
+                .iter()
+                .any(|id| id == "lnd-tor")
+        {
+            // Read-only preflight precedes explicit start/restart marker edits
+            // and restart's stop half. Acquisition remains inside the parent
+            // lifecycle lock, not in this validation hook.
+            let mut dependency = self.loaded("lnd-tor").await?;
+            resolve_catalog_image(&mut dependency.manifest);
+            lnd_dependency::qualified_image(&dependency.manifest)?;
+            anyhow::ensure!(
+                self.lnd_dependency_intent(&dependency).await?.is_none(),
+                "LND Tor lifecycle intent must be resolved explicitly"
+            );
+            anyhow::ensure!(
+                !staged,
+                "Staged LND dependency changes require an explicitly reviewed migration"
+            );
         }
         Ok(())
     }
 
     async fn start(&self, app_id: &str) -> Result<()> {
+        self.validate_start(app_id).await?;
         if let Ok(lm) = self.loaded(app_id).await {
             let name = compute_container_name(&lm.manifest);
             if super::supervised_update::installed_unit(&self.data_dir, &name)?.is_some() {
@@ -5410,7 +5664,6 @@ impl ContainerOrchestrator for ProdContainerOrchestrator {
                 self.state.write().await.disabled.remove(app_id);
                 crate::crash_recovery::clear_user_stopped(&self.data_dir, app_id).await;
                 crate::crash_recovery::clear_user_stopped(&self.data_dir, &name).await;
-                crate::crash_recovery::clear_user_uninstalled(&self.data_dir, app_id).await;
                 crate::crash_recovery::mark_installed(&self.data_dir, app_id).await;
                 return Ok(());
             }
@@ -5433,6 +5686,10 @@ impl ContainerOrchestrator for ProdContainerOrchestrator {
             }
             return Ok(());
         }
+        let lm = self.loaded(app_id).await?;
+        let lock = self.app_lock(app_id).await;
+        let _guard = lock.lock().await;
+        self.validate_start(app_id).await?;
         {
             let mut state = self.state.write().await;
             state.disabled.remove(app_id);
@@ -5441,15 +5698,25 @@ impl ContainerOrchestrator for ProdContainerOrchestrator {
         // `ensure_running_with_mode` doesn't skip this container (symmetric with
         // install; the start/restart RPC handlers also clear it).
         crate::crash_recovery::clear_user_stopped(&self.data_dir, app_id).await;
-        crate::crash_recovery::clear_user_uninstalled(&self.data_dir, app_id).await;
+        crate::crash_recovery::clear_user_stopped(
+            &self.data_dir,
+            &compute_container_name(&lm.manifest),
+        )
+        .await;
         // Durable record that this app is installed, so a container that later
         // vanishes is recovered however long it has been gone — the
         // `was_running` snapshot alone forgets after a few daemon restarts.
         crate::crash_recovery::mark_installed(&self.data_dir, app_id).await;
-        let lm = self.loaded(app_id).await?;
-        let action = self.ensure_running(&lm).await?;
+        let action = self
+            .ensure_running_locked(&lm, ReconcileMode::InstallMissing)
+            .await?;
         match action {
             ReconcileAction::NoOp | ReconcileAction::Started | ReconcileAction::Installed => Ok(()),
+            ReconcileAction::Left(state)
+                if state.starts_with("user-") || state.starts_with("staged-") =>
+            {
+                anyhow::bail!("Start refused: {state}")
+            }
             ReconcileAction::Left(state) => {
                 let name = compute_container_name(&lm.manifest);
                 tracing::warn!(
@@ -5458,8 +5725,6 @@ impl ContainerOrchestrator for ProdContainerOrchestrator {
                     state = %state,
                     "start: container in wedged state, force-recreating"
                 );
-                let lock = self.app_lock(app_id).await;
-                let _guard = lock.lock().await;
                 let _ = self.runtime.stop_container(&name).await;
                 let _ = self.runtime.remove_container(&name).await;
                 self.install_fresh(&lm).await
@@ -5556,6 +5821,21 @@ impl ContainerOrchestrator for ProdContainerOrchestrator {
     }
 
     async fn restart(&self, app_id: &str) -> Result<()> {
+        self.validate_start(app_id).await?;
+        // An installed app can lose its runtime container. Recovery still uses
+        // the retained/staged recipe through start, never a new installation.
+        if let Ok(lm) = self.loaded(app_id).await {
+            let name = compute_container_name(&lm.manifest);
+            if !self
+                .runtime
+                .list_containers()
+                .await?
+                .iter()
+                .any(|c| c.name.trim_start_matches('/') == name)
+            {
+                return self.start(app_id).await;
+            }
+        }
         if let Ok(lm) = self.loaded(app_id).await {
             if super::supervised_update::installed_unit(
                 &self.data_dir,
@@ -5592,9 +5872,11 @@ impl ContainerOrchestrator for ProdContainerOrchestrator {
         let lm = self.loaded(app_id).await?;
         let lock = self.app_lock(app_id).await;
         let _guard = lock.lock().await;
+        self.validate_start(app_id).await?;
         self.ensure_app_secrets(app_id).await?;
         let name = compute_container_name(&lm.manifest);
-        let mut resolved_manifest = super::data_manager::resolve_runtime_paths(&lm.manifest, &self.runtime_data_dir)?;
+        let mut resolved_manifest =
+            super::data_manager::resolve_runtime_paths(&lm.manifest, &self.runtime_data_dir)?;
         self.resolve_dynamic_env(&mut resolved_manifest).await?;
 
         let service = format!("{name}.service");
@@ -6023,6 +6305,7 @@ fn command_argv_drifted(
 #[cfg(test)]
 mod tests {
     use super::*;
+    include!("lnd_dependency_tests.rs");
     use crate::container::staged_update;
     use archipelago_container::BuildConfig;
     use async_trait::async_trait;
@@ -6099,28 +6382,64 @@ mod tests {
         };
         let orch = ProdContainerOrchestrator::new(config).await.unwrap();
         let wallet = runtime.path().join("lnd/wallet.db");
-        tokio::fs::create_dir_all(wallet.parent().unwrap()).await.unwrap();
-        tokio::fs::write(&wallet, b"existing wallet bytes").await.unwrap();
+        tokio::fs::create_dir_all(wallet.parent().unwrap())
+            .await
+            .unwrap();
+        tokio::fs::write(&wallet, b"existing wallet bytes")
+            .await
+            .unwrap();
         let before = std::fs::metadata(&wallet).unwrap();
         crate::crash_recovery::mark_user_uninstalled(manager.path(), "example").await;
-        assert!(crate::crash_recovery::load_user_uninstalled(orch.data_dir()).await.contains("example"));
+        assert!(
+            crate::crash_recovery::load_user_uninstalled(orch.data_dir())
+                .await
+                .contains("example")
+        );
         assert!(!runtime.path().join("user-uninstalled.json").exists());
         assert_eq!(orch.secrets_dir, manager.path().join("secrets"));
-        assert_eq!(orch.bitcoin_ui_paths.secret_path, manager.path().join("secrets/bitcoin-rpc-password"));
+        assert_eq!(
+            orch.bitcoin_ui_paths.secret_path,
+            manager.path().join("secrets/bitcoin-rpc-password")
+        );
         assert_eq!(orch.lnd_paths.data_dir, runtime.path().join("lnd"));
-        assert_eq!(orch.filebrowser_paths.srv_root, runtime.path().join("filebrowser"));
+        assert_eq!(
+            orch.filebrowser_paths.srv_root,
+            runtime.path().join("filebrowser")
+        );
         let raw = AppManifest::parse(include_str!("../../../../apps/gitea/manifest.yml")).unwrap();
-        let manifest = super::super::data_manager::resolve_runtime_paths(&raw, orch.runtime_data_dir()).unwrap();
+        let manifest =
+            super::super::data_manager::resolve_runtime_paths(&raw, orch.runtime_data_dir())
+                .unwrap();
         orch.ensure_manifest_files(&manifest).await.unwrap();
-        assert!(runtime.path().join("gitea/data/gitea/conf/app.ini").exists());
+        assert!(runtime
+            .path()
+            .join("gitea/data/gitea/conf/app.ini")
+            .exists());
         assert!(!manager.path().join("gitea").exists());
         let unit = quadlet::QuadletUnit::from_manifest(&manifest, "gitea").render();
         assert!(unit.contains(runtime.path().to_str().unwrap()));
         assert!(!unit.contains(manager.path().to_str().unwrap()));
         let after = std::fs::metadata(&wallet).unwrap();
-        assert_eq!((before.dev(), before.ino(), before.uid(), before.gid(), before.mode()),
-            (after.dev(), after.ino(), after.uid(), after.gid(), after.mode()));
-        assert_eq!(tokio::fs::read(wallet).await.unwrap(), b"existing wallet bytes");
+        assert_eq!(
+            (
+                before.dev(),
+                before.ino(),
+                before.uid(),
+                before.gid(),
+                before.mode()
+            ),
+            (
+                after.dev(),
+                after.ino(),
+                after.uid(),
+                after.gid(),
+                after.mode()
+            )
+        );
+        assert_eq!(
+            tokio::fs::read(wallet).await.unwrap(),
+            b"existing wallet bytes"
+        );
     }
 
     #[test]
@@ -6508,6 +6827,7 @@ mod tests {
         /// If set, `start_container` for this container fails with this message.
         fail_start: StdMutex<HashMap<String, String>>,
         fail_stop: StdMutex<HashMap<String, String>>,
+        fail_list: StdMutex<Option<String>>,
     }
 
     impl MockRuntime {
@@ -6671,6 +6991,9 @@ mod tests {
         }
         async fn list_containers(&self) -> Result<Vec<ContainerStatus>> {
             self.record("list_containers".to_string());
+            if let Some(error) = self.fail_list.lock().unwrap().as_ref() {
+                anyhow::bail!("{error}");
+            }
             let map = self.containers.lock().unwrap();
             Ok(map
                 .iter()
@@ -6940,6 +7263,194 @@ app:
         orch
     }
 
+    #[tokio::test]
+    async fn lifecycle_admission_never_installed_has_no_side_effects() {
+        let rt = Arc::new(MockRuntime::default());
+        let orch = orch_with(rt.clone()).await;
+        orch.insert_manifest_for_test(
+            pull_manifest("never-installed-proof", "foo:1"),
+            PathBuf::from("/synthetic"),
+        )
+        .await;
+        for restart in [false, true] {
+            let result = if restart {
+                orch.restart("never-installed-proof").await
+            } else {
+                orch.start("never-installed-proof").await
+            };
+            assert!(result.unwrap_err().to_string().contains("not installed"));
+            assert!(!orch.data_dir.join("installed-apps.json").exists());
+            assert!(!orch.data_dir.join("user-stopped.json").exists());
+        }
+        assert!(
+            rt.calls().iter().all(|c| c == "list_containers"),
+            "{:?}",
+            rt.calls()
+        );
+    }
+
+    #[tokio::test]
+    async fn lifecycle_admission_legacy_unit_and_snapshot_are_evidence() {
+        let units = tempfile::tempdir().unwrap();
+        quadlet::TEST_UNIT_DIR
+            .scope(units.path().to_owned(), async {
+                let rt = Arc::new(MockRuntime::default());
+                let orch = orch_with(rt.clone()).await;
+                let id = "legacy-unit-proof";
+                let manifest = pull_manifest(id, "foo:1");
+                let name = compute_container_name(&manifest);
+                orch.insert_manifest_for_test(manifest, PathBuf::from("/synthetic"))
+                    .await;
+                let path = units.path().join(format!("{name}.container"));
+                tokio::fs::write(&path, "[Container]\nImage=foo:1\n")
+                    .await
+                    .unwrap();
+                orch.validate_start(id).await.unwrap();
+                tokio::fs::remove_file(path).await.unwrap();
+                crate::crash_recovery::save_container_snapshot_for_test(&orch.data_dir, &[&name])
+                    .await;
+                orch.validate_start(id).await.unwrap();
+                crate::crash_recovery::mark_user_uninstalled(&orch.data_dir, id).await;
+                assert!(orch.validate_start(id).await.is_err());
+                assert!(rt.calls().is_empty());
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn lifecycle_admission_direct_start_rechecks_after_app_lock() {
+        let rt = Arc::new(MockRuntime::default());
+        let orch = Arc::new(orch_with(rt.clone()).await);
+        let id = "concurrent-removal-proof";
+        let manifest = pull_manifest(id, "foo:1");
+        rt.set_state(&compute_container_name(&manifest), ContainerState::Stopped);
+        orch.insert_manifest_for_test(manifest, PathBuf::from("/synthetic"))
+            .await;
+        crate::crash_recovery::mark_user_stopped(&orch.data_dir, id).await;
+        let lock = orch.app_lock(id).await;
+        let removal = lock.lock().await;
+        let task_orch = orch.clone();
+        let task = tokio::spawn(async move { task_orch.start(id).await });
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !rt.calls().iter().any(|c| c == "list_containers") {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        crate::crash_recovery::mark_user_uninstalled(&orch.data_dir, id).await;
+        drop(removal);
+        assert!(task
+            .await
+            .unwrap()
+            .unwrap_err()
+            .to_string()
+            .contains("uninstalled"));
+        assert!(crate::crash_recovery::load_user_stopped(&orch.data_dir)
+            .await
+            .contains(id));
+        assert!(rt.calls().iter().all(|c| c == "list_containers"));
+    }
+
+    #[tokio::test]
+    async fn lifecycle_admission_split_stack_prevalidates_all_members() {
+        let rt = Arc::new(MockRuntime::default());
+        let orch = orch_with(rt.clone()).await;
+        for id in ["archy-mempool-db", "mempool-api", "archy-mempool-web"] {
+            orch.insert_manifest_for_test(pull_manifest(id, "foo:1"), PathBuf::from("/synthetic"))
+                .await;
+        }
+        assert!(orch.start("mempool").await.is_err());
+        assert!(orch.restart("mempool").await.is_err());
+        assert!(!orch.data_dir.join("installed-apps.json").exists());
+        crate::crash_recovery::mark_installed(&orch.data_dir, "mempool").await;
+        orch.validate_start("mempool").await.unwrap();
+        crate::crash_recovery::mark_user_uninstalled(&orch.data_dir, "archy-mempool-web").await;
+        assert!(orch.start("mempool").await.is_err());
+        assert!(rt.calls().iter().all(|c| c == "list_containers"));
+    }
+
+    #[tokio::test]
+    async fn lifecycle_admission_preserve_data_uninstall_and_corruption_win() {
+        let rt = Arc::new(MockRuntime::default());
+        let orch = orch_with(rt.clone()).await;
+        let id = "removed-proof";
+        orch.insert_manifest_for_test(pull_manifest(id, "foo:1"), PathBuf::from("/synthetic"))
+            .await;
+        crate::crash_recovery::mark_installed(&orch.data_dir, id).await;
+        crate::crash_recovery::mark_user_stopped(&orch.data_dir, id).await;
+        crate::crash_recovery::mark_user_uninstalled(&orch.data_dir, id).await;
+        let wallet = orch.data_dir.join("retained-wallet.db");
+        tokio::fs::write(&wallet, b"synthetic preserved data")
+            .await
+            .unwrap();
+        let stopped = tokio::fs::read(orch.data_dir.join("user-stopped.json"))
+            .await
+            .unwrap();
+        for bytes in [br#"["removed-proof"]"#.as_slice(), b"{broken"] {
+            tokio::fs::write(orch.data_dir.join("user-uninstalled.json"), bytes)
+                .await
+                .unwrap();
+            assert!(orch.start(id).await.is_err());
+            assert!(orch.restart(id).await.is_err());
+            assert_eq!(
+                tokio::fs::read(orch.data_dir.join("user-uninstalled.json"))
+                    .await
+                    .unwrap(),
+                bytes
+            );
+            assert_eq!(
+                tokio::fs::read(orch.data_dir.join("user-stopped.json"))
+                    .await
+                    .unwrap(),
+                stopped
+            );
+            assert_eq!(
+                tokio::fs::read(&wallet).await.unwrap(),
+                b"synthetic preserved data"
+            );
+        }
+        assert!(rt.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn lifecycle_admission_durable_missing_container_recovers_and_legacy_is_accepted() {
+        for (legacy, restart) in [(false, false), (false, true), (true, false)] {
+            let rt = Arc::new(MockRuntime::default());
+            let orch = orch_with(rt.clone()).await;
+            let id = if legacy {
+                "legacy-proof"
+            } else {
+                "durable-proof"
+            };
+            let manifest = pull_manifest(id, "docker.io/library/alpine:3.22");
+            let name = compute_container_name(&manifest);
+            orch.insert_manifest_for_test(manifest, PathBuf::from("/synthetic"))
+                .await;
+            if legacy {
+                rt.set_state(&name, ContainerState::Stopped);
+            } else {
+                crate::crash_recovery::mark_installed(&orch.data_dir, id).await;
+            }
+            if restart {
+                orch.restart(id).await.unwrap();
+            } else {
+                orch.start(id).await.unwrap();
+            }
+            assert!(
+                rt.calls().iter().any(|c| c.starts_with("start_container:")),
+                "{:?}",
+                rt.calls()
+            );
+            if !legacy {
+                assert!(rt
+                    .calls()
+                    .iter()
+                    .any(|c| c.starts_with("create_container:")));
+            }
+        }
+    }
+
     // Observe a completed fixture pass after the production try-lock's bounded
     // transient refusal. Parallel helper forks can retain a CLOEXEC descriptor
     // until exec; do not weaken lifecycle exclusion or ignore other failures.
@@ -6948,11 +7459,15 @@ app:
             let report = orch.reconcile_existing().await;
             if report.failures.len() != 1
                 || report.failures[0].0 != "update-recovery"
-                || report.failures[0].1 != "An app lifecycle operation is active; retry when it completes"
+                || report.failures[0].1
+                    != "An app lifecycle operation is active; retry when it completes"
             {
                 return report;
             }
-            assert!(report.actions.is_empty(), "busy admission must precede lifecycle actions");
+            assert!(
+                report.actions.is_empty(),
+                "busy admission must precede lifecycle actions"
+            );
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
         panic!("fixture lifecycle ownership remained busy beyond the bounded wait");
@@ -7487,13 +8002,17 @@ app:
             .await;
         orch.upgrade("staged-music").await.unwrap();
         let marker = orch.data_dir.join("user-stopped.json");
+        // Model marker persistence breaking AFTER read-only start admission.
+        // A public start with an already-corrupt marker now correctly refuses
+        // before activation; this fixture exercises the later cleanup failure.
+        orch.validate_start("staged-music").await.unwrap();
         tokio::fs::remove_file(&marker).await.unwrap();
         tokio::fs::create_dir(&marker).await.unwrap();
         rt.fail_stop
             .lock()
             .unwrap()
             .insert("staged-music".into(), "stop interrupted".into());
-        let failure = orch.start("staged-music").await.unwrap_err();
+        let failure = orch.start_staged_update("staged-music").await.unwrap_err();
         assert!(failure.downcast_ref::<StagedCleanupFailure>().is_some());
         assert_eq!(
             rt.get_container_status("staged-music").await.unwrap().state,
@@ -7726,20 +8245,31 @@ app:
         let mut orch = orch_with(rt).await;
         orch.runtime_data_dir = PathBuf::from("/var/lib/archipelago/runtime-view");
         let mut raw = pull_manifest("runtime-view", "fixture:1");
-        raw.app.volumes.push(archipelago_container::manifest::Volume {
-            source: "/var/lib/archipelago/runtime-view".into(),
-            target: "/data".into(),
-            volume_type: "bind".into(),
-            options: vec![],
-            tmpfs_options: None,
-        });
-        let mut resolved = super::super::data_manager::resolve_runtime_paths(&raw, &orch.runtime_data_dir).unwrap();
-        let expected = orch.runtime_data_dir.join("runtime-view").to_string_lossy().into_owned();
+        raw.app
+            .volumes
+            .push(archipelago_container::manifest::Volume {
+                source: "/var/lib/archipelago/runtime-view".into(),
+                target: "/data".into(),
+                volume_type: "bind".into(),
+                options: vec![],
+                tmpfs_options: None,
+            });
+        let mut resolved =
+            super::super::data_manager::resolve_runtime_paths(&raw, &orch.runtime_data_dir)
+                .unwrap();
+        let expected = orch
+            .runtime_data_dir
+            .join("runtime-view")
+            .to_string_lossy()
+            .into_owned();
         for _ in 0..2 {
             orch.resolve_dynamic_env(&mut resolved).await.unwrap();
             assert_eq!(resolved.app.volumes[0].source, expected);
         }
-        assert_eq!(raw.app.volumes[0].source, "/var/lib/archipelago/runtime-view");
+        assert_eq!(
+            raw.app.volumes[0].source,
+            "/var/lib/archipelago/runtime-view"
+        );
     }
 
     const NODE_IDENTITY_PUBKEYS_YAML: &str = "app:\n  id: wildbloom-node\n  name: wildbloom-node\n  version: 1.0.0\n  container:\n    image: x:1\n    derived_env:\n      - key: WILDBLOOM_ALLOW_PUBKEYS\n        template: \"{{NODE_IDENTITY_PUBKEYS}}\"\n";
@@ -8655,6 +9185,17 @@ app:
                 assert!(orch.start(&name).await.is_err());
                 assert!(orch.stop(&name).await.is_err());
                 std::fs::remove_file(holds.join(&name)).unwrap();
+                if case == "user-uninstalled" {
+                    assert!(orch.validate_start(&name).await.is_err());
+                    assert!(orch.start(&name).await.is_err());
+                    assert!(crate::crash_recovery::load_user_uninstalled(&orch.data_dir)
+                        .await
+                        .contains(&name));
+                    assert_eq!(std::fs::read_to_string(&unit).unwrap(), body);
+                    assert_eq!(*rt.containers.lock().unwrap(), before);
+                    std::fs::remove_file(unit).unwrap();
+                    continue;
+                }
                 orch.validate_start(&name).await.unwrap();
                 orch.start(&name).await.unwrap();
                 assert_eq!(std::fs::read_to_string(&unit).unwrap(), body);
@@ -8787,10 +9328,16 @@ app:
         assert!(host_port_collisions([&a, &udp].into_iter()).is_empty());
         let mut other_udp = with_port("other-ice", 8082);
         other_udp.app.ports[0].protocol = "udp".into();
-        assert_eq!(host_port_collisions([&udp, &other_udp].into_iter()).len(), 1);
+        assert_eq!(
+            host_port_collisions([&udp, &other_udp].into_iter()).len(),
+            1
+        );
         let mut implicit_tcp = with_port("implicit", 8082);
         implicit_tcp.app.ports[0].protocol.clear();
-        assert_eq!(host_port_collisions([&a, &implicit_tcp].into_iter()).len(), 1);
+        assert_eq!(
+            host_port_collisions([&a, &implicit_tcp].into_iter()).len(),
+            1
+        );
     }
 
     #[test]
@@ -9838,6 +10385,7 @@ app:
         // when the split members are present) and no member container is live
         // — the exact state a quadlet stop leaves behind. start("mempool")
         // must resurrect the members rather than fail with unknown app_id.
+        crate::crash_recovery::mark_installed(&orch.data_dir, "mempool").await;
         orch.start("mempool").await.unwrap();
         let calls = rt.calls();
         for name in ["archy-mempool-db", "mempool-api", "archy-mempool-web"] {
@@ -9864,6 +10412,7 @@ app:
     #[tokio::test]
     async fn umbrella_alias_inactive_when_umbrella_manifest_live() {
         let rt = Arc::new(MockRuntime::default());
+        rt.set_state("mempool", ContainerState::Stopped);
         let orch = orch_with(rt.clone()).await;
         // Legacy node: only the umbrella manifest exists — the alias must not
         // kick in; `mempool` operates as its own single-container app.

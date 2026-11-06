@@ -117,12 +117,13 @@ with tempfile.TemporaryDirectory(prefix='c01-startup-') as temporary:
     web = Path('/opt/archipelago/web-ui'); web.mkdir(mode=0o700)
 
     cases = [
-        ('missing-grant', 'c01-managed-v3', False, 'C01 inherited capability missing'),
-        ('bound-path', 'c01-managed-v3', True, 'C01 configured data directory differs from supervisor'),
-        ('runtime-bound-path', 'c01-managed-v3', True, 'C01 configured runtime data directory differs from supervisor'),
-        ('missing-runtime-binding', 'c01-managed-v3', True, 'C01 application runtime data binding missing'),
-        ('invalid-proxy', 'c01-managed-v3', True, 'runtime proxy capability is not a regular file'),
-        ('invalid-key-capability', 'c01-managed-v3', True, 'C01 storage key capability mismatch'),
+        # Older ABI refusal is not evidence for later storage/path/proxy checks.
+        # Current FD10/11/12 probes live in c01-normal-systemd.py.
+        ('current-missing-fd12', 'c01-managed-v6', False, 'required Tor lifecycle FD12 missing'),
+        ('radio-v7-missing-fd14', 'c01-managed-v7', False, 'required v7 radio FD14 missing'),
+        ('obsolete-v3', 'c01-managed-v3', False, 'obsolete protected application ABI'),
+        ('obsolete-v4', 'c01-managed-v4', False, 'obsolete protected application ABI'),
+        ('obsolete-v5', 'c01-managed-v5', False, 'obsolete protected application ABI'),
         ('invalid-admin', 'c01-authority-v3', True, 'C01 authority peer identity mismatch'),
         ('legacy-application', 'c01-managed-v2', False, 'unknown command or option'),
         ('legacy-authority', 'c01-authority', False, 'unknown command or option'),

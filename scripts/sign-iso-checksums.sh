@@ -23,19 +23,29 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # Use ONLY a prebuilt signer — never compile here (compiling caused hangs in
 # the earlier catalog ceremony). Prefer the repo's release build.
 BIN=""
-for candidate in "$REPO/core/target/release/archipelago" /tmp/archy-sign-bin/release/archipelago; do
+VERSION=$(python3 - "$REPO" <<'PY'
+import pathlib, sys, tomllib
+print(tomllib.loads((pathlib.Path(sys.argv[1]) / 'core/archipelago/Cargo.toml').read_text())['package']['version'])
+PY
+)
+for candidate in "$REPO/releases/v$VERSION/archipelago"; do
     if [[ -x "$candidate" ]]; then BIN="$candidate"; break; fi
 done
 if [[ -z "$BIN" ]]; then
     echo "⏳ No prebuilt signer found. Build one first:"
     echo "   (cd core && cargo build --release -p archipelago)"
     echo "   Nothing was changed."
-    exit 0
+    exit 1
 fi
 
 ISO_NAME="$(basename "$ISO")"
 ISO_DIR="$(cd "$(dirname "$ISO")" && pwd)"
 OUT="$ISO_DIR/$ISO_NAME.sha256.json"
+[ ! -e "$OUT" ] || { echo 'Existing checksum document retained; refusing overwrite' >&2; exit 1; }
+python3 "$REPO/scripts/release_payload.py" native "$BIN"
+python3 "$REPO/scripts/release_payload.py" source --version "$VERSION"
+bash "$REPO/scripts/check-release-manifest.sh" "$REPO/releases/pending/v$VERSION/manifest.json"
+"$BIN" ceremony verify "$REPO/releases/pending/v$VERSION/manifest.json"
 
 echo "Hashing $ISO_NAME (this can take a minute on a large ISO)..."
 SHA256="$(sha256sum "$ISO" | awk '{print $1}')"

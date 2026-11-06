@@ -2,14 +2,14 @@
 //! An ambiguous AddInvoice is never replayed: lookup the saved hash instead.
 pub(crate) const OPERATION_ROUTE: &str = "/content/lightning/v1/operation";
 
+#[path = "content_rental_checkout.rs"]
+pub(crate) mod checkout;
 #[path = "content_published_evidence.rs"]
 pub(crate) mod published_evidence;
 #[path = "content_published_preparation.rs"]
 pub(crate) mod published_preparation;
 #[path = "content_published_reservation.rs"]
 pub(crate) mod published_reservation;
-#[path = "content_rental_checkout.rs"]
-pub(crate) mod checkout;
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};

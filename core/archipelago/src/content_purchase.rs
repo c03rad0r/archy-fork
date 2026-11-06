@@ -403,16 +403,34 @@ impl Journal {
         publication: &crate::native_rental_checkout::Publication,
     ) -> Result<(Receipt, u64)> {
         let original = self.bound_buyer(contract).await?;
-        anyhow::ensure!(matches!(original.phase, BuyerPhase::ReceiptSaved | BuyerPhase::Delivered),
-            "Original rental settlement is not confirmed; recover without paying again");
-        let receipt = original.receipt().context("Original rental receipt is missing")?;
-        let envelope = self.protocol_envelope("buyer", &contract.id).await?
+        anyhow::ensure!(
+            matches!(
+                original.phase,
+                BuyerPhase::ReceiptSaved | BuyerPhase::Delivered
+            ),
+            "Original rental settlement is not confirmed; recover without paying again"
+        );
+        let receipt = original
+            .receipt()
+            .context("Original rental receipt is missing")?;
+        let envelope = self
+            .protocol_envelope("buyer", &contract.id)
+            .await?
             .context("Original rental terms are missing")?;
-        anyhow::ensure!(envelope.contract()? == *contract, "Original purchase binding changed");
+        anyhow::ensure!(
+            envelope.contract()? == *contract,
+            "Original purchase binding changed"
+        );
         let expected = publication.selection("cashu")?;
         expected.verify(&envelope.offer)?;
-        if let Some(saved) = self.read::<crate::native_rental_checkout::Publication>("rental-publication", &contract.id).await? {
-            anyhow::ensure!(&saved == publication, "Original signed rental publication changed");
+        if let Some(saved) = self
+            .read::<crate::native_rental_checkout::Publication>("rental-publication", &contract.id)
+            .await?
+        {
+            anyhow::ensure!(
+                &saved == publication,
+                "Original signed rental publication changed"
+            );
         }
         Ok((receipt.clone(), expected.viewing_seconds))
     }
@@ -457,15 +475,25 @@ impl Journal {
         }
         let path = directory.join(".lock");
         let lock = tokio::task::spawn_blocking(move || -> Result<std::fs::File> {
-            use std::os::{unix::fs::OpenOptionsExt, fd::AsRawFd};
-            let file = std::fs::OpenOptions::new().read(true)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
+            use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(path)?;
             anyhow::ensure!(file.metadata()?.is_file(), "Invalid purchase lock");
-            anyhow::ensure!(unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } == 0,
-                "Purchase in progress; inspect again");
+            anyhow::ensure!(
+                unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } == 0,
+                "Purchase in progress; inspect again"
+            );
             Ok(file)
-        }).await??;
-        Ok(Some(Self { directory, _lock: lock, #[cfg(test)] before_commit: None }))
+        })
+        .await??;
+        Ok(Some(Self {
+            directory,
+            _lock: lock,
+            #[cfg(test)]
+            before_commit: None,
+        }))
     }
 
     pub async fn open(data_dir: &Path) -> Result<Self> {
@@ -1515,7 +1543,10 @@ mod tests {
         drop(journal);
         for _ in 0..2 {
             let inspected = Journal::inspect(root.path()).await.unwrap().unwrap();
-            let records = inspected.find_buyers(&rental.buyer_did, &rental.seller_did, &rental.content_id).await.unwrap();
+            let records = inspected
+                .find_buyers(&rental.buyer_did, &rental.seller_did, &rental.content_id)
+                .await
+                .unwrap();
             assert_eq!(records.len(), 1);
             assert_eq!(records[0].phase, BuyerPhase::ReceiptSaved);
             assert_eq!(records[0].contract.id, rental.id);

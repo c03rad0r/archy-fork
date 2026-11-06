@@ -93,6 +93,15 @@ impl RpcHandler {
         &self,
         params: Option<serde_json::Value>,
     ) -> Result<serde_json::Value> {
+        let _operation = mesh::flash::RADIO_OPERATION
+            .try_lock()
+            .map_err(|_| anyhow::anyhow!("Radio operation is already in progress"))?;
+        if let Some(job) = self.flash_job.read().await.as_ref() {
+            anyhow::ensure!(
+                job.snapshot().await.done,
+                "Firmware flash is queued or running"
+            );
+        }
         let seconds = params
             .as_ref()
             .and_then(|p| p.get("seconds"))
@@ -138,6 +147,15 @@ impl RpcHandler {
         &self,
         params: Option<serde_json::Value>,
     ) -> Result<serde_json::Value> {
+        let _operation = mesh::flash::RADIO_OPERATION
+            .try_lock()
+            .map_err(|_| anyhow::anyhow!("Radio operation is already in progress"))?;
+        if let Some(job) = self.flash_job.read().await.as_ref() {
+            anyhow::ensure!(
+                job.snapshot().await.done,
+                "Firmware flash is queued or running"
+            );
+        }
         let params = params.ok_or_else(|| anyhow::anyhow!("Missing params"))?;
         let settings: mesh::rnode_settings::RNodeRfSettings = serde_json::from_value(
             params
@@ -331,6 +349,7 @@ impl RpcHandler {
             let config_for_apply = config.clone();
             let flash_jobs = Arc::clone(&self.flash_job);
             tokio::spawn(async move {
+                let _operation = mesh::flash::RADIO_OPERATION.lock().await;
                 // Serialize against flash registration. If a flash started
                 // after this RPC saved settings, its completion applies them.
                 let flash_guard = flash_jobs.read().await;
@@ -339,6 +358,7 @@ impl RpcHandler {
                         return;
                     }
                 }
+                drop(flash_guard);
                 let mut service = service_arc.write().await;
                 if let Some(svc) = service.as_mut() {
                     if let Err(e) = svc.configure(config_for_apply).await {

@@ -15,6 +15,7 @@ impl RpcHandler {
                 "release_date": u.release_date,
                 "changelog": u.changelog,
                 "components": u.components.len(),
+                "requires_os_update": u.os_update.is_some(),
             })
         });
 
@@ -197,18 +198,21 @@ impl RpcHandler {
         // Read only the owner's bounded authenticated projection. Never read
         // its protected journal directly and never retain a prior ready state
         // when this fresh inspection fails.
-        let terminal_workspace = match crate::d09_lifecycle::inspect().await {
-            Ok(status) => status.sanitized_json(),
-            Err(_) => serde_json::json!({
-                "schema_version": 1,
-                "state": "UNKNOWN",
-                "reason": "AUTHENTICATED_INSPECT_UNAVAILABLE",
-                "transaction_id": null,
-                "receiving_backend_sha256": null,
-                "paired_frontend_sha256": null,
-                "service_invocation_id": null,
-                "observed_at": null,
-            }),
+        let (terminal_workspace, os_update) = match crate::d09_lifecycle::inspect().await {
+            Ok(status) => (status.sanitized_json(), status.os_json()),
+            Err(_) => (
+                serde_json::json!({
+                    "schema_version": 1,
+                    "state": "UNKNOWN",
+                    "reason": "AUTHENTICATED_INSPECT_UNAVAILABLE",
+                    "transaction_id": null,
+                    "receiving_backend_sha256": null,
+                    "paired_frontend_sha256": null,
+                    "service_invocation_id": null,
+                    "observed_at": null,
+                }),
+                serde_json::Value::Null,
+            ),
         };
 
         Ok(serde_json::json!({
@@ -219,6 +223,7 @@ impl RpcHandler {
             "rollback_available": state.rollback_available,
             "manifest_mirror": state.manifest_mirror,
             "terminal_workspace": terminal_workspace,
+            "os_update": os_update,
             "download_progress": if active || completed {
                 Some(serde_json::json!({
                     "bytes_downloaded": downloaded,
@@ -256,13 +261,19 @@ impl RpcHandler {
     /// Apply the staged update.
     pub(super) async fn handle_update_apply(&self) -> Result<serde_json::Value> {
         update::apply_update(&self.config.data_dir).await?;
-        Ok(serde_json::json!({ "applied": true, "restart_required": true }))
+        Ok(
+            serde_json::json!({ "accepted": true, "restart_required": true,
+            "message": "Update accepted. Check authenticated OS status for package installation and reboot requirements." }),
+        )
     }
 
     /// Rollback to the previous version.
     pub(super) async fn handle_update_rollback(&self) -> Result<serde_json::Value> {
         update::rollback_update(&self.config.data_dir).await?;
-        Ok(serde_json::json!({ "rolled_back": true, "restart_required": true }))
+        Ok(
+            serde_json::json!({ "accepted": true, "restart_required": true,
+            "message": "Application recovery requested. This does not roll back Debian packages or the kernel." }),
+        )
     }
 
     /// List configured update mirrors in priority order.

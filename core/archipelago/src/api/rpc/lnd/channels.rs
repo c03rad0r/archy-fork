@@ -27,6 +27,9 @@ struct ChannelInfo {
     capacity: i64,
     local_balance: i64,
     remote_balance: i64,
+    local_reserve_sats: Option<i64>,
+    commitment_fee_sats: Option<i64>,
+    initiator: Option<bool>,
     active: bool,
     status: String,
     channel_point: String,
@@ -55,6 +58,54 @@ struct LndChannel {
     remote_balance: Option<String>,
     active: Option<bool>,
     channel_point: Option<String>,
+    local_constraints: Option<LndChannelConstraints>,
+    local_chan_reserve_sat: Option<String>,
+    commit_fee: Option<String>,
+    initiator: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+struct LndChannelConstraints {
+    chan_reserve_sat: Option<String>,
+}
+
+fn optional_sats(value: Option<&str>) -> Option<i64> {
+    value?.parse::<i64>().ok().filter(|v| *v >= 0)
+}
+
+#[cfg(test)]
+mod balance_metadata_tests {
+    use super::*;
+
+    #[test]
+    fn lnd_reserve_and_commitment_fields_remain_distinct() {
+        let ch: LndChannel = serde_json::from_value(serde_json::json!({
+            "local_balance":"49000", "remote_balance":"48000", "capacity":"100000",
+            "local_constraints":{"chan_reserve_sat":"1000"},
+            "commit_fee":"3000", "initiator":false
+        }))
+        .unwrap();
+        assert_eq!(optional_sats(ch.local_balance.as_deref()), Some(49000));
+        assert_eq!(
+            optional_sats(ch.local_constraints.unwrap().chan_reserve_sat.as_deref()),
+            Some(1000)
+        );
+        assert_eq!(optional_sats(ch.commit_fee.as_deref()), Some(3000));
+        assert_eq!(ch.initiator, Some(false));
+    }
+
+    #[test]
+    fn unavailable_amounts_do_not_become_empty_wallets() {
+        for value in [
+            None,
+            Some("-1"),
+            Some("invalid"),
+            Some("18446744073709551615"),
+        ] {
+            assert_eq!(optional_sats(value), None);
+        }
+        assert_eq!(optional_sats(Some("0")), Some(0));
+    }
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -101,6 +152,9 @@ impl LndPendingChannel {
             capacity: parse(&self.capacity),
             local_balance: parse(&self.local_balance),
             remote_balance: parse(&self.remote_balance),
+            local_reserve_sats: None,
+            commitment_fee_sats: None,
+            initiator: None,
             active: false,
             status: status.into(),
             channel_point: self.channel_point.unwrap_or_default(),
@@ -148,6 +202,8 @@ impl RpcHandler {
             .send()
             .await
             .context("LND REST connection failed")?
+            .error_for_status()
+            .context("LND channel balances are unavailable")?
             .json()
             .await
             .context("Failed to parse LND channels response")?;
@@ -164,30 +220,29 @@ impl RpcHandler {
 
         let channels: Vec<ChannelInfo> = channels_resp
             .channels
-            .unwrap_or_default()
+            .context("LND omitted channels; balances are unavailable")?
             .into_iter()
             .map(|ch| {
-                let capacity: i64 = ch
-                    .capacity
-                    .as_deref()
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(0);
-                let local: i64 = ch
-                    .local_balance
-                    .as_deref()
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(0);
-                let remote: i64 = ch
-                    .remote_balance
-                    .as_deref()
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(0);
-                ChannelInfo {
+                let capacity = optional_sats(ch.capacity.as_deref())
+                    .context("LND channel capacity is unavailable")?;
+                let local = optional_sats(ch.local_balance.as_deref())
+                    .context("LND local channel balance is unavailable")?;
+                let remote = optional_sats(ch.remote_balance.as_deref())
+                    .context("LND remote channel balance is unavailable")?;
+                Ok(ChannelInfo {
                     chan_id: ch.chan_id.unwrap_or_default(),
                     remote_pubkey: ch.remote_pubkey.unwrap_or_default(),
                     capacity,
                     local_balance: local,
                     remote_balance: remote,
+                    local_reserve_sats: optional_sats(
+                        ch.local_constraints
+                            .as_ref()
+                            .and_then(|c| c.chan_reserve_sat.as_deref())
+                            .or(ch.local_chan_reserve_sat.as_deref()),
+                    ),
+                    commitment_fee_sats: optional_sats(ch.commit_fee.as_deref()),
+                    initiator: ch.initiator,
                     active: ch.active.unwrap_or(false),
                     status: if ch.active.unwrap_or(false) {
                         "active".into()
@@ -196,9 +251,9 @@ impl RpcHandler {
                     },
                     channel_point: ch.channel_point.unwrap_or_default(),
                     closing_txid: String::new(),
-                }
+                })
             })
-            .collect();
+            .collect::<Result<Vec<_>>>()?;
 
         let mut pending_channels: Vec<ChannelInfo> = Vec::new();
         for pch in pending_resp.pending_open_channels.unwrap_or_default() {

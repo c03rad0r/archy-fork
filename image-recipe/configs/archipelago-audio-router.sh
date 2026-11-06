@@ -86,6 +86,21 @@ eld_nudge_once() {
 
 route_once() {
     local cards_dump card active want sink default_sink
+    # A C01 migration retains WirePlumber's original state and Pulse cookie.
+    # Do not replay the legacy boot policy (which forcibly unmutes HDMI and
+    # overwrites its volume/default) when that retained output is still valid.
+    # WirePlumber remains the device/hotplug owner in the same user hierarchy.
+    if [ "${ARCHIPELAGO_C01_AUDIO:-0}" = 1 ]; then
+        default_sink=$(pactl get-default-sink 2>/dev/null) || return 0
+        if pactl list short sinks 2>/dev/null | awk -v wanted="$default_sink" '$2 == wanted { found=1 } END { exit !found }'; then
+            LAST_SINK="$default_sink"
+            return 0
+        fi
+        # During an unplug there may be no sink yet. Let WirePlumber reconcile
+        # its retained preferred output before deciding on any new policy; do
+        # not replace an explicit operator choice with enumeration order.
+        return 0
+    fi
     cards_dump=$(pactl list cards 2>/dev/null) || return 0
     [ -n "$cards_dump" ] || return 0
 
@@ -139,7 +154,10 @@ route_once() {
 }
 
 while true; do
-    eld_nudge_once
+    # A runtime migration is not authority for an unsolicited display off/on
+    # cycle. The root display owner handles modesets; WirePlumber handles audio
+    # device changes with its retained profiles/routes/defaults.
+    if [ "${ARCHIPELAGO_C01_AUDIO:-0}" != 1 ]; then eld_nudge_once; fi
     route_once
     sleep 5
 done

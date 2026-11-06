@@ -21,6 +21,27 @@ pub fn render(ports: &BTreeSet<u16>) -> Result<String> {
     Ok(output)
 }
 
+fn protected_mask(
+    disposition: crate::fips::config::protected_owner::Disposition,
+    ports: &BTreeSet<u16>,
+) -> Result<Option<u32>> {
+    use crate::fips::config::protected_owner::Disposition;
+    render(ports)?;
+    if disposition != Disposition::Running {
+        if !ports.is_empty() {
+            bail!("FIPS website publication unavailable: stopped or uninstalled disposition");
+        }
+        // A fresh/non-running node has no publishing work to reconcile. Do not
+        // activate, replace or apply a firewall for an uninstalled feature.
+        return Ok(None);
+    }
+    Ok(Some(
+        ports
+            .iter()
+            .fold(0u32, |mask, port| mask | (1 << (*port - 32000))),
+    ))
+}
+
 async fn command(args: &[&str]) -> Result<()> {
     let out = tokio::time::timeout(
         std::time::Duration::from_secs(10),
@@ -63,6 +84,17 @@ async fn install(root: &Path, contents: &str) -> Result<()> {
 
 pub async fn reconcile(root: &Path, ports: &BTreeSet<u16>) -> Result<()> {
     let next = render(ports)?;
+    if crate::host_access::installed() {
+        let policy = crate::fips::config::protected_owner::startup_policy().await?;
+        let Some(mask) = protected_mask(policy.fips, ports)? else {
+            return Ok(());
+        };
+        crate::host_access::execute(crate::host_access::capabilities::Operation::WebsitePorts {
+            mask,
+        })
+        .await?;
+        return Ok(());
+    }
     let previous = match tokio::fs::read_to_string(DROPIN).await {
         Ok(s) => Some(s),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -105,6 +137,19 @@ pub async fn reconcile(root: &Path, ports: &BTreeSet<u16>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stopped_or_uninstalled_fips_never_admits_a_firewall_mutation() {
+        use crate::fips::config::protected_owner::Disposition;
+        for state in [Disposition::Stopped, Disposition::Uninstalled] {
+            assert_eq!(protected_mask(state, &BTreeSet::new()).unwrap(), None);
+            assert!(protected_mask(state, &[32000].into_iter().collect()).is_err());
+        }
+        assert_eq!(
+            protected_mask(Disposition::Running, &[32000, 32002].into_iter().collect()).unwrap(),
+            Some(5)
+        );
+        assert!(protected_mask(Disposition::Running, &[22].into_iter().collect()).is_err());
+    }
     #[test]
     fn firewall_scope_is_only_selected_website_ports_on_fips() {
         let rules = render(&[32000, 32002].into_iter().collect()).unwrap();

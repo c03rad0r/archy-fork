@@ -44,6 +44,26 @@
 
 set -e
 
+# Explicit private-UAT input only. Never inherit this from sudo -E/environment:
+# signed wrappers do not pass this option and retain their existing byte gates.
+UAT_OCI=""
+UAT_KERNEL=""
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --unsigned-uat-oci)
+            [ "$#" -ge 2 ] && [ -z "$UAT_OCI" ] && [ -f "$2/BUNDLE.json" ] || exit 2
+            UAT_OCI="$2"; shift 2 ;;
+        --uat-kernel)
+            [ "$#" -ge 2 ] && [ -z "$UAT_KERNEL" ] && [ -f "$2" ] || exit 2
+            UAT_KERNEL="$2"; shift 2 ;;
+        *) echo "Unsupported ISO builder option: $1" >&2; exit 2 ;;
+    esac
+done
+if { [ -n "$UAT_OCI" ] && [ -z "$UAT_KERNEL" ]; } || { [ -z "$UAT_OCI" ] && [ -n "$UAT_KERNEL" ]; }; then
+    echo 'Unsigned UAT requires both explicit OCI and exact kernel inputs' >&2
+    exit 2
+fi
+
 # Source pinned image versions (single source of truth)
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 [ -f "$SCRIPT_DIR/../../scripts/image-versions.sh" ] && . "$SCRIPT_DIR/../../scripts/image-versions.sh"
@@ -53,6 +73,11 @@ DEV_SERVER="${DEV_SERVER:-archipelago@192.0.2.10}"
 BUILD_FROM_SOURCE="${BUILD_FROM_SOURCE:-0}"
 UNBUNDLED="${UNBUNDLED:-0}"
 ARCH="${ARCH:-x86_64}"
+UAT_KERNEL_SPEC=""
+if [ -n "$UAT_KERNEL" ]; then
+    case "$ARCH" in x86_64|amd64) UAT_DEB_ARCH=amd64 ;; arm64|aarch64) UAT_DEB_ARCH=arm64 ;; *) exit 2 ;; esac
+    UAT_KERNEL_SPEC=$(python3 "$SCRIPT_DIR/../../scripts/uat_kernel.py" validate "$UAT_KERNEL" --architecture "$UAT_DEB_ARCH")
+fi
 
 # ── Sequential build numbering ─────────────────────────────────────────
 # Increments on each build. Users see this in UI (Settings, sidebar).
@@ -103,6 +128,7 @@ case "$ARCH" in
 esac
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+if [ -n "$UAT_KERNEL_SPEC" ]; then LINUX_IMAGE_PKG="$UAT_KERNEL_SPEC"; fi
 WORK_DIR="$SCRIPT_DIR/build/auto-installer"
 OUTPUT_DIR="$SCRIPT_DIR/results"
 ROOTFS_DIR="$WORK_DIR/rootfs"
@@ -237,6 +263,9 @@ REGCONF
 check_tools
 
 mkdir -p "$WORK_DIR"
+cp "$SCRIPT_DIR/../../scripts/kernel-security.py" "$WORK_DIR/kernel-security.py"
+cp "$SCRIPT_DIR/../../scripts/uat_kernel.py" "$WORK_DIR/uat_kernel.py"
+if [ -n "$UAT_KERNEL" ]; then cp "$UAT_KERNEL" "$WORK_DIR/uat-kernel.json"; else : > "$WORK_DIR/uat-kernel.json"; fi
 mkdir -p "$OUTPUT_DIR"
 
 container_pull() {
@@ -266,6 +295,9 @@ RECIPE_HASH=$(
     {
         sed -n '/^# STEP 1: Build complete root filesystem/,/^# STEP 2: Build minimal installer/p' "$0"
         cat "$SCRIPT_DIR/../configs/install-ngit.sh"
+        cat "$WORK_DIR/kernel-security.py"
+        cat "$WORK_DIR/uat_kernel.py"
+        cat "$WORK_DIR/uat-kernel.json"
     } | sha256sum | cut -d' ' -f1
 )
 
@@ -331,6 +363,8 @@ RUN cp target/debian/fips_*_amd64.deb /tmp/fips.deb
 FROM debian:trixie
 
 ENV DEBIAN_FRONTEND=noninteractive
+COPY uat_kernel.py /usr/local/lib/archipelago/uat_kernel.py
+COPY uat-kernel.json /usr/local/lib/archipelago/uat-kernel.json
 
 # Preseed keyboard/console config to prevent console-setup.service failure
 RUN echo "keyboard-configuration keyboard-configuration/layoutcode string us" | debconf-set-selections && \
@@ -346,6 +380,13 @@ RUN echo "deb http://deb.debian.org/debian trixie main non-free-firmware" > /etc
     echo "deb http://deb.debian.org/debian trixie-updates main non-free-firmware" >> /etc/apt/sources.list && \
     echo "deb http://deb.debian.org/debian-security trixie-security main non-free-firmware" >> /etc/apt/sources.list && \
     rm -f /etc/apt/sources.list.d/debian.sources
+
+# UAT policy precedes full-upgrade and any kernel install/recommendation. A fresh
+# authenticated index must contain the exact version/hash; no local-deb bypass.
+RUN if [ -s /usr/local/lib/archipelago/uat-kernel.json ]; then \
+    apt-get -o Acquire::ForceIPv4=true update && \
+    apt-get install -y --no-install-recommends python3 python3-apt && \
+    python3 /usr/local/lib/archipelago/uat_kernel.py prepare /usr/local/lib/archipelago/uat-kernel.json; fi
 
 # Install all packages we need including nginx, podman, tor, and openssl (for self-signed certs)
 RUN apt-get -o Acquire::ForceIPv4=true update && apt-get -o Acquire::ForceIPv4=true -y full-upgrade && apt-get -o Acquire::ForceIPv4=true install -y --no-install-recommends \
@@ -384,6 +425,7 @@ DOCKERFILE_HEAD
     fuse-overlayfs \
     tor \
     python3 \
+    python3-apt \
     curl \
     git \
     tmux \
@@ -438,6 +480,19 @@ DOCKERFILE_HEAD
     acpi-support-base \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
+
+COPY kernel-security.py /usr/local/lib/archipelago/kernel-security.py
+# CVE-2026-98432: fail the rootfs build if the signed Debian package floor
+# has not reached this security fix. A newer userspace does not patch a kernel.
+RUN apt-get update && \
+    if [ -s /usr/local/lib/archipelago/uat-kernel.json ]; then \
+        python3 /usr/local/lib/archipelago/uat_kernel.py prepare /usr/local/lib/archipelago/uat-kernel.json && \
+        KVER=$(python3 -c 'import json; print(json.load(open("/usr/local/lib/archipelago/uat-kernel.json"))["package"].removeprefix("linux-image-"))') && \
+        python3 /usr/local/lib/archipelago/kernel-security.py --record-provenance --image "$KVER" && \
+        python3 /usr/local/lib/archipelago/uat_kernel.py verify /usr/local/lib/archipelago/uat-kernel.json; \
+    else \
+        dpkg --compare-versions "$(dpkg-query -W -f='${Version}' linux-image-$(dpkg --print-architecture))" ge 6.12.113-1 && \
+        python3 /usr/local/lib/archipelago/kernel-security.py --record-provenance --image "$(ls /lib/modules/ | sort -V | tail -1)"; fi
 
 # Strip docs, man pages, and unused locales
 RUN find /usr/share/doc -depth -type f ! -name copyright -delete 2>/dev/null || true && \
@@ -668,6 +723,13 @@ RUN mkdir -p /var/log/journal && \
     install -d -m 0755 /etc/systemd/journald.conf.d && \
     printf '[Journal]\nStorage=persistent\nSystemMaxUse=500M\nRuntimeMaxUse=100M\nForwardToSyslog=no\nRateLimitIntervalSec=30s\nRateLimitBurst=10000\n' > /etc/systemd/journald.conf.d/10-archipelago-persistent.conf
 
+# Requalify after every package operation and intentional documentation stripping.
+RUN apt-get update && \
+    python3 /usr/local/lib/archipelago/kernel-security.py --record-provenance --image "$(basename "$(readlink /vmlinuz)" | sed 's/^vmlinuz-//')" && \
+    if [ -s /usr/local/lib/archipelago/uat-kernel.json ]; then \
+        python3 /usr/local/lib/archipelago/uat_kernel.py prepare /usr/local/lib/archipelago/uat-kernel.json && \
+        python3 /usr/local/lib/archipelago/uat_kernel.py verify /usr/local/lib/archipelago/uat-kernel.json; fi
+
 # Clean up
 RUN apt-get clean && \
     rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
@@ -863,6 +925,9 @@ SYSTEMDSERVICE
 else
     echo "✅ Using cached root filesystem: $(du -h "$ROOTFS_TAR" | cut -f1)"
 fi
+if [ -n "$UAT_KERNEL" ]; then
+    python3 "$WORK_DIR/uat_kernel.py" cache "$WORK_DIR/uat-kernel.json" --archive "$ROOTFS_TAR"
+fi
 
 # =============================================================================
 # STEP 2: Build minimal installer environment (replaces Debian Live)
@@ -894,7 +959,7 @@ set -e
 APT_V4='-o Acquire::ForceIPv4=true'
 
 apt-get $APT_V4 update -qq
-apt-get $APT_V4 install -y -qq debootstrap squashfs-tools initramfs-tools dosfstools mtools \
+apt-get $APT_V4 install -y -qq debootstrap squashfs-tools initramfs-tools dosfstools mtools python3 \
     grub-efi-amd64-bin grub-pc-bin grub-common isolinux syslinux-common
 
 # wget gets its v4 pin AFTER its package is installed — editing /etc/wgetrc
@@ -903,15 +968,22 @@ apt-get $APT_V4 install -y -qq debootstrap squashfs-tools initramfs-tools dosfst
 echo 'inet4_only = on' >> /etc/wgetrc
 
 echo "   [container] Running debootstrap --variant=minbase..."
+KERNEL_INCLUDE="linux-image-${DEB_ARCH},"
+KERNEL_INSTALL="linux-image-${DEB_ARCH}"
+if [ -s /output/uat-kernel.json ]; then
+    # No generic metapackage first: it could leave a newer image selected later.
+    KERNEL_INCLUDE=""
+    KERNEL_INSTALL=$(python3 /output/uat_kernel.py validate /output/uat-kernel.json --architecture "$DEB_ARCH")
+fi
 # ifupdown + isc-dhcp-client added because live-boot's /init writes
 # /etc/network/interfaces on the target — without ifupdown, /etc/network/
 # doesn't exist and the initramfs throws a non-fatal but noisy
 # "can't create /root/etc/network/interfaces: nonexistent directory".
 debootstrap --variant=minbase --arch=${DEB_ARCH} \
     --include=systemd,systemd-sysv,udev,dbus,bash,coreutils,mount,util-linux,\
-kmod,procps,iproute2,ca-certificates,gdisk,\
+kmod,procps,iproute2,ca-certificates,gdisk,python3,\
 cryptsetup,cryptsetup-initramfs,parted,dosfstools,e2fsprogs,\
-linux-image-${DEB_ARCH},grub-efi-${DEB_ARCH},grub-pc-bin,\
+${KERNEL_INCLUDE}grub-efi-${DEB_ARCH},grub-pc-bin,\
 ifupdown,isc-dhcp-client,\
 wpasupplicant,wireless-regdb,iw,rfkill,\
 pciutils,usbutils,less,nano \
@@ -926,9 +998,19 @@ mount --bind /sys /installer/sys
 mount --bind /dev /installer/dev
 # Same v6-blackhole discipline inside the chroot (its apt reads the
 # chroot's own config, not the container's).
+echo 'deb http://deb.debian.org/debian-security trixie-security main non-free-firmware' > /installer/etc/apt/sources.list.d/archipelago-security.list
 chroot /installer apt-get -o Acquire::ForceIPv4=true update -qq
+mkdir -p /installer/usr/local/lib/archipelago
+cp /output/uat_kernel.py /output/uat-kernel.json /installer/usr/local/lib/archipelago/
+if [ -s /output/uat-kernel.json ]; then
+    chroot /installer apt-get install -y --no-install-recommends python3-apt
+    chroot /installer python3 /usr/local/lib/archipelago/uat_kernel.py prepare /usr/local/lib/archipelago/uat-kernel.json
+fi
 chroot /installer apt-get -o Acquire::ForceIPv4=true -y -qq full-upgrade
-chroot /installer apt-get -o Acquire::ForceIPv4=true install -y --no-install-recommends live-boot live-boot-initramfs-tools
+chroot /installer apt-get -o Acquire::ForceIPv4=true install -y --no-install-recommends live-boot live-boot-initramfs-tools "$KERNEL_INSTALL" python3-apt
+mkdir -p /installer/usr/local/lib/archipelago
+cp /output/kernel-security.py /installer/usr/local/lib/archipelago/kernel-security.py
+chroot /installer python3 /usr/local/lib/archipelago/kernel-security.py --installed --record-provenance
 chroot /installer apt-get clean
 umount /installer/dev 2>/dev/null || true
 umount /installer/sys 2>/dev/null || true
@@ -1075,6 +1157,11 @@ rm -rf /installer/var/lib/apt/lists/* /installer/var/cache/apt/*
 
 # Extract kernel
 KVER=$(ls /installer/lib/modules/ | sort -V | tail -1)
+if [ -s /output/uat-kernel.json ]; then
+    KVER=${KERNEL_INSTALL%%=*}
+    KVER=${KVER#linux-image-}
+fi
+chroot /installer python3 /usr/local/lib/archipelago/kernel-security.py --image "$KVER"
 echo "   [container] Kernel version: $KVER"
 cp /installer/boot/vmlinuz-$KVER /output/vmlinuz
 
@@ -1086,6 +1173,9 @@ mount --bind /dev /installer/dev
 # Build initramfs with live-boot hooks + our custom hooks
 chroot /installer update-initramfs -c -k $KVER
 cp /installer/boot/initrd.img-$KVER /output/initrd.img
+if [ -s /output/uat-kernel.json ]; then
+    chroot /installer python3 /usr/local/lib/archipelago/uat_kernel.py verify /usr/local/lib/archipelago/uat-kernel.json
+fi
 
 # Cleanup mounts
 umount /installer/dev 2>/dev/null || true
@@ -1233,6 +1323,13 @@ ARCH_DIR="$INSTALLER_ISO/archipelago"
 mkdir -p "$ARCH_DIR"
 mkdir -p "$ARCH_DIR/bin"
 mkdir -p "$ARCH_DIR/scripts"
+
+# Kept separate from container-images: its generic first-boot loader must never
+# import this private candidate into root's or the legacy shared default store.
+if [ -n "$UAT_OCI" ]; then
+    mkdir -p "$ARCH_DIR/unsigned-uat-oci"
+    cp -a "$UAT_OCI/." "$ARCH_DIR/unsigned-uat-oci/"
+fi
 
 # netavark + aardvark-dns are installed in the rootfs via Dockerfile.rootfs (Debian 13 packages).
 # Do NOT copy from the build host — the host may run a different glibc version.
@@ -3187,6 +3284,13 @@ if [ -d "$BOOT_MEDIA/archipelago/apps" ]; then
     cp -r "$BOOT_MEDIA/archipelago/apps/." /mnt/target/opt/archipelago/apps/
 fi
 
+# Private candidate staging is offline only. The explicit importer later requires
+# the live appointed runtime/storage binding; no chroot/default-store import.
+if [ -d "$BOOT_MEDIA/archipelago/unsigned-uat-oci" ]; then
+    python3 "$BOOT_MEDIA/archipelago/unsigned-uat-oci/import-uat-oci.py" stage \
+        --bundle "$BOOT_MEDIA/archipelago/unsigned-uat-oci" --target-root /mnt/target || exit 1
+fi
+
 # Copy pre-bundled container images
 if [ -d "$BOOT_MEDIA/archipelago/container-images" ]; then
     echo "   Copying container images (this may take a moment)..."
@@ -3823,6 +3927,14 @@ echo "   Regenerating initramfs..."
 run chroot /mnt/target update-initramfs -u -k all
 
 run chroot /mnt/target update-grub
+
+# Verify the target payload, not the installer/host kernel or any older sibling.
+TARGET_KERNEL=$(chroot /mnt/target readlink /vmlinuz)
+TARGET_KERNEL=${TARGET_KERNEL##*/vmlinuz-}
+run chroot /mnt/target python3 /usr/local/lib/archipelago/kernel-security.py --image "$TARGET_KERNEL"
+if [ -s /mnt/target/usr/local/lib/archipelago/uat-kernel.json ]; then
+    run chroot /mnt/target python3 /usr/local/lib/archipelago/uat_kernel.py verify /usr/local/lib/archipelago/uat-kernel.json
+fi
 
 # CRITICAL: Write EFI grub.cfg that finds the root filesystem and loads the full config.
 # grub-install --removable creates a BOOTX64.EFI that looks for grub.cfg on the

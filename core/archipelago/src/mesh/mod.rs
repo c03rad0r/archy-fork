@@ -19,6 +19,7 @@ pub mod reticulum;
 pub mod rnode_settings;
 pub mod scheduler;
 pub mod serial;
+pub(crate) mod owned_serial;
 pub mod session;
 pub mod steganography;
 pub mod types;
@@ -1125,11 +1126,14 @@ impl MeshService {
     }
 
     /// Refuse to probe the port the live session currently occupies (the
-    /// probe would steal the serial port from under the session); a
-    /// detected-but-not-connected port is fair game, accepting a benign race
-    /// with the reconnect loop (whichever loses just retries). Split out from
+    /// probe would steal the serial port from under the session). A running
+    /// reconnect loop also owns serial probing even while disconnected. Split out from
     /// the actual probe on purpose — see `probe_device`'s doc comment.
     pub async fn ensure_probe_allowed(&self, path: &str) -> Result<()> {
+        anyhow::ensure!(
+            self.listener_handle.as_ref().is_none_or(|h| h.is_finished()),
+            "Mesh listener is connected or probing; use its status or queue a firmware flash"
+        );
         let status = self.state.status.read().await;
         if status.device_connected {
             if let Some(active) = status.device_path.as_deref() {

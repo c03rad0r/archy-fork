@@ -24,9 +24,14 @@ app:
     secret_env:
       - key: BITCOIND_RPCPASS
         secret_file: bitcoin-rpc-password
-    data_uid: "100000:100000"
+    # Container owner verified on the actual mirrored v0.21.2-beta image:
+    # sha256:556984a2e04af0514b50e6b765bb276a9df45bfd2d07702e26c85a8b7eb0dae7.
+    # Empty OCI User, direct lnd entrypoint, disposable `id` reports root:root.
+    data_uid: "0:0"
 
   dependencies:
+    - app_id: lnd-tor
+      version: ">=1.0.0"
     - app_id: bitcoin-core
       version: ">=26.0"
 

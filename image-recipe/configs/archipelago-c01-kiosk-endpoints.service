@@ -1,0 +1,24 @@
+# UNINSTALLED finite root endpoint re-admission owner. No caller interface.
+[Unit]
+Description=Archipelago pinned kiosk and relay endpoint registration
+Requires=archipelago-c01-network.service user@1000.service
+After=archipelago-c01-network.service user@1000.service
+BindsTo=archipelago-c01-network.service user@1000.service
+StartLimitIntervalSec=30
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -I -S /usr/lib/archipelago/c01_kiosk_endpoints.py
+Restart=on-failure
+RestartSec=1
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_SYS_PTRACE CAP_DAC_OVERRIDE
+# Chromium drops dumpability. As with the existing network owner, effective
+# ptrace/DAC authority is needed to pin its exact listener, not just a ceiling.
+AmbientCapabilities=CAP_SYS_PTRACE CAP_DAC_OVERRIDE
+RestrictAddressFamilies=AF_UNIX AF_INET
+UMask=0077

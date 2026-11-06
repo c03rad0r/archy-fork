@@ -7,6 +7,7 @@ the authority's fresh challenge. No application-supplied report or saved JSON is
 accepted by collect(). Neither this module nor the NTS observer sets host time.
 """
 import csv
+import hashlib
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_FLOOR
 import io
@@ -60,6 +61,7 @@ class ClockReading:
     before: int
     wall: int
     after: int
+    raw: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -71,6 +73,7 @@ class Observation:
     sampling_bracket_ns: int
     observation_error_ns: int
     collected_at_ns: int
+    raw: dict | None = None
 
 
 def configuration(policy):
@@ -306,11 +309,48 @@ def daemon_identity(owners, group):
     return pid, int(raw_stat[raw_stat.rindex(')') + 2:].split()[19])
 
 
-def clock_reading():
+def platform_identity():
+    def text(path, limit):
+        with Path(path).open('rb') as stream:
+            data = stream.read(limit + 1)
+        require(0 < len(data) <= limit, 'clock identity input missing/oversized')
+        return data.decode('utf-8').strip()
+    release = text('/proc/sys/kernel/osrelease', 256)
+    version = text('/proc/sys/kernel/version', 1024)
+    source = text('/sys/devices/system/clocksource/clocksource0/current_clocksource', 128)
+    hardware = hashlib.sha256(b'C01 hardware v1\0')
+    for name in ('sys_vendor', 'product_name', 'board_name', 'bios_version', 'bios_date'):
+        value = text('/sys/class/dmi/id/' + name, 1024)
+        hardware.update(name.encode() + b'\0' + value.encode() + b'\0')
+    keys = ('vendor_id', 'cpu family', 'model', 'model name', 'stepping', 'microcode')
+    rows = set()
+    for line in text('/proc/cpuinfo', 262144).splitlines():
+        if ':' in line:
+            key, value = line.split(':', 1)
+            if key.strip() in keys:
+                rows.add(key.strip() + '=' + value.strip())
+    require(all(any(row.startswith(key + '=') for row in rows) for key in keys), 'clock CPU identity incomplete')
+    for row in sorted(rows):
+        hardware.update(row.encode() + b'\0')
+    return dict(kernel=list(hashlib.sha256((release + '\0' + version).encode()).digest()),
+                clocksource=list(hashlib.sha256(source.encode()).digest()), hardware=list(hardware.digest()))
+
+
+def clock_reading(raw=False):
+    identity = platform_identity() if raw else None
+    raw_before = time.clock_gettime_ns(time.CLOCK_MONOTONIC_RAW) if raw else None
     before = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
     wall = time.time_ns()
     after = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
-    return ClockReading(before, wall, after)
+    raw_after = time.clock_gettime_ns(time.CLOCK_MONOTONIC_RAW) if raw else None
+    # Identity is checked on both sides of the actual clock witness, not inside
+    # its RAW/BOOTTIME bracket. Filesystem/CPU inventory latency is not clock
+    # adjustment and must not manufacture an unnecessarily wide RAW anchor.
+    if raw:
+        require(platform_identity() == identity, 'clock identity changed during collection')
+    def duration(n): return dict(secs=n // 1_000_000_000, nanos=n % 1_000_000_000)
+    witness = dict(before=duration(raw_before), after=duration(raw_after), identity=identity) if raw else None
+    return ClockReading(before, wall, after, witness)
 
 
 def bind_observation(assessment, start, end, boot_before, boot_after, policy):
@@ -334,10 +374,10 @@ def bind_observation(assessment, start, end, boot_before, boot_after, policy):
     reference = int((assessment.reference_time * NANO).to_integral_value(rounding=ROUND_FLOOR))
     require(0 <= utc - reference <= policy.max_age_seconds * 1_000_000_000,
             'stale or future tracking reference')
-    return Observation(assessment, boot_before, utc, end.before, end.after - end.before, error, end.after)
+    return Observation(assessment, boot_before, utc, end.before, end.after - end.before, error, end.after, end.raw)
 
 
-def collect(policy):
+def collect(policy, raw=False):
     """Live root-only collection. No cached reports or caller-selected paths."""
     require(os.geteuid() == 0, 'protected time collection requires the supervisor')
     account = pwd.getpwnam(OBSERVER_USER)
@@ -353,13 +393,13 @@ def collect(policy):
     socket_identity = protected_path(SOCKET, owners, 'socket')
     producer = daemon_identity(owners, account.pw_gid)
     boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip().replace('-', '')
-    start = clock_reading()
+    start = clock_reading(raw=raw)
     deadline = time.clock_gettime_ns(time.CLOCK_BOOTTIME) + 2_000_000_000
     reports = {'tracking_before': query(('tracking',), deadline), 'sources': query(('sources',), deadline),
                'authdata': query(('authdata',), deadline), 'ntpdata': query(('ntpdata',), deadline)}
     names = {ip: query(('sourcename', ip), deadline).strip() for ip in indexed(reports['sources'], 10, 2)}
     reports['tracking_after'] = query(('tracking',), deadline)
-    end = clock_reading()
+    end = clock_reading(raw=raw)
     require(socket_identity == protected_path(SOCKET, owners, 'socket') and producer == daemon_identity(owners, account.pw_gid),
             'time service changed during observation')
     require(CONFIG.read_bytes() == expected_config, 'time-service configuration changed during observation')

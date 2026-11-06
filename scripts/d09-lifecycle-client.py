@@ -5,6 +5,7 @@ import fcntl
 import json
 import os
 import pathlib
+import re
 import secrets
 import socket
 import stat
@@ -14,7 +15,7 @@ import tempfile
 import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from d09_wire import MAX, bind_inspect, bind_submit, canonical, decode, digest
+from d09_wire import MAX, bind_inspect, bind_submit, canonical, decode, digest, release_digest
 from d09_store import read
 
 SOCKET = '/run/archipelago-d09/lifecycle.sock'
@@ -61,6 +62,8 @@ def inspect(binding):
 
 def projection(binding, response):
     r = response['receipt']
+    if r and any(r[k] != binding[k] for k in ('transaction_id', 'target_binding_digest', 'composition_digest')):
+        raise PermissionError('client binding differs from authenticated disposition')
     state = 'UNKNOWN'
     if response.get('status') == 'NO_D09_TRANSACTION':
         state = 'NO_D09_TRANSACTION'
@@ -74,7 +77,11 @@ def projection(binding, response):
                 receipt_digest=response['receipt_digest'], sequence=r['sequence'] if r else 0,
                 service_invocation_id=r['observed_invocation_id'] if r else None,
                 observed_at=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()) if r and r['outcome'] == 'COMPLETE' else None,
-                receiving_backend_sha256=artifacts['backend'], paired_frontend_sha256=artifacts['frontend'])
+                receiving_backend_sha256=artifacts['backend'], paired_frontend_sha256=artifacts['frontend'],
+                selected_release_digest=release_digest(binding['release_identity']),
+                config_action=r['config_action'] if r else 'NONE',
+                staging_generation=r['staging_generation'] if r else None,
+                os_update=response.get('os_update'))
 
 
 def cache_read(path):
@@ -114,7 +121,13 @@ def cache_write(path, raw, replace=False):
         os.close(dfd)
 
 
-def convenience(binding, operation, reason):
+def convenience(binding, operation, reason, selected_release=None, staging_generation=None):
+    if operation == 'prepare':
+        # Before inspect, cache publication, reservation or any grant consumption.
+        if release_digest(selected_release) != release_digest(binding['release_identity']):
+            raise PermissionError('selected release differs from external admission')
+        if type(staging_generation) is not str or not re.fullmatch('[0-9a-f]{32}', staging_generation) or int(staging_generation, 16) == 0:
+            raise ValueError('exact staging generation required')
     route = 'UPDATER' if operation == 'prepare' else {'automatic': 'AUTOMATIC', 'manual': 'MANUAL', 'guard': 'GUARD'}[reason]
     invocation = os.environ.get('INVOCATION_ID')
     # Durable retry bytes belong to the caller, not the authority. Their exact
@@ -132,18 +145,30 @@ def convenience(binding, operation, reason):
             raise PermissionError('unsafe retry lock')
         # Serializes inspect/submit/disposition/rotation among convenience callers.
         fcntl.flock(lock, fcntl.LOCK_EX)
-        return submit_cached(binding, operation, route, invocation, token, path)
+        return submit_cached(binding, operation, route, invocation, token, path, staging_generation)
     finally:
         os.close(lock)
 
 
-def submit_cached(binding, operation, route, invocation, token, path):
+def submit_cached(binding, operation, route, invocation, token, path, staging_generation=None):
     fresh = False
     previous_id = None
     # One bounded fresh retry resolves the normal inspect/worker-advance race.
     # A second refusal remains retryable on the next invocation of this client.
     for attempt in range(2):
         status = inspect(binding)
+        if operation == 'prepare':
+            plans = [c for c in binding['release_identity'][1] if c[0] == 'os-update-plan.json']
+            if plans:
+                os_status = status.get('os_update')
+                if not os_status:
+                    raise PermissionError('OS updater upgrade required; provision the protected OS updater')
+                if os_status['phase'] in ('UNKNOWN', 'RECONCILIATION_REQUIRED', 'APPLY_INTENT', 'VERIFY'):
+                    raise PermissionError('OS transaction requires administrator reconciliation; do not repeat dpkg')
+                if not os_status['supported']:
+                    raise PermissionError('OS updater upgrade required; provision the protected OS updater')
+                if os_status['plan_sha256'] != plans[0][2]:
+                    raise PermissionError('OS plan not admitted; admit the exact signed release and maintenance operation')
         if status['status'] == 'UNKNOWN':
             raise PermissionError('continuity unavailable')
         try:
@@ -152,6 +177,8 @@ def submit_cached(binding, operation, route, invocation, token, path):
             raw = None
         if raw is not None and not fresh:
             request = decode('submit_request', raw)
+            if operation == 'prepare' and request['staging_generation'] != staging_generation:
+                raise PermissionError('retained request belongs to another staging generation')
         else:
             request_id = secrets.token_hex(16)
             if request_id == previous_id:
@@ -161,6 +188,8 @@ def submit_cached(binding, operation, route, invocation, token, path):
                            target_binding_digest=binding['target_binding_digest'], composition_digest=binding['composition_digest'],
                            grant_digest=binding['grants'][route], expected_sequence=status['head_sequence'],
                            requester_invocation_id=invocation, observer_receipt_digest=None,
+                           selected_release_digest=release_digest(binding['release_identity']) if operation == 'prepare' else None,
+                           staging_generation=staging_generation if operation == 'prepare' else None,
                            reason={'UPDATER': 'APPLY_REQUEST', 'AUTOMATIC': 'AUTOMATIC_FAILURE', 'MANUAL': 'MANUAL_REQUEST', 'GUARD': 'CRASH_NOTICE'}[route])
             raw = canonical(request)
             decode('submit_request', raw)
@@ -196,13 +225,16 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('operation', choices=('inspect', 'submit', 'prepare', 'recover'))
     parser.add_argument('--reason', choices=('automatic', 'manual', 'guard'))
+    parser.add_argument('--selected-release')
+    parser.add_argument('--staging-generation')
     args = parser.parse_args()
     binding = json.loads(read(PUBLIC))
     if args.operation == 'submit':
         request = decode('submit_request', sys.stdin.buffer.read(MAX + 1))
         result = exchange(request, 'submit_response')
     else:
-        response = inspect(binding) if args.operation == 'inspect' else convenience(binding, args.operation, args.reason)
+        selected = json.loads(args.selected_release) if args.selected_release else None
+        response = inspect(binding) if args.operation == 'inspect' else convenience(binding, args.operation, args.reason, selected, args.staging_generation)
         result = projection(binding, response)
     sys.stdout.buffer.write(canonical(result))
 

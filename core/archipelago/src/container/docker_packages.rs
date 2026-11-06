@@ -1297,7 +1297,9 @@ fn get_app_metadata(data_dir: &std::path::Path, app_id: &str) -> AppMetadata {
 }
 
 fn apply_dynamic_metadata(data_dir: &std::path::Path, app_id: &str, meta: &mut AppMetadata) {
-    let config_path = data_dir.join("app-configs").join(format!("{}.json", app_id));
+    let config_path = data_dir
+        .join("app-configs")
+        .join(format!("{}.json", app_id));
     let Ok(data) = std::fs::read_to_string(config_path) else {
         return;
     };

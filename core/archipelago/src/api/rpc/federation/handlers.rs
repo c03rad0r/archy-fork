@@ -661,17 +661,33 @@ impl RpcHandler {
         let params = params.ok_or_else(|| anyhow::anyhow!("Missing params"))?;
         if let Some(value) = params.get("c01") {
             nostr_handshake::require_activation_for(&self.config.data_dir).await?;
-            let endpoint: federation::correlated_membership::Endpoint = serde_json::from_value(value.clone())?;
+            let endpoint: federation::correlated_membership::Endpoint =
+                serde_json::from_value(value.clone())?;
             endpoint.verify()?;
             let decision = std::sync::Arc::new(pending::outbound_decision_guard().await);
             let (data, _) = self.state_manager.get_snapshot().await;
             let local_did = identity::did_key_from_pubkey_hex(&data.server_info.pubkey)?;
-            let node = federation::commit_approver_membership(&self.config.data_dir, endpoint,
-                &local_did, data.server_info.tor_address.as_deref().unwrap_or_default(),
-                &data.server_info.pubkey, decision.clone(),
-                params.get("reconcile_only").and_then(|v| v.as_bool()).unwrap_or(false)).await?;
+            let node = federation::commit_approver_membership(
+                &self.config.data_dir,
+                endpoint,
+                &local_did,
+                data.server_info.tor_address.as_deref().unwrap_or_default(),
+                &data.server_info.pubkey,
+                decision.clone(),
+                params
+                    .get("reconcile_only")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
+            )
+            .await?;
             if let Some(service) = self.mesh_service.read().await.as_ref() {
-                mesh::upsert_federation_peer(&service.shared_state(), &node.pubkey, &node.did, node.name.as_deref()).await;
+                mesh::upsert_federation_peer(
+                    &service.shared_state(),
+                    &node.pubkey,
+                    &node.did,
+                    node.name.as_deref(),
+                )
+                .await;
             }
             return Ok(serde_json::json!({"joined":true, "did":node.did, "protocol":"c01"}));
         }
@@ -743,14 +759,26 @@ impl RpcHandler {
         let (granted_trust, trust_source) = match invite_trust {
             Some(level) => (level, federation::TrustSource::Invite),
             None => {
-                anyhow::ensure!(params.get("invite_token").is_none(),
-                    "Unmatched invitation; protected C01 invitations require correlated provenance");
-                let existing = federation::load_nodes(&self.config.data_dir).await?.into_iter()
-                    .find(|node| node.did == did && node.pubkey == pubkey
-                        && node.onion.trim_end_matches(".onion") == onion.trim_end_matches(".onion"))
+                anyhow::ensure!(
+                    params.get("invite_token").is_none(),
+                    "Unmatched invitation; protected C01 invitations require correlated provenance"
+                );
+                let existing = federation::load_nodes(&self.config.data_dir)
+                    .await?
+                    .into_iter()
+                    .find(|node| {
+                        node.did == did
+                            && node.pubkey == pubkey
+                            && node.onion.trim_end_matches(".onion")
+                                == onion.trim_end_matches(".onion")
+                    })
                     .context("Uninvited peer cannot create membership")?;
-                (existing.trust_level.min(claimed_trust),
-                    existing.trust_source.unwrap_or(federation::TrustSource::UninvitedJoin))
+                (
+                    existing.trust_level.min(claimed_trust),
+                    existing
+                        .trust_source
+                        .unwrap_or(federation::TrustSource::UninvitedJoin),
+                )
             }
         };
 
@@ -1276,55 +1304,102 @@ impl RpcHandler {
         &self,
     ) -> Result<serde_json::Value> {
         let requests = pending::load_pending(&self.config.data_dir).await?;
-        let recovery_required = pending::correlation::recovery_required(&self.config.data_dir).await?;
-        Ok(serde_json::json!({ "requests": requests, "acceptance_recovery_required": recovery_required, "protocol": {
+        let recovery_required =
+            pending::correlation::recovery_required(&self.config.data_dir).await?;
+        Ok(
+            serde_json::json!({ "requests": requests, "acceptance_recovery_required": recovery_required, "protocol": {
             "status": "activation-blocked", "migration_required": true,
             "message": nostr_handshake::MIGRATION_REQUIRED, "policy": nostr_handshake::POLICY_PENDING,
-        } }))
+        } }),
+        )
     }
 
     /// Protected approval: proof, durable terminal and exact reply precede publication.
     pub(in crate::api::rpc) async fn handle_federation_approve_request(
-        &self, params: Option<serde_json::Value>,
+        &self,
+        params: Option<serde_json::Value>,
     ) -> Result<serde_json::Value> {
         let params = params.ok_or_else(|| anyhow::anyhow!("Missing params"))?;
-        let id = params.get("id").and_then(|v| v.as_str()).ok_or_else(|| anyhow::anyhow!("Missing id"))?;
+        let id = params
+            .get("id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| anyhow::anyhow!("Missing id"))?;
         nostr_handshake::require_activation_for(&self.config.data_dir).await?;
         let _decision = std::sync::Arc::new(pending::outbound_decision_guard().await);
         pending::correlation::proof_for(&self.config.data_dir, id).await?;
-        let event = if let Some(prepared) = pending::correlation::prepared_reply(&self.config.data_dir, id).await? {
+        let event = if let Some(prepared) =
+            pending::correlation::prepared_reply(&self.config.data_dir, id).await?
+        {
             // Retrying approval cannot replay a rejection/cancellation as approval.
-            let (_, _, decision) = nostr_handshake::authenticate_decision(&self.config.data_dir.join("identity"), &prepared, false).await?;
-            anyhow::ensure!(matches!(decision, nostr_handshake::PeerDecision::Accept { .. }), "Request already decided differently");
+            let (_, _, decision) = nostr_handshake::authenticate_decision(
+                &self.config.data_dir.join("identity"),
+                &prepared,
+                false,
+            )
+            .await?;
+            anyhow::ensure!(
+                matches!(decision, nostr_handshake::PeerDecision::Accept { .. }),
+                "Request already decided differently"
+            );
             prepared
         } else {
-            let req = pending::find_by_id(&self.config.data_dir, id).await?.ok_or_else(|| anyhow::anyhow!("Request not found"))?;
-            anyhow::ensure!(!req.outbound && req.state == pending::PendingState::Pending, "Not awaiting approval");
+            let req = pending::find_by_id(&self.config.data_dir, id)
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("Request not found"))?;
+            anyhow::ensure!(
+                !req.outbound && req.state == pending::PendingState::Pending,
+                "Not awaiting approval"
+            );
             self.ensure_correlated_approval_eligible(id, false).await?;
             let code = self.create_correlated_invite(id, _decision.clone()).await?;
-            pending::correlation::local_decision(&self.config.data_dir, id,
-                nostr_handshake::PeerDecision::Accept { invite_code: code }).await?
+            pending::correlation::local_decision(
+                &self.config.data_dir,
+                id,
+                nostr_handshake::PeerDecision::Accept { invite_code: code },
+            )
+            .await?
         };
         let relays = self.handshake_relays().await;
         self.ensure_correlated_approval_eligible(id, true).await?;
-        pending::correlation::record_approval_attempt(&self.config.data_dir, id, &event.id.to_hex()).await?;
+        pending::correlation::record_approval_attempt(
+            &self.config.data_dir,
+            id,
+            &event.id.to_hex(),
+        )
+        .await?;
         self.ensure_correlated_approval_eligible(id, true).await?;
-        let delivered = nostr_handshake::publish_prepared(&self.config.data_dir.join("identity"), &event,
-            &relays, self.config.nostr_tor_proxy.as_deref()).await.is_ok();
+        let delivered = nostr_handshake::publish_prepared(
+            &self.config.data_dir.join("identity"),
+            &event,
+            &relays,
+            self.config.nostr_tor_proxy.as_deref(),
+        )
+        .await
+        .is_ok();
         Ok(serde_json::json!({ "approved": true, "id": id, "delivery_pending": !delivered }))
     }
 
     async fn ensure_correlated_approval_eligible(&self, id: &str, retry: bool) -> Result<()> {
         let proof = pending::correlation::proof_for(&self.config.data_dir, id).await?;
-        let req = pending::find_by_id(&self.config.data_dir, id).await?.context("Request row missing")?;
+        let req = pending::find_by_id(&self.config.data_dir, id)
+            .await?
+            .context("Request row missing")?;
         let removed = federation::load_removed_dids(&self.config.data_dir).await?;
         let nodes = federation::load_nodes(&self.config.data_dir).await?;
-        pending::correlation::approval_eligible(&req, &proof, removed.contains(&req.from_did),
-            nodes.iter().any(|node| node.did == req.from_did), retry)
+        pending::correlation::approval_eligible(
+            &req,
+            &proof,
+            removed.contains(&req.from_did),
+            nodes.iter().any(|node| node.did == req.from_did),
+            retry,
+        )
     }
 
-    async fn create_correlated_invite(&self, row_id: &str,
-        decision: pending::correlation::protected_owner::effects::DecisionGuard) -> Result<String> {
+    async fn create_correlated_invite(
+        &self,
+        row_id: &str,
+        decision: pending::correlation::protected_owner::effects::DecisionGuard,
+    ) -> Result<String> {
         let (data, _) = self.state_manager.get_snapshot().await;
         let local_did = identity::did_key_from_pubkey_hex(&data.server_info.pubkey)?;
         let local_onion = data
@@ -1336,11 +1411,17 @@ impl RpcHandler {
             .await
             .unwrap_or(None);
         pending::correlation::protected_owner::effects::mint(
-            &self.config.data_dir, row_id.to_owned(), pending::correlation::MintInput {
-                did: local_did, onion: local_onion.to_owned(),
-                pubkey: data.server_info.pubkey.clone(), fips_npub: local_fips_npub,
-            }, decision,
-        ).await
+            &self.config.data_dir,
+            row_id.to_owned(),
+            pending::correlation::MintInput {
+                did: local_did,
+                onion: local_onion.to_owned(),
+                pubkey: data.server_info.pubkey.clone(),
+                fips_npub: local_fips_npub,
+            },
+            decision,
+        )
+        .await
     }
 
     pub(in crate::api::rpc) async fn retry_peer_approval_replies(&self) -> Result<()> {
@@ -1349,14 +1430,36 @@ impl RpcHandler {
         let requests = pending::load_pending(&self.config.data_dir).await?;
         let relays = self.handshake_relays().await;
         for event in pending::correlation::claim_replies(&self.config.data_dir).await? {
-            let (proof, _, decision) = nostr_handshake::authenticate_decision(&self.config.data_dir.join("identity"), &event, false).await?;
+            let (proof, _, decision) = nostr_handshake::authenticate_decision(
+                &self.config.data_dir.join("identity"),
+                &event,
+                false,
+            )
+            .await?;
             if matches!(decision, nostr_handshake::PeerDecision::Accept { .. }) {
-                let Some(req) = requests.iter().find(|r| r.source_event_id.as_deref() == Some(proof.id.to_hex().as_str())) else { continue; };
-                if self.ensure_correlated_approval_eligible(&req.id, true).await.is_err() { continue; }
+                let Some(req) = requests
+                    .iter()
+                    .find(|r| r.source_event_id.as_deref() == Some(proof.id.to_hex().as_str()))
+                else {
+                    continue;
+                };
+                if self
+                    .ensure_correlated_approval_eligible(&req.id, true)
+                    .await
+                    .is_err()
+                {
+                    continue;
+                }
             }
             pending::correlation::require_action_time(&proof)?;
-            if let Err(error) = nostr_handshake::publish_prepared(&self.config.data_dir.join("identity"), &event,
-                &relays, self.config.nostr_tor_proxy.as_deref()).await {
+            if let Err(error) = nostr_handshake::publish_prepared(
+                &self.config.data_dir.join("identity"),
+                &event,
+                &relays,
+                self.config.nostr_tor_proxy.as_deref(),
+            )
+            .await
+            {
                 warn!(%error, "Correlated decision delivery remains pending");
             }
         }
@@ -1364,37 +1467,70 @@ impl RpcHandler {
     }
 
     pub(in crate::api::rpc) async fn handle_federation_reject_request(
-        &self, params: Option<serde_json::Value>,
+        &self,
+        params: Option<serde_json::Value>,
     ) -> Result<serde_json::Value> {
         self.decide_correlated_request(params, false).await
     }
 
     pub(in crate::api::rpc) async fn handle_federation_cancel_request(
-        &self, params: Option<serde_json::Value>,
+        &self,
+        params: Option<serde_json::Value>,
     ) -> Result<serde_json::Value> {
         self.decide_correlated_request(params, true).await
     }
 
-    async fn decide_correlated_request(&self, params: Option<serde_json::Value>, cancel: bool) -> Result<serde_json::Value> {
+    async fn decide_correlated_request(
+        &self,
+        params: Option<serde_json::Value>,
+        cancel: bool,
+    ) -> Result<serde_json::Value> {
         let params = params.ok_or_else(|| anyhow::anyhow!("Missing params"))?;
-        let id = params.get("id").and_then(|v| v.as_str()).ok_or_else(|| anyhow::anyhow!("Missing id"))?;
-        let reason = params.get("reason").and_then(|v| v.as_str()).map(String::from);
-        let notify = params.get("notify").and_then(|v| v.as_bool()).unwrap_or(cancel);
+        let id = params
+            .get("id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| anyhow::anyhow!("Missing id"))?;
+        let reason = params
+            .get("reason")
+            .and_then(|v| v.as_str())
+            .map(String::from);
+        let notify = params
+            .get("notify")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(cancel);
         nostr_handshake::require_activation_for(&self.config.data_dir).await?;
         let _decision = pending::outbound_decision_guard().await;
-        let decision = if cancel { nostr_handshake::PeerDecision::Cancel { reason } }
-            else { nostr_handshake::PeerDecision::Reject { reason } };
-        let event = pending::correlation::local_decision_with_notification(&self.config.data_dir, id, decision, notify).await?;
+        let decision = if cancel {
+            nostr_handshake::PeerDecision::Cancel { reason }
+        } else {
+            nostr_handshake::PeerDecision::Reject { reason }
+        };
+        let event = pending::correlation::local_decision_with_notification(
+            &self.config.data_dir,
+            id,
+            decision,
+            notify,
+        )
+        .await?;
         let delivered = if notify {
             let proof = pending::correlation::proof_for(&self.config.data_dir, id).await?;
             let relays = self.handshake_relays().await;
             // Keep notify=false local-only; refresh original expiry only for send.
             pending::correlation::require_action_time(&proof)?;
-            nostr_handshake::publish_prepared(&self.config.data_dir.join("identity"), &event,
-                &relays, self.config.nostr_tor_proxy.as_deref()).await.is_ok()
-        } else { false };
-        Ok(serde_json::json!({ "cancelled": cancel, "rejected": !cancel, "id": id,
-            "notified": delivered, "delivery_pending": notify && !delivered }))
+            nostr_handshake::publish_prepared(
+                &self.config.data_dir.join("identity"),
+                &event,
+                &relays,
+                self.config.nostr_tor_proxy.as_deref(),
+            )
+            .await
+            .is_ok()
+        } else {
+            false
+        };
+        Ok(
+            serde_json::json!({ "cancelled": cancel, "rejected": !cancel, "id": id,
+            "notified": delivered, "delivery_pending": notify && !delivered }),
+        )
     }
-
 }

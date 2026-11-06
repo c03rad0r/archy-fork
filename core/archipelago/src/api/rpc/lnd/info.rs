@@ -209,9 +209,13 @@ impl RpcHandler {
         let cert_path = self.config.runtime_data_dir().join("lnd/tls.cert");
 
         // Read and encode TLS cert (PEM -> DER -> base64url)
-        let cert_pem = tokio::fs::read_to_string(cert_path)
-            .await
-            .context("Failed to read LND TLS certificate")?;
+        let cert_pem = if crate::host_access::installed() {
+            String::from_utf8(crate::host_access::read_lnd_tls_certificate().await?)?
+        } else {
+            tokio::fs::read_to_string(cert_path)
+                .await
+                .context("Failed to read LND TLS certificate")?
+        };
         let cert_der_b64: String = cert_pem
             .lines()
             .filter(|l| !l.starts_with("-----"))
@@ -227,7 +231,22 @@ impl RpcHandler {
             base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&macaroon_bytes);
 
         // Read Tor onion address -- check system Tor path first, then legacy
-        let tor_onion = {
+        let tor_onion = if crate::host_access::installed() {
+            // The protected manager cannot fall through to sudo/system paths.
+            // The Tor owner must supply its fixed runtime hostname export.
+            crate::host_access::read_lnd_onion_address()
+                .await
+                .ok()
+                .and_then(|bytes| String::from_utf8(bytes).ok())
+                .map(|value| value.trim().to_owned())
+                .filter(|value| {
+                    value.len() == 62
+                        && value.ends_with(".onion")
+                        && value[..56]
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || (b'2'..=b'7').contains(&b))
+                })
+        } else {
             let mut onion = None;
             for path in &[
                 "/var/lib/archipelago/tor-hostnames/lnd",

@@ -71,7 +71,9 @@ impl RpcHandler {
         let candidate = password.to_string();
         let manager_data_dir = self.config.data_dir.clone();
         tokio::spawn(async move {
-            match crate::container::lnd::migrate_locked_wallet(&manager_data_dir, &[candidate]).await {
+            match crate::container::lnd::migrate_locked_wallet(&manager_data_dir, &[candidate])
+                .await
+            {
                 Ok(true) => tracing::info!("[login] LND wallet healed / auto-unlocked"),
                 Ok(false) => {} // not locked, or seed-recovery required
                 Err(e) => tracing::debug!("[login] LND wallet migration skipped: {e}"),

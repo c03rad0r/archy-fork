@@ -5,6 +5,8 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::OnceLock;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::{OnceCell, RwLock};
 use zeroize::Zeroize;
@@ -18,9 +20,76 @@ const FULL_SESSION_TTL: u64 = 86400; // 24 hours of inactivity
 const PENDING_SESSION_TTL: u64 = 300; // 5 minutes
 const MAX_TOTP_ATTEMPTS: u8 = 5;
 const MAX_CONCURRENT_SESSIONS: usize = 50;
-const SESSIONS_FILE: &str = "/var/lib/archipelago/sessions.json";
-const REMEMBER_SECRET_FILE: &str = "/var/lib/archipelago/remember_secret";
+const LEGACY_SESSION_ROOT: &str = "/var/lib/archipelago";
+struct ProtectedRoot {
+    directory: std::fs::File,
+    path: PathBuf,
+}
+impl ProtectedRoot {
+    fn checked_path(&self) -> std::io::Result<PathBuf> {
+        let retained = self.directory.metadata()?;
+        let named = std::fs::symlink_metadata(&self.path)?;
+        if !named.is_dir() || (retained.dev(), retained.ino(), retained.uid()) != (named.dev(), named.ino(), named.uid())
+            || named.uid() != unsafe { libc::geteuid() } || named.mode() & 0o077 != 0 {
+            return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "session root lifetime/custody changed"));
+        }
+        Ok(self.path.clone())
+    }
+}
+static PROTECTED_ROOT: OnceLock<ProtectedRoot> = OnceLock::new();
+
+/// Called only at the authenticated C01 launcher boundary, before Tokio/session
+/// initialization. A request or environment variable cannot select this root.
+pub(crate) fn bind_protected_root(path: &Path) -> anyhow::Result<()> {
+    anyhow::ensure!(REMEMBER_SECRET.get().is_none(), "session key initialized before root appointment");
+    anyhow::ensure!(path.is_absolute() && path.canonicalize()? == path, "canonical private session root required");
+    let directory = std::fs::OpenOptions::new().read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC).open(path)?;
+    let metadata = directory.metadata()?;
+    anyhow::ensure!(metadata.uid() == unsafe { libc::geteuid() } && metadata.mode() & 0o077 == 0,
+                    "private session root custody");
+    PROTECTED_ROOT.set(ProtectedRoot { directory, path: path.to_path_buf() })
+        .map_err(|_| anyhow::anyhow!("session root already appointed"))
+}
+
+pub(crate) fn session_root() -> std::io::Result<PathBuf> {
+    if let Some(root) = PROTECTED_ROOT.get() {
+        return root.checked_path();
+    }
+    if crate::host_access::installed() {
+        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "protected session root unavailable"));
+    }
+    Ok(PathBuf::from(LEGACY_SESSION_ROOT))
+}
 pub const REMEMBER_TTL: u64 = 30 * 24 * 3600; // 30 days
+
+#[cfg(test)]
+mod protected_root_tests {
+    use super::*;
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    #[test]
+    fn session_root_replacement_or_public_permissions_refuse_without_fallback() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("manager");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let binding = ProtectedRoot { directory: std::fs::File::open(&root).unwrap(), path: root.clone() };
+        assert_eq!(binding.checked_path().unwrap(), root);
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(binding.checked_path().is_err());
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let retained = directory.path().join("retained");
+        std::fs::rename(&root, &retained).unwrap();
+        symlink(&retained, &root).unwrap();
+        assert!(binding.checked_path().is_err());
+        std::fs::remove_file(&root).unwrap();
+        std::fs::create_dir(&root).unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(binding.checked_path().is_err());
+        assert!(retained.is_dir());
+    }
+}
 
 #[derive(Clone)]
 enum SessionType {
@@ -65,18 +134,19 @@ struct PersistedSession {
 }
 
 impl SessionStore {
-    pub async fn new() -> Self {
-        let persist_path = PathBuf::from(SESSIONS_FILE);
+    pub async fn new() -> std::io::Result<Self> {
+        let data_dir = session_root()?;
+        let persist_path = data_dir.join("sessions.json");
         let sessions = Self::load_from_disk(&persist_path).await;
         let count = sessions.len();
         if count > 0 {
             tracing::info!("Restored {} sessions from disk", count);
         }
-        Self {
+        Ok(Self {
             sessions: Arc::new(RwLock::new(sessions)),
             persist_path,
-            data_dir: PathBuf::from("/var/lib/archipelago"),
-        }
+            data_dir,
+        })
     }
 
     /// Construct an empty SessionStore that persists to a caller-supplied
@@ -426,8 +496,12 @@ impl SessionStore {
 
     /// Validate a remember-me token. Returns true if valid and not expired.
     pub async fn validate_remember_token(token: &str) -> bool {
-        let secret = match tokio::task::spawn_blocking(|| {
-            secret_file::read_existing(Path::new(REMEMBER_SECRET_FILE))
+        let path = match session_root() {
+            Ok(root) => root.join("remember_secret"),
+            Err(_) => return false,
+        };
+        let secret = match tokio::task::spawn_blocking(move || {
+            secret_file::read_existing(&path)
         })
         .await
         {
@@ -472,10 +546,11 @@ impl SessionStore {
     }
 
     pub async fn load_or_create_remember_secret() -> std::io::Result<Vec<u8>> {
+        let path = session_root()?.join("remember_secret");
         REMEMBER_SECRET
-            .get_or_try_init(|| async {
-                tokio::task::spawn_blocking(|| {
-                    secret_file::load_or_create(Path::new(REMEMBER_SECRET_FILE))
+            .get_or_try_init(|| async move {
+                tokio::task::spawn_blocking(move || {
+                    secret_file::load_or_create(&path)
                 })
                 .await
                 .map_err(std::io::Error::other)?

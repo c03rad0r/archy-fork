@@ -28,7 +28,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
@@ -334,7 +334,8 @@ struct PersistedReticulumPeer {
 pub struct ReticulumLink {
     device_path: String,
     socket_path: std::path::PathBuf,
-    child: Child,
+    child: Option<Child>,
+    owned_lease: Option<super::owned_serial::DaemonLease>,
     writer: tokio::net::unix::OwnedWriteHalf,
     reader: BufReader<tokio::net::unix::OwnedReadHalf>,
     dest_hash: [u8; 16],
@@ -466,6 +467,18 @@ impl ReticulumLink {
         our_x25519_pubkey_hex: Option<&str>,
         display_name: Option<&str>,
     ) -> Result<Self> {
+        if crate::host_access::installed() {
+            if let ReticulumInterface::Serial(path) = &iface {
+                return Self::spawn_owned(
+                    path,
+                    data_dir,
+                    our_ed_pubkey_hex,
+                    our_x25519_pubkey_hex,
+                    display_name,
+                )
+                .await;
+            }
+        }
         // Keep the RPC socket under the archipelago-owned data dir (not the
         // shared system temp dir) so its access is bounded by the same
         // permissions as the rest of our state — consistent with the
@@ -580,14 +593,101 @@ impl ReticulumLink {
         let mut link = Self {
             device_path: label,
             socket_path,
-            child: starting
-                .0
-                .take()
-                .expect("starting daemon is owned until ready"),
+            child: Some(
+                starting
+                    .0
+                    .take()
+                    .expect("starting daemon is owned until ready"),
+            ),
+            owned_lease: None,
             writer: write_half,
             reader,
             dest_hash,
             display_name,
+            prefix_to_hash: HashMap::new(),
+            peers: HashMap::new(),
+            peers_file: runtime_dir.join("peers.json"),
+            inbound: std::collections::VecDeque::new(),
+            resource_id_counter: 0,
+            daemon_gone: false,
+            last_radio_state: None,
+        };
+        link.load_persisted_peers();
+        Ok(link)
+    }
+
+    async fn spawn_owned(
+        path: &str,
+        data_dir: &Path,
+        ed: Option<&str>,
+        x: Option<&str>,
+        name: Option<&str>,
+    ) -> Result<Self> {
+        use super::owned_serial::{self, DaemonLease, Session};
+        let info = owned_serial::inventory()?;
+        anyhow::ensure!(
+            info.path == path,
+            "RNode path differs from external appointment"
+        );
+        let session = Session::acquire_wait(&info).await?;
+        let seed =
+            zeroize::Zeroizing::new(tokio::fs::read(data_dir.join("identity/node_key")).await?);
+        anyhow::ensure!(seed.len() == 32, "Archy identity seed length differs");
+        let blob = owned_radio_identity(&seed)?;
+        let rf = if data_dir.join("rnode-rf-settings.json").exists() {
+            // In the protected path a corrupt saved profile is not authority
+            // to overwrite an existing radio's settings with defaults.
+            serde_json::from_slice::<super::rnode_settings::RNodeRfSettings>(
+                &tokio::fs::read(data_dir.join("rnode-rf-settings.json")).await?,
+            )?
+        } else {
+            // Preserve the retained runtime's effective settings instead of
+            // reading a hidden operator HOME and silently adopting defaults.
+            let rf = owned_serial::retained_rf()?.unwrap_or_default();
+            rf.save(data_dir).await?;
+            rf
+        };
+        rf.validate()?;
+        anyhow::ensure!(
+            rf.enabled && rf.port.as_deref().is_none_or(|p| p == path),
+            "RNode settings differ from appointed radio"
+        );
+        let stream = session.daemon(serde_json::json!({
+            "identity":hex::encode(&*blob), "display_name":name.unwrap_or("Archy"), "ed_pub":ed, "x_pub":x,
+            "rf":{"frequency":rf.frequency,"bandwidth":rf.bandwidth,"spreading_factor":rf.spreading_factor,
+                  "coding_rate":rf.coding_rate,"txpower":rf.txpower,"airtime_limit_short":rf.airtime_limit_short,
+                  "airtime_limit_long":rf.airtime_limit_long}
+        })).await?;
+        let lease = DaemonLease::new(session);
+        let (writer, reader) = {
+            let (r, w) = stream.into_split();
+            (w, BufReader::new(r))
+        };
+        let mut reader = reader;
+        let mut line = String::new();
+        tokio::time::timeout(Duration::from_secs(15), reader.read_line(&mut line))
+            .await
+            .context("Owned Reticulum daemon startup timed out")??;
+        let ready: Value = serde_json::from_str(line.trim())?;
+        anyhow::ensure!(
+            ready["event"] == "ready",
+            "Owned Reticulum daemon did not become ready"
+        );
+        let runtime_dir = data_dir.join("reticulum");
+        tokio::fs::create_dir_all(&runtime_dir).await?;
+        let mut link = Self {
+            device_path: path.to_owned(),
+            socket_path: PathBuf::new(),
+            child: None,
+            owned_lease: Some(lease),
+            writer,
+            reader,
+            dest_hash: parse_hash16(
+                ready["dest_hash"]
+                    .as_str()
+                    .context("RNode destination missing")?,
+            )?,
+            display_name: ready["display_name"].as_str().map(str::to_owned),
             prefix_to_hash: HashMap::new(),
             peers: HashMap::new(),
             peers_file: runtime_dir.join("peers.json"),
@@ -929,9 +1029,11 @@ impl ReticulumLink {
         // OOM) leaves the socket readable-with-EOF or just silent — poll the
         // child's exit status too so death is never mistaken for quiet.
         if !self.daemon_gone {
-            if let Ok(Some(status)) = self.child.try_wait() {
-                warn!(%status, "reticulum-daemon process exited");
-                self.daemon_gone = true;
+            if let Some(child) = self.child.as_mut() {
+                if let Ok(Some(status)) = child.try_wait() {
+                    warn!(%status, "reticulum-daemon process exited");
+                    self.daemon_gone = true;
+                }
             }
         }
         loop {
@@ -1413,7 +1515,7 @@ fn parse_hash16(hex_str: &str) -> Result<[u8; 16]> {
 /// Bytes confirmed against the canonical Reticulum source — see the module
 /// doc comment and `docs/RETICULUM-TRANSPORT-PROGRESS.md`.
 pub(crate) async fn probe_rnode(path: &str) -> Result<()> {
-    let port = serial2_tokio::SerialPort::open(path, PROBE_BAUD)
+    let port = super::owned_serial::RadioPort::open(path, PROBE_BAUD)
         .with_context(|| format!("Failed to open {} for Reticulum probe", path))?;
     // ESP32-S3 native-USB boards (Heltec V3/V4 etc. — no separate USB-UART
     // bridge chip) treat a DTR/RTS transition on open as a reset signal, the
@@ -1497,7 +1599,7 @@ pub(crate) async fn probe_rnode(path: &str) -> Result<()> {
 /// Read from `port` for up to `window`, accumulating into `seen`; true once
 /// the KISS DETECT_RESP sequence shows up anywhere in the stream.
 async fn await_detect_resp(
-    port: &serial2_tokio::SerialPort,
+    port: &super::owned_serial::RadioPort,
     buf: &mut [u8],
     seen: &mut Vec<u8>,
     window: Duration,
@@ -1558,14 +1660,37 @@ impl Drop for ReticulumLink {
         // run its exit cleanup, stranding a 48M `_MEI*` extraction dir on every
         // reconnect/restart until /tmp filled; the grace period fixes that, and
         // the per-spawn TMPDIR wipe in `spawn` covers any dir that still leaks.
-        terminate_group(&self.child);
-        let _ = std::fs::remove_file(&self.socket_path);
+        if let Some(child) = self.child.as_ref() {
+            terminate_group(child);
+            let _ = std::fs::remove_file(&self.socket_path);
+        }
+        // Dropping the owned lease revokes the root owner's channel; its
+        // cgroup retirement barrier, not a local PID timer, permits reuse.
+        self.owned_lease.take();
     }
+}
+
+fn owned_radio_identity(seed: &[u8]) -> Result<zeroize::Zeroizing<[u8; 64]>> {
+    anyhow::ensure!(seed.len() == 32, "Archy identity seed length differs");
+    let hkdf = hkdf::Hkdf::<sha2::Sha256>::new(Some(b"archipelago-reticulum-identity-v1"), seed);
+    let mut blob = zeroize::Zeroizing::new([0u8; 64]);
+    hkdf.expand(b"archipelago/reticulum/x25519/v1", &mut blob[..32])
+        .map_err(|_| anyhow::anyhow!("RNS key derivation failed"))?;
+    hkdf.expand(b"archipelago/reticulum/ed25519/v1", &mut blob[32..])
+        .map_err(|_| anyhow::anyhow!("RNS key derivation failed"))?;
+    Ok(blob)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn owned_identity_preserves_existing_python_hkdf_contract() {
+        let seed: Vec<u8> = (0..32).collect();
+        assert_eq!(hex::encode(&*owned_radio_identity(&seed).unwrap()),
+            "34b1e7b16bbe19f9cae0fb6e15b379011becf27611f71458250e5aaab3b78a842cf6316018d895e0b40d9f99597ef095751cdfc6213212009d36d70a12cb926f");
+    }
 
     #[tokio::test]
     async fn cancelled_daemon_handshake_terminates_child() {
