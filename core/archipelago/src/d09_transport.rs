@@ -433,9 +433,18 @@ impl Client {
         Ok(())
     }
     fn wait(&self, event: i16, end: Instant) -> Result<()> {
-        self.wait_scoped(event, end, &crate::d09_lifecycle::Invocation::new("inspect"))
+        self.wait_scoped(
+            event,
+            end,
+            &crate::d09_lifecycle::Invocation::new("inspect"),
+        )
     }
-    fn wait_scoped(&self, event: i16, end: Instant, invocation: &crate::d09_lifecycle::Invocation) -> Result<()> {
+    fn wait_scoped(
+        &self,
+        event: i16,
+        end: Instant,
+        invocation: &crate::d09_lifecycle::Invocation,
+    ) -> Result<()> {
         loop {
             invocation.check()?;
             self.alive()?;
@@ -468,9 +477,18 @@ impl Client {
         }
     }
     fn exchange(&mut self, method: &str, body: Value) -> Result<(Value, Binding)> {
-        self.exchange_scoped(method, body, &crate::d09_lifecycle::Invocation::new("inspect"))
+        self.exchange_scoped(
+            method,
+            body,
+            &crate::d09_lifecycle::Invocation::new("inspect"),
+        )
     }
-    fn exchange_scoped(&mut self, method: &str, body: Value, invocation: &crate::d09_lifecycle::Invocation) -> Result<(Value, Binding)> {
+    fn exchange_scoped(
+        &mut self,
+        method: &str,
+        body: Value,
+        invocation: &crate::d09_lifecycle::Invocation,
+    ) -> Result<(Value, Binding)> {
         invocation.check()?;
         ensure!(!self.frozen, "D09 uncertain exchange is frozen");
         self.frozen = true;
@@ -481,30 +499,34 @@ impl Client {
             .context("D09 sequence exhausted")?;
         // Only APPLY may use the enclosing invocation's remaining budget.
         // HELLO/inspect/lookup/RECOVER retain the existing short cap as well.
-        let end = if method == "submit" && body.get("operation").and_then(Value::as_str) == Some("APPLY") {
+        let end = if method == "submit"
+            && body.get("operation").and_then(Value::as_str) == Some("APPLY")
+        {
             invocation.deadline
         } else {
-            invocation.deadline.min(Instant::now() + Duration::from_secs(3))
+            invocation
+                .deadline
+                .min(Instant::now() + Duration::from_secs(3))
         };
         let raw = canonical(
             &json!({"version":1,"session":self.session.session,"sequence":self.sequence,"method":method,"body":body}),
         )?;
         self.wait_scoped(libc::POLLOUT, end, invocation)?;
         invocation.dispatch(|| {
-        self.alive()?;
-        ensure!(Instant::now() < end, "D09 exchange deadline");
-        ensure!(
-            unsafe {
-                libc::send(
-                    self.channel.as_raw_fd(),
-                    raw.as_ptr().cast(),
-                    raw.len(),
-                    libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL,
-                )
-            } == raw.len() as isize,
-            "D09 send uncertain"
-        );
-        Ok(())
+            self.alive()?;
+            ensure!(Instant::now() < end, "D09 exchange deadline");
+            ensure!(
+                unsafe {
+                    libc::send(
+                        self.channel.as_raw_fd(),
+                        raw.as_ptr().cast(),
+                        raw.len(),
+                        libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL,
+                    )
+                } == raw.len() as isize,
+                "D09 send uncertain"
+            );
+            Ok(())
         })?;
         self.wait_scoped(libc::POLLIN, end, invocation)?;
         let mut bytes = vec![0u8; MAX + 1];
@@ -790,10 +812,18 @@ fn project(binding: &Binding, current: &Value) -> Result<crate::d09_lifecycle::S
 }
 
 pub(crate) fn invoke(operation: &str, extra: &[&str]) -> Result<crate::d09_lifecycle::Status> {
-    invoke_scoped(operation, extra, &crate::d09_lifecycle::Invocation::new(operation))
+    invoke_scoped(
+        operation,
+        extra,
+        &crate::d09_lifecycle::Invocation::new(operation),
+    )
 }
 
-pub(crate) fn invoke_scoped(operation: &str, extra: &[&str], invocation: &crate::d09_lifecycle::Invocation) -> Result<crate::d09_lifecycle::Status> {
+pub(crate) fn invoke_scoped(
+    operation: &str,
+    extra: &[&str],
+    invocation: &crate::d09_lifecycle::Invocation,
+) -> Result<crate::d09_lifecycle::Status> {
     invocation.check()?;
     let mut client = CLIENT
         .get()
@@ -803,7 +833,12 @@ pub(crate) fn invoke_scoped(operation: &str, extra: &[&str], invocation: &crate:
     invoke_client(&mut client, operation, extra, invocation)
 }
 
-fn invoke_client(client: &mut Client, operation: &str, extra: &[&str], invocation: &crate::d09_lifecycle::Invocation) -> Result<crate::d09_lifecycle::Status> {
+fn invoke_client(
+    client: &mut Client,
+    operation: &str,
+    extra: &[&str],
+    invocation: &crate::d09_lifecycle::Invocation,
+) -> Result<crate::d09_lifecycle::Status> {
     invocation.check()?;
     // HELLO supplied the authenticated target; a challenge is fresh per call.
     let (_, binding) = client.exchange_scoped("hello", json!({"application_abi":4}), invocation)?;

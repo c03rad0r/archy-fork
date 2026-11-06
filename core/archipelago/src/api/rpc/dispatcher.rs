@@ -57,7 +57,8 @@ impl RpcHandler {
         method: &'a str,
         params: Option<serde_json::Value>,
         session_token: &'a Option<String>,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<serde_json::Value>> + Send + 'a>> {
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<serde_json::Value>> + Send + 'a>>
+    {
         boxed_routes! { method;
             "publishing.gateway-app-route" => {
                 self.handle_publishing_gateway_app_route(params).await

@@ -81,7 +81,10 @@ const MODULES: &[(&str, &str)] = &[
     ),
     ("c01_tor", include_str!("../../../scripts/c01_tor.py")),
     ("c01_radio", include_str!("../../../scripts/c01_radio.py")),
-    ("c01_radio_owner", include_str!("../../../scripts/c01_radio_owner.py")),
+    (
+        "c01_radio_owner",
+        include_str!("../../../scripts/c01_radio_owner.py"),
+    ),
     (
         "c01_access_policy",
         include_str!("../../../scripts/c01_access_policy.py"),

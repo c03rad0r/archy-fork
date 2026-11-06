@@ -241,7 +241,10 @@ pub async fn apply(anchors: &[SeedAnchor]) -> Vec<ApplyResult> {
             results.push(ApplyResult {
                 npub: anchor.npub.clone(),
                 ok: result.is_ok(),
-                message: match result { Ok(()) => "Anchor connected".into(), Err(e) => e.to_string() },
+                message: match result {
+                    Ok(()) => "Anchor connected".into(),
+                    Err(e) => e.to_string(),
+                },
             });
         }
         return results;
@@ -313,9 +316,19 @@ async fn apply_protected(anchor: &SeedAnchor) -> anyhow::Result<()> {
         "udp" => Transport::Udp,
         _ => anyhow::bail!("unsupported FIPS anchor transport"),
     };
-    let address = tokio::time::timeout(std::time::Duration::from_secs(2), tokio::net::lookup_host(&anchor.address))
-        .await??.next().ok_or_else(|| anyhow::anyhow!("FIPS anchor has no resolved address"))?;
-    crate::host_access::execute(Operation::FipsConnect { key, address, transport }).await?;
+    let address = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        tokio::net::lookup_host(&anchor.address),
+    )
+    .await??
+    .next()
+    .ok_or_else(|| anyhow::anyhow!("FIPS anchor has no resolved address"))?;
+    crate::host_access::execute(Operation::FipsConnect {
+        key,
+        address,
+        transport,
+    })
+    .await?;
     Ok(())
 }
 

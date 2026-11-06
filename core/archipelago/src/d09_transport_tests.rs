@@ -53,7 +53,9 @@ fn transaction_client(directory: &Path) -> (Client, OwnedFd) {
         owner_pid: pid,
         owner_start_ticks: ticks(pid).unwrap(),
         boot_id: std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
-            .unwrap().trim().replace('-', ""),
+            .unwrap()
+            .trim()
+            .replace('-', ""),
         owner_incarnation: "b".repeat(32),
         owner_invocation_id: "c".repeat(32),
         supervisor_pid: pid,
@@ -76,17 +78,27 @@ fn transaction_client(directory: &Path) -> (Client, OwnedFd) {
 
 #[test]
 fn queued_apply_expiry_and_cancellation_never_dispatch_or_persist() {
-    use crate::d09_lifecycle::{Invocation, run_scoped};
-    use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+    use crate::d09_lifecycle::{run_scoped, Invocation};
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
     for cancel in [false, true] {
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().max_blocking_threads(1).build().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
         let directory = tempfile::tempdir().unwrap();
         let (mut client, peer) = transaction_client(directory.path());
         let executed = Arc::new(AtomicUsize::new(0));
         runtime.block_on(async {
             let (release, held) = std::sync::mpsc::channel();
             let (started, ready) = tokio::sync::oneshot::channel();
-            let blocker = tokio::task::spawn_blocking(move || { started.send(()).unwrap(); held.recv().unwrap(); });
+            let blocker = tokio::task::spawn_blocking(move || {
+                started.send(()).unwrap();
+                held.recv().unwrap();
+            });
             ready.await.unwrap();
             let mut invocation = Invocation::new("activate-admitted");
             invocation.deadline = Instant::now() + Duration::from_millis(80);
@@ -100,7 +112,12 @@ fn queued_apply_expiry_and_cancellation_never_dispatch_or_persist() {
                 task.abort();
                 assert!(task.await.unwrap_err().is_cancelled());
             } else {
-                assert!(task.await.unwrap().unwrap_err().to_string().contains("deadline"));
+                assert!(task
+                    .await
+                    .unwrap()
+                    .unwrap_err()
+                    .to_string()
+                    .contains("deadline"));
             }
             release.send(()).unwrap();
             blocker.await.unwrap();
@@ -111,7 +128,16 @@ fn queued_apply_expiry_and_cancellation_never_dispatch_or_persist() {
         assert_eq!(executed.load(Ordering::SeqCst), 0);
         let mut byte = [0u8; 1];
         // EOF is also acceptable after the rejected worker drops its endpoint.
-        assert!(unsafe { libc::recv(peer.as_raw_fd(), byte.as_mut_ptr().cast(), 1, libc::MSG_DONTWAIT) } <= 0);
+        assert!(
+            unsafe {
+                libc::recv(
+                    peer.as_raw_fd(),
+                    byte.as_mut_ptr().cast(),
+                    1,
+                    libc::MSG_DONTWAIT,
+                )
+            } <= 0
+        );
         assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
     }
 }
@@ -124,30 +150,56 @@ fn readiness_after_absolute_deadline_is_not_dispatch_permission() {
     let end = Instant::now() + Duration::from_millis(5);
     let sender = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(10));
-        assert_eq!(unsafe { libc::send(peer.as_raw_fd(), b"x".as_ptr().cast(), 1, libc::MSG_NOSIGNAL) }, 1);
+        assert_eq!(
+            unsafe {
+                libc::send(
+                    peer.as_raw_fd(),
+                    b"x".as_ptr().cast(),
+                    1,
+                    libc::MSG_NOSIGNAL,
+                )
+            },
+            1
+        );
         peer
     });
-    assert!(client.wait_scoped(libc::POLLIN, end, &invocation).unwrap_err().to_string().contains("deadline"));
+    assert!(client
+        .wait_scoped(libc::POLLIN, end, &invocation)
+        .unwrap_err()
+        .to_string()
+        .contains("deadline"));
     let _peer = sender.join().unwrap();
 }
 
 #[test]
 fn recover_and_control_exchanges_keep_three_second_cap_inside_apply_invocation() {
-    for (method, body) in [("hello", json!({"application_abi":4})), ("submit", json!({"operation":"RECOVER"}))] {
+    for (method, body) in [
+        ("hello", json!({"application_abi":4})),
+        ("submit", json!({"operation":"RECOVER"})),
+    ] {
         let directory = tempfile::tempdir().unwrap();
         let (mut client, peer) = transaction_client(directory.path());
         let invocation = crate::d09_lifecycle::Invocation::new("activate-admitted");
         let start = Instant::now();
-        let error = client.exchange_scoped(method, body, &invocation).err().unwrap();
+        let error = client
+            .exchange_scoped(method, body, &invocation)
+            .err()
+            .unwrap();
         assert!(error.to_string().contains("D09 exchange deadline"));
-        assert!(start.elapsed() >= Duration::from_secs(3) && start.elapsed() < Duration::from_secs(6));
+        assert!(
+            start.elapsed() >= Duration::from_secs(3) && start.elapsed() < Duration::from_secs(6)
+        );
         assert!(client.frozen);
         drop(peer);
     }
 }
 
 fn transaction_packet(peer: &OwnedFd) -> Value {
-    let mut poll = libc::pollfd { fd: peer.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    let mut poll = libc::pollfd {
+        fd: peer.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
     assert_eq!(unsafe { libc::poll(&mut poll, 1, 5000) }, 1);
     let mut raw = vec![0u8; MAX];
     let count = unsafe { libc::recv(peer.as_raw_fd(), raw.as_mut_ptr().cast(), raw.len(), 0) };
@@ -163,11 +215,23 @@ fn transaction_reply(peer: &OwnedFd, envelope: &Value, result: Value) {
         "release_identity":["test",[["archipelago","test","d".repeat(64),1]]],
         "grants":{"AUTOMATIC":"a".repeat(64),"MANUAL":"a".repeat(64),"UPDATER":"a".repeat(64)}});
     let raw = canonical(&json!({"version":1,"session":envelope["session"],"sequence":envelope["sequence"],"result":result,"binding":binding})).unwrap();
-    assert_eq!(unsafe { libc::send(peer.as_raw_fd(), raw.as_ptr().cast(), raw.len(), libc::MSG_NOSIGNAL) }, raw.len() as isize);
+    assert_eq!(
+        unsafe {
+            libc::send(
+                peer.as_raw_fd(),
+                raw.as_ptr().cast(),
+                raw.len(),
+                libc::MSG_NOSIGNAL,
+            )
+        },
+        raw.len() as isize
+    );
 }
 
 fn transaction_inspect(request: &Value) -> Value {
-    let target = request.get("target_binding_digest").unwrap_or(&request["request"]["target_binding_digest"]);
+    let target = request
+        .get("target_binding_digest")
+        .unwrap_or(&request["request"]["target_binding_digest"]);
     json!({"schema_version":1,"status":"NO_D09_TRANSACTION","reason":"NONE",
         "challenge":request["challenge"],"target_binding_digest":target,
         "transaction_id":null,"admission_epoch_id":"a".repeat(32),"head_sequence":0,
@@ -175,17 +239,22 @@ fn transaction_inspect(request: &Value) -> Value {
 }
 
 fn transaction_greeting(peer: &OwnedFd) {
-    let hello = transaction_packet(peer); assert_eq!(hello["method"], "hello");
+    let hello = transaction_packet(peer);
+    assert_eq!(hello["method"], "hello");
     transaction_reply(peer, &hello, json!({"hello":true}));
-    let inspect = transaction_packet(peer); assert_eq!(inspect["method"], "inspect");
+    let inspect = transaction_packet(peer);
+    assert_eq!(inspect["method"], "inspect");
     transaction_reply(peer, &inspect, transaction_inspect(&inspect["body"]));
 }
 
 #[test]
 fn cancelled_dispatched_apply_keeps_identity_and_retries_only_lookup() {
-    use crate::d09_lifecycle::{Invocation, run_scoped};
+    use crate::d09_lifecycle::{run_scoped, Invocation};
     use std::sync::{Arc, Mutex};
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
     let directory = tempfile::tempdir().unwrap();
     let (client, peer) = transaction_client(directory.path());
     let client = Arc::new(Mutex::new(client));
@@ -202,26 +271,47 @@ fn cancelled_dispatched_apply_keeps_identity_and_retries_only_lookup() {
     });
     let original = runtime.block_on(async {
         let worker = client.clone();
-        let task = tokio::spawn(run_scoped(Invocation::new("activate-admitted"), move |invocation| {
-            invoke_client(&mut worker.lock().unwrap(), "activate-admitted", &[], &invocation)
-        }));
+        let task = tokio::spawn(run_scoped(
+            Invocation::new("activate-admitted"),
+            move |invocation| {
+                invoke_client(
+                    &mut worker.lock().unwrap(),
+                    "activate-admitted",
+                    &[],
+                    &invocation,
+                )
+            },
+        ));
         let original = observed.await.unwrap();
-        task.abort(); assert!(task.await.unwrap_err().is_cancelled());
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
         // Wait for cancellation to be observed by the actual socket worker.
         tokio::time::timeout(Duration::from_secs(2), async {
             loop {
-                if let Ok(guard) = client.try_lock() { assert!(guard.frozen); break; }
+                if let Ok(guard) = client.try_lock() {
+                    assert!(guard.frozen);
+                    break;
+                }
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
         original
     });
     let key = format!("UPDATER-{}.json", "e".repeat(32));
     let cached = std::fs::read(directory.path().join(&key)).unwrap();
     assert_eq!(parse(&cached).unwrap(), original);
-    let error = invoke_client(&mut client.lock().unwrap(), "activate-admitted", &[], &Invocation::new("activate-admitted")).unwrap_err();
+    let error = invoke_client(
+        &mut client.lock().unwrap(),
+        "activate-admitted",
+        &[],
+        &Invocation::new("activate-admitted"),
+    )
+    .unwrap_err();
     assert!(error.to_string().contains("frozen"));
-    release.send(()).unwrap(); let _peer = server.join().unwrap();
+    release.send(()).unwrap();
+    let _peer = server.join().unwrap();
     // A new authenticated session still cannot resubmit a persisted request.
     // Repeated UNKNOWN lookups retain the exact request ID and grant bytes.
     for _ in 0..2 {
@@ -232,12 +322,22 @@ fn cancelled_dispatched_apply_keeps_identity_and_retries_only_lookup() {
             let lookup = transaction_packet(&peer);
             assert_eq!(lookup["method"], "lookup");
             assert_eq!(lookup["body"]["request"], expected);
-            transaction_reply(&peer, &lookup, json!({"schema_version":1,"challenge":lookup["body"]["challenge"],
+            transaction_reply(
+                &peer,
+                &lookup,
+                json!({"schema_version":1,"challenge":lookup["body"]["challenge"],
                 "request_digest":lookup["body"]["request_digest"],"status":"UNKNOWN","acceptance":null,
-                "current":transaction_inspect(&lookup["body"])}));
+                "current":transaction_inspect(&lookup["body"])}),
+            );
             peer
         });
-        assert!(invoke_client(&mut next, "activate-admitted", &[], &Invocation::new("activate-admitted")).is_err());
+        assert!(invoke_client(
+            &mut next,
+            "activate-admitted",
+            &[],
+            &Invocation::new("activate-admitted")
+        )
+        .is_err());
         let _peer = server.join().unwrap();
         assert_eq!(std::fs::read(directory.path().join(&key)).unwrap(), cached);
         assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);

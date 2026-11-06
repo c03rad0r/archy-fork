@@ -13,13 +13,13 @@ pub mod listener;
 pub mod meshtastic;
 pub mod message_types;
 pub mod outbox;
+pub(crate) mod owned_serial;
 pub mod protocol;
 pub mod ratchet;
 pub mod reticulum;
 pub mod rnode_settings;
 pub mod scheduler;
 pub mod serial;
-pub(crate) mod owned_serial;
 pub mod session;
 pub mod steganography;
 pub mod types;
@@ -1131,7 +1131,9 @@ impl MeshService {
     /// the actual probe on purpose — see `probe_device`'s doc comment.
     pub async fn ensure_probe_allowed(&self, path: &str) -> Result<()> {
         anyhow::ensure!(
-            self.listener_handle.as_ref().is_none_or(|h| h.is_finished()),
+            self.listener_handle
+                .as_ref()
+                .is_none_or(|h| h.is_finished()),
             "Mesh listener is connected or probing; use its status or queue a firmware flash"
         );
         let status = self.state.status.read().await;

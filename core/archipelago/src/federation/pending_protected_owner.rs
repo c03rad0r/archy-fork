@@ -60,7 +60,10 @@ pub(crate) fn legacy_migration_snapshot(
     let file: PendingRequestsFile = serde_json::from_slice(raw)?;
     anyhow::ensure!(
         !file.requests.is_empty()
-            && file.requests.iter().all(|row| row.source_event_id.is_none())
+            && file
+                .requests
+                .iter()
+                .all(|row| row.source_event_id.is_none())
             && serde_json::to_value(&file)? == value,
         "legacy migration requires exact nonempty unsigned history"
     );

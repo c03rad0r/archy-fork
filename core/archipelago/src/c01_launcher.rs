@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 
 pub(crate) mod clock_refresh;
 mod isolation;
-mod provision;
 mod legacy_import;
+mod provision;
 mod stage;
 
 pub(crate) use provision::run as provision_store;
@@ -22,7 +22,10 @@ pub(crate) fn application_listening(listener: &impl std::os::fd::AsFd) -> Result
 
 #[cfg(test)]
 pub(crate) fn serial_fixture_deny_exec() -> Result<()> {
-    ensure!(unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } == 0, "fixture NNP");
+    ensure!(
+        unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } == 0,
+        "fixture NNP"
+    );
     isolation::deny_further_exec()
 }
 
@@ -251,7 +254,11 @@ fn grant(role: &str) -> Result<(Grant, StorageKey, OwnedFd)> {
     ensure!(
         grant.version
             == if role == "application" {
-                if std::env::args().nth(1).as_deref() == Some("c01-managed-v7") { 7 } else { 6 }
+                if std::env::args().nth(1).as_deref() == Some("c01-managed-v7") {
+                    7
+                } else {
+                    6
+                }
             } else if std::env::args().nth(1).as_deref() == Some("c01-authority-v4") {
                 4
             } else {
@@ -322,11 +329,18 @@ pub(crate) fn prepare_application() -> Result<Option<ApplicationLaunch>> {
         "obsolete protected application ABI; FD10, FD11 and FD12 required"
     );
     let radio_abi = std::env::args().nth(1).as_deref() == Some("c01-managed-v7");
-    if !matches!(std::env::args().nth(1).as_deref(), Some("c01-managed-v6" | "c01-managed-v7")) {
+    if !matches!(
+        std::env::args().nth(1).as_deref(),
+        Some("c01-managed-v6" | "c01-managed-v7")
+    ) {
         return Ok(None);
     }
     // v7 adds FD14. Never probe a missing slot after setup has allocated FDs.
-    let radio = if radio_abi { Some(inherited(14).context("required v7 radio FD14 missing")?) } else { None };
+    let radio = if radio_abi {
+        Some(inherited(14).context("required v7 radio FD14 missing")?)
+    } else {
+        None
+    };
     ensure!(
         unsafe { libc::fcntl(12, libc::F_GETFD) } >= 0,
         "required Tor lifecycle FD12 missing"
@@ -341,9 +355,17 @@ pub(crate) fn prepare_application() -> Result<Option<ApplicationLaunch>> {
     let tor_lifecycle = inherited(12)?;
     let (mut grant, key, control) = grant("application")?;
     if let Some(radio) = radio {
-        crate::mesh::owned_serial::install(radio, grant.radio_owner_pid.context("v7 radio owner binding missing")?)?;
+        crate::mesh::owned_serial::install(
+            radio,
+            grant
+                .radio_owner_pid
+                .context("v7 radio owner binding missing")?,
+        )?;
     } else {
-        ensure!(grant.radio_owner_pid.is_none(), "radio grant requires v7 ABI");
+        ensure!(
+            grant.radio_owner_pid.is_none(),
+            "radio grant requires v7 ABI"
+        );
     }
     ensure!(
         grant.runtime_data_dir.is_some(),

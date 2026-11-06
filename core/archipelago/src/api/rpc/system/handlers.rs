@@ -1466,16 +1466,28 @@ impl RpcHandler {
         if crate::host_access::installed() {
             use crate::host_access::capabilities::{DisplayPreset, GraphicsMode, Operation};
             let typed_preset = match preset {
-                None => None, Some("auto") => Some(DisplayPreset::Auto), Some("large") => Some(DisplayPreset::Large),
-                Some("balanced") => Some(DisplayPreset::Balanced), Some("native") => Some(DisplayPreset::Native),
+                None => None,
+                Some("auto") => Some(DisplayPreset::Auto),
+                Some("large") => Some(DisplayPreset::Large),
+                Some("balanced") => Some(DisplayPreset::Balanced),
+                Some("native") => Some(DisplayPreset::Native),
                 Some(_) => anyhow::bail!("Unknown display preset"),
             };
             let typed_graphics = match graphics {
-                None => None, Some("auto") => Some(GraphicsMode::Auto), Some("performance") => Some(GraphicsMode::Performance),
-                Some("quality") => Some(GraphicsMode::Quality), Some(_) => anyhow::bail!("Unknown graphics mode"),
+                None => None,
+                Some("auto") => Some(GraphicsMode::Auto),
+                Some("performance") => Some(GraphicsMode::Performance),
+                Some("quality") => Some(GraphicsMode::Quality),
+                Some(_) => anyhow::bail!("Unknown graphics mode"),
             };
-            crate::host_access::execute(Operation::KioskDisplay { preset: typed_preset, graphics: typed_graphics }).await?;
-            return Ok(serde_json::json!({ "preset": preset, "graphics": graphics, "applied": true }));
+            crate::host_access::execute(Operation::KioskDisplay {
+                preset: typed_preset,
+                graphics: typed_graphics,
+            })
+            .await?;
+            return Ok(
+                serde_json::json!({ "preset": preset, "graphics": graphics, "applied": true }),
+            );
         }
 
         // The conf carries two independent settings (display scale preset +

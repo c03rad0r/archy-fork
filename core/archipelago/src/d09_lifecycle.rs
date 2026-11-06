@@ -7,8 +7,8 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::os::unix::fs::MetadataExt;
-use std::time::{Duration, Instant};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// One invocation lifetime, including the blocking queue and pre-submit work.
 /// Cancellation and dispatch share a lock: cancellation observed before send
@@ -21,8 +21,15 @@ pub(crate) struct Invocation {
 
 impl Invocation {
     pub(crate) fn new(operation: &str) -> Self {
-        let seconds = if matches!(operation, "activate-admitted" | "prepare") { 15 } else { 3 };
-        Self { deadline: Instant::now() + Duration::from_secs(seconds), cancelled: Arc::new(Mutex::new(false)) }
+        let seconds = if matches!(operation, "activate-admitted" | "prepare") {
+            15
+        } else {
+            3
+        };
+        Self {
+            deadline: Instant::now() + Duration::from_secs(seconds),
+            cancelled: Arc::new(Mutex::new(false)),
+        }
     }
 
     pub(crate) fn check(&self) -> Result<()> {
@@ -30,7 +37,10 @@ impl Invocation {
     }
 
     pub(crate) fn dispatch<T>(&self, action: impl FnOnce() -> Result<T>) -> Result<T> {
-        let cancelled = self.cancelled.lock().map_err(|_| anyhow::anyhow!("D09 cancellation state poisoned"))?;
+        let cancelled = self
+            .cancelled
+            .lock()
+            .map_err(|_| anyhow::anyhow!("D09 cancellation state poisoned"))?;
         anyhow::ensure!(!*cancelled, "D09 invocation cancelled");
         anyhow::ensure!(Instant::now() < self.deadline, "D09 invocation deadline");
         action()
@@ -44,11 +54,16 @@ impl Invocation {
 
 struct CancelOnDrop(Invocation);
 impl Drop for CancelOnDrop {
-    fn drop(&mut self) { self.0.cancel(); }
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
 }
 
 pub(crate) async fn run_scoped<T, F>(invocation: Invocation, work: F) -> Result<T>
-where T: Send + 'static, F: FnOnce(Invocation) -> Result<T> + Send + 'static {
+where
+    T: Send + 'static,
+    F: FnOnce(Invocation) -> Result<T> + Send + 'static,
+{
     let _cancel = CancelOnDrop(invocation.clone());
     let deadline = invocation.deadline;
     let worker = tokio::task::spawn_blocking(move || {
@@ -56,7 +71,8 @@ where T: Send + 'static, F: FnOnce(Invocation) -> Result<T> + Send + 'static {
         work(invocation)
     });
     tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), worker)
-        .await.context("D09 invocation deadline")??
+        .await
+        .context("D09 invocation deadline")??
 }
 
 async fn run(operation: &str, extra: &[&str]) -> Result<Status> {
@@ -66,7 +82,8 @@ async fn run(operation: &str, extra: &[&str]) -> Result<Status> {
     run_scoped(invocation, move |invocation| {
         let extra: Vec<&str> = extra.iter().map(String::as_str).collect();
         crate::d09_transport::invoke_scoped(&operation, &extra, &invocation)?.validate()
-    }).await
+    })
+    .await
 }
 
 const CLIENT: &str = "/usr/libexec/archipelago-d09ctl";

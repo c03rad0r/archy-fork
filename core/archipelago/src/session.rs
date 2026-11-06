@@ -3,10 +3,10 @@ mod secret_file;
 use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::OnceLock;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::{OnceCell, RwLock};
 use zeroize::Zeroize;
@@ -29,9 +29,16 @@ impl ProtectedRoot {
     fn checked_path(&self) -> std::io::Result<PathBuf> {
         let retained = self.directory.metadata()?;
         let named = std::fs::symlink_metadata(&self.path)?;
-        if !named.is_dir() || (retained.dev(), retained.ino(), retained.uid()) != (named.dev(), named.ino(), named.uid())
-            || named.uid() != unsafe { libc::geteuid() } || named.mode() & 0o077 != 0 {
-            return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "session root lifetime/custody changed"));
+        if !named.is_dir()
+            || (retained.dev(), retained.ino(), retained.uid())
+                != (named.dev(), named.ino(), named.uid())
+            || named.uid() != unsafe { libc::geteuid() }
+            || named.mode() & 0o077 != 0
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "session root lifetime/custody changed",
+            ));
         }
         Ok(self.path.clone())
     }
@@ -41,14 +48,28 @@ static PROTECTED_ROOT: OnceLock<ProtectedRoot> = OnceLock::new();
 /// Called only at the authenticated C01 launcher boundary, before Tokio/session
 /// initialization. A request or environment variable cannot select this root.
 pub(crate) fn bind_protected_root(path: &Path) -> anyhow::Result<()> {
-    anyhow::ensure!(REMEMBER_SECRET.get().is_none(), "session key initialized before root appointment");
-    anyhow::ensure!(path.is_absolute() && path.canonicalize()? == path, "canonical private session root required");
-    let directory = std::fs::OpenOptions::new().read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC).open(path)?;
+    anyhow::ensure!(
+        REMEMBER_SECRET.get().is_none(),
+        "session key initialized before root appointment"
+    );
+    anyhow::ensure!(
+        path.is_absolute() && path.canonicalize()? == path,
+        "canonical private session root required"
+    );
+    let directory = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)?;
     let metadata = directory.metadata()?;
-    anyhow::ensure!(metadata.uid() == unsafe { libc::geteuid() } && metadata.mode() & 0o077 == 0,
-                    "private session root custody");
-    PROTECTED_ROOT.set(ProtectedRoot { directory, path: path.to_path_buf() })
+    anyhow::ensure!(
+        metadata.uid() == unsafe { libc::geteuid() } && metadata.mode() & 0o077 == 0,
+        "private session root custody"
+    );
+    PROTECTED_ROOT
+        .set(ProtectedRoot {
+            directory,
+            path: path.to_path_buf(),
+        })
         .map_err(|_| anyhow::anyhow!("session root already appointed"))
 }
 
@@ -57,7 +78,10 @@ pub(crate) fn session_root() -> std::io::Result<PathBuf> {
         return root.checked_path();
     }
     if crate::host_access::installed() {
-        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "protected session root unavailable"));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "protected session root unavailable",
+        ));
     }
     Ok(PathBuf::from(LEGACY_SESSION_ROOT))
 }
@@ -74,7 +98,10 @@ mod protected_root_tests {
         let root = directory.path().join("manager");
         std::fs::create_dir(&root).unwrap();
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let binding = ProtectedRoot { directory: std::fs::File::open(&root).unwrap(), path: root.clone() };
+        let binding = ProtectedRoot {
+            directory: std::fs::File::open(&root).unwrap(),
+            path: root.clone(),
+        };
         assert_eq!(binding.checked_path().unwrap(), root);
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(binding.checked_path().is_err());
@@ -500,14 +527,11 @@ impl SessionStore {
             Ok(root) => root.join("remember_secret"),
             Err(_) => return false,
         };
-        let secret = match tokio::task::spawn_blocking(move || {
-            secret_file::read_existing(&path)
-        })
-        .await
-        {
-            Ok(Ok(s)) => s,
-            _ => return false,
-        };
+        let secret =
+            match tokio::task::spawn_blocking(move || secret_file::read_existing(&path)).await {
+                Ok(Ok(s)) => s,
+                _ => return false,
+            };
         let parts: Vec<&str> = token.splitn(2, ':').collect();
         if parts.len() != 2 {
             return false;
@@ -549,11 +573,9 @@ impl SessionStore {
         let path = session_root()?.join("remember_secret");
         REMEMBER_SECRET
             .get_or_try_init(|| async move {
-                tokio::task::spawn_blocking(move || {
-                    secret_file::load_or_create(&path)
-                })
-                .await
-                .map_err(std::io::Error::other)?
+                tokio::task::spawn_blocking(move || secret_file::load_or_create(&path))
+                    .await
+                    .map_err(std::io::Error::other)?
             })
             .await
             .cloned()

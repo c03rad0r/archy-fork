@@ -396,12 +396,10 @@ impl IndependentRecovery {
         let grant = self.epoch_authorization.as_ref().ok_or(Fault::Frozen)?;
         if grant.challenge.characterized.is_some() {
             let current = (self.model_reader)()?;
-            grant
-                .qualify(&current)
-                .map_err(|error| {
-                    tracing::warn!(reason = %error, "C01 live clock qualification refused");
-                    Fault::ClockUnavailable
-                })?;
+            grant.qualify(&current).map_err(|error| {
+                tracing::warn!(reason = %error, "C01 live clock qualification refused");
+                Fault::ClockUnavailable
+            })?;
             let raw = current.raw.ok_or(Fault::ClockUnavailable)?;
             if self.last_raw_check.get().is_some_and(|old| {
                 raw.before < old.before || raw.after < old.after || raw.identity != old.identity

@@ -328,7 +328,9 @@ fn normal_caller_bridge_and_authority_loop_clock_handover_multiprocess() {
         // Reject shared-target artifacts compiled from a different frozen tree.
         let active_manifest = std::env::current_dir().unwrap().join("archipelago");
         assert_eq!(
-            Path::new(env!("CARGO_MANIFEST_DIR")).canonicalize().unwrap(),
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .canonicalize()
+                .unwrap(),
             active_manifest.canonicalize().unwrap(),
             "test executable was compiled from a different source tree; rebuild"
         );

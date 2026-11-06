@@ -2,6 +2,7 @@
 """Execute unbundled first-boot retry with temporary paths and fake system commands."""
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
@@ -11,11 +12,14 @@ source = (root / 'scripts/first-boot-containers.sh').read_text()
 source = source.split('TARGET_IP=$(hostname -I', 1)[0]
 with tempfile.TemporaryDirectory(prefix='archy-firstboot-retry-') as directory:
     tmp = Path(directory)
-    for original, replacement in [('/var/lib/archipelago', tmp / 'data'),
-                                   ('/opt/archipelago', tmp / 'opt'),
-                                   ('/home/archipelago', tmp / 'home'),
-                                   ('/var/log', tmp / 'logs')]:
-        source = source.replace(original, str(replacement))
+    replacements = {'/var/lib/archipelago': tmp / 'data',
+                    '/opt/archipelago': tmp / 'opt',
+                    '/home/archipelago': tmp / 'home',
+                    '/var/log': tmp / 'logs'}
+    # TMPDIR may itself live under /home/archipelago. Substitute original
+    # paths once, without rewriting the temporary paths inserted above.
+    source = re.sub('|'.join(re.escape(path) for path in replacements),
+                    lambda match: str(replacements[match.group()]), source)
     for folder in ['data/secrets', 'data/wireguard', 'opt', 'logs']:
         (tmp / folder).mkdir(parents=True, exist_ok=True)
     (tmp / 'opt/.unbundled').touch()
