@@ -23,6 +23,7 @@ INTERNAL_MANIFEST_IDS = {
     "electrs-ui",
     "fips-ui",
     "lnd-ui",
+    "lnd-tor",
     "mempool-api",
     "router",
     "strfry",

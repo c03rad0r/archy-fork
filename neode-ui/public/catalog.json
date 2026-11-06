@@ -617,13 +617,13 @@
     {
       "id": "tailscale",
       "title": "Tailscale",
-      "version": "1.78.0",
+      "version": "1.104.4",
       "description": "Zero-config VPN with WireGuard mesh networking.",
       "icon": "/assets/img/app-icons/tailscale.webp",
       "author": "Tailscale",
       "category": "networking",
       "tier": "recommended",
-      "dockerImage": "source.archipelago-foundation.org/lfg2025/tailscale:stable",
+      "dockerImage": "docker.io/tailscale/tailscale:v1.104.4@sha256:ed6480b33c6eb67c9cbd203ed42b9fb57e361986725b6856def71b7a3d9e276c",
       "repoUrl": "https://github.com/tailscale/tailscale",
       "containerConfig": {
         "ports": [

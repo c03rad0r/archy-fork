@@ -58,7 +58,8 @@ def tag(image):
     # version = tag after the LAST colon that follows the last slash
     if not image:
         return None
-    tail = image.rsplit('/', 1)[-1]
+    # A digest pins the bytes; it is not the user-visible version tag.
+    tail = image.split('@', 1)[0].rsplit('/', 1)[-1]
     return tail.rsplit(':', 1)[1] if ':' in tail else 'latest'
 
 # Single-container apps: app_id -> primary image variable.

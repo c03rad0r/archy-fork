@@ -12,6 +12,20 @@ drift = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(drift)
 
 class CatalogCapabilities(unittest.TestCase):
+    def test_pinned_tailscale_version_and_internal_tor_dependency_are_preserved(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / 'catalog.json'
+            subprocess.run(['bash', str(ROOT / 'scripts/generate-app-catalog.sh'), str(target)], check=True, capture_output=True)
+            catalog = json.loads(target.read_text())
+            tailscale = catalog['apps']['tailscale']
+            self.assertEqual(tailscale['version'], 'v1.104.4')
+            self.assertIn('@sha256:', tailscale['image'])
+            self.assertEqual(tailscale['image'], tailscale['manifest']['app']['container']['image'])
+            self.assertIn('lnd-tor', catalog['apps'])
+            public_ids = {app['id'] for app in json.loads((ROOT / 'app-catalog/catalog.json').read_text())['apps']}
+            self.assertNotIn('lnd-tor', public_ids)
+            self.assertIn('lnd-tor', drift.INTERNAL_MANIFEST_IDS)
+
     def test_new_backup_app_has_only_a_capability_gated_manifest(self):
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / 'catalog.json'
