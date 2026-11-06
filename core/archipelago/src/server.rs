@@ -1381,7 +1381,7 @@ async fn app_port_v6_relay_loop(mut shutdown_rx: tokio::sync::watch::Receiver<bo
     loop {
         tokio::select! {
             _ = interval.tick() => {
-                let Some(fips_ip) = crate::fips::iface::fips0_ula() else { continue };
+                let Some(fips_ip) = crate::fips::iface::fips0_ula().await else { continue };
                 // This relay is a raw unauthenticated forward from the mesh to
                 // the app's loopback, so it must refuse two classes of port:
                 //
@@ -1487,12 +1487,36 @@ async fn peer_late_bind_loop(
     active_connections: Arc<tokio::sync::Semaphore>,
     mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
 ) {
+    if crate::host_access::installed() {
+        // The independently owned ingress keeps the real FIPS interface and
+        // exact public bindings. Retain the peer-only path filter on the fixed
+        // private listener; do not expose the general management interface.
+        let addr = SocketAddr::new(
+            std::net::Ipv4Addr::LOCALHOST.into(),
+            crate::fips::dial::PEER_PORT,
+        );
+        match TcpListener::bind(addr).await {
+            Ok(listener) => {
+                accept_loop(
+                    handler,
+                    listener,
+                    active_connections,
+                    true,
+                    shutdown_rx,
+                    addr,
+                )
+                .await
+            }
+            Err(error) => warn!(%error, "protected peer listener unavailable"),
+        }
+        return;
+    }
     let mut interval = tokio::time::interval(std::time::Duration::from_secs(30));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
             _ = interval.tick() => {
-                let Some(ip) = crate::fips::iface::fips0_ula() else { continue };
+                let Some(ip) = crate::fips::iface::fips0_ula().await else { continue };
                 let addr = SocketAddr::new(
                     std::net::IpAddr::V6(ip),
                     crate::fips::dial::PEER_PORT,
@@ -1525,7 +1549,7 @@ async fn peer_late_bind_loop(
                     _ = async {
                         loop {
                             tokio::time::sleep(std::time::Duration::from_secs(30)).await;
-                            if crate::fips::iface::fips0_ula() != Some(ip) {
+                            if crate::fips::iface::fips0_ula().await != Some(ip) {
                                 break;
                             }
                         }

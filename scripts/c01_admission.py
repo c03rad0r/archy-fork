@@ -129,7 +129,7 @@ def validate(value,launch):
                         'service command digest')
             else:require(expected is None,'unexpected inactive/kernel-only command appointment')
     routes=value['required_routes']
-    require(type(routes) is list and 1<=len(routes)<=64 and all(type(n) is str for n in routes)
+    require(type(routes) is list and 1<=len(routes)<=128 and all(type(n) is str for n in routes)
             and len(set(routes))==len(routes) and 'management' in routes,'required route declarations')
     for service,route in (('fips','fips-dns'),('tor','tor-socks')):
         require(value['services'][service]!='running' or route in routes,'required live service route '+service)

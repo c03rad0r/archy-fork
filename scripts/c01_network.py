@@ -95,15 +95,22 @@ def enter_host_worker(libc):
         os.close(fd)
 
 
-def namespace_operation(fd, operation):
+def namespace_operation(fd, operation, addresses=None):
     """Fixed private helper operations; the retained owner never changes netns.
 
     Only namespace/socket capabilities enter this function, never RPC paths or
     argv. The helper inherits no leases/locks/keys and is reaped before return.
     """
-    if os.geteuid()!=0 or operation not in ('tcp','udp','uplink'):
+    if os.geteuid()!=0 or operation not in ('tcp','udp','tcp6','udp6','uplink','mdns4','mdns6','runtime-addresses','runtime-addresses-check','host-addresses'):
         raise ValueError('fixed root namespace operation required')
     identity(fd)
+    if operation.startswith('runtime-addresses'):
+        import ipaddress
+        if identity(fd)==process_namespace(1) or type(addresses) is not list or not 1<=len(addresses)<=8:raise ValueError('private runtime address operation only')
+        for address in addresses:
+            ip=ipaddress.IPv4Address(address)
+            if str(ip)!=address or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_unspecified:raise ValueError('runtime address scope')
+    elif addresses is not None:raise ValueError('unexpected namespace operation arguments')
     parent,child=socket.socketpair(socket.AF_UNIX,socket.SOCK_SEQPACKET|socket.SOCK_CLOEXEC)
     parent.setsockopt(socket.SOL_SOCKET,socket.SO_PASSCRED,1);parent.settimeout(3)
     pid=None;pin=None;reaped=False;rights=[];expected_parent=os.getpid()
@@ -120,12 +127,39 @@ def namespace_operation(fd, operation):
                 libc=ctypes.CDLL(None,use_errno=True)
                 if libc.prctl(1,signal.SIGKILL,0,0,0) or os.getppid()!=expected_parent:os._exit(125)
                 if libc.setns(fd,CLONE_NEWNET):raise OSError(ctypes.get_errno(),'owned namespace entry')
-                if operation=='uplink':
+                if operation=='host-addresses':
+                    import subprocess
+                    raw=subprocess.check_output(['/usr/bin/ip','-j','address','show'],timeout=1)
+                    if len(raw)>65536:raise ValueError('host interface observation bound')
+                    links=json.loads(raw)
+                    values=sorted({a['local'] for link in links for a in link.get('addr_info',[]) if a.get('family') in ('inet','inet6') and not a.get('tentative') and not a.get('dadfailed')})
+                    if len(values)>64:raise ValueError('host address count bound')
+                    fips=[a['local'] for link in links if link['ifname']=='fips0' for a in link.get('addr_info',[]) if a.get('family')=='inet6' and not a.get('tentative') and not a.get('dadfailed')]
+                    child.send(json.dumps({'addresses':values,'interfaces':{link['ifname']:link['ifindex'] for link in links},'fips_addresses':fips}).encode())
+                elif operation.startswith('runtime-addresses'):
+                    import subprocess
+                    def current():
+                        raw=subprocess.check_output(['/usr/bin/ip','-j','-4','address','show','dev','c01-uplink'],timeout=1)
+                        if len(raw)>16384:raise ValueError('runtime interface observation bound')
+                        return {a['local'] for link in json.loads(raw) for a in link.get('addr_info',[]) if a.get('family')=='inet'}
+                    existing=current()
+                    if operation=='runtime-addresses':
+                        for address in addresses:
+                            if address not in existing:
+                                subprocess.run(['/usr/bin/ip','address','add',address+'/32','dev','c01-uplink'],check=True,timeout=1,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+                    if not set(addresses)<=current():raise ValueError('appointed private runtime addresses absent')
+                    child.send(b'ADDRESSES')
+                elif operation=='uplink':
                     import runtime_uplink
                     child.send(json.dumps(runtime_uplink.ready()).encode())
+                elif operation.startswith('mdns'):
+                    import runtime_uplink,c01_network_mdns
+                    family=socket.AF_INET6 if operation=='mdns6' else socket.AF_INET
+                    with c01_network_mdns.make_socket(family,'c01-uplink',runtime_uplink.ready()[2],private=True) as value:
+                        child.sendmsg([b'SOCKET'],[(socket.SOL_SOCKET,socket.SCM_RIGHTS,array.array('i',[value.fileno()]))])
                 else:
-                    kind=socket.SOCK_STREAM if operation=='tcp' else socket.SOCK_DGRAM
-                    with socket.socket(socket.AF_INET,kind|socket.SOCK_CLOEXEC) as value:
+                    kind=socket.SOCK_STREAM if operation.startswith('tcp') else socket.SOCK_DGRAM
+                    with socket.socket(socket.AF_INET6 if operation.endswith('6') else socket.AF_INET,kind|socket.SOCK_CLOEXEC) as value:
                         child.sendmsg([b'SOCKET'],[(socket.SOL_SOCKET,socket.SCM_RIGHTS,array.array('i',[value.fileno()]))])
                 os._exit(0)
             except BaseException:os._exit(111)
@@ -141,6 +175,13 @@ def namespace_operation(fd, operation):
             raise ValueError('namespace helper credentials/framing')
         _,status=os.waitpid(pid,0);reaped=True
         if os.waitstatus_to_exitcode(status):raise ValueError('namespace helper failed')
+        if operation.startswith('runtime-addresses'):
+            if rights or raw!=b'ADDRESSES':raise ValueError('private address acknowledgement')
+            return None
+        if operation=='host-addresses':
+            value=json.loads(raw)
+            if rights or type(value) is not dict or set(value)!={'addresses','interfaces','fips_addresses'} or type(value['addresses']) is not list or len(value['addresses'])>64 or any(type(address) is not str for address in value['addresses']) or type(value['interfaces']) is not dict or len(value['interfaces'])>64 or type(value['fips_addresses']) is not list or len(value['fips_addresses'])>64:raise ValueError('host address observation schema')
+            return value
         if operation=='uplink':
             if rights:raise ValueError('unexpected uplink rights')
             value=json.loads(raw)

@@ -33,7 +33,7 @@ impl RpcHandler {
             &request.app_id,
             &request.domain,
             request.enabled,
-            crate::fips::iface::fips0_ula(),
+            crate::fips::iface::fips0_ula().await,
             port,
         )
         .await
@@ -78,7 +78,7 @@ impl RpcHandler {
             &self.config.data_dir,
             &request.id,
             request.enabled,
-            crate::fips::iface::fips0_ula(),
+            crate::fips::iface::fips0_ula().await,
         )
         .await
     }
@@ -454,7 +454,7 @@ impl RpcHandler {
         let grants: Vec<_> = credentials.iter().filter(|c| c.name.starts_with("external:") && c.apps.is_some()).map(|c| json!({"id":c.name,"label":c.name.splitn(3, ':').nth(2).unwrap_or("Guest"),"apps":c.apps,"expires_at":c.expires_at})).collect();
         Ok(json!({
             "state": state,
-            "fips_address": crate::fips::iface::fips0_ula().map(|a| a.to_string()),
+            "fips_address": crate::fips::iface::fips0_ula().await.map(|a| a.to_string()),
             "apps": apps,
             "grants": grants,
             "nostr_relays": self.config.nostr_relays,

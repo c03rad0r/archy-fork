@@ -13,7 +13,7 @@ import c01_kiosk_endpoints as kiosk
 class DelegationTests(unittest.TestCase):
     def test_live_producer_is_never_replaced(self):
         name='app/archipelago-kiosk/tcp/9222/managed'
-        policy=SimpleNamespace(sha='a'*64,check=lambda:None)
+        policy=SimpleNamespace(sha='a'*64,check=lambda:None,value={'version':3})
         value={'routes':[name]}
         response={'policy_sha256':policy.sha,'name':name,'generation':'b'*64,'producer':{'pid':123}}
         with patch.object(kiosk.network,'protected_read',return_value=b'x'),patch.object(kiosk,'request',return_value=response) as request,patch.object(kiosk,'discover') as discover:
@@ -22,7 +22,7 @@ class DelegationTests(unittest.TestCase):
             discover.assert_not_called()
 
     def test_retired_generation_token_is_explicitly_reused(self):
-        name='app/archipelago-kiosk/tcp/9222/managed';policy=SimpleNamespace(sha='a'*64,check=lambda:None)
+        name='app/archipelago-kiosk/tcp/9222/managed';policy=SimpleNamespace(sha='a'*64,check=lambda:None,value={'version':3})
         responses=[{'policy_sha256':policy.sha,'name':name,'generation':'b'*64,'producer':None},
                    {'policy_sha256':policy.sha,'registered':name,'generation':'c'*64}]
         with patch.object(kiosk.network,'protected_read',return_value=b'x'),patch.object(kiosk,'request',side_effect=responses) as request,patch.object(kiosk,'discover',return_value=(123,45)):

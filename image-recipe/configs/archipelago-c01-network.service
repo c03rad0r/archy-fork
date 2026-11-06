@@ -3,6 +3,8 @@
 Description=Archipelago independently owned finite namespace endpoints
 Before=archipelago.service
 After=local-fs.target
+Requires=user-runtime-dir@1000.service
+After=user-runtime-dir@1000.service
 
 [Service]
 Type=notify
@@ -23,7 +25,11 @@ CapabilityBoundingSet=CAP_SYS_ADMIN CAP_SYS_PTRACE CAP_DAC_READ_SEARCH CAP_DAC_O
 # requires effective ptrace authority, not merely a bounding-set ceiling.
 AmbientCapabilities=CAP_SYS_PTRACE CAP_DAC_OVERRIDE
 ProtectSystem=strict
-ProtectHome=yes
+# Empty home/runtime-user views, with only the appointed runtime directory below.
+# ProtectHome=yes hides this bind's parent and makes the private bus unreachable.
+ProtectHome=tmpfs
+BindReadOnlyPaths=/run/user/1000
+PrivateTmp=yes
 ReadWritePaths=/run/archipelago-c01-network
 TasksMax=8
 MemoryMax=256M

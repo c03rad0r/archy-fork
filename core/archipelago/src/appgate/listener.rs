@@ -212,6 +212,7 @@ async fn sweep(
     // enforced while serving a brand-new app to anyone who asked.
     gate.refresh().await;
     let port_map = gate.port_map().await;
+    let protected = crate::host_access::installed();
 
     // Release claims whose port left the gated set (or whose Tor-upstream
     // claim lost its declaration). Aborting the accept loop drops the
@@ -220,7 +221,9 @@ async fn sweep(
     held.retain(|(port, addr), handle| {
         let keep = match port_map.gated(*port) {
             None => false,
-            Some(app) => *addr != GATE_TOR_UPSTREAM || app.declared,
+            Some(app) => {
+                !handle.is_finished() && (*addr != GATE_TOR_UPSTREAM || app.declared || protected)
+            }
         };
         if !keep {
             handle.abort();
@@ -229,8 +232,16 @@ async fn sweep(
         keep
     });
 
-    let addresses = host_addresses().await;
-    if addresses.is_empty() {
+    // The isolated application owns authentication, not host interface binds.
+    // Independently appointed ingress forwards to this gate's 127.0.0.2
+    // listeners. Never execute host address discovery through the exec guard
+    // or treat the runtime's copied addresses as host-listener ownership.
+    let addresses = if protected {
+        Vec::new()
+    } else {
+        host_addresses().await
+    };
+    if addresses.is_empty() && !protected {
         debug!("app gate: no external addresses yet");
         return;
     }
@@ -282,7 +293,7 @@ async fn sweep(
         // repoints an onion at 127.0.0.2 for a declared port, and standing a
         // challenge on an undeclared port's would-be upstream would change
         // where its traffic goes on nothing but a default.
-        if app.declared {
+        if app.declared || protected {
             let tor_key = (app.port, GATE_TOR_UPSTREAM);
             if held.contains_key(&tor_key) {
                 claimed.push((app.port, GATE_TOR_UPSTREAM.to_string()));
@@ -324,6 +335,55 @@ async fn sweep(
         }
     }
 
+    if protected {
+        let observed = match crate::host_access::execute(
+            crate::host_access::capabilities::Operation::GatePublicFacts,
+        )
+        .await
+        {
+            Ok(bytes) => serde_json::from_slice::<
+                crate::host_access::capabilities::gate_facts::Facts,
+            >(&bytes)
+            .ok(),
+            Err(_) => None,
+        };
+        for app in port_map.gated_ports() {
+            if !held.contains_key(&(app.port, GATE_TOR_UPSTREAM)) {
+                continue;
+            }
+            let mut external = false;
+            if let Some(facts) = &observed {
+                for route in &facts.gates {
+                    if route.pid != std::process::id()
+                        || route.app_id != app.app_id
+                        || route.target_port != app.port
+                        || route.port != app.port
+                    {
+                        continue;
+                    }
+                    for address in &route.addresses {
+                        if !address.is_loopback()
+                            && !address.is_unspecified()
+                            && !address.is_multicast()
+                        {
+                            claimed.push((route.port, address.to_string()));
+                            external = true;
+                        }
+                    }
+                }
+            }
+            if !external {
+                unprotected.push(UnprotectedPort {
+                    port: app.port,
+                    app_id: app.app_id.clone(),
+                    app_name: app.app_name.clone(),
+                    reason:
+                        "Independent host authentication-gate ingress is not currently verified"
+                            .into(),
+                });
+            }
+        }
+    }
     claimed.sort();
     unprotected.sort_by_key(|u| u.port);
     let mut guard = status.write().await;
@@ -390,6 +450,25 @@ async fn serve_connection(
     gate: Arc<AppGate>,
     app: GatedPort,
 ) {
+    serve_connection_with_ingress(stream, peer, gate, app, crate::host_access::installed()).await;
+}
+
+async fn serve_connection_with_ingress(
+    mut stream: tokio::net::TcpStream,
+    mut peer: SocketAddr,
+    gate: Arc<AppGate>,
+    app: GatedPort,
+    protected_ingress: bool,
+) {
+    if protected_ingress {
+        if !peer.ip().is_loopback() {
+            return;
+        }
+        match tokio::time::timeout(FIRST_BYTE_TIMEOUT, read_ingress_peer(&mut stream)).await {
+            Ok(Ok(observed)) => peer = observed,
+            _ => return,
+        }
+    }
     let mut first = [0u8; 1];
     let peeked = tokio::time::timeout(FIRST_BYTE_TIMEOUT, stream.peek(&mut first)).await;
 
@@ -426,6 +505,39 @@ async fn serve_connection(
     } else {
         serve_http(stream, peer, gate, app, false).await;
     }
+}
+
+/// A bounded PROXY-v2 prefix emitted only by the independent gate ingress.
+/// It precedes TLS sniffing, so HTTP/TLS and authentication are unchanged.
+async fn read_ingress_peer(stream: &mut tokio::net::TcpStream) -> std::io::Result<SocketAddr> {
+    use tokio::io::AsyncReadExt;
+    let invalid =
+        || std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid gate ingress peer");
+    let mut header = [0u8; 16];
+    stream.read_exact(&mut header).await?;
+    if &header[..12] != b"\r\n\r\n\0\r\nQUIT\n" || header[12] != 0x21 {
+        return Err(invalid());
+    }
+    let size = u16::from_be_bytes([header[14], header[15]]) as usize;
+    if !matches!((header[13], size), (0x11, 12) | (0x21, 36)) {
+        return Err(invalid());
+    }
+    let mut body = [0u8; 36];
+    stream.read_exact(&mut body[..size]).await?;
+    let (ip, offset) = if header[13] == 0x11 {
+        (
+            IpAddr::V4(std::net::Ipv4Addr::new(body[0], body[1], body[2], body[3])),
+            8,
+        )
+    } else {
+        let bytes: [u8; 16] = body[..16].try_into().map_err(|_| invalid())?;
+        (IpAddr::V6(std::net::Ipv6Addr::from(bytes)), 32)
+    };
+    let port = u16::from_be_bytes([body[offset], body[offset + 1]]);
+    if ip.is_unspecified() || ip.is_multicast() || port == 0 {
+        return Err(invalid());
+    }
+    Ok(SocketAddr::new(ip, port))
 }
 
 /// The HTTP half, generic over the transport so TLS and plain share one path —
@@ -512,3 +624,7 @@ mod readiness_tests {
         assert!(port_claimed(&status, 3001));
     }
 }
+
+#[cfg(test)]
+#[path = "network_fixture.rs"]
+mod network_fixture;

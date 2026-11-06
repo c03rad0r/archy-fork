@@ -35,6 +35,18 @@ const MODULES: &[(&str, &str)] = &[
     ),
     ("c01_uplink", include_str!("../../../scripts/c01_uplink.py")),
     (
+        "c01_network_mdns",
+        include_str!("../../../scripts/c01_network_mdns.py"),
+    ),
+    (
+        "c01_retained_producer",
+        include_str!("../../../scripts/c01_retained_producer.py"),
+    ),
+    (
+        "c01_network_plan",
+        include_str!("../../../scripts/c01_network_plan.py"),
+    ),
+    (
         "c01_network_owner",
         include_str!("../../../scripts/c01_network_owner.py"),
     ),

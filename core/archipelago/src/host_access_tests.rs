@@ -5,6 +5,34 @@ use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 
 static EXPIRE_BEFORE_ACCEPTANCE: AtomicBool = AtomicBool::new(false);
+
+#[test]
+#[ignore = "requires the disposable network composition"]
+fn network_fixture_owner() {
+    assert_eq!(std::env::var("C01_NETWORK_FIXTURE").unwrap(), "1");
+    assert!(Path::new("/run/.containerenv").exists());
+    assert_eq!(
+        std::fs::read_to_string("/run/c01-network-fixture").unwrap(),
+        "private-network-composition\n"
+    );
+    assert_eq!(unsafe { libc::geteuid() }, 0);
+    let app: Peer =
+        serde_json::from_slice(&std::fs::read("/run/c01-fixture-hostio/peer.json").unwrap())
+            .unwrap();
+    let fd = unsafe { OwnedFd::from_raw_fd(3) };
+    let mut owner = HostOwner::new(fd, app, Path::new("/run/c01-fixture-hostio/data")).unwrap();
+    std::fs::write("/run/c01-fixture-managed/host-ready", b"ready").unwrap();
+    loop {
+        let mut poll = libc::pollfd {
+            fd: owner.fd.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        if unsafe { libc::poll(&mut poll, 1, -1) } != 1 || owner.serve_one().is_err() {
+            break;
+        }
+    }
+}
 pub(super) fn before_acceptance() {
     if EXPIRE_BEFORE_ACCEPTANCE.swap(false, Ordering::SeqCst) {
         std::thread::sleep(WAIT + Duration::from_millis(50));
