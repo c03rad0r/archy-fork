@@ -115,7 +115,7 @@
 
     <!-- Health Notifications Toast -->
     <HealthNotifications />
-    <SignerLoginNotice />
+    <SignerLoginNotice :navigation-height="mobileTabPaddingTop ?? 0" />
 
     <!-- First-use companion intro overlay -->
     <CompanionIntroOverlay :defer-automatic="!!appLauncher.panelAppId || appLauncher.isOpen || route.name === 'app-session'" />

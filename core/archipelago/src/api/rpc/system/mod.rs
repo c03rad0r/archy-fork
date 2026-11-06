@@ -394,7 +394,9 @@ pub(super) async fn vacuum_journal_logs(max_size: &str) -> Result<u64> {
 
 async fn journal_disk_usage() -> Result<u64> {
     if crate::host_access::installed() {
-        let bytes = crate::host_access::execute(crate::host_access::capabilities::Operation::JournalUsage).await?;
+        let bytes =
+            crate::host_access::execute(crate::host_access::capabilities::Operation::JournalUsage)
+                .await?;
         return parse_journal_disk_usage(std::str::from_utf8(&bytes)?)
             .ok_or_else(|| anyhow::anyhow!("could not parse journal disk usage"));
     }

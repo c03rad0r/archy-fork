@@ -575,8 +575,10 @@ pub(super) async fn list_services(
 pub(super) async fn read_onion_address(service_name: &str) -> Option<String> {
     if crate::host_access::installed() {
         let service = crate::host_access::capabilities::OnionService::parse(service_name).ok()?;
-        return String::from_utf8(crate::host_access::read_tor_hostname(service).await.ok()?).ok()
-            .map(|s| s.trim().to_owned()).filter(|s| is_valid_v3_onion(s));
+        return String::from_utf8(crate::host_access::read_tor_hostname(service).await.ok()?)
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| is_valid_v3_onion(s));
     }
     let hostnames_path = Path::new("/var/lib/archipelago/tor-hostnames").join(service_name);
     if let Some(addr) = read_and_validate_onion(&hostnames_path).await {

@@ -35,7 +35,8 @@ pub(crate) async fn startup_policy() -> Result<StartupPolicy> {
         TRANSPORT
             .get()
             .context("protected FIPS/WG owner not integrated")?(Operation::StartupPolicy)
-        .await.context("protected FIPS/WG startup inventory refused")?;
+        .await
+        .context("protected FIPS/WG startup inventory refused")?;
     let policy: StartupPolicy = serde_json::from_slice(&bytes)?;
     ensure!(policy.version == 1, "unknown FIPS/WG startup policy");
     Ok(policy)
@@ -53,7 +54,8 @@ pub(crate) async fn request(operation: Operation) -> Result<()> {
     let reply = TRANSPORT
         .get()
         .context("protected FIPS/WG owner not integrated")?(operation)
-    .await.with_context(|| format!("protected FIPS/WG verification refused: {operation:?}"))?;
+    .await
+    .with_context(|| format!("protected FIPS/WG verification refused: {operation:?}"))?;
     ensure!(reply == b"ok", "FIPS/WG owner did not verify actual state");
     Ok(())
 }

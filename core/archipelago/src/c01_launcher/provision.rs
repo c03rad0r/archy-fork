@@ -87,7 +87,12 @@ pub(crate) fn run() -> Result<()> {
     );
     let request: Request = serde_json::from_slice(&bytes[..n as usize])?;
     ensure!(
-        request.version == (if matches!(request.operation, Operation::ImportLegacySnapshot) { 2 } else { 1 })
+        request.version
+            == (if matches!(request.operation, Operation::ImportLegacySnapshot) {
+                2
+            } else {
+                1
+            })
             && request.process_id == std::process::id()
             && request.binding.reader_schema == 2
             && request.binding.writer_schema == 2
@@ -101,9 +106,15 @@ pub(crate) fn run() -> Result<()> {
         "legacy import requires its explicit appointment and FD14"
     );
     if !matches!(request.operation, Operation::ImportLegacySnapshot) {
-        ensure!(request.legacy.is_none() && legacy_capability.is_none(), "unexpected legacy import capability");
+        ensure!(
+            request.legacy.is_none() && legacy_capability.is_none(),
+            "unexpected legacy import capability"
+        );
     } else {
-        ensure!(request.epoch.is_none() && epoch_capability.is_none(), "legacy import cannot grant an epoch");
+        ensure!(
+            request.epoch.is_none() && epoch_capability.is_none(),
+            "legacy import cannot grant an epoch"
+        );
     }
     ensure!(
         request.store_dir.is_absolute() && request.store_dir.canonicalize()? == request.store_dir,
@@ -208,7 +219,9 @@ pub(crate) fn run() -> Result<()> {
                 authority.serve_one(&mut session)?;
             }
         }
-        Operation::ProvisionSnapshot | Operation::InspectSnapshot | Operation::ImportLegacySnapshot => {
+        Operation::ProvisionSnapshot
+        | Operation::InspectSnapshot
+        | Operation::ImportLegacySnapshot => {
             let (_, mut fence) = independent_driver::from_launcher(
                 endpoint,
                 request.peer.identity(),
@@ -226,9 +239,15 @@ pub(crate) fn run() -> Result<()> {
                     &mut fence,
                 )?);
             } else if matches!(request.operation, Operation::ImportLegacySnapshot) {
-                ensure!(request.epoch.is_none(), "legacy import cannot grant a clock epoch");
+                ensure!(
+                    request.epoch.is_none(),
+                    "legacy import cannot grant a clock epoch"
+                );
                 let first = super::legacy_import::prepare(
-                    request.legacy.as_ref().context("legacy appointment missing")?,
+                    request
+                        .legacy
+                        .as_ref()
+                        .context("legacy appointment missing")?,
                     legacy_capability.context("legacy FD14 missing")?,
                     &request.binding,
                     &key.0,
@@ -236,7 +255,10 @@ pub(crate) fn run() -> Result<()> {
                 // The production storage protocol refuses existing destinations
                 // and existing fences. Partial imports stay frozen for recovery.
                 drop(ProtectedStore::provision(
-                    &request.store_dir, key.copy_for_owner(), first, &mut fence,
+                    &request.store_dir,
+                    key.copy_for_owner(),
+                    first,
+                    &mut fence,
                 )?);
             }
             let (store, _) =

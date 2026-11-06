@@ -429,7 +429,8 @@ pub async fn ensure_doctor_installed() {
     }
     match run_tor_torrc_repair().await {
         Ok(changed) if crate::host_access::installed() => info!(
-            changed, "Tor targeted boot repair completed; full service reconciliation remains unqualified"
+            changed,
+            "Tor targeted boot repair completed; full service reconciliation remains unqualified"
         ),
         Ok(true) => info!("Tor healed at boot (torrc rebuilt and/or daemon restarted)"),
         Ok(false) => debug!("Tor healthy and torrc in sync — no heal needed"),
