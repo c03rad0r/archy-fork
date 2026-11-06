@@ -11,8 +11,8 @@ android {
         applicationId = "com.archipelago.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 58
-        versionName = "0.5.38"
+        versionCode = 59
+        versionName = "0.5.39"
 
         vectorDrawables {
             useSupportLibrary = true

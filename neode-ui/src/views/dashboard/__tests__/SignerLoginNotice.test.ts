@@ -41,7 +41,9 @@ describe('SignerLoginNotice', () => {
       recent: [rec(500, 'denied', '10.0.0.9'), rec(400, 'expired', '10.0.0.9'), rec(300, 'offline', null)],
     })
     const w = await mountNotice()
+    expect(w.text()).toContain('Sign-in activity')
     expect(w.text()).toContain('3 signer login attempts since your last login were not approved (from 10.0.0.9, unknown address).')
+    expect(w.text()).toContain('They did not approve a sign-in.')
   })
 
   it('uses the singular for one attempt', async () => {
@@ -55,6 +57,18 @@ describe('SignerLoginNotice', () => {
     expect(w.find('[data-testid="signer-notice-urgent"]').text()).toBe(
       'A login is waiting on your signer, started from 192.168.1.77. If your signer is asking, deny it.',
     )
+    expect(w.text()).not.toContain('They did not approve a sign-in.')
+  })
+
+  it('tracks changing mobile navigation height without a hard-coded top offset', async () => {
+    status.mockResolvedValue({ paused_until: null, recent: [rec(300, 'denied')] })
+    const w = mount(SignerLoginNotice, { props: { navigationHeight: 88 }, global: { plugins: [i18n] } })
+    await flushPromises()
+    const banner = w.get('[data-testid="signer-login-notice"]')
+    expect(banner.classes()).not.toContain('top-4')
+    expect(banner.attributes('style')).toContain('--signer-navigation-height: 88px')
+    await w.setProps({ navigationHeight: 48 })
+    expect(banner.attributes('style')).toContain('--signer-navigation-height: 48px')
   })
 
   it('flags an approved login that did not lead to this one, prominently', async () => {
@@ -62,7 +76,9 @@ describe('SignerLoginNotice', () => {
     status.mockResolvedValue({ paused_until: null, recent: [rec(30, 'approved', '203.0.113.9')] })
     const w = await mountNotice()
     const urgent = w.find('[data-testid="signer-notice-urgent"]')
-    expect(urgent.text()).toContain('Your signer approved a login from 203.0.113.9.')
+    expect(urgent.text()).toContain('A signer approved a login from 203.0.113.9')
+    expect(urgent.text()).toContain('this browser could not match to its saved login history')
+    expect(urgent.text()).toContain('If you recognize your login, dismiss this notice.')
     expect(urgent.text()).toContain('someone else may have access')
     expect(w.find('[data-testid="signer-login-notice"] .border-red-500').exists()).toBe(true)
   })

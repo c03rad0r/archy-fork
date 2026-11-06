@@ -84,8 +84,16 @@
               </div>
               <div class="home-card-stats grid grid-cols-1 sm:grid-cols-2 gap-4 mb-4 flex-1 min-h-0">
                 <div class="p-4 bg-white/5 rounded-lg">
-                  <p class="text-xs text-white/60 mb-1">Installed / Running</p>
-                  <p class="text-2xl font-bold text-white">{{ appCount }}/{{ runningCount }}</p>
+                  <dl class="flex flex-wrap gap-x-6 gap-y-3" data-testid="home-app-counts">
+                    <div>
+                      <dt class="text-xs text-white/60 mb-1">{{ t('home.installed') }}</dt>
+                      <dd class="text-2xl font-bold text-white">{{ appCount }}</dd>
+                    </div>
+                    <div>
+                      <dt class="text-xs text-white/60 mb-1">{{ t('home.runningLabel') }}</dt>
+                      <dd class="text-2xl font-bold text-white">{{ runningCount }}</dd>
+                    </div>
+                  </dl>
                 </div>
                 <div class="p-4 bg-white/5 rounded-lg flex items-center justify-around">
                   <button v-for="app in quickLaunchApps" :key="app.id" @click="useAppLauncherStore().openSession(app.id)" class="group" :title="app.name">
@@ -318,10 +326,11 @@ import EasyHome from '@/components/EasyHome.vue'
 import { fileBrowserClient } from '@/api/filebrowser-client'
 import { rpcClient } from '@/api/rpc-client'
 import { getAppUsage } from '@/utils/appUsage'
-import { handleImageError, isServicePackage, isWebsitePackage, resolveAppIcon } from './apps/appsConfig'
+import { handleImageError, resolveAppIcon } from './apps/appsConfig'
 import { useMarketplaceApp } from '@/composables/useMarketplaceApp'
 import { getCuratedAppList, type MarketplaceApp } from './marketplace/marketplaceData'
 import { getHomeRecommendedApps } from './home/homeRecommendations'
+import { summariseHomeApps } from './home/homeApps'
 import HomeWalletCard from './home/HomeWalletCard.vue'
 import HomeSystemCard from './home/HomeSystemCard.vue'
 import type { WalletTransaction } from './home/HomeWalletCard.vue'
@@ -386,13 +395,13 @@ watch(() => loginTransition.startWelcomeTyping, (shouldStart) => {
 }, { immediate: true })
 
 const packages = computed(() => store.packages)
-const appCount = computed(() => Object.keys(packages.value || {}).length)
-const runningCount = computed(() => Object.values(packages.value || {}).filter(pkg => pkg.state === PackageState.Running).length)
+const appSummary = computed(() => summariseHomeApps(packages.value || {}))
+const appCount = computed(() => appSummary.value.installed)
+const runningCount = computed(() => appSummary.value.running)
 
 const quickLaunchApps = computed(() => {
   const usage = getAppUsage()
-  return Object.entries(packages.value || {})
-    .filter(([id, pkg]) => !isServicePackage(id, pkg) && !isWebsitePackage(id, pkg))
+  return appSummary.value.entries
     .map(([id, pkg]) => ({
       id,
       name: pkg.manifest?.title || id,

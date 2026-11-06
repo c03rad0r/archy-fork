@@ -354,8 +354,12 @@ private object KioskWebView {
  *  put the tab bar inside the gesture zone, killing its taps). Called from
  *  onPageFinished, from the window-insets listener (fires when real insets
  *  arrive), and on reattach. */
-private fun injectSafeAreaVars(view: WebView) {
-    val insets = view.rootWindowInsets ?: return // listener re-fires when real
+internal fun injectSafeAreaVars(
+    view: WebView,
+    deliveredInsets: android.view.WindowInsets? = view.rootWindowInsets,
+    force: Boolean = false,
+) {
+    val insets = deliveredInsets ?: return // listener re-fires when real
     val density = view.resources.displayMetrics.density
     val compatibleInsets = androidx.core.view.WindowInsetsCompat.toWindowInsetsCompat(insets, view)
     val sat = (compatibleInsets.getInsets(androidx.core.view.WindowInsetsCompat.Type.statusBars()).top / density).toInt()
@@ -363,18 +367,13 @@ private fun injectSafeAreaVars(view: WebView) {
     // The insets listener fires on every pass (every IME show/hide); skip the
     // JS round-trip — and the Vue event it dispatches — when nothing changed.
     val stamp = "sa:$sat,$sab"
-    if (view.tag == stamp) return
+    if (!force && view.tag == stamp) return
     view.tag = stamp
     view.evaluateJavascript(
         """
         (function() {
-            var style = document.getElementById('archipelago-android-insets');
-            if (!style) {
-                style = document.createElement('style');
-                style.id = 'archipelago-android-insets';
-                document.head.appendChild(style);
-            }
-            style.textContent = ':root { --safe-area-top: ${sat}px; --safe-area-bottom: ${sab}px; }';
+            document.documentElement.style.setProperty('--safe-area-top', '${sat}px');
+            document.documentElement.style.setProperty('--safe-area-bottom', '${sab}px');
             // Vue components sample the var into reactive state; tell them it
             // changed (an authenticated session can mount before we run).
             window.dispatchEvent(new CustomEvent('archy-insets', { detail: { top: ${sat}, bottom: ${sab} } }));
@@ -382,6 +381,14 @@ private fun injectSafeAreaVars(view: WebView) {
         """.trimIndent(),
         null,
     )
+}
+
+internal fun installSafeAreaInsetsListener(view: WebView) {
+    view.setOnApplyWindowInsetsListener { v, insets ->
+        // rootWindowInsets may still describe the previous dispatch here.
+        injectSafeAreaVars(v as WebView, insets)
+        v.onApplyWindowInsets(insets)
+    }
 }
 
 /** Status-bar treatment for in-app pages, the contract being: the page's
@@ -1008,10 +1015,7 @@ fun WebViewScreen(
                         // Re-inject the safe-area vars whenever REAL insets
                         // arrive — on cold start onPageFinished often beats
                         // window attachment and would otherwise bake in 0px.
-                        setOnApplyWindowInsetsListener { v, insets ->
-                            (v as? WebView)?.let { injectSafeAreaVars(it) }
-                            v.onApplyWindowInsets(insets)
-                        }
+                        installSafeAreaInsetsListener(this)
 
                         // Decide where an outbound URL goes:
                         //  - same host as the node  → in-app WebView overlay
@@ -1189,7 +1193,9 @@ fun WebViewScreen(
                                 kioskCanGoBack = view?.canGoBack() == true
                                 if (view == null) return
 
-                                injectSafeAreaVars(view)
+                                // Insets may have arrived while the old document
+                                // was being replaced. Always publish into this one.
+                                injectSafeAreaVars(view, force = true)
                                 // Idempotent — covers a document that swapped
                                 // navigator.clipboard after onPageStarted.
                                 injectClipboardShim(view)

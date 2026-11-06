@@ -933,7 +933,9 @@
       "unknownIp": "unknown address"
     },
     "notice": {
-      "approvedElsewhere": "Your signer approved a login from {ips}. If that was not you, someone else may have access: deny logins on your signer and change your password.",
+      "title": "Sign-in activity",
+      "notApprovedExplanation": "These requests were declined, expired, or could not reach your signer. They did not approve a sign-in. If these were your requests, you can dismiss this notice.",
+      "approvedElsewhere": "A signer approved a login from {ips} that this browser could not match to its saved login history. If you recognize your login, dismiss this notice. If not, someone else may have access: deny unexpected signer requests and change your password.",
       "pending": "A login is waiting on your signer, started from {ip}. If your signer is asking, deny it.",
       "notApproved": "One signer login attempt since your last login was not approved (from {ips}). | {count} signer login attempts since your last login were not approved (from {ips}).",
       "paused": "Signer login is paused until {time}. Logging in with your password clears it.",
