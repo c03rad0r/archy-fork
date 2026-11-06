@@ -191,22 +191,6 @@
                focusable" is Replay Intro — the companion's auto-login injects
                Enter before Vue re-enables the button, which replayed the intro
                in a loop on every app connect. -->
-          <!-- Log in by approving on a linked signer (only offered when one is enrolled and there is no 2FA) -->
-          <div v-if="signerAvailable" class="mb-6" data-testid="signer-login">
-            <SignerLoginPanel
-              :approval="signerApproval"
-              :label="t('signer.login.button')"
-              :disabled="loading || formDisabled"
-              :late-approved="lateSignerApproved"
-              warning
-              show-or
-              @start="handleSignerLogin"
-              @cancel="cancelSignerLogin"
-              @continue="enterDashboardAfterSigner()"
-              @signout="signOutBrowser"
-            />
-          </div>
-
           <div class="mb-6">
             <label for="login-password" class="block text-sm font-medium text-white/80 mb-2">
               {{ t('login.password') }}
@@ -227,6 +211,7 @@
 
           <button
             @click="handleLoginWithSound"
+            data-testid="password-login-button"
             :disabled="loading || formDisabled || !password"
             class="w-full glass-button px-6 py-3 rounded-lg font-medium transition-all hover:bg-black/70 hover:border-white/30 disabled:opacity-50 disabled:cursor-not-allowed"
           >
@@ -239,6 +224,21 @@
               {{ t('login.loggingIn') }}
             </span>
           </button>
+
+          <!-- Keep the enrolled signer alternative below the primary Login action. -->
+          <div v-if="signerAvailable" class="mt-4" data-testid="signer-login">
+            <SignerLoginPanel
+              :approval="signerApproval"
+              :label="t('signer.login.button')"
+              :disabled="loading || formDisabled"
+              :late-approved="lateSignerApproved"
+              warning
+              @start="handleSignerLogin"
+              @cancel="cancelSignerLogin"
+              @continue="enterDashboardAfterSigner()"
+              @signout="signOutBrowser"
+            />
+          </div>
         </template>
 
         <!-- Footer Links -->
