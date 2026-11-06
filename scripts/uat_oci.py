@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import tarfile
 
-REPOSITORY = 'source.archipelago-foundation.org/lfg2025/lnd-tor'
+REPOSITORY = 'source.archipelago-foundation.org/chaum/lnd-tor'
 NATIVE = 'core/archipelago/src/container/lnd_dependency.rs'
 SOURCES = {'apps/lnd-tor/Dockerfile', 'apps/lnd-tor/torrc', 'apps/lnd-tor/manifest.yml',
            'apps/lnd-tor/test_namespace.py', 'apps/lnd/Dockerfile', 'apps/lnd/manifest.yml'}

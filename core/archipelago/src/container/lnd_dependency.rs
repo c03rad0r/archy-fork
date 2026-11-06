@@ -3,11 +3,11 @@
 use super::*;
 
 // Exported/reimported linux/amd64 OCI artifact, transport-qualified 2026-11-01.
-// The registry name is a local import binding; this does not authorize publishing
-// the image or substitute for protected-runtime/installed-node acceptance.
+// Published in the operator's package namespace with the same verified digest.
+// Image qualification does not substitute for protected-runtime/node acceptance.
 // Archive SHA256: 67996c86b00d4191607c69118059e4a47143c8f09dfee462ca45f1c374dcacf7
 const QUALIFIED_IMAGES: &[&str] = &[
-    "source.archipelago-foundation.org/lfg2025/lnd-tor@sha256:f939e2e18f44fbcd547102e349e575ca70cb8de53716719e7e464ebb774e3904",
+    "source.archipelago-foundation.org/chaum/lnd-tor@sha256:f939e2e18f44fbcd547102e349e575ca70cb8de53716719e7e464ebb774e3904",
 ];
 
 #[cfg(test)]

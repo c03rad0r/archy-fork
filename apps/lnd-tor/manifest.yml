@@ -4,8 +4,8 @@ app:
   version: 1.0.0
   description: Private outbound Tor SOCKS transport for LND on archy-net.
   container:
-    # Unsigned local OCI candidate; import required. Not published to the registry.
-    image: source.archipelago-foundation.org/lfg2025/lnd-tor@sha256:f939e2e18f44fbcd547102e349e575ca70cb8de53716719e7e464ebb774e3904
+    # Published qualified OCI artifact; exact digest preserves import continuity.
+    image: source.archipelago-foundation.org/chaum/lnd-tor@sha256:f939e2e18f44fbcd547102e349e575ca70cb8de53716719e7e464ebb774e3904
     pull_policy: if-not-present
     network: archy-net
     user: 100

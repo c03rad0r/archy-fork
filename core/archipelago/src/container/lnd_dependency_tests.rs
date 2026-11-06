@@ -1,13 +1,14 @@
 #[test]
 fn lnd_dependency_admits_imported_artifact_not_tag_or_preexport_digest() {
-    let imported = "source.archipelago-foundation.org/lfg2025/lnd-tor@sha256:f939e2e18f44fbcd547102e349e575ca70cb8de53716719e7e464ebb774e3904";
+    let imported = "source.archipelago-foundation.org/chaum/lnd-tor@sha256:f939e2e18f44fbcd547102e349e575ca70cb8de53716719e7e464ebb774e3904";
     assert_eq!(
         lnd_dependency::qualified_image(&pull_manifest("lnd-tor", imported)).unwrap(),
         imported
     );
     for unqualified in [
-        "source.archipelago-foundation.org/lfg2025/lnd-tor:uat-20261101",
-        "source.archipelago-foundation.org/lfg2025/lnd-tor@sha256:72812ed85cda537953ba3020ce532ff17ce84b3e4c03f6c0eb2decc4c3f933be",
+        "source.archipelago-foundation.org/chaum/lnd-tor:uat-20261101",
+        "source.archipelago-foundation.org/chaum/lnd-tor@sha256:72812ed85cda537953ba3020ce532ff17ce84b3e4c03f6c0eb2decc4c3f933be",
+        "source.archipelago-foundation.org/lfg2025/lnd-tor@sha256:f939e2e18f44fbcd547102e349e575ca70cb8de53716719e7e464ebb774e3904",
         "docker.io/library/lnd-tor@sha256:f939e2e18f44fbcd547102e349e575ca70cb8de53716719e7e464ebb774e3904",
     ] {
         assert!(lnd_dependency::qualified_image(&pull_manifest("lnd-tor", unqualified)).is_err());
@@ -23,7 +24,7 @@ async fn lnd_dependency_fixture() -> (Arc<MockRuntime>, ProdContainerOrchestrato
     orch.insert_manifest_for_test(
         pull_manifest(
             "lnd-tor",
-            "source.archipelago-foundation.org/lfg2025/lnd-tor:1.0.0",
+            "source.archipelago-foundation.org/chaum/lnd-tor:1.0.0",
         ),
         PathBuf::from("/synthetic"),
     )
