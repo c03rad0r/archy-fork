@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.0.3-alpha (2026-11-07)
+
+- Keep the signer alternative below the primary password Login action, retaining the Companion inset corrections and My Apps-aligned dashboard counts.
+- Preserve the separately verified administrator recovery route during guarded runtime migration, without granting administrator privileges to the application runtime.
+- Bind each target's OS transaction to its own signed manifest while sharing the exact backend and frontend artifacts; preserve package inventory, boot-state and signature checks.
+
+Guarded test deployment, installed preservation and operator signing/publication remain separate gates. These notes do not claim that an OS transaction or full backend cutover has already run on installed nodes.
+
 ## v2.0.2-alpha (2026-11-06)
 
 - Carry forward the 2.0.1-alpha source improvements and acquire the qualified LND Tor image from the maintained `chaum` package namespace, preserving its immutable digest.

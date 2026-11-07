@@ -1,9 +1,11 @@
 # Release OTA and ISO from immutable reviewed source
 
-Current target: **2.0.2-alpha**. The numeric patch must exceed deployed
+Current target: **2.0.3-alpha**. The numeric patch must exceed deployed
 `2.0.0-alpha+uat`: the updater ignores suffixes when comparing versions.
-The existing `v2.0.1-alpha` source tag is retained unchanged; package namespace
-and network-preservation corrections belong to this new version boundary.
+The existing `v2.0.1-alpha` and `v2.0.2-alpha` source tags are retained unchanged.
+Administrator-recovery and target-specific manifest corrections belong to this
+successor source boundary. See `target-specific-release-manifests.md`: guarded
+target test deployments precede final release publication.
 
 ## 1. Lead-owned review and freeze
 
@@ -22,10 +24,10 @@ supported). Record HEAD and the annotated tag object, not just its peeled commit
 
 ```bash
 git status --short
-git rev-parse HEAD refs/tags/v2.0.2-alpha refs/tags/v2.0.2-alpha^{commit}
-python3 scripts/check-git-mirrors.py --local --ref refs/tags/v2.0.2-alpha
+git rev-parse HEAD refs/tags/v2.0.3-alpha refs/tags/v2.0.3-alpha^{commit}
+python3 scripts/check-git-mirrors.py --local --ref refs/tags/v2.0.3-alpha
 python3 scripts/check-git-mirrors.py --local --all
-python3 scripts/release_payload.py source --version 2.0.2-alpha
+python3 scripts/release_payload.py source --version 2.0.3-alpha
 ```
 
 Both reviewed main and annotated tag objects must match both mirrors before
@@ -41,13 +43,13 @@ Qualified code59 is `0.5.39-debug`, SHA256
 `abaf9fe0e25f3bcad166790a7ad24b69cb7f9849bc20dc2210c88eec62a1ccaa`.
 
 ```bash
-bash scripts/create-release.sh 2.0.2-alpha --dry-run
-flock /tmp/opencode/release-heavy.lock bash scripts/create-release.sh 2.0.2-alpha
+bash scripts/create-release.sh 2.0.3-alpha --dry-run
+flock /tmp/opencode/release-heavy.lock bash scripts/create-release.sh 2.0.3-alpha
 ```
 
 This runs the release harness, locked/offline native backend build, frontend,
-AIUI and radio builds, then stages artifacts under `releases/v2.0.2-alpha/` and
-an **unsigned** manifest under `releases/pending/v2.0.2-alpha/manifest.json`.
+AIUI and radio builds, then stages artifacts under `releases/v2.0.3-alpha/` and
+an **unsigned** manifest under `releases/pending/v2.0.3-alpha/manifest.json`.
 There are no test bypass flags. Backend tests use the isolated runner. All full
 UI/Rust/ISO builds and heavy fixtures take the shared lock for the entire run.
 
@@ -96,7 +98,7 @@ QEMU boot is not physical install/reboot acceptance.
 After signing, artifact acceptance and explicit publication authority:
 
 ```bash
-flock /tmp/opencode/release-heavy.lock bash scripts/publish-release-assets.sh 2.0.2-alpha gitea-vps2
+flock /tmp/opencode/release-heavy.lock bash scripts/publish-release-assets.sh 2.0.3-alpha gitea-vps2
 ```
 
 The uploader checks clean tagged source, manifest source, exact mirrored refs,
