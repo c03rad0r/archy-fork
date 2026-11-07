@@ -15,6 +15,25 @@ import c01_access as access
 import c01_access_policy as policy
 
 
+class SudoPreservationTests(unittest.TestCase):
+    def test_default_still_requires_password(self):
+        self.assertNotIn(b'NOPASSWD', policy.sudo_policy('archipelago-admin'))
+
+    def test_explicit_choice_only_grants_separate_administrator(self):
+        rendered = policy.sudo_policy('archipelago-admin', 'preserve-verified-noninteractive')
+        self.assertEqual(rendered,
+            b'Defaults env_reset\nDefaults use_pty\nroot ALL=(ALL:ALL) ALL\n'
+            b'archipelago-admin ALL=(ALL:ALL) NOPASSWD: ALL\n')
+        for name in ('archipelago', 'c01-manager', 'c01-authority', '%sudo', 'root'):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                policy.sudo_policy(name, 'preserve-verified-noninteractive')
+
+    def test_unknown_authentication_choice_refused(self):
+        for choice in ('', 'nopasswd', True, None):
+            with self.subTest(choice=choice), self.assertRaises(ValueError):
+                policy.sudo_policy('archipelago-admin', choice)
+
+
 class SSHPolicyTests(unittest.TestCase):
     names = ['archipelago', 'c01-manager', 'c01-authority']
 
@@ -149,6 +168,7 @@ class EvidenceTests(unittest.TestCase):
 class RecoveryTests(unittest.TestCase):
     def setUp(self):
         self.policy = types.SimpleNamespace(digest='reviewed', value={
+            'version': 1,
             'cohorts': [{'path': '/sys/fs/cgroup/old.service', 'members': {'42': 789}}],
             'copies': [{'disposition': 'quarantine-known-copy', 'identity': [1, 2, 1000, 1000, 384]}]})
         self.record = {'state': 'retired', 'configuration_sha256': 'reviewed', 'boot': 'previous', 'evidence': {

@@ -134,10 +134,15 @@ def atomic(path, raw, mode=0o600):
         os.close(parent)
 
 
-def sudo_policy(operator):
+def sudo_policy(operator, authentication="password"):
+    require(authentication in ("password", "preserve-verified-noninteractive"),
+            "finite administrator sudo authentication choice required")
+    require(authentication == "password" or operator == "archipelago-admin",
+            "noninteractive preservation is restricted to the separate administrator")
+    tag = "NOPASSWD: " if authentication == "preserve-verified-noninteractive" else ""
     # No include, group, netgroup, LDAP or runtime-specific positive grant.
     return ('Defaults env_reset\nDefaults use_pty\nroot ALL=(ALL:ALL) ALL\n' +
-            operator + ' ALL=(ALL:ALL) ALL\n').encode()
+            operator + ' ALL=(ALL:ALL) ' + tag + 'ALL\n').encode()
 
 
 def polkit_policy(names):
@@ -187,6 +192,10 @@ class Policy:
                             'broker_cgroup', 'supervisor_cgroup', 'inventory_scope', 'authorization'}
         if v.get('version') in (2,3): fields.add('d09_workspace')
         if v.get('version')==3: fields.add('migration_layout')
+        if 'operator_sudo_authentication' in v:
+            require(v.get('version') == 3 and v['operator_sudo_authentication'] in
+                    ('password', 'preserve-verified-noninteractive'), 'administrator sudo appointment')
+            fields.add('operator_sudo_authentication')
         require(set(v) == fields,
                 'access manifest schema')
         require(type(v['version']) is int and v['version'] in (1,2,3) and
@@ -265,7 +274,7 @@ class Policy:
         staged = {name: read(STAGED / name, True) for name in TARGETS}
         require(all(sha(raw) == v['files'][name]['after'] for name, raw in staged.items()),
                 'staged policy digest changed')
-        require(staged['sudoers'] == sudo_policy(v['operator']['name']) and
+        require(staged['sudoers'] == sudo_policy(v['operator']['name'], v.get('operator_sudo_authentication', 'password')) and
                 staged['polkit'] == polkit_policy(self.names), 'finite privilege policy differs')
         ssh_baseline(staged['sshd'], self.names, v['files']['sshd']['before'])
         for name in ('cron-deny', 'at-deny'):
