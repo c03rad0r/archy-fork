@@ -19,6 +19,7 @@ OUTPUT_FILE="manifest.json"
 BACKEND_BINARY=""
 FRONTEND_ARCHIVE=""
 OS_PLAN=""
+TARGET_SPECIFIC=0
 BASE_URL="https://source.archipelago-foundation.org/lfg2025/archy/releases/download"
 
 usage() {
@@ -31,6 +32,7 @@ usage() {
     echo "  --backend PATH       Path to backend binary [default: auto-detect]"
     echo "  --frontend PATH      Path to frontend archive [default: auto-detect]"
     echo "  --os-plan PATH       Exact release-bound os-update-plan.json [required]"
+    echo "  --target-specific    Use a content-addressed OS-plan asset (shared app artifacts)"
     echo "  --base-url URL       Base download URL [default: Gitea release attachments]"
     exit 1
 }
@@ -44,6 +46,7 @@ while [[ $# -gt 0 ]]; do
         --backend) BACKEND_BINARY="$2"; shift 2 ;;
         --frontend) FRONTEND_ARCHIVE="$2"; shift 2 ;;
         --os-plan) OS_PLAN="$2"; shift 2 ;;
+        --target-specific) TARGET_SPECIFIC=1; shift ;;
         --base-url) BASE_URL="$2"; shift 2 ;;
         -h|--help) usage ;;
         *) echo "Unknown option: $1"; usage ;;
@@ -356,12 +359,12 @@ else
 fi
 
 # Read changelog from CHANGELOG.md if available
-COMPONENTS=$(python3 - "$COMPONENTS" "$OS_PLAN" "$VERSION" "$BASE_URL" "$SCRIPT_DIR" <<'PY'
+COMPONENTS=$(python3 - "$COMPONENTS" "$OS_PLAN" "$VERSION" "$BASE_URL" "$SCRIPT_DIR" "$TARGET_SPECIFIC" <<'PY'
 import json, pathlib, sys
 sys.path.insert(0, sys.argv[5])
 from release_payload import os_component
 components = json.loads(sys.argv[1])
-components.append(os_component(pathlib.Path(sys.argv[2]), sys.argv[3], sys.argv[4]))
+components.append(os_component(pathlib.Path(sys.argv[2]), sys.argv[3], sys.argv[4], content_addressed=sys.argv[6] == '1'))
 print(json.dumps(components))
 PY
 )

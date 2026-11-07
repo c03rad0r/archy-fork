@@ -4,18 +4,24 @@
 set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO"
-UNBUNDLED=1 RC_OVERRIDE=''
+UNBUNDLED=1 RC_OVERRIDE='' TARGET_PLAN=''
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --bundled) UNBUNDLED=0; shift ;;
         --rc) RC_OVERRIDE="${2:?--rc requires a number}"; shift 2 ;;
+        --os-plan-sha256) TARGET_PLAN="${2:?--os-plan-sha256 requires a digest}"; shift 2 ;;
         *) echo "Unsupported flag: $1 (release gates cannot be skipped)" >&2; exit 2 ;;
     esac
 done
 [[ "$RC_OVERRIDE" = '' || "$RC_OVERRIDE" =~ ^[0-9]+$ ]] || exit 2
+[[ "$TARGET_PLAN" = '' || "$TARGET_PLAN" =~ ^[0-9a-f]{64}$ ]] || exit 2
 VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("core/archipelago/Cargo.toml", "rb"))["package"]["version"])')
 SOURCE_COMMIT=$(python3 scripts/release_payload.py source --version "$VERSION")
 MANIFEST="$REPO/releases/pending/v$VERSION/manifest.json"
+if [ -n "$TARGET_PLAN" ]; then
+    MANIFEST="$REPO/releases/pending/v$VERSION/targets/$TARGET_PLAN/manifest.json"
+    test "$TARGET_PLAN" = "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["os_update"]["plan_sha256"])' "$MANIFEST")"
+fi
 ARTIFACTS="$REPO/releases/v$VERSION"
 BACKEND="$ARTIFACTS/archipelago"
 FRONTEND="$ARTIFACTS/archipelago-frontend-$VERSION.tar.gz"
