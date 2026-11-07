@@ -46,7 +46,11 @@ def validate(policy,runtime):
             if type(producer) is dict and producer.get('kind')=='retained-container-v1':
                 c01_retained_producer.validate(producer,doc['target_cgroup'])
             elif producer!={'kind':'exact'}:
-                if type(producer) is not dict or set(producer)!={'kind','container_name','image_id'} or producer['kind']!='container-payload' or not re.fullmatch('[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}',producer['container_name']) or not re.fullmatch('[0-9a-f]{64}',producer['image_id']):raise ValueError('runtime producer selector')
+                fields={'kind','container_name','image_id'}
+                if type(producer) is not dict or set(producer) not in (fields,fields|{'payload_principal'}) or producer['kind']!='container-payload' or not re.fullmatch('[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}',producer['container_name']) or not re.fullmatch('[0-9a-f]{64}',producer['image_id']):raise ValueError('runtime producer selector')
+                if 'payload_principal' in producer:
+                    principal=producer['payload_principal']
+                    if type(principal) is not list or len(principal)!=2 or any(type(n) is not int or not 0<n<2**32-1 for n in principal):raise ValueError('mapped payload principal')
                 if not doc['target_cgroup'].endswith('.service'):raise ValueError('payload requires stable service cgroup')
             if type(doc['source_bindings']) is not list or not 1<=len(doc['source_bindings'])<=512:raise ValueError('source binding bound')
             for binding in doc['source_bindings']:
