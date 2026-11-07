@@ -74,7 +74,13 @@ def producer_group(policy,route,actor):
         init=state.get('pid')
         if type(init) is not int or init<=1 or state.get('state')!=3:raise ValueError('payload container is not running')
         if os.readlink(f'/proc/{init}/ns/pid')!=os.readlink(f'/proc/{actor["pid"]}/ns/pid'):raise ValueError('payload PID namespace differs')
-        if process(init)['group']!=actual:raise ValueError('payload init cgroup differs')
+        initial=process(init)
+        if initial['group']!=actual:raise ValueError('payload init cgroup differs')
+        if 'payload_principal' in selector:
+            uid,gid=selector['payload_principal']
+            if actor['uids']!=[uid]*4 or actor['gids']!=[gid]*4 or initial['uids']!=[uid]*4 or initial['gids']!=[gid]*4:
+                raise ValueError('mapped payload principal differs')
+            if os.readlink(f'/proc/{init}/ns/user')!=os.readlink(f'/proc/{actor["pid"]}/ns/user'):raise ValueError('payload user namespace differs')
     except sqlite3.Error:raise ValueError('runtime producer metadata unavailable') from None
     finally:connection.close()
     return actual
@@ -244,7 +250,9 @@ class Target:
                 self.guard=c01_retained_producer.Guard(policy,route,self.identity,process)
                 self.actual_group=self.identity['group']
             else:self.actual_group=producer_group(policy,route,self.identity)
-            if route['target']=='runtime' and self.guard is None and self.identity['gids']!=[policy.runtime['runtime_gid']]*4:raise ValueError('runtime endpoint group identity')
+            if route['target']=='runtime' and self.guard is None:
+                expected_gid=(selector['payload_principal'][1] if selector.get('kind')=='container-payload' and 'payload_principal' in selector else policy.runtime['runtime_gid'])
+                if self.identity['gids']!=[expected_gid]*4:raise ValueError('runtime endpoint group identity')
             if route['target']=='managed':
                 expected_gid=(policy.runtime or {}).get('manager_gid',route['target_uid'])
                 if self.identity['gids']!=[expected_gid]*4:raise ValueError('managed endpoint group identity')

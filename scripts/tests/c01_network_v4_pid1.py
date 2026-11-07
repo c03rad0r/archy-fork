@@ -198,9 +198,11 @@ ExecStop=/usr/bin/podman stop --ignore --time 1 {retained_id}
         bindings=[source,'tcp',port,'127.0.0.1' if source=='managed' else address]
         doc=dict(app_id=name,manifest_sha256='b'*64,loopback_ports=[['tcp',port]],target_cgroup=group,
             source_bindings=[bindings],target_addresses=[address],producer={'kind':'container-payload','container_name':name,'image_id':image})
-        route(f'app/{name}/tcp/{port}/{source}',source,'runtime',port,[bindings[3]],address,port,1000,group,doc)
+        mapped=name=='fixture-alias'
+        if mapped:doc['producer']['payload_principal']=[100099,100100]
+        route(f'app/{name}/tcp/{port}/{source}',source,'runtime',port,[bindings[3]],address,port,100099 if mapped else 1000,group,doc)
         put('/etc/systemd/user/'+name+'.service',f'''[Service]
-ExecStart=/usr/bin/podman run --pull=never --name={name} --network=host --cgroups=split --security-opt=no-new-privileges -v /var/lib/archipelago/fixture-data:/data:ro {image} /server {address} {port}
+ExecStart=/usr/bin/podman run --pull=never --name={name} {'--user=100:101' if mapped else ''} --network=host --cgroups=split --security-opt=no-new-privileges -v /var/lib/archipelago/fixture-data:/data:ro {image} /server {address} {port}
 Delegate=yes
 ExecStop=/usr/bin/podman stop --time=1 {name}
 ExecStopPost=-/usr/bin/podman rm {name}
@@ -259,6 +261,7 @@ KillMode=control-group
     for name,app_id in (('fixture','fixture'),('fixture-alias','fixture-alias'),('fixture-retained','retained-fixture')):
         pid=wait(lambda:int(user('podman','inspect','--format','{{.State.Pid}}',name).strip()),'actual payload PID')
         actual=network.process(pid)
+        if name=='fixture-alias':assert actual['uids']==[100099]*4 and actual['gids']==[100100]*4,actual
         assert list(actual['net'])==policy['namespaces']['runtime'],{'container':name,'process':actual,'expected_runtime':policy['namespaces']['runtime']}
         print(json.dumps({'payload':name,'process':actual}),flush=True)
         observed_policy=network.Policy()
@@ -301,6 +304,8 @@ KillMode=control-group
         assert seen['discovered']!=role and seen['addresses']
         print(json.dumps({'dns_sd_role':role,**seen}),flush=True)
     assert b'backend-retained-marker' in request('198.51.100.2',19003)[1]
+    user('systemctl','--user','restart','fixture-alias.service')
+    wait(lambda:b'backend-retained-marker' in request('198.51.100.2',19003)[1],'mapped non-root payload recreation and registration')
     assert b'website-fips-marker' in request('fd00:20::2',32000)[1]
     assert b'website-tor-marker' in request('127.0.0.1',32100)[1]
     assert request('fd00:20::2',5679,path='/health')[0]==200
@@ -332,6 +337,7 @@ KillMode=control-group
     wait(lambda:b'backend-retained-marker' in request('127.0.0.1',19005)[1],'retained keeper invocation re-registration')
     assert user('podman','inspect','--format','{{.Id}}','fixture-retained').strip()==retained_before==retained_id
     print(json.dumps({'passed':True,'real_gate_http_tls_ipv4_ipv6':True,'actual_podman_recreation':True,
+        'mapped_nonroot_payload_recreation':True,
         'data_inode_preserved':True,'private_alias':True,'fips_transport_ipv6':True,'exact_id_external_scope_restart':True,
         'observer_user_bus_visible_operator_homes_hidden':True,
         'complete_listener_lease':json.loads(Path('/run/network-supervisor-ready.json').read_text())['listeners'],

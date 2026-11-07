@@ -132,6 +132,8 @@ def validate_route(route, manifests, runtime=None, address_version=1):
             allowed_uids={runtime['runtime_uid']} if runtime is not None else set()
             selector=doc.get('producer',{})
             if selector.get('kind')=='retained-container-v1':allowed_uids.add(selector['payload_principal'][0])
+            if selector.get('kind')=='container-payload' and 'payload_principal' in selector:
+                allowed_uids={selector['payload_principal'][0]}
             if runtime is None or route['target_uid'] not in allowed_uids or not route['target_cgroup'].startswith(runtime['user_cgroup'].rstrip('/')+'/'):
                 raise ValueError('runtime endpoint principal/hierarchy')
         if route['target_cgroup'] != doc['target_cgroup']:

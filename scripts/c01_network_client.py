@@ -42,7 +42,10 @@ class NetworkLease:
             if manager_uid is not None:
                 route=self.policy.routes.get('management')
                 if route is None or route['target_uid']!=manager_uid:raise ValueError('network manager appointment')
-            if runtime_uid is not None and any(r['target_uid']!=runtime_uid for r in policy['routes'] if r['target']=='runtime'):
+            # Policy has already validated each route's explicit producer
+            # principal. The runtime account need not equal a container's
+            # subordinate UID; bind the account appointment itself here.
+            if runtime_uid is not None and (self.policy.runtime is None or self.policy.runtime['runtime_uid']!=runtime_uid):
                 raise ValueError('network runtime appointment')
             self.channel.settimeout(3);self.channel.connect(str(CONTROL))
             pid,uid,gid=struct.unpack('3i',self.channel.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))
