@@ -79,6 +79,7 @@ stage "demo-rpc-parity" timeout 120 node neode-ui/scripts/mock-rpc-parity.mjs
 stage "demo-resumable-uploads" timeout 120 node --test neode-ui/scripts/demo-upload-test.mjs
 stage "companion-signature-regression" python3 scripts/tests/test_companion_apk_verification.py
 stage "release-payload-regression" python3 scripts/tests/test_release_payload.py
+stage "admission-high-descriptor-regression" python3 scripts/tests/test_c01_admission_fds.py
 stage "execution-profile-fixture-regression" python3 scripts/tests/test_exec_profile_fixture.py
 stage "cargo-fmt"        timeout 240 cargo fmt --manifest-path core/Cargo.toml --all --check
 stage "app-build-contexts" python3 tests/regression/app-build-contexts.py

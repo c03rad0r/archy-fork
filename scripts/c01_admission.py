@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import select
+import resource
 import socket
 import stat
 import struct
@@ -49,6 +50,25 @@ FIPS_ASSETS['wg.public']='/etc/archipelago-fips-wg/wg.public'
 
 def require(ok,reason):
     if not ok:raise ValueError('native admission: '+reason)
+
+
+def read_ready(descriptor, timeout=0):
+    # The complete frontend may pin up to 2048 files before pidfds are opened.
+    # poll has no select FD_SETSIZE ceiling and reports HUP/ERR/NVAL as ready,
+    # preserving fail-closed lifetime and control-channel revocation checks.
+    poller=select.poll()
+    poller.register(descriptor,select.POLLIN)
+    return bool(poller.poll(int(timeout*1000)))
+
+
+def prepare_descriptor_budget():
+    # Accommodate the declared 2048-asset closure plus policy/process handles.
+    # Change only this checker's soft limit, within its existing hard allowance;
+    # never lower an already larger limit or change the administrator's ceiling.
+    soft,hard=resource.getrlimit(resource.RLIMIT_NOFILE)
+    if soft!=resource.RLIM_INFINITY and soft<4096:
+        require(hard==resource.RLIM_INFINITY or hard>=4096,'descriptor budget below supported asset closure')
+        resource.setrlimit(resource.RLIMIT_NOFILE,(4096,hard))
 
 
 def identity(meta):return (meta.st_dev,meta.st_ino,meta.st_size,meta.st_mtime_ns,meta.st_ctime_ns,meta.st_mode,meta.st_uid,meta.st_gid)
@@ -145,6 +165,7 @@ class Contract:
         require(hashlib.sha256(self.raw).hexdigest()==launch['admission_sha256'],'policy binding')
         self.value=json.loads(self.raw,object_pairs_hook=c01_network_owner.exact)
         validate(self.value,launch)
+        prepare_descriptor_budget()
         self.paths=dict(ASSETS)
         for mapping in SERVICE_ASSETS.values():self.paths.update(mapping)
         try:
@@ -223,7 +244,7 @@ class Contract:
                         require(0<len(argv)<=16384 and hashlib.sha256(argv).hexdigest()==self.value['service_argv_sha256'][name],
                                 'service command differs from appointment '+name)
                     if name not in self.processes:self.processes[name]=(pid,os.pidfd_open(pid))
-                    require(pid==self.processes[name][0] and not select.select([self.processes[name][1]],[],[],0)[0],'service process lifetime '+name)
+                    require(pid==self.processes[name][0] and not read_ready(self.processes[name][1]),'service process lifetime '+name)
         interfaces=self.command('wg',['show','interfaces']).split()
         if self.value['services']['wg']!='running':require('wg0' not in interfaces,'unexpected managed WG interface')
         else:
@@ -248,14 +269,14 @@ class Hold:
             try:
                 while True:
                     contract.check();packet(control,b'ADMISSION_HELD')
-                    if select.select([control],[],[],.5)[0]:raise ValueError('admission checker revoked')
+                    if read_ready(control,.5):raise ValueError('admission checker revoked')
             finally:contract.close()
         self.record=owner.children.spawn('admission',child,())
         owner.wait(self.record,b'ADMISSION_HELD',0,0,time.clock_gettime_ns(time.CLOCK_BOOTTIME)+10_000_000_000)
         self.deadline=time.clock_gettime(time.CLOCK_BOOTTIME)+3
 
     def check(self):
-        while select.select([self.record.channel],[],[],0)[0]:
+        while read_ready(self.record.channel):
             raw,anc,flags,_=self.record.channel.recvmsg(65,socket.CMSG_SPACE(12),socket.MSG_CMSG_CLOEXEC)
             require(raw==b'ADMISSION_HELD' and flags&~socket.MSG_CMSG_CLOEXEC==0 and
                     anc==[(socket.SOL_SOCKET,socket.SCM_CREDENTIALS,struct.pack('3i',self.record.pid,0,0))],'checker credentials/progress')
