@@ -234,6 +234,9 @@ pub struct FipsStatus {
     /// Tor until the anchor is reachable."
     #[serde(default)]
     pub anchor_connected: bool,
+    /// An unavailable protected observation is not evidence of host health.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observation_error: Option<String>,
 }
 
 impl FipsStatus {
@@ -244,6 +247,47 @@ impl FipsStatus {
     /// "at least one authenticated peer matches a public or configured
     /// seed anchor", not just "fips.v0l.io specifically").
     pub async fn query(data_dir: &Path) -> Self {
+        if crate::host_access::installed() {
+            return match service::public_facts().await {
+                Ok(facts) => {
+                    let service_active =
+                        facts.service_state == "active" || facts.upstream_service_state == "active";
+                    let mut anchor_npubs = vec![service::PUBLIC_ANCHOR_NPUB.to_string()];
+                    if let Ok(seed) = anchors::load(data_dir).await {
+                        anchor_npubs.extend(seed.into_iter().map(|a| a.npub));
+                    }
+                    let (authenticated_peer_count, anchor_connected) = if service_active {
+                        service::peer_connectivity_summary(&anchor_npubs).await
+                    } else {
+                        (0, false)
+                    };
+                    Self {
+                        installed: facts.installed,
+                        version: facts.version,
+                        service_state: facts.service_state,
+                        upstream_service_state: facts.upstream_service_state,
+                        service_active,
+                        key_present: facts.key_present,
+                        npub: facts.npub,
+                        authenticated_peer_count,
+                        anchor_connected,
+                        observation_error: None,
+                    }
+                }
+                Err(_) => Self {
+                    installed: false,
+                    version: None,
+                    service_state: "unknown".into(),
+                    upstream_service_state: "unknown".into(),
+                    service_active: false,
+                    key_present: false,
+                    npub: None,
+                    authenticated_peer_count: 0,
+                    anchor_connected: false,
+                    observation_error: Some("Protected host FIPS observation unavailable".into()),
+                },
+            };
+        }
         let identity_dir = identity_dir_from(data_dir);
         let installed = service::package_installed().await;
         let version = if installed {
@@ -286,6 +330,7 @@ impl FipsStatus {
             npub,
             authenticated_peer_count,
             anchor_connected,
+            observation_error: None,
         }
     }
 }

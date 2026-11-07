@@ -12,9 +12,23 @@ use tokio::process::Command;
 
 use super::DAEMON_PUB_PATH;
 
+pub(crate) async fn public_facts() -> Result<crate::host_access::capabilities::fips_facts::Facts> {
+    let bytes =
+        crate::host_access::execute(crate::host_access::capabilities::Operation::FipsPublicFacts)
+            .await?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
 /// `systemctl is-active <unit>` → "active" / "inactive" / "failed" / "masked"
 /// / "unknown". Never errors; returns "unknown" on any failure.
 pub async fn unit_state(unit: &str) -> String {
+    if crate::host_access::installed() {
+        return match (unit, public_facts().await) {
+            (super::SERVICE_UNIT, Ok(facts)) => facts.service_state,
+            (super::UPSTREAM_SERVICE_UNIT, Ok(facts)) => facts.upstream_service_state,
+            _ => "unknown".into(),
+        };
+    }
     match Command::new("systemctl")
         .args(["is-active", unit])
         .output()
@@ -34,6 +48,13 @@ pub async fn unit_state(unit: &str) -> String {
 
 /// Whether systemd knows about `unit`.
 pub async fn unit_exists(unit: &str) -> bool {
+    if crate::host_access::installed() {
+        return match (unit, public_facts().await) {
+            (super::SERVICE_UNIT, Ok(facts)) => facts.managed_unit_present,
+            (super::UPSTREAM_SERVICE_UNIT, Ok(facts)) => facts.upstream_unit_present,
+            _ => false,
+        };
+    }
     Command::new("systemctl")
         .args(["cat", unit])
         .output()
@@ -44,6 +65,9 @@ pub async fn unit_exists(unit: &str) -> bool {
 
 /// Whether the `fips` debian package is installed on the host.
 pub async fn package_installed() -> bool {
+    if crate::host_access::installed() {
+        return public_facts().await.is_ok_and(|facts| facts.installed);
+    }
     // dpkg-query -W -f='${Status}' fips → "install ok installed" when present.
     let out = Command::new("dpkg-query")
         .args(["-W", "-f=${Status}", "fips"])
@@ -59,6 +83,12 @@ pub async fn package_installed() -> bool {
 
 /// `fipsctl --version` output stripped of the "fipsctl " prefix if present.
 pub async fn daemon_version() -> Result<String> {
+    if crate::host_access::installed() {
+        return public_facts()
+            .await?
+            .version
+            .context("Host FIPS version unavailable");
+    }
     let out = Command::new("fipsctl")
         .arg("--version")
         .output()
@@ -330,6 +360,9 @@ pub async fn connected_peer_endpoints() -> Vec<crate::fips::endpoints::Connected
 /// Upstream writes the key as a bech32 string (`npub1…`); older builds may
 /// have written 32 raw bytes, so we accept either form.
 pub async fn read_upstream_npub() -> Result<Option<String>> {
+    if crate::host_access::installed() {
+        return Ok(public_facts().await?.npub);
+    }
     let bytes = match tokio::fs::read(DAEMON_PUB_PATH).await {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),

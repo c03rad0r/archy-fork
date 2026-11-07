@@ -362,6 +362,20 @@ init()
               </button>
             </div>
             <div class="overflow-y-auto flex-1 min-h-0 space-y-6 pr-1">
+              <!-- v2.0.2-alpha -->
+              <div>
+                <div class="flex items-center gap-2 mb-3">
+                  <span class="text-xs font-mono px-2 py-0.5 rounded bg-orange-500/20 text-orange-300">v2.0.2-alpha</span>
+                  <span class="text-xs text-white/40">November 6, 2026</span>
+                </div>
+                <div class="space-y-3 text-sm text-white/80 pl-3 border-l border-white/10">
+                  <p>Carry forward the 2.0.1-alpha source improvements and acquire the qualified LND Tor image from the maintained chaum package namespace, preserving its immutable digest.</p>
+                  <p>Ship Companion 0.5.39-debug (build 59) with corrected late, rotation and document-replacement insets, retaining its existing package and signing identity.</p>
+                  <p>Count user-facing apps consistently with My Apps, label Installed and Running separately, and keep sign-in activity notices clear of the status bar and mobile navigation.</p>
+                  <p>Preserve authenticated app gates, discovery, IPv4/IPv6 routes and exact retained-container identities through the guarded network-migration path.</p>
+                  <p>Keep network observer home directories hidden while exposing their explicitly appointed read-only runtime socket directory.</p>
+                </div>
+              </div>
               <!-- v2.0.1-alpha -->
               <div>
                 <div class="flex items-center gap-2 mb-3">

@@ -27,7 +27,7 @@ import types
 import sys
 
 if __name__=='__main__':
-    for name in ('c01_network','c01_endpoints','runtime_uplink','c01_uplink'):
+    for name in ('c01_network','c01_endpoints','runtime_uplink','c01_uplink','c01_network_mdns','c01_retained_producer','c01_network_plan'):
         source=Path(__file__).resolve().with_name(name+'.py')
         for part in [source,*source.parents]:
             meta=part.lstat()
@@ -35,8 +35,49 @@ if __name__=='__main__':
         module=types.ModuleType(name);module.__file__=str(source);sys.modules[name]=module
         exec(compile(source.read_bytes(),str(source),'exec'),module.__dict__)
 import c01_network as namespaces
-from c01_endpoints import validate_route, source_addresses, target_address
+from c01_endpoints import validate_route, source_addresses, target_address, target_port, source_binding_conflict
 import c01_uplink
+import c01_network_plan
+import c01_network_mdns
+import c01_retained_producer
+
+
+def gate_peer_header(client):
+    """Kernel-observed peer, not an HTTP header supplied by the caller."""
+    family=client.family
+    source=client.getpeername();destination=client.getsockname()
+    if family not in (socket.AF_INET,socket.AF_INET6):raise ValueError('gate peer family')
+    body=socket.inet_pton(family,source[0])+socket.inet_pton(family,destination[0])+struct.pack('!HH',source[1],destination[1])
+    return b'\r\n\r\n\0\r\nQUIT\n'+bytes((0x21,0x11 if family==socket.AF_INET else 0x21))+struct.pack('!H',len(body))+body
+
+
+def producer_group(policy,route,actor):
+    expected=route['target_cgroup'];actual=actor['group']
+    doc=getattr(policy,'manifests',{}).get(route.get('projection_sha256'),{})
+    selector=doc.get('producer',{'kind':'exact'})
+    if selector['kind']=='exact':
+        if actual!=expected:raise ValueError('endpoint producer cgroup')
+        return actual
+    if route['target']!='runtime' or selector['kind']!='container-payload':raise ValueError('producer selector realm')
+    match=re.fullmatch(re.escape(expected)+r'/libpod-payload-([0-9a-f]{64})',actual)
+    if not match:raise ValueError('payload outside appointed service')
+    import sqlite3
+    try:connection=sqlite3.connect('file:/var/lib/archipelago/containers/storage/db.sql?mode=ro',uri=True,timeout=.25)
+    except sqlite3.Error:raise ValueError('runtime producer metadata unavailable') from None
+    try:
+        connection.execute('PRAGMA query_only=ON')
+        config=connection.execute('SELECT JSON FROM ContainerConfig WHERE ID=?',(match[1],)).fetchone()
+        state=connection.execute('SELECT JSON FROM ContainerState WHERE ID=?',(match[1],)).fetchone()
+        if config is None or state is None:raise ValueError('payload container absent from retained runtime')
+        config=json.loads(config[0]);state=json.loads(state[0])
+        if config.get('name')!=selector['container_name'] or config.get('rootfsImageID')!=selector['image_id'] or config.get('id')!=match[1]:raise ValueError('payload configuration identity differs')
+        init=state.get('pid')
+        if type(init) is not int or init<=1 or state.get('state')!=3:raise ValueError('payload container is not running')
+        if os.readlink(f'/proc/{init}/ns/pid')!=os.readlink(f'/proc/{actor["pid"]}/ns/pid'):raise ValueError('payload PID namespace differs')
+        if process(init)['group']!=actual:raise ValueError('payload init cgroup differs')
+    except sqlite3.Error:raise ValueError('runtime producer metadata unavailable') from None
+    finally:connection.close()
+    return actual
 
 CONFIG=Path('/etc/archipelago-c01/endpoints.json')
 CONTROL=Path('/run/archipelago-c01-network/control.sock')
@@ -94,15 +135,16 @@ class Policy:
         self.path=path;raw=protected_read(path);self.sha=digest(raw)
         self.value=json.loads(raw,object_pairs_hook=exact)
         v=self.value
-        if type(v) is not dict or type(v.get('version')) is not int or v['version'] not in (1,2,3) or set(v)!=({'version','namespaces','manifests','routes'} | ({'uplink'} if v['version'] in (2,3) else set())):
+        if type(v) is not dict or type(v.get('version')) is not int or v['version'] not in (1,2,3,4) or set(v)!=({'version','namespaces','manifests','routes'} | ({'uplink'} if v['version'] in (2,3,4) else set()) | ({'mdns'} if v['version']==4 and 'mdns' in v else set())):
             raise ValueError('endpoint policy schema')
         self.uplink=None
-        if v['version'] in (2,3):c01_uplink.validate(v['uplink'])
-        if type(v['namespaces']) is not dict or set(v['namespaces'])!={'host','managed','runtime'} or type(v['manifests']) is not list or len(v['manifests'])>128 or type(v['routes']) is not list or not 1<=len(v['routes'])<=64:
+        if v['version'] in (2,3,4):c01_uplink.validate(v['uplink'])
+        bound=128 if v['version']==4 else 64
+        if type(v['namespaces']) is not dict or set(v['namespaces'])!={'host','managed','runtime'} or type(v['manifests']) is not list or len(v['manifests'])>128 or type(v['routes']) is not list or not 1<=len(v['routes'])<=bound:
             raise ValueError('endpoint policy bounds')
         self.runtime_raw=None
         runtime=None
-        if any('runtime' in (r.get('source'),r.get('target')) for r in v['routes'] if type(r) is dict):
+        if any('runtime' in (r.get('source'),r.get('target')) or r.get('name','').startswith(('gate/','native/')) for r in v['routes'] if type(r) is dict):
             self.runtime_raw=protected_read(RUNTIME_CONFIG)
             runtime=json.loads(self.runtime_raw,object_pairs_hook=exact)
             uid=runtime['runtime_uid']
@@ -111,9 +153,13 @@ class Policy:
             account=pwd.getpwnam(runtime['runtime_user'])
             if (account.pw_uid,account.pw_gid)!=(uid,runtime['runtime_gid']):raise ValueError('runtime account differs from appointment')
         self.runtime=runtime
+        self.retained_manager=None
+        if v['version']==4:c01_network_plan.validate(v,runtime)
         manifests={}
         for doc in v['manifests']:
-            if type(doc) is not dict or set(doc)!={'app_id','manifest_sha256','loopback_ports','target_cgroup'} or not isinstance(doc['loopback_ports'],list):raise ValueError('manifest projection schema')
+            fields={'app_id','manifest_sha256','loopback_ports','target_cgroup'}
+            if v['version']==4 and 'producer' in doc:fields.update(('producer','source_bindings','target_addresses'))
+            if type(doc) is not dict or set(doc)!=fields or not isinstance(doc['loopback_ports'],list):raise ValueError('manifest projection schema')
             if type(doc['manifest_sha256']) is not str or len(doc['manifest_sha256'])!=64 or any(c not in '0123456789abcdef' for c in doc['manifest_sha256']):raise ValueError('manifest byte digest')
             if type(doc['app_id']) is not str or not re.fullmatch('[a-z0-9][a-z0-9-]{0,63}',doc['app_id']):raise ValueError('manifest application identity')
             if not all(type(p) is list and len(p)==2 and p[0] in ('tcp','udp') and type(p[1]) is int and 0<p[1]<=65535 for p in doc['loopback_ports']):raise ValueError('manifest ports')
@@ -121,12 +167,14 @@ class Policy:
             if hashed in manifests:raise ValueError('duplicate projection')
             manifests[hashed]=doc
         self.routes={};ports=set()
+        self.manifests=manifests
         for r in v['routes']:
-            validate_route(r,manifests,runtime,address_version=3 if v['version']==3 else 1)
+            validate_route(r,manifests,runtime,address_version=v['version'] if v['version'] in (3,4) else 1)
             keys={(r['source'],r['protocol'],r['port'],address) for address in source_addresses(r)}
             if r['name'] in self.routes or keys & ports:raise ValueError('duplicate/ambiguous route')
+            if any(source_binding_conflict(a,b) for a in keys for b in ports):raise ValueError('overlapping wildcard publication')
             self.routes[r['name']]=r;ports.update(keys)
-        if len(ports)>64:raise ValueError('endpoint listener capability bound')
+        if len(ports)>(512 if v['version']==4 else bound):raise ValueError('endpoint listener capability bound')
         self.fds={}
         try:
             for role in ('host','managed','runtime'):
@@ -138,6 +186,7 @@ class Policy:
                 if list(namespaces.identity(fd))!=v['namespaces'][role]:raise ValueError('endpoint namespace appointment mismatch')
             if len({tuple(x) for x in v['namespaces'].values()})!=3:raise ValueError('endpoint namespaces must be distinct')
             self.home=os.open('/proc/self/ns/net',os.O_RDONLY|os.O_CLOEXEC)
+            self.next_address_check=0
         except BaseException:
             for fd in self.fds.values():os.close(fd)
             raise
@@ -148,50 +197,90 @@ class Policy:
             actual=namespaces.process_namespace(1) if role=='host' else namespaces.appointed(role)
             if list(actual)!=expected:raise ValueError('endpoint namespace lifetime replaced')
         if self.uplink is not None:self.uplink.check()
-    def socket(self,role,kind=socket.SOCK_STREAM):
+        if self.value['version']==4 and time.monotonic()>=self.next_address_check:
+            import ipaddress
+            observed=namespaces.namespace_operation(self.fds['host'],'host-addresses')
+            actual=set(observed['addresses'])
+            if 'mdns' in self.value and observed['interfaces'].get(self.value['mdns']['interface'])!=self.value['mdns']['ifindex']:raise ValueError('mDNS host interface replaced')
+            required={a for route in self.routes.values() if route['source']=='host' for a in source_addresses(route)
+                      if not ipaddress.ip_address(a).is_loopback and not ipaddress.ip_address(a).is_unspecified}
+            if not required<=actual:raise ValueError('appointed host ingress address disappeared')
+            fips={a for route in self.routes.values() if route['name'].startswith(('native/peer/','native/website-fips/')) for a in source_addresses(route)}
+            if not fips<=set(observed['fips_addresses']):raise ValueError('FIPS ingress address is not on the actual host FIPS interface')
+            self.next_address_check=time.monotonic()+1
+    def socket(self,role,kind=socket.SOCK_STREAM,family=socket.AF_INET):
         if kind not in (socket.SOCK_STREAM,socket.SOCK_DGRAM):raise ValueError('finite endpoint socket kind')
-        return namespaces.namespace_operation(self.fds[role],'tcp' if kind==socket.SOCK_STREAM else 'udp')
+        if family not in (socket.AF_INET,socket.AF_INET6):raise ValueError('finite endpoint socket family')
+        return namespaces.namespace_operation(self.fds[role],('tcp' if kind==socket.SOCK_STREAM else 'udp')+('6' if family==socket.AF_INET6 else ''))
     def close(self):
+        if self.retained_manager is not None:self.retained_manager.close();self.retained_manager=None
         if self.uplink is not None:self.uplink.close()
         for fd in [*self.fds.values(),self.home]:os.close(fd)
+
+
+def listener_address_matches(listener,route):
+    if route.get('name')=='native/mdns4/udp/5353/host' and listener.family!=socket.AF_INET:return False
+    address=listener.getsockname()[:2];expected=target_address(route);port=target_port(route)
+    if ':' in expected:
+        return listener.family==socket.AF_INET6 and address in ((expected,port),('::',port))
+    if listener.family==socket.AF_INET:
+        return address in ((expected,port),('0.0.0.0',port))
+    return (listener.family==socket.AF_INET6 and address==('::',port) and
+            listener.getsockopt(socket.IPPROTO_IPV6,socket.IPV6_V6ONLY)==0)
 
 
 class Target:
     def __init__(self,policy,route,pid,number):
         self.policy,self.route=policy,route
+        self.number=number
+        self.guard=None
         self.pidfd=os.pidfd_open(pid);self.listener=None;self.group=None
         try:
             self.identity=process(pid)
-            if self.identity['uids']!=[route['target_uid']]*4 or self.identity['group']!=route['target_cgroup'] or list(self.identity['net'])!=policy.value['namespaces'][route['target']]:raise ValueError('endpoint producer identity')
-            if route['target']=='runtime' and self.identity['gids']!=[policy.runtime['runtime_gid']]*4:raise ValueError('runtime endpoint group identity')
-            if route['name']=='management':
+            if self.identity['uids']!=[route['target_uid']]*4 or list(self.identity['net'])!=policy.value['namespaces'][route['target']]:raise ValueError('endpoint producer identity')
+            selector=getattr(policy,'manifests',{}).get(route.get('projection_sha256'),{}).get('producer',{})
+            if selector.get('kind')=='retained-container-v1':
+                if route['target']!='runtime':raise ValueError('retained producer realm')
+                self.guard=c01_retained_producer.Guard(policy,route,self.identity,process)
+                self.actual_group=self.identity['group']
+            else:self.actual_group=producer_group(policy,route,self.identity)
+            if route['target']=='runtime' and self.guard is None and self.identity['gids']!=[policy.runtime['runtime_gid']]*4:raise ValueError('runtime endpoint group identity')
+            if route['target']=='managed':
+                expected_gid=(policy.runtime or {}).get('manager_gid',route['target_uid'])
+                if self.identity['gids']!=[expected_gid]*4:raise ValueError('managed endpoint group identity')
                 require_main(self.identity['parent'],'archipelago.service','/system.slice/archipelago.service/supervisor')
             elif route['target']=='host':
                 result=subprocess.run(['/usr/bin/systemctl','show',route['target_cgroup'].split('/')[-1],'-p','MainPID','--value'],capture_output=True,text=True,timeout=2)
                 if result.returncode or result.stdout.strip()!=str(pid):raise ValueError('host endpoint must be service MainPID')
-            self.group=os.open('/sys/fs/cgroup'+route['target_cgroup'],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC)
+            self.group=os.open('/sys/fs/cgroup'+self.actual_group,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC)
             self.group_id=(os.fstat(self.group).st_dev,os.fstat(self.group).st_ino)
             raw=LIBC.syscall(438,self.pidfd,number,0) # pidfd_getfd: pins the exact listening socket
             if raw<0:raise OSError(ctypes.get_errno(),'endpoint listener capability unavailable')
             self.listener=socket.socket(fileno=raw);self.listener.set_inheritable(False)
             kind=socket.SOCK_STREAM if route['protocol']=='tcp' else socket.SOCK_DGRAM
-            if self.listener.getsockopt(socket.SOL_SOCKET,socket.SO_TYPE)!=kind or (kind==socket.SOCK_STREAM and self.listener.getsockopt(socket.SOL_SOCKET,socket.SO_ACCEPTCONN)!=1) or self.listener.getsockopt(socket.SOL_SOCKET,socket.SO_REUSEPORT)!=0 or (kind==socket.SOCK_DGRAM and self.listener.getsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR)!=0):
+            multicast=route['name'] in ('native/mdns4/udp/5353/host','native/mdns6/udp/5353/host')
+            if self.listener.getsockopt(socket.SOL_SOCKET,socket.SO_TYPE)!=kind or (kind==socket.SOCK_STREAM and self.listener.getsockopt(socket.SOL_SOCKET,socket.SO_ACCEPTCONN)!=1) or (not multicast and (self.listener.getsockopt(socket.SOL_SOCKET,socket.SO_REUSEPORT)!=0 or (kind==socket.SOCK_DGRAM and self.listener.getsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR)!=0))):
                 raise ValueError('endpoint must have exclusive bind ownership')
-            address=self.listener.getsockname()
-            if address not in ((target_address(route),route['port']),('0.0.0.0',route['port'])):raise ValueError('endpoint listener address differs')
+            if not listener_address_matches(self.listener,route):raise ValueError('endpoint listener address differs')
             # Socket namespace cookie is compared with a root-created socket in
             # the appointed target namespace, not inferred only from process netns.
-            with policy.socket(route['target']) as probe:
+            with policy.socket(route['target'],family=self.listener.family) as probe:
                 if self.listener.getsockopt(socket.SOL_SOCKET,71,8)!=probe.getsockopt(socket.SOL_SOCKET,71,8):raise ValueError('foreign socket network namespace')
+            if self.guard is not None:self.guard.check(force=True)
             self.check()
             self.token=digest(canonical({'process':self.identity,'group':self.group_id,
-                'socket_inode':os.fstat(self.listener.fileno()).st_ino,'policy':policy.sha,'route':route['name']}))
+                'socket_inode':os.fstat(self.listener.fileno()).st_ino,'policy':policy.sha,'route':route['name'],
+                **({'retained':self.guard.binding} if self.guard is not None else {})}))
         except BaseException:self.close();raise
     def check(self):
+        if self.guard is not None:self.guard.check()
         if select.select([self.pidfd],[],[],0)[0] or process(self.identity['pid'])!=self.identity:raise ValueError('endpoint producer lifetime lost')
-        m=os.stat('/sys/fs/cgroup'+self.route['target_cgroup'])
+        if os.readlink(f'/proc/{self.identity["pid"]}/fd/{self.number}')!=f'socket:[{os.fstat(self.listener.fileno()).st_ino}]':
+            raise ValueError('endpoint producer closed or replaced its appointed descriptor')
+        m=os.stat('/sys/fs/cgroup'+self.actual_group)
         if (m.st_dev,m.st_ino)!=self.group_id:raise ValueError('endpoint producer cgroup replaced')
     def close(self):
+        if self.guard is not None:self.guard.close();self.guard=None
         if self.listener is not None:self.listener.close();self.listener=None
         if self.pidfd is not None:os.close(self.pidfd);self.pidfd=None
         if self.group is not None:os.close(self.group);self.group=None
@@ -199,12 +288,24 @@ class Target:
 
 class Bridge:
     def __init__(self,policy):
-        self.policy=policy;self.listeners={};self.targets={};self.epochs={};self.streams={};self.datagrams={};self.leases={};self.selector=selectors.DefaultSelector()
+        self.policy=policy;self.listeners={};self.targets={};self.epochs={};self.streams={};self.datagrams={};self.leases={};self.selector=selectors.DefaultSelector();self.mdns={}
         try:
             for name,r in policy.routes.items():
+                if name.startswith('native/mdns'):
+                    family=socket.AF_INET6 if name.startswith('native/mdns6/') else socket.AF_INET
+                    scope=policy.value['mdns']
+                    source=c01_network_mdns.make_socket(family,scope['interface'],scope['ipv4'])
+                    self.listeners[source]=name
+                    private=namespaces.namespace_operation(policy.fds['managed'],'mdns6' if family==socket.AF_INET6 else 'mdns4')
+                    self.mdns[name]=c01_network_mdns.Link(source,private,scope['ifindex'])
+                    self.selector.register(source,selectors.EVENT_READ,('mdns-host',name))
+                    self.selector.register(private,selectors.EVENT_READ,('mdns-managed',name))
+                    continue
                 for address in source_addresses(r):
-                    s=policy.socket(r['source'],socket.SOCK_STREAM if r['protocol']=='tcp' else socket.SOCK_DGRAM)
+                    s=policy.socket(r['source'],socket.SOCK_STREAM if r['protocol']=='tcp' else socket.SOCK_DGRAM,
+                                    family=socket.AF_INET6 if ':' in address else socket.AF_INET)
                     try:
+                        if s.family==socket.AF_INET6:s.setsockopt(socket.IPPROTO_IPV6,socket.IPV6_V6ONLY,1)
                         s.bind((address,r['port']))
                         if r['protocol']=='tcp':s.listen(32)
                         s.setblocking(False)
@@ -257,6 +358,20 @@ class Bridge:
     def retire_management_lease(self):
         for name,target in list(self.targets.items()):
             if target.route['target']=='managed':self.retire(name)
+
+    def public_gate_status(self):
+        self.policy.check()
+        gates=[]
+        for name,route in self.policy.routes.items():
+            if not name.startswith('gate/'):continue
+            status=self.registration_status(name)
+            producer=status['producer']
+            if producer is None:continue
+            gates.append({'app_id':route['app_id'],'port':route['port'],'target_port':target_port(route),
+                          'addresses':source_addresses(route),'pid':producer['pid']})
+        value={'policy_sha256':self.policy.sha,'gates':gates}
+        if len(canonical(value))>8192:raise ValueError('public gate observation exceeds bound')
+        return value
     def registration_status(self,name):
         self.policy.check()
         if name not in self.policy.routes:raise ValueError('unknown endpoint route')
@@ -264,8 +379,11 @@ class Bridge:
         if target:
             try:target.check()
             except (OSError,ValueError):self.retire(name);target=None
-        return {'name':name,'generation':self.epochs.get(name),
-                'producer':target.identity if target else None}
+        value={'name':name,'generation':self.epochs.get(name),
+               'producer':target.identity if target else None}
+        if self.policy.value['version']==4:
+            value['listener']={'number':target.number,'inode':os.fstat(target.listener.fileno()).st_ino} if target else None
+        return value
     def retire(self,name):
         for s,r in list(self.datagrams.items()):
             if r['name']==name:self.selector.unregister(s);s.close();del self.datagrams[s]
@@ -288,14 +406,18 @@ class Bridge:
             except (OSError,ValueError):self.retire(name)
         for key,events in self.selector.select(timeout):
             s=key.fileobj;kind,name=key.data
+            if kind.startswith('mdns-'):
+                try:self.mdns[name].receive(kind[5:],name in self.targets)
+                except BlockingIOError:pass
+                continue
             if kind=='udp-listen':
                 data,address=s.recvfrom(4097)
                 if len(data)>4096 or name not in self.targets or len(self.datagrams)>=64:continue
                 upstream=None
                 try:
                     target=self.targets[name];target.check()
-                    upstream=self.policy.socket(target.route['target'],socket.SOCK_DGRAM);upstream.setblocking(False)
-                    upstream.connect((target_address(target.route),target.route['port']));target.check()
+                    upstream=self.policy.socket(target.route['target'],socket.SOCK_DGRAM,socket.AF_INET6 if ':' in target_address(target.route) else socket.AF_INET);upstream.setblocking(False)
+                    upstream.connect((target_address(target.route),target_port(target.route)));target.check()
                     upstream.send(data)
                     self.datagrams[upstream]={'name':name,'source':s,'address':address,'deadline':time.monotonic()+5}
                     self.selector.register(upstream,selectors.EVENT_READ,('udp-reply',name))
@@ -317,13 +439,14 @@ class Bridge:
                 upstream=None
                 try:
                     target=self.targets[name];target.check()
-                    upstream=self.policy.socket(target.route['target']);upstream.setblocking(False)
-                    error=upstream.connect_ex((target_address(target.route),target.route['port']))
+                    upstream=self.policy.socket(target.route['target'],family=socket.AF_INET6 if ':' in target_address(target.route) else socket.AF_INET);upstream.setblocking(False)
+                    error=upstream.connect_ex((target_address(target.route),target_port(target.route)))
                     if error not in (0,errno.EINPROGRESS):raise OSError(error,'endpoint connect')
                     target.check()
                     for a,b,connecting in ((client,upstream,False),(upstream,client,error!=0)):
-                        self.streams[a]={'peer':b,'name':name,'buffer':bytearray(),'connecting':connecting,'eof':False,'deadline':time.monotonic()+120}
-                        self.selector.register(a,selectors.EVENT_READ| (selectors.EVENT_WRITE if connecting else 0),('stream',name))
+                        prefix=gate_peer_header(client) if a is upstream and name.startswith('gate/') else b''
+                        self.streams[a]={'peer':b,'name':name,'buffer':bytearray(prefix),'connecting':connecting,'eof':False,'deadline':time.monotonic()+120}
+                        self.selector.register(a,selectors.EVENT_READ| (selectors.EVENT_WRITE if connecting or prefix else 0),('stream',name))
                 except (OSError,ValueError):
                     self.drop(client);client.close()
                     if upstream is not None:upstream.close()
@@ -369,6 +492,8 @@ class Bridge:
         for s,r in list(self.datagrams.items()):
             if time.monotonic()>r['deadline']:self.selector.unregister(s);s.close();del self.datagrams[s]
     def close(self):
+        for link in self.mdns.values():link.close()
+        self.mdns.clear()
         for s in self.datagrams:s.close()
         self.datagrams.clear()
         for s in list(self.streams):self.drop(s)
@@ -380,9 +505,12 @@ class Bridge:
 
 def main():
     if os.geteuid()!=0 or len(sys.argv)!=1:raise ValueError('fixed root network owner only')
+    if namespaces.process_namespace(os.getpid())!=namespaces.process_namespace(1):raise ValueError('network owner must use the actual host namespace')
     policy=Policy()
     try:
-        if policy.value['version'] in (2,3):policy.uplink=c01_uplink.Uplink(policy,policy.value['uplink'])
+        if policy.value['version'] in (2,3,4):
+            factory=c01_uplink.Uplinks if policy.value['uplink'].get('routing')=='host-dual-stack' else c01_uplink.Uplink
+            policy.uplink=factory(policy,policy.value['uplink'])
         bridge=Bridge(policy)
         bridge.register_host_services()
     except BaseException:policy.close();raise
@@ -403,7 +531,10 @@ def main():
         while True:
             bridge.poll()
             if time.monotonic()>=renew_at:
-                renewal=canonical({'alive_until_boottime_ns':time.clock_gettime_ns(time.CLOCK_BOOTTIME)+3_000_000_000})
+                renewal_value={'alive_until_boottime_ns':time.clock_gettime_ns(time.CLOCK_BOOTTIME)+3_000_000_000}
+                if policy.value['version']==4:renewal_value['generations']={name:bridge.epochs.get(name) if name in bridge.targets else None for name in policy.routes}
+                renewal=canonical(renewal_value)
+                if len(renewal)>65536:raise ValueError('network progress bound')
                 for channel,pidfd in list(bridge.leases.items()):
                     try:
                         if channel.send(renewal,socket.MSG_DONTWAIT|socket.MSG_NOSIGNAL)!=len(renewal):raise OSError('network renewal incomplete')
@@ -427,21 +558,29 @@ def main():
                     pid,uid,gid=struct.unpack('3i',c.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))
                     actor=process(pid)
                     if (uid,gid)!=(0,0) or actor['uids']!=[0]*4 or actor['gids']!=[0]*4 or actor['group'] not in (
-                        '/system.slice/archipelago.service/supervisor',
+                         '/system.slice/archipelago.service/supervisor',
+                         '/system.slice/archipelago.service/c01-host-io',
                         '/system.slice/archipelago-c01-network-provision.service',
                         '/system.slice/archipelago-c01-kiosk-endpoints.service',
                         '/system.slice/archipelago-runtime-broker.service'):raise PermissionError('network actor')
-                    unit='archipelago.service' if actor['group'].endswith('/supervisor') else actor['group'].split('/')[-1]
-                    require_main(pid,unit,actor['group'])
+                    host_reader=actor['group']=='/system.slice/archipelago.service/c01-host-io'
+                    if host_reader:require_main(actor['parent'],'archipelago.service','/system.slice/archipelago.service/supervisor')
+                    else:
+                        unit='archipelago.service' if actor['group'].endswith('/supervisor') else actor['group'].split('/')[-1]
+                        require_main(pid,unit,actor['group'])
                     raw,anc,flags,_=c.recvmsg(MAX+1,0)
                     if anc or flags or not 0<len(raw)<=MAX:raise ValueError('network control framing')
                     r=json.loads(raw,object_pairs_hook=exact)
                     if type(r) is not dict or r.get('policy_sha256')!=policy.sha:raise ValueError('network policy binding')
+                    if host_reader and (set(r)!={'method','policy_sha256'} or r['method']!='gate-status'):
+                        raise PermissionError('finite host gate observation only')
                     if actor['group']=='/system.slice/archipelago-c01-kiosk-endpoints.service' and (r.get('method') not in ('inspect','register') or r.get('name') not in (
                             'app/archipelago-kiosk/tcp/9222/managed','app/nostr-relay/tcp/7777/host','app/nostr-relay/tcp/7777/managed')):
                         raise PermissionError('finite kiosk registration scope')
-                    if set(r)=={'method','policy_sha256','name','pid','fd','previous'} and r['method']=='register':
-                        if actor['group']=='/system.slice/archipelago.service/supervisor' and r['name']!='management':raise ValueError('network registration scope')
+                    if host_reader:
+                        c.send(canonical(bridge.public_gate_status()));c.close()
+                    elif set(r)=={'method','policy_sha256','name','pid','fd','previous'} and r['method']=='register':
+                        if actor['group']=='/system.slice/archipelago.service/supervisor' and policy.routes.get(r['name'],{}).get('target')!='managed':raise ValueError('network registration scope')
                         if actor['group']=='/system.slice/archipelago-runtime-broker.service' and policy.routes.get(r['name'],{}).get('target')!='runtime':raise ValueError('runtime registration scope')
                         if r['previous'] is not None and (type(r['previous']) is not str or not re.fullmatch('[0-9a-f]{64}',r['previous'])):raise ValueError('endpoint generation token')
                         generation=bridge.register(r['name'],r['pid'],r['fd'],r['previous'])
@@ -451,8 +590,17 @@ def main():
                     elif set(r)=={'method','policy_sha256','nonce'} and r['method']=='lease':
                         if actor['group']!='/system.slice/archipelago.service/supervisor':raise PermissionError('network lease role')
                         if len(bridge.leases)>=1 or type(r['nonce']) is not str or not re.fullmatch('[0-9a-f]{64}',r['nonce']):raise ValueError('network lease bound')
-                        rights=array.array('i',[s.fileno() for s in bridge.listeners])
-                        c.sendmsg([canonical(r)],[(socket.SOL_SOCKET,socket.SCM_RIGHTS,rights)])
+                        descriptors=[s.fileno() for s in bridge.listeners]
+                        if policy.value['version']==4:
+                            # Linux SCM_MAX_FD is 253; preserve larger exact
+                            # dual-stack inventories with ordered 64-FD chunks.
+                            for offset in range(0,len(descriptors),64):
+                                header=canonical({**r,'offset':offset,'total':len(descriptors)})
+                                rights=array.array('i',descriptors[offset:offset+64])
+                                if c.sendmsg([header],[(socket.SOL_SOCKET,socket.SCM_RIGHTS,rights)])!=len(header):raise OSError('partial listener lease')
+                        else:
+                            rights=array.array('i',descriptors)
+                            c.sendmsg([canonical(r)],[(socket.SOL_SOCKET,socket.SCM_RIGHTS,rights)])
                         bridge.leases[c]=os.pidfd_open(pid) # not kept alive by a forked socket copy
                     else:raise ValueError('network operation not supported')
                 except (OSError,ValueError,KeyError,TypeError) as error:

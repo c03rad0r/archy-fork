@@ -113,7 +113,7 @@ Restart=no
 ''')
     for name in ('archipelago-kiosk-browser.service','archipelago-runtime-audio-router.service','archipelago-runtime-nostr-relay.service'):
         put('/etc/systemd/user/'+name,(configs/name).read_text())
-    for name in ('c01_network','c01_endpoints','runtime_uplink','c01_uplink','c01_network_owner','c01_kiosk_endpoints'):
+    for name in ('c01_network','c01_endpoints','runtime_uplink','c01_uplink','c01_network_mdns','c01_retained_producer','c01_network_plan','c01_network_owner','c01_kiosk_endpoints'):
         put('/usr/lib/archipelago/'+name+'.py',(ROOT/'scripts'/f'{name}.py').read_text())
     for name in ('archipelago-c01-network.service','archipelago-c01-kiosk-endpoints.service'):
         put('/etc/systemd/system/'+name,(configs/name).read_text())

@@ -23,8 +23,15 @@ pub const FIPS_IFACE: &str = "fips0";
 ///   link-local addresses.
 /// - Link-local (`fe80::/10`) and non-ULA addresses are ignored — we
 ///   only want the mesh-routable ULA that `<npub>.fips` DNS resolves to.
-pub fn fips0_ula() -> Option<Ipv6Addr> {
-    addresses_on(FIPS_IFACE).into_iter().find(is_ula)
+pub async fn fips0_ula() -> Option<Ipv6Addr> {
+    fips0_ula_observed().await.ok().flatten()
+}
+
+pub(crate) async fn fips0_ula_observed() -> anyhow::Result<Option<Ipv6Addr>> {
+    if crate::host_access::installed() {
+        return Ok(super::service::public_facts().await?.address);
+    }
+    Ok(addresses_on(FIPS_IFACE).into_iter().find(is_ula))
 }
 
 /// List every IPv6 address bound to a given interface from

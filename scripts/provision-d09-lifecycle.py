@@ -26,7 +26,7 @@ spec.loader.exec_module(owner)
 
 MODULES = ('d09-lifecycle-owner.py','d09_wire.py','d09_store.py','d09_worker.py','d09_handoff.py',
     'd09_c01.py','d09-wire-schema.json','c01_d09.py','c01_network.py',
-    'c01_network_owner.py','c01_network_client.py','c01_uplink.py','c01_endpoints.py','c01_access.py','c01_access_client.py',
+    'c01_network_owner.py','c01_network_client.py','c01_runtime_endpoints.py','c01_uplink.py','c01_network_mdns.py','c01_retained_producer.py','c01_network_plan.py','c01_endpoints.py','c01_access.py','c01_access_client.py',
     'c01_access_kernel.py','c01_access_policy.py','c01_migration_layout.py','c01_access_generation.py','c01_runtime.py',
     'c01_runtime_view.py','c01_runtime_groups.py','runtime_owner.py','c01_children.py','runtime_uplink.py',
     'os_update_plan.py','os_update_repository.py','os_update_executor.py','os_update_owner.py','os_update_lock.py',

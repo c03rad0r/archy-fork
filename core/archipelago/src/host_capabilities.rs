@@ -12,8 +12,12 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
+#[path = "host_fips_facts.rs"]
+pub(crate) mod fips_facts;
 #[path = "host_firewall.rs"]
 mod firewall;
+#[path = "host_gate_facts.rs"]
+pub(crate) mod gate_facts;
 #[path = "host_settings.rs"]
 mod settings;
 pub(crate) use settings::{DisplayPreset, GraphicsMode};
@@ -41,6 +45,8 @@ impl std::error::Error for ChildFailed {}
 #[serde(deny_unknown_fields)]
 pub(crate) enum Operation {
     Qualify,
+    FipsPublicFacts,
+    GatePublicFacts,
     WifiRadio {
         enabled: bool,
     },
@@ -309,7 +315,9 @@ fn qualification() -> Qualification {
 
 fn plan(operation: Operation) -> Result<(Program, Vec<String>)> {
     let (program, args): (_, Vec<String>) = match operation {
-        Operation::Qualify => anyhow::bail!("qualification is not a command"),
+        Operation::Qualify | Operation::FipsPublicFacts | Operation::GatePublicFacts => {
+            anyhow::bail!("observation is not a caller command")
+        }
         Operation::WebsitePorts { .. } => {
             anyhow::bail!("website ports require a bounded transaction")
         }
@@ -403,6 +411,49 @@ impl Drop for Running {
 
 pub(super) fn execute(operation: Operation, end: Duration) -> Result<Vec<u8>> {
     ensure!(now()? < end, "host operation expired before execution");
+    if matches!(operation, Operation::GatePublicFacts) {
+        return (|| -> Result<Vec<u8>> {
+            let bytes = run(
+                executable(Program::Systemctl)?,
+                [
+                    "show",
+                    "archipelago-c01-network.service",
+                    "--property=MainPID",
+                    "--value",
+                ]
+                .map(String::from)
+                .to_vec(),
+                end,
+            )?;
+            gate_facts::capture(std::str::from_utf8(&bytes)?.trim().parse()?, end)
+        })()
+        .map_err(|_| Unavailable.into());
+    }
+    if matches!(operation, Operation::FipsPublicFacts) {
+        return (|| -> Result<Vec<u8>> {
+            let units = run(
+                executable(Program::Systemctl)?,
+                [
+                    "show",
+                    "--property=Id,ActiveState,LoadState",
+                    "archipelago-fips.service",
+                    "fips.service",
+                ]
+                .map(String::from)
+                .to_vec(),
+                end,
+            )?;
+            let version = executable(Program::Fipsctl)
+                .and_then(|file| run(file, vec!["--version".into()], end))
+                .ok()
+                .and_then(|bytes| String::from_utf8(bytes).ok())
+                .map(|s| s.trim().trim_start_matches("fipsctl ").to_owned());
+            let facts = fips_facts::capture(std::str::from_utf8(&units)?, version)?;
+            ensure!(now()? < end, "FIPS observation expired");
+            Ok(serde_json::to_vec(&facts)?)
+        })()
+        .map_err(|_| Unavailable.into());
+    }
     if matches!(operation, Operation::Qualify) {
         return Ok(serde_json::to_vec(&qualification())?);
     }

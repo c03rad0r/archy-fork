@@ -29,6 +29,21 @@ pub async fn status() -> Vec<ListenerStatus> {
     STATUS.read().await.clone()
 }
 
+pub(crate) fn fips_listener_address(
+    host: std::net::Ipv6Addr,
+    port: u16,
+    protected: bool,
+) -> SocketAddr {
+    SocketAddr::new(
+        if protected {
+            std::net::Ipv4Addr::LOCALHOST.into()
+        } else {
+            host.into()
+        },
+        port,
+    )
+}
+
 #[cfg(test)]
 pub fn response(state: &State, id: &str, port: u16, req: &Request<Body>) -> Response<Body> {
     response_for(state, id, port, super::Route::Fips, req)
@@ -173,14 +188,30 @@ pub async fn run(root: PathBuf, mut shutdown: watch::Receiver<bool>) {
         };
         replace_snapshot(state.clone()).await;
         drop(guard);
-        let ip = crate::fips::iface::fips0_ula();
+        let ip = match crate::fips::iface::fips0_ula_observed().await {
+            Ok(address) => address,
+            Err(_) => {
+                // A busy/unavailable public-fact read is not evidence that the
+                // interface vanished. Retain existing private listeners; the
+                // independent ingress owner holds/checks the real host binds.
+                for status in STATUS.write().await.iter_mut() {
+                    status.externally_verified = false;
+                    status.error = Some("Host FIPS observation unavailable".into());
+                }
+                continue;
+            }
+        };
         let desired: BTreeMap<_, _> = state
             .projects
             .iter()
             .filter_map(|(id, p)| {
                 Some((
                     id.clone(),
-                    SocketAddr::new(ip?.into(), p.fips_publication.as_ref()?.port),
+                    fips_listener_address(
+                        ip?,
+                        p.fips_publication.as_ref()?.port,
+                        crate::host_access::installed(),
+                    ),
                 ))
             })
             .collect();
@@ -221,7 +252,7 @@ pub async fn run(root: PathBuf, mut shutdown: watch::Receiver<bool>) {
             }
             statuses.push(ListenerStatus {
                 project_id: id.clone(),
-                address: Some(format!("http://{addr}/")),
+                address: ip.map(|host| format!("http://[{host}]:{}/", publication.port)),
                 listening: listeners.contains_key(id),
                 externally_verified: false,
                 error,
@@ -242,7 +273,7 @@ pub async fn run(root: PathBuf, mut shutdown: watch::Receiver<bool>) {
     STATUS.write().await.clear();
 }
 
-pub(super) async fn listen(
+pub(crate) async fn listen(
     listener: tokio::net::TcpListener,
     project_id: String,
     port: u16,

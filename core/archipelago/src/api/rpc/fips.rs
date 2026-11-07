@@ -29,13 +29,26 @@ impl RpcHandler {
     /// and the transport ports on this host. The QR builder supplies the
     /// host/IP itself — it knows which origin the browser reached the node on.
     pub(super) async fn handle_fips_pair_info(&self) -> Result<serde_json::Value> {
-        let identity_dir = fips::identity_dir_from(&self.config.data_dir);
-        let npub = crate::identity::fips_npub(&identity_dir)
-            .await?
-            .ok_or_else(|| {
-                anyhow::anyhow!("FIPS identity not provisioned yet — complete onboarding first")
-            })?;
-        let ula = fips::iface::fips0_ula().map(|ip| ip.to_string());
+        let (npub, ula) = if crate::host_access::installed() {
+            let facts = fips::service::public_facts().await?;
+            (
+                facts
+                    .npub
+                    .ok_or_else(|| anyhow::anyhow!("Host FIPS public identity unavailable"))?,
+                facts.address.map(|ip| ip.to_string()),
+            )
+        } else {
+            let identity_dir = fips::identity_dir_from(&self.config.data_dir);
+            let npub = crate::identity::fips_npub(&identity_dir)
+                .await?
+                .ok_or_else(|| {
+                    anyhow::anyhow!("FIPS identity not provisioned yet — complete onboarding first")
+                })?;
+            (
+                npub,
+                fips::iface::fips0_ula().await.map(|ip| ip.to_string()),
+            )
+        };
         // The node's seed anchors ride along so the phone can rendezvous
         // through the same public mesh points when the node's LAN endpoint
         // isn't directly dialable (phone away from home, node behind NAT).

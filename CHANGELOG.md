@@ -1,5 +1,15 @@
 # Changelog
 
+## v2.0.2-alpha (2026-11-06)
+
+- Carry forward the 2.0.1-alpha source improvements and acquire the qualified LND Tor image from the maintained `chaum` package namespace, preserving its immutable digest.
+- Ship Companion 0.5.39-debug (build 59) with corrected late, rotation and document-replacement insets, retaining its existing package and signing identity.
+- Count user-facing apps consistently with My Apps, label Installed and Running separately, and keep sign-in activity notices clear of the status bar and mobile navigation.
+- Preserve authenticated app gates, discovery, IPv4/IPv6 routes and exact retained-container identities through the guarded network-migration path.
+- Keep network observer home directories hidden while exposing their explicitly appointed read-only runtime socket directory.
+
+Previously recorded limitations remain open until their own installed or operator evidence is recorded. This entry does not turn source or disposable integration results into completed node migration, OS upgrade or physical acceptance.
+
 ## v2.0.1-alpha (2026-10-31)
 
 - Integrate the approved October UAT work and all 20 reviewed ngit proposals, preserving their contribution history.

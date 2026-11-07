@@ -20,5 +20,5 @@ CapabilityBoundingSet=CAP_SYS_ADMIN CAP_SYS_PTRACE CAP_DAC_OVERRIDE
 # Chromium drops dumpability. As with the existing network owner, effective
 # ptrace/DAC authority is needed to pin its exact listener, not just a ceiling.
 AmbientCapabilities=CAP_SYS_PTRACE CAP_DAC_OVERRIDE
-RestrictAddressFamilies=AF_UNIX AF_INET
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 UMask=0077

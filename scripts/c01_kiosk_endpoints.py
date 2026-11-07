@@ -19,7 +19,7 @@ import time
 import types
 
 if __name__ == '__main__':
-    for name in ('c01_network','c01_endpoints','runtime_uplink','c01_uplink','c01_network_owner'):
+    for name in ('c01_network','c01_endpoints','runtime_uplink','c01_uplink','c01_network_mdns','c01_retained_producer','c01_network_plan','c01_network_owner'):
         source=Path(__file__).resolve().with_name(name+'.py')
         for item in (source,*source.parents):
             meta=item.lstat()
@@ -120,7 +120,8 @@ def tick(policy,value,digest,pins):
     for path,pin in pins.items():require(executable(path)==pin,'kiosk executable incarnation changed')
     for name in value['routes']:
         status=request(policy,{'method':'inspect','name':name})
-        require(set(status)=={'policy_sha256','name','generation','producer'} and status['name']==name,'kiosk status reply')
+        fields={'policy_sha256','name','generation','producer'}|({'listener'} if policy.value['version']==4 else set())
+        require(set(status)==fields and status['name']==name,'kiosk status reply')
         if status['producer'] is not None:continue
         candidate=discover(policy,name,pins)
         if candidate is None:continue

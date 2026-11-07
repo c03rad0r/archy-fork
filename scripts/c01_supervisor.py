@@ -285,14 +285,16 @@ def admit(value, app, authority, owner=None):
     owner.required_routes=contract['required_routes']
     policy=c01_network_owner.Policy()
     try:
-        require(policy.value['version'] in (2,3),'owned runtime egress required')
+        require(policy.value['version'] in (2,3,4),'owned runtime egress required')
         management=policy.routes.get('management')
         require(management is not None and management['source']=='host' and management['target']=='managed' and
                 management['port']==5678 and management['target_uid']==app.pw_uid,
                 'required management route appointment')
+        require(all(name in policy.routes for name in owner.required_routes),'required route absent from policy')
+        prestart_routes=[name for name in owner.required_routes if policy.routes[name]['target']!='managed']
         policy.check()
     finally:policy.close()
-    owner.network_lease.require_targets([name for name in owner.required_routes if name!='management'])
+    owner.network_lease.require_targets(prestart_routes)
     # A separate, bounded root role measures the policy/assets and actual
     # service dispositions. Its authenticated progress is held through READY
     # and all normal/clock-only operation. No stored flag grants admission.
@@ -865,7 +867,8 @@ def launch(owner, prepared, app, authority, qualification):
         native(prepared.executable, 'c01-managed-v7' if radio_channel is not None else 'c01-managed-v6', {3: control.fileno(), 4: clock.fileno(),
             6: host.fileno(), 8: prepared.proxy, 9: prepared.keys['application'], 10: d09,
             11: settings.fileno(), 12: tor.fileno(),
-            **({14: radio_channel.fileno()} if radio_channel is not None else {})}, env)
+            **({14: radio_channel.fileno()} if radio_channel is not None else {})},
+            env)
 
     try:
         authority_child_record = children.spawn('authority', authority_child, prepared.fds)
@@ -969,6 +972,17 @@ def launch(owner, prepared, app, authority, qualification):
                 ready['status'] == 'APP_READY' and type(ready['listener_fd']) is int and
                 0 <= ready['listener_fd'] <= 65535, 'application listener registration status')
         owner.network_lease.register_management(application.pid, ready['listener_fd'])
+        if owner.network_lease.policy.value['version']==4:
+            # Managed gate/peer/TLS listeners cannot exist before the native
+            # process starts. Wait for their independent root registration,
+            # keeping the existing absolute setup deadline and every live lease.
+            while True:
+                require(owner.tick() and now()<setup_end,'post-start network admission expired')
+                owner.network_lease.register_managed_listeners(application.pid,owner.required_routes)
+                if all(owner.network_lease.request({'method':'inspect','name':name}).get('producer') is not None
+                       for name in owner.required_routes):
+                    break
+                time.sleep(.02)
         owner.network_lease.require_targets(owner.required_routes)
         # APP_READY requires native protected recovery AND a bound listener.
         # Required role progress and the independent admission hold must still
