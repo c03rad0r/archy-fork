@@ -88,8 +88,10 @@ if [ ! -d "$VERSION_DIR" ]; then
 fi
 
 COMPONENT_COUNT=$(python3 -c "import json; print(len(json.load(open('$MANIFEST'))['components']))")
-python3 - "$MANIFEST" <<'PY'
+python3 - "$MANIFEST" "$REPO_ROOT/scripts" <<'PY'
 import json, re, sys
+sys.path.insert(0, sys.argv[2])
+from release_payload import component_asset_name
 m = json.load(open(sys.argv[1]))
 v = m['version']
 assert re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.]+)?', v), 'invalid version'
@@ -101,17 +103,24 @@ for c in m['components']:
     assert c['new_version'] == v, 'component version mismatch'
     assert re.fullmatch(r'[0-9a-f]{64}', c['sha256']), 'invalid hash'
     assert type(c['size_bytes']) is int and c['size_bytes'] > 0, 'invalid size'
-    assert c['download_url'].startswith('https://') and c['download_url'].endswith(f'/v{v}/' + c['name']), 'URL version/name mismatch'
+    component_asset_name(c, v)
 PY
 for i in $(seq 0 $((COMPONENT_COUNT - 1))); do
     NAME=$(python3 -c "import json; print(json.load(open('$MANIFEST'))['components'][$i]['name'])")
     DECLARED_SHA=$(python3 -c "import json; print(json.load(open('$MANIFEST'))['components'][$i]['sha256'])")
     DECLARED_SIZE=$(python3 -c "import json; print(json.load(open('$MANIFEST'))['components'][$i]['size_bytes'])")
 
-    # Component names other than exactly "archipelago" are the tarball's
-    # filename; use as-is. The bare "archipelago" component maps to the
-    # binary file literally named `archipelago`.
-    FILE="$VERSION_DIR/$NAME"
+    # Shared app filenames stay exact. A target OS plan may use only its
+    # signed content-addressed filename while retaining the logical OS name.
+    ASSET_NAME=$(python3 - "$MANIFEST" "$i" "$REPO_ROOT/scripts" <<'PY'
+import json, sys
+sys.path.insert(0, sys.argv[3])
+from release_payload import component_asset_name
+m = json.load(open(sys.argv[1]))
+print(component_asset_name(m['components'][int(sys.argv[2])], m['version']))
+PY
+)
+    FILE="$VERSION_DIR/$ASSET_NAME"
     if [ "$NAME" = "archipelago" ]; then
         FILE="$VERSION_DIR/archipelago"
     fi

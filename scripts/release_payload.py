@@ -11,6 +11,7 @@ import struct
 import stat
 import subprocess
 import tarfile
+from urllib.parse import urlsplit
 from contextlib import contextmanager
 
 
@@ -159,7 +160,7 @@ def regular(path):
     return path.read_bytes()
 
 
-def os_component(path, version, base_url):
+def os_component(path, version, base_url, *, content_addressed=False):
     """Bind the actual reviewed OS transaction, not merely an installer helper."""
     from os_update_plan import validate
     from d09_wire import pairs
@@ -171,9 +172,33 @@ def os_component(path, version, base_url):
         raise ValueError('OS component release version')
     if not base_url.startswith('https://'):
         raise ValueError('OS release requires HTTPS distribution')
-    return dict(name='os-update-plan.json', current_version='', new_version=version,
-                download_url=base_url.rstrip('/') + '/v' + version + '/os-update-plan.json',
-                sha256=digest(raw), size_bytes=len(raw))
+    filename = 'os-update-plan-' + digest(raw) + '.json' if content_addressed else 'os-update-plan.json'
+    component = dict(name='os-update-plan.json', current_version='', new_version=version,
+                     download_url=base_url.rstrip('/') + '/v' + version + '/' + filename,
+                     sha256=digest(raw), size_bytes=len(raw))
+    component_asset_name(component, version)
+    return component
+
+
+def component_asset_name(component, version):
+    """Map signed logical components to finite public filenames, never arbitrary paths."""
+    if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.]+)?', version):
+        raise ValueError('invalid release version')
+    if not re.fullmatch('[0-9a-f]{64}', component.get('sha256', '')):
+        raise ValueError('invalid component hash')
+    name = component['name']
+    if name not in ('archipelago', f'archipelago-frontend-{version}.tar.gz', 'os-update-plan.json'):
+        raise ValueError('unknown release component')
+    allowed = {name}
+    if name == 'os-update-plan.json':
+        allowed.add('os-update-plan-' + component['sha256'] + '.json')
+    url = urlsplit(component['download_url'])
+    filename = url.path.rsplit('/', 1)[-1]
+    if (url.scheme != 'https' or not url.netloc or url.username is not None
+            or url.password is not None or url.query or url.fragment
+            or filename not in allowed or not url.path.endswith('/v' + version + '/' + filename)):
+        raise ValueError('component URL version/name/hash mismatch')
+    return filename
 
 
 def runtime_sources(root):

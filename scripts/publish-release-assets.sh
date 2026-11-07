@@ -5,9 +5,11 @@ set -euo pipefail
 
 VERSION="${1:-}"
 REMOTE="${2:-gitea-vps2}"
+TARGET_PLAN="${3:-}"
+[[ "$TARGET_PLAN" = '' || "$TARGET_PLAN" =~ ^[0-9a-f]{64}$ ]] || { echo 'Invalid target OS-plan digest' >&2; exit 2; }
 
 if [ -z "$VERSION" ]; then
-    echo "Usage: $0 VERSION [remote]"
+    echo "Usage: $0 VERSION [remote] [target OS-plan SHA256]"
     exit 1
 fi
 
@@ -18,7 +20,9 @@ BACKEND="$VERSION_DIR/archipelago"
 FRONTEND="$VERSION_DIR/archipelago-frontend-${VERSION}.tar.gz"
 PENDING_MANIFEST="$PROJECT_ROOT/releases/pending/v${VERSION}/manifest.json"
 LIVE_MANIFEST="$PROJECT_ROOT/releases/manifest.json"
-if [ -f "$PENDING_MANIFEST" ]; then
+if [ -n "$TARGET_PLAN" ]; then
+    MANIFEST="$PROJECT_ROOT/releases/pending/v${VERSION}/targets/$TARGET_PLAN/manifest.json"
+elif [ -f "$PENDING_MANIFEST" ]; then
     MANIFEST="$PENDING_MANIFEST"
 else
     # Backward compatibility for releases prepared before pending manifests.
@@ -41,12 +45,27 @@ MANIFEST_VERSION=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]
 [ -f "$FRONTEND" ] || fail "frontend artifact missing: $FRONTEND"
 
 "$SCRIPT_DIR/check-release-manifest.sh" "$MANIFEST"
+OS_ASSET=$(python3 - "$MANIFEST" "$SCRIPT_DIR" "$TARGET_PLAN" <<'PY'
+import json, sys
+sys.path.insert(0, sys.argv[2])
+from release_payload import component_asset_name
+m = json.load(open(sys.argv[1]))
+c = next(c for c in m['components'] if c['name'] == 'os-update-plan.json')
+name = component_asset_name(c, m['version'])
+if sys.argv[3]:
+    assert c['sha256'] == sys.argv[3] and name == 'os-update-plan-' + sys.argv[3] + '.json', 'target OS-plan mismatch'
+print(name)
+PY
+)
 
 # Fixed root-controlled appointment + pinned clean build evidence. The candidate
 # is data, never the verifier. No environment-selected trust anchor or UAT mode.
+VERIFIED_MANIFEST_SHA=$(sha256sum "$MANIFEST"); VERIFIED_MANIFEST_SHA=${VERIFIED_MANIFEST_SHA%% *}
 python3 "$SCRIPT_DIR/release_payload.py" production "$MANIFEST" \
     --version "$VERSION" --backend "$BACKEND" \
     || fail "manifest signature failed cryptographic verification"
+current=$(sha256sum "$MANIFEST")
+[ "${current%% *}" = "$VERIFIED_MANIFEST_SHA" ] || fail 'manifest changed during verification'
 
 # Complete local ISO authentication before the first publisher API operation.
 [ "${SKIP_ISO:-0}" = 0 ] || fail 'full release requires ISO verification'
@@ -152,7 +171,7 @@ upload_asset() {
 
 upload_asset "$BACKEND" "archipelago"
 upload_asset "$FRONTEND" "archipelago-frontend-${VERSION}.tar.gz"
-upload_asset "$VERSION_DIR/os-update-plan.json" "os-update-plan.json"
+upload_asset "$VERSION_DIR/$OS_ASSET" "$OS_ASSET"
 
 echo "Verifying public download URLs (full GET + size + sha256)..."
 # Delegated to check-release-assets.sh so the same verifier is used here and by
@@ -165,7 +184,7 @@ echo "Verifying public download URLs (full GET + size + sha256)..."
 "$PROJECT_ROOT/scripts/check-gitea-release-download-links.sh" "$VERSION" \
     "archipelago" \
     "archipelago-frontend-${VERSION}.tar.gz" \
-    "os-update-plan.json" \
+    "$OS_ASSET" \
     || fail "release page download links are not public HTTPS URLs — fix Gitea ROOT_URL/proxy configuration before publishing."
 
 echo "OTA uploads verified on $REMOTE. Public feed remains unchanged."
@@ -222,4 +241,16 @@ for asset in "$ISO" "$ISO_SHA_FILE" "$ISO_SIG_FILE"; do
 done
 
 echo "ISO for v${VERSION} published and verified on $REMOTE."
+if [ -n "$TARGET_PLAN" ]; then
+    MANIFEST_ASSET="manifest-$TARGET_PLAN.json"
+    current=$(sha256sum "$MANIFEST")
+    [ "${current%% *}" = "$VERIFIED_MANIFEST_SHA" ] || fail 'verified target manifest changed before upload'
+    upload_asset "$MANIFEST" "$MANIFEST_ASSET"
+    actual=$(curl --fail --show-error --location --proto '=https' --proto-redir '=https' \
+        --connect-timeout 20 --max-time 120 "$BASE_URL/$MANIFEST_ASSET" | sha256sum)
+    [ "${actual%% *}" = "$VERIFIED_MANIFEST_SHA" ] || fail 'target manifest public byte mismatch'
+    "$PROJECT_ROOT/scripts/check-gitea-release-download-links.sh" "$VERSION" "$MANIFEST_ASSET" \
+        || fail 'target manifest download link is not public HTTPS'
+    echo "Target-specific signed manifest published and verified: $MANIFEST_ASSET"
+fi
 echo 'Feed promotion remains a separate canonical reviewed commit after acceptance and public byte verification.'
