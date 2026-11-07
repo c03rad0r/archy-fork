@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import select
+import resource
 import socket
 import stat
 import struct
@@ -58,6 +59,16 @@ def read_ready(descriptor, timeout=0):
     poller=select.poll()
     poller.register(descriptor,select.POLLIN)
     return bool(poller.poll(int(timeout*1000)))
+
+
+def prepare_descriptor_budget():
+    # Accommodate the declared 2048-asset closure plus policy/process handles.
+    # Change only this checker's soft limit, within its existing hard allowance;
+    # never lower an already larger limit or change the administrator's ceiling.
+    soft,hard=resource.getrlimit(resource.RLIMIT_NOFILE)
+    if soft!=resource.RLIM_INFINITY and soft<4096:
+        require(hard==resource.RLIM_INFINITY or hard>=4096,'descriptor budget below supported asset closure')
+        resource.setrlimit(resource.RLIMIT_NOFILE,(4096,hard))
 
 
 def identity(meta):return (meta.st_dev,meta.st_ino,meta.st_size,meta.st_mtime_ns,meta.st_ctime_ns,meta.st_mode,meta.st_uid,meta.st_gid)
@@ -154,6 +165,7 @@ class Contract:
         require(hashlib.sha256(self.raw).hexdigest()==launch['admission_sha256'],'policy binding')
         self.value=json.loads(self.raw,object_pairs_hook=c01_network_owner.exact)
         validate(self.value,launch)
+        prepare_descriptor_budget()
         self.paths=dict(ASSETS)
         for mapping in SERVICE_ASSETS.values():self.paths.update(mapping)
         try:

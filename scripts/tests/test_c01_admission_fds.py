@@ -2,6 +2,7 @@
 import fcntl
 import os
 import socket
+import resource
 from pathlib import Path
 import sys
 import unittest
@@ -79,6 +80,29 @@ class AdmissionDescriptorTests(unittest.TestCase):
                 self.assertEqual(high.recv(32), b'')
         finally:
             left.close(); right.close()
+
+    def test_default_soft_budget_is_raised_without_changing_hard_allowance(self):
+        original = resource.getrlimit(resource.RLIMIT_NOFILE)
+        self.assertTrue(original[1] == resource.RLIM_INFINITY or original[1] >= 4096)
+        try:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (1024, original[1]))
+            admission.prepare_descriptor_budget()
+            self.assertEqual(resource.getrlimit(resource.RLIMIT_NOFILE), (4096, original[1]))
+        finally:
+            resource.setrlimit(resource.RLIMIT_NOFILE, original)
+
+    def test_smaller_hard_budget_refuses_without_escalating_it(self):
+        with patch.object(resource, 'getrlimit', return_value=(1024, 2048)), \
+             patch.object(resource, 'setrlimit') as set_limit:
+            with self.assertRaisesRegex(ValueError, 'descriptor budget'):
+                admission.prepare_descriptor_budget()
+            set_limit.assert_not_called()
+
+    def test_larger_existing_soft_budget_is_preserved(self):
+        with patch.object(resource, 'getrlimit', return_value=(65536, 65536)), \
+             patch.object(resource, 'setrlimit') as set_limit:
+            admission.prepare_descriptor_budget()
+            set_limit.assert_not_called()
 
 
 if __name__ == '__main__':
