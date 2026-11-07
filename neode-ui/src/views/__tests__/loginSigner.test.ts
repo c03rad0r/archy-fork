@@ -88,7 +88,7 @@ describe('Login with a signer', () => {
     expect(w.find('#login-password').exists()).toBe(true)
   })
 
-  it('offers the signer above the password form, which stays', async () => {
+  it('offers the signer below the password Login button', async () => {
     api.loginAvailable.mockResolvedValue(true)
     const w = mountLogin()
     await flushPromises()
@@ -96,7 +96,8 @@ describe('Login with a signer', () => {
     expect(btn.text()).toBe('Log in with your signer')
     expect(w.find('#login-password').exists()).toBe(true)
     const html = w.html()
-    expect(html.indexOf('signer-login-button')).toBeLessThan(html.indexOf('login-password'))
+    expect(html.indexOf('login-password')).toBeLessThan(html.indexOf('password-login-button'))
+    expect(html.indexOf('password-login-button')).toBeLessThan(html.indexOf('signer-login-button'))
   })
 
   it('shows the code and the safety copy while waiting', async () => {
