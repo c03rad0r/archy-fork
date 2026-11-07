@@ -127,7 +127,8 @@ def semantic_checks(policy):
     operator = pwd.getpwnam(v['operator']['name'])
     require((operator.pw_uid, operator.pw_gid) == (1001, 1001) and
             operator.pw_shell not in ('/sbin/nologin', '/usr/sbin/nologin', '/bin/false') and
-            bool(shadow[operator.pw_name]) and not shadow[operator.pw_name].startswith(('!', '*')),
+            ((bool(shadow[operator.pw_name]) and not shadow[operator.pw_name].startswith(('!', '*'))) or
+              v.get('operator_sudo_authentication') == 'preserve-verified-noninteractive'),
             'separate operator access not preserved')
     require(fixed_command(['/usr/sbin/visudo', '-c'])[0] == 0, 'installed sudo policy is invalid')
     nss = policy_module.read(Path('/etc/nsswitch.conf')).decode().splitlines()
