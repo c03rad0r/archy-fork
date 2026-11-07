@@ -14,6 +14,13 @@ import c01_admission as admission
 
 class AdmissionDescriptorTests(unittest.TestCase):
     def setUp(self):
+        original = resource.getrlimit(resource.RLIMIT_NOFILE)
+        self.assertTrue(original[1] == resource.RLIM_INFINITY or original[1] >= 4096)
+        self.addCleanup(resource.setrlimit, resource.RLIMIT_NOFILE, original)
+        if original[0] != resource.RLIM_INFINITY and original[0] < 4096:
+            # Fixture setup must work under systemd's default soft limit too;
+            # do not depend on the production helper to construct its regression.
+            resource.setrlimit(resource.RLIMIT_NOFILE, (4096, original[1]))
         low = os.pidfd_open(os.getpid())
         try:
             self.pidfd = fcntl.fcntl(low, fcntl.F_DUPFD_CLOEXEC, 1024)
