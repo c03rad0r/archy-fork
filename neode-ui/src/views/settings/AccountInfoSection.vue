@@ -362,6 +362,18 @@ init()
               </button>
             </div>
             <div class="overflow-y-auto flex-1 min-h-0 space-y-6 pr-1">
+              <!-- v2.0.3-alpha -->
+              <div>
+                <div class="flex items-center gap-2 mb-3">
+                  <span class="text-xs font-mono px-2 py-0.5 rounded bg-orange-500/20 text-orange-300">v2.0.3-alpha</span>
+                  <span class="text-xs text-white/40">November 7, 2026</span>
+                </div>
+                <div class="space-y-3 text-sm text-white/80 pl-3 border-l border-white/10">
+                  <p>Keep the signer alternative below the primary password Login action, retaining the Companion inset corrections and My Apps-aligned dashboard counts.</p>
+                  <p>Preserve the separately verified administrator recovery route during guarded runtime migration, without granting administrator privileges to the application runtime.</p>
+                  <p>Bind each target's OS transaction to its own signed manifest while sharing the exact backend and frontend artifacts; preserve package inventory, boot-state and signature checks.</p>
+                </div>
+              </div>
               <!-- v2.0.2-alpha -->
               <div>
                 <div class="flex items-center gap-2 mb-3">
