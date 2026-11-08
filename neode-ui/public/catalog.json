@@ -35,18 +35,6 @@
   },
   "apps": [
     {
-      "id": "kithmoot",
-      "author": "TheCryptoDonkey",
-      "title": "KithMoot",
-      "version": "0.5.4-archy.1",
-      "description": "An encrypted Nostr workspace with rooms, chat, invitation links and peer-to-peer calls. Preview package; calls require HTTPS and shared file storage is configured separately.",
-      "dockerImage": "localhost/archipelago-kithmoot:0.5.4-archy.1",
-      "category": "community",
-      "tier": "optional",
-      "icon": "/assets/img/app-icons/kithmoot.svg",
-      "repoUrl": "https://github.com/forgesworn/kithmoot"
-    },
-    {
       "id": "llama-server",
       "author": "ggml-org",
       "title": "Llama Inference Runtime",

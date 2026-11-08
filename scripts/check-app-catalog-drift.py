@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from release_payload import check_catalog, excluded
 
 INTERNAL_MANIFEST_IDS = {
     "aiui",
@@ -173,6 +175,7 @@ def main() -> int:
     catalog_path = Path(args.catalog)
     with catalog_path.open("r", encoding="utf-8") as fh:
         raw_catalog = json.load(fh)
+    check_catalog(raw_catalog)
     registry_catalog = isinstance(raw_catalog.get("apps"), dict)
 
     catalog = load_catalog(catalog_path)
@@ -181,7 +184,7 @@ def main() -> int:
     catalog_ids = set(catalog)
     manifest_ids = set(manifests)
     missing_manifests = sorted(catalog_ids - manifest_ids)
-    missing_catalog = sorted(manifest_ids - catalog_ids)
+    missing_catalog = sorted(app_id for app_id in manifest_ids - catalog_ids if not excluded(app_id))
     if args.release:
         missing_manifests = [app_id for app_id in missing_manifests if app_id not in LEGACY_STACK_CATALOG_IDS]
         missing_catalog = [app_id for app_id in missing_catalog if app_id not in INTERNAL_MANIFEST_IDS]

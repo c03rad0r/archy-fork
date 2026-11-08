@@ -19,6 +19,40 @@ RELEASE_ROOT = 'did:key:z6Mkfu5LT8d4DjETtrkATvHh9Dvcbnr7zBCUwfau8Sw7DLWT'
 APPOINTMENT = Path('/etc/archipelago/release-publication/appointment.json')
 TARGET = 'x86_64-unknown-linux-gnu'
 
+# Keep publication checks self-contained: the appointed verifier is installed
+# as a single pinned file, independently of candidate source/modules.
+PRIVATE_TEST_APPS = frozenset({'kithmoot', 'v4v', 'node-demo-v4v'})
+
+
+def excluded(app_id):
+    return isinstance(app_id, str) and app_id.casefold() in PRIVATE_TEST_APPS
+
+
+def public_catalog(value):
+    """Remove private app entries and storefront references from either format."""
+    if isinstance(value, dict):
+        return {key: public_catalog(item) for key, item in value.items()
+                if not excluded(key) and not excluded(item)}
+    if isinstance(value, list):
+        return [public_catalog(item) for item in value
+                if not excluded(item) and not (isinstance(item, dict) and
+                    any(excluded(item.get(key)) for key in ('id', 'appId', 'app_id')))]
+    return value
+
+
+def check_catalog(value):
+    if public_catalog(value) != value:
+        raise ValueError('private test app in public catalog')
+
+
+def check_member(name, raw=None):
+    parts = Path(name).parts
+    for index, part in enumerate(parts[:-1]):
+        if part in ('apps', 'docker') and excluded(parts[index + 1]):
+            raise ValueError(f'private test app in public payload: {name}')
+    if raw is not None and Path(name).name in ('catalog.json', 'app-catalog.json', 'node-app-catalog.json'):
+        check_catalog(json.loads(raw))
+
 
 def strict_json(raw):
     def pairs(items):
@@ -259,10 +293,15 @@ def check_archive(root, archive, version, commit):
             if name in seen:
                 raise ValueError(f'duplicate archive member: {name}')
             seen.add(name)
+            check_member(name)
             if not (member.isdir() or member.isreg()):
                 raise ValueError(f'archive links/special files forbidden: {name}')
             if member.mode != (0o755 if member.isdir() else 0o644):
                 raise ValueError(f'archive mode mismatch: {name}')
+            if member.isreg() and Path(name).name in ('catalog.json', 'app-catalog.json', 'node-app-catalog.json'):
+                if member.size > 16 * 1024 * 1024:
+                    raise ValueError('oversize public app catalog')
+                check_member(name, package.extractfile(member).read())
             if name in required:
                 limit = len(expected[name]) if name in expected else 16 * 1024 * 1024
                 if not member.isreg() or member.size > limit:
