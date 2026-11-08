@@ -23,6 +23,15 @@ if [[ ! -x "$BIN" ]]; then
 fi
 SIGN=("$BIN" ceremony sign "$CATALOG")
 
+# Private testing apps must not become fleet-wide installation authority.
+python3 -B - "$REPO/scripts" "$CATALOG" <<'PY'
+import json, sys
+sys.path.insert(0, sys.argv[1])
+from release_payload import check_catalog
+with open(sys.argv[2]) as stream:
+    check_catalog(json.load(stream))
+PY
+
 # Preflight BEFORE asking for the mnemonic. Signing is the point of no return:
 # a signed catalog is authoritative for every node, and its image refs override
 # the on-disk manifests. If it names a registry host the deployed fleet does not

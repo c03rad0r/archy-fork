@@ -1660,7 +1660,7 @@ fi
 # Copy app manifests
 if [ -d "$SCRIPT_DIR/../../apps" ]; then
     echo "   Including app manifests..."
-    cp -r "$SCRIPT_DIR/../../apps" "$ARCH_DIR/"
+    python3 "$SCRIPT_DIR/../../scripts/public_app_policy.py" "$SCRIPT_DIR/../../apps" "$ARCH_DIR/apps"
 fi
 
 # Copy Plymouth theme files for installation on target
@@ -2735,8 +2735,7 @@ done
 # omitted GitWorkshop, FIPS and Cuprate and made fresh installs fail at 70%.
 DOCKER_UI_DIR="$SCRIPT_DIR/../../docker"
 [ -d "$DOCKER_UI_DIR" ] || { echo "Missing docker build sources" >&2; exit 1; }
-mkdir -p "$ARCH_DIR/docker"
-cp -a "$DOCKER_UI_DIR/." "$ARCH_DIR/docker/"
+python3 "$SCRIPT_DIR/../../scripts/public_app_policy.py" "$DOCKER_UI_DIR" "$ARCH_DIR/docker"
 python3 "$SCRIPT_DIR/../../scripts/check-app-build-contexts.py" "$ARCH_DIR"
 
 if [ "$UNBUNDLED" = "1" ]; then

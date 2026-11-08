@@ -12,10 +12,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
 import yaml
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from public_app_policy import public_catalog
 
 
 SYNC_FIELDS = ("title", "version", "description", "dockerImage", "category", "tier", "icon", "repoUrl", "maintainerNpub")
@@ -225,12 +228,13 @@ RUST_EXTRA_PORTS = [8334, 50002, 18083, 11434, 8081, 8240, 8175, 8176, 8080]
 
 def sync_catalog(path: Path, manifests: dict[str, dict[str, Any]]) -> int:
     with path.open("r", encoding="utf-8") as fh:
-        catalog = json.load(fh)
+        original = json.load(fh)
+        catalog = public_catalog(original)
     apps = catalog.get("apps")
     if not isinstance(apps, list):
         raise ValueError(f"{path}: expected .apps to be a list")
 
-    changed = 0
+    changed = int(catalog != original)
     for catalog_app in apps:
         if not isinstance(catalog_app, dict):
             continue

@@ -37,10 +37,13 @@ set +a
 
 UPDATED="$(date -u +%Y-%m-%d)" OUT="$OUT" APPS_DIR="$ROOT/apps" \
 BASE_CATALOG="${BASE_CATALOG:-$ROOT/releases/app-catalog.json}" \
-PUBLIC_CATALOG="$ROOT/app-catalog/catalog.json" \
+PUBLIC_CATALOG="$ROOT/app-catalog/catalog.json" POLICY_DIR="$ROOT/scripts" \
 EMBED_MANIFESTS="${EMBED_MANIFESTS:-1}" python3 - <<'PY'
 import glob
 import json, os
+import sys
+sys.path.insert(0, os.environ['POLICY_DIR'])
+from public_app_policy import public_catalog as filter_public_catalog
 
 with open(os.environ["BASE_CATALOG"], encoding="utf-8") as baseline_file:
     baseline_entries = json.load(baseline_file).get("apps", {})
@@ -300,9 +303,10 @@ if public_catalog_path:
         if key in public_catalog:
             catalog[key] = public_catalog[key]
 
+catalog = filter_public_catalog(catalog)
 with open(os.environ["OUT"], "w") as f:
     json.dump(catalog, f, indent=2)
     f.write("\n")
 suffix = f" (embedded {embedded} manifests)" if embedded else ""
-print(f"Wrote {os.environ['OUT']} with {len(apps)} apps{suffix}")
+print(f"Wrote {os.environ['OUT']} with {len(catalog['apps'])} public apps{suffix}")
 PY
