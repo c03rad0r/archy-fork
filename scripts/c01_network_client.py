@@ -45,8 +45,11 @@ class NetworkLease:
             # Policy has already validated each route's explicit producer
             # principal. The runtime account need not equal a container's
             # subordinate UID; bind the account appointment itself here.
-            if runtime_uid is not None and (self.policy.runtime is None or self.policy.runtime['runtime_uid']!=runtime_uid):
-                raise ValueError('network runtime appointment')
+            # Management-only legacy policies have no runtime authority to bind.
+            if runtime_uid is not None:
+                if self.policy.runtime is None:
+                    if any(r['target']=='runtime' for r in policy['routes']):raise ValueError('network runtime appointment')
+                elif self.policy.runtime['runtime_uid']!=runtime_uid:raise ValueError('network runtime appointment')
             self.channel.settimeout(3);self.channel.connect(str(CONTROL))
             pid,uid,gid=struct.unpack('3i',self.channel.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))
             if (uid,gid)!=(0,0) or process(pid)['group']!='/system.slice/archipelago-c01-network.service':raise PermissionError('network owner identity')
