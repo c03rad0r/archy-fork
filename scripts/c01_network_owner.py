@@ -243,8 +243,13 @@ class Target:
         self.pidfd=os.pidfd_open(pid);self.listener=None;self.group=None
         try:
             self.identity=process(pid)
-            if self.identity['uids']!=[route['target_uid']]*4 or list(self.identity['net'])!=policy.value['namespaces'][route['target']]:raise ValueError('endpoint producer identity')
             selector=getattr(policy,'manifests',{}).get(route.get('projection_sha256'),{}).get('producer',{})
+            if self.identity['uids']!=[route['target_uid']]*4:raise ValueError('endpoint producer identity')
+            # A retained rootless port-forwarder may enter its payload namespace
+            # after creating the listener. Its guard pins the user-manager and
+            # payload realms plus the trusted executable; the socket's own
+            # namespace cookie is still checked below.
+            if selector.get('kind')!='retained-container-v1' and list(self.identity['net'])!=policy.value['namespaces'][route['target']]:raise ValueError('endpoint producer identity')
             if selector.get('kind')=='retained-container-v1':
                 if route['target']!='runtime':raise ValueError('retained producer realm')
                 self.guard=c01_retained_producer.Guard(policy,route,self.identity,process)
@@ -282,7 +287,8 @@ class Target:
         except BaseException:self.close();raise
     def check(self):
         if self.guard is not None:self.guard.check()
-        if select.select([self.pidfd],[],[],0)[0] or process(self.identity['pid'])!=self.identity:raise ValueError('endpoint producer lifetime lost')
+        thread_net=self.guard is not None and self.guard.owner_thread_net
+        if select.select([self.pidfd],[],[],0)[0] or not c01_retained_producer.same_process(self.identity,process(self.identity['pid']),thread_net):raise ValueError('endpoint producer lifetime lost')
         if os.readlink(f'/proc/{self.identity["pid"]}/fd/{self.number}')!=f'socket:[{os.fstat(self.listener.fileno()).st_ino}]':
             raise ValueError('endpoint producer closed or replaced its appointed descriptor')
         m=os.stat('/sys/fs/cgroup'+self.actual_group)
