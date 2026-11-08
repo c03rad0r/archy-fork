@@ -92,5 +92,20 @@ class MappedPrincipalTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError,'network runtime appointment'):client.NetworkLease(runtime_uid=uid)
                     channel.connect.assert_not_called()
 
+    def test_management_only_legacy_policy_needs_no_runtime_appointment(self):
+        for version in (1,2,3,4):
+            policy=types.SimpleNamespace(value={'version':version,'routes':[{'target':'managed'}]},runtime=None,sha='a'*64,close=mock.Mock())
+            channel=mock.Mock();channel.connect.side_effect=OSError('fixture connection boundary')
+            with self.subTest(version=version),mock.patch.object(client,'Policy',return_value=policy),mock.patch.object(client.socket,'socket',return_value=channel):
+                with self.assertRaisesRegex(OSError,'fixture connection boundary'):client.NetworkLease(runtime_uid=1000)
+                channel.connect.assert_called_once()
+
+    def test_runtime_route_without_appointment_still_fails_closed(self):
+        policy=types.SimpleNamespace(value={'version':4,'routes':[{'target':'runtime'}]},runtime=None,sha='a'*64,close=mock.Mock())
+        channel=mock.Mock()
+        with mock.patch.object(client,'Policy',return_value=policy),mock.patch.object(client.socket,'socket',return_value=channel):
+            with self.assertRaisesRegex(ValueError,'network runtime appointment'):client.NetworkLease(runtime_uid=1000)
+            channel.connect.assert_not_called()
+
 
 if __name__=='__main__':unittest.main()
