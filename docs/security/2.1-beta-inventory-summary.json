@@ -2,7 +2,7 @@
   "inputs": [
     {
       "path": "core/Cargo.lock",
-      "sha256": "dc58f8cb9aa06ffcc385c1e36927b0b0bc364348cd3f2756f110f581d1d0bcf1"
+      "sha256": "07a4f713a805c7a1602e10f92b735a570bab14d433729843066811880f61a344"
     },
     {
       "path": "Android/rust/archy-fips-core/Cargo.lock",
@@ -14,7 +14,7 @@
     },
     {
       "path": "apps/router/package-lock.json",
-      "sha256": "2ff741b11cc80d5c49e93c27fc38bef5ce061e9eed13f95cbe20385f138d1914"
+      "sha256": "8efdbd4b1f5d9b04604b965c117bba0b9fbff301e1ce00400a41d0a261500124"
     },
     {
       "path": "examples/archipelago-app-starter/package-lock.json",
@@ -37,6 +37,14 @@
       "sha256": "a99efc9629e87e3a544f2247f1fe706536007de2d8afb2e2694fdb3565a1ce61"
     },
     {
+      "path": "reticulum-daemon/build.sh",
+      "sha256": "9f58e001552efc8e73f7f362ecb0174aa097bfcbec358719d528ac0930d493de"
+    },
+    {
+      "path": "reticulum-daemon/build-esptool.sh",
+      "sha256": "f79713294d853355bd5be44659b706543c6d4a9943ed109f4962b4ac36bb853f"
+    },
+    {
       "evidence": "/home/archipelago/Reports/next-release-nine-issues-20261109/core-metadata-r3.json",
       "sha256": "154a0faea9964ebbe30ec1b76e07fea1cf568fa08e53dd16a1772b374182371a"
     },
@@ -49,55 +57,222 @@
       "sha256": "96eedd809913f412bb886ac3e1455b8639c0c6bfd500f6bdd0204658922b47b9"
     },
     {
-      "evidence": "/home/archipelago/Reports/next-release-nine-issues-20261109/npm-license-metadata-r2.json",
-      "sha256": "9c02e2c9a554562a192167d96aa217fef85916aaca77b9a2abc068bceaf9275b"
+      "evidence": "/home/archipelago/Reports/next-release-nine-issues-20261109/npm-license-metadata-r3.json",
+      "sha256": "765f0b3a9300e644fd8a5d8aa6b3b9f38075ba94b45198b69a0124bd23c8e4c9"
     },
     {
-      "evidence": "/home/archipelago/Reports/next-release-nine-issues-20261109/maven-license-metadata-r1.json",
-      "sha256": "ed51b3aba51aff47405d2f3e412e6455efb0453fe8f5b41d5da6f6a580257021"
+      "evidence": "/home/archipelago/Reports/next-release-nine-issues-20261109/maven-license-metadata-r2.json",
+      "sha256": "9a9042e8caaf9e3b786097fb1f1127d7202c721689b6d5815d09c2a2b599abb1"
+    },
+    {
+      "evidence": "/home/archipelago/Reports/next-release-nine-issues-20261109/python-resolution-linux-x86_64-r1.json",
+      "sha256": "e785737226315ee500b20db1db6b488d552589924a3f1c63144bd187354fa8a5"
+    },
+    {
+      "evidence": "/home/archipelago/Reports/next-release-nine-issues-20261109/python-license-metadata-r1.json",
+      "sha256": "7ec41fcc1f50790524928f4eaaa34e758030010a489aab9884e670554ab64b75"
     }
   ],
-  "components": 2477,
-  "missing_license_declarations": 11,
+  "components": 2495,
+  "missing_license_declarations": 0,
   "cargo_lock_only_components": 185,
   "unresolved": [
     {
-      "input": "reticulum-daemon/requirements-build.txt",
-      "constraint": "pyinstaller==6.21.0",
-      "reason": "requirements constraint is not an exact resolved lock graph"
-    },
-    {
-      "input": "reticulum-daemon/requirements.txt",
-      "constraint": "rns==1.3.5",
-      "reason": "requirements constraint is not an exact resolved lock graph"
-    },
-    {
-      "input": "reticulum-daemon/requirements.txt",
-      "constraint": "lxmf==1.0.1",
-      "reason": "requirements constraint is not an exact resolved lock graph"
+      "input": "/home/archipelago/Reports/next-release-nine-issues-20261109/python-resolution-linux-x86_64-r1.json",
+      "reason": "point-in-time resolution for the recorded environment; not a checked-in transitive lock, other-platform graph, embedded-vendor inventory or installed artifact"
     }
   ],
-  "missing_license_components": [
-    "pkg:maven/com.google.auto.value/auto-value-annotations@1.6.3",
-    "pkg:maven/com.google.guava/listenablefuture@1.0",
-    "pkg:npm/%40rollup/plugin-terser@1.0.2",
-    "pkg:npm/browser-assert@1.2.1",
-    "pkg:npm/buildcheck@0.0.7",
-    "pkg:npm/cpu-features@0.0.10",
-    "pkg:npm/khroma@2.1.0",
-    "pkg:npm/ssh2@1.17.0",
-    "pkg:pypi/lxmf@1.0.1",
-    "pkg:pypi/pyinstaller@6.21.0",
-    "pkg:pypi/rns@1.3.5"
-  ],
+  "python_resolution": {
+    "environment": {
+      "implementation_name": "cpython",
+      "implementation_version": "3.13.5",
+      "os_name": "posix",
+      "platform_machine": "x86_64",
+      "platform_release": "6.12.113+deb13-amd64",
+      "platform_system": "Linux",
+      "platform_version": "#1 SMP PREEMPT_DYNAMIC Debian 6.12.113-1 (2026-10-15)",
+      "python_full_version": "3.13.5",
+      "platform_python_implementation": "CPython",
+      "python_version": "3.13",
+      "sys_platform": "linux"
+    },
+    "components": 20,
+    "roots": [
+      "esptool==4.8.1",
+      "lxmf==1.0.1",
+      "pyinstaller==6.21.0",
+      "rns==1.3.5"
+    ]
+  },
+  "missing_license_components": [],
   "artifacts": [
     {
-      "path": "/home/archipelago/Reports/next-release-nine-issues-20261109/security-inventory-final/source-bom.cdx.json",
-      "sha256": "f2cfcdab1fd370aa82fffdf6440d917d1f18b04c148bba7654b043046da8f277"
+      "path": "/home/archipelago/Reports/next-release-nine-issues-20261109/security-inventory-qualified-r2/source-bom.cdx.json",
+      "sha256": "a3bf21f290a738cc9bbeafc306a58a93d1c9728d176471f97221b15ec82be94a"
     },
     {
-      "path": "/home/archipelago/Reports/next-release-nine-issues-20261109/security-inventory-final/source-inventory.json",
-      "sha256": "d6900980d0ebd082008c641c18808fb18b57616d4bd6a768af01d873755f9b05"
+      "path": "/home/archipelago/Reports/next-release-nine-issues-20261109/security-inventory-qualified-r2/source-inventory.json",
+      "sha256": "fb2390ee7d90eca3841e00bd46bc8dc776c30a372d05d58436991290e05810ac"
+    }
+  ],
+  "previous_snapshot": {
+    "components": 2477,
+    "missing_license_declarations": 11,
+    "artifacts": [
+      {
+        "path": "/home/archipelago/Reports/next-release-nine-issues-20261109/security-inventory-final/source-bom.cdx.json",
+        "sha256": "f2cfcdab1fd370aa82fffdf6440d917d1f18b04c148bba7654b043046da8f277"
+      },
+      {
+        "path": "/home/archipelago/Reports/next-release-nine-issues-20261109/security-inventory-final/source-inventory.json",
+        "sha256": "d6900980d0ebd082008c641c18808fb18b57616d4bd6a768af01d873755f9b05"
+      }
+    ]
+  },
+  "source_scope": "Exact input hashes from integrated working tree; source package inventory, not installed artifact or license approval. Cargo package versions unchanged from scanned metadata; existing libc dependency edge added to container crate.",
+  "generator": {
+    "path": "/home/archipelago/Projects/archy-21-security-identity-20261109/scripts/security-dependency-inventory.py",
+    "sha256": "bb6998b0ccc448bb36666ee514e02709cc92e9c60e153922c159715a0b813b79"
+  },
+  "python_packages": [
+    {
+      "package": "esptool",
+      "version": "4.8.1",
+      "advisory_records": []
+    },
+    {
+      "package": "rns",
+      "version": "1.3.5",
+      "advisory_records": []
+    },
+    {
+      "package": "lxmf",
+      "version": "1.0.1",
+      "advisory_records": []
+    },
+    {
+      "package": "pyinstaller",
+      "version": "6.21.0",
+      "advisory_records": []
+    },
+    {
+      "package": "reedsolo",
+      "version": "1.7.0",
+      "advisory_records": []
+    },
+    {
+      "package": "argcomplete",
+      "version": "3.7.2",
+      "advisory_records": []
+    },
+    {
+      "package": "bitstring",
+      "version": "5.0.0",
+      "advisory_records": []
+    },
+    {
+      "package": "tibs",
+      "version": "2.0.2",
+      "advisory_records": []
+    },
+    {
+      "package": "cryptography",
+      "version": "50.0.2",
+      "advisory_records": []
+    },
+    {
+      "package": "cffi",
+      "version": "2.1.1",
+      "advisory_records": []
+    },
+    {
+      "package": "ecdsa",
+      "version": "0.19.2",
+      "advisory_records": [
+        "GHSA-wj6h-64fc-37mp",
+        "PYSEC-2026-1325"
+      ]
+    },
+    {
+      "package": "packaging",
+      "version": "26.3",
+      "advisory_records": []
+    },
+    {
+      "package": "pyinstaller-hooks-contrib",
+      "version": "2026.9",
+      "advisory_records": []
+    },
+    {
+      "package": "pyserial",
+      "version": "3.5",
+      "advisory_records": []
+    },
+    {
+      "package": "PyYAML",
+      "version": "6.0.3",
+      "advisory_records": []
+    },
+    {
+      "package": "setuptools",
+      "version": "84.2.1",
+      "advisory_records": []
+    },
+    {
+      "package": "six",
+      "version": "1.17.0",
+      "advisory_records": []
+    },
+    {
+      "package": "altgraph",
+      "version": "0.17.5",
+      "advisory_records": []
+    },
+    {
+      "package": "intelhex",
+      "version": "2.3.0",
+      "advisory_records": []
+    },
+    {
+      "package": "pycparser",
+      "version": "3.12",
+      "advisory_records": []
+    }
+  ],
+  "python_advisory_receipt": {
+    "path": "/home/archipelago/Reports/next-release-nine-issues-20261109/python-osv-resolved-r1.json",
+    "sha256": "7e0a70b9231de21c310782781f7b322c48fdf9bd2c3fb0b3578c8e1f22d0d055"
+  },
+  "license_review_items": [
+    {
+      "packages": [
+        "rns@1.3.5",
+        "lxmf@1.0.1"
+      ],
+      "terms": "Reticulum License (custom use restrictions and notice retention)",
+      "status": "declared; usage and distribution obligations require review, not MIT"
+    },
+    {
+      "packages": [
+        "pyinstaller@6.21.0",
+        "pyinstaller-hooks-contrib@2026.9"
+      ],
+      "terms": "GPL and Apache file scopes; PyInstaller bootloader exception and isolated-module MIT alternative",
+      "status": "declared; apply exact file scope and preserve dependency obligations"
+    },
+    {
+      "packages": [
+        "esptool@4.8.1"
+      ],
+      "terms": "GPL-2.0-or-later with additional bundled stub notices",
+      "status": "declared; frozen artifact contents and notices remain unqualified"
+    },
+    {
+      "packages": [
+        "rns@1.3.5"
+      ],
+      "terms": "Published wheel and sdist omit LICENSE despite metadata declaration",
+      "status": "exact release-tag commit LICENSE retained as source evidence; ensure distributed notices include applicable terms"
     }
   ]
 }
