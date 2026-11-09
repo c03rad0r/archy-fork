@@ -20,6 +20,10 @@ docker/*
 !docker/electrs-ui/
 !docker/lnd-ui/
 !docker/fedimint-ui/
+# Just Works' public shell is copied by Dockerfile.backend, not its server.
+!docker/justworks/
+docker/justworks/*
+!docker/justworks/public/
 
 # Allow backend source for ISO source builds
 !core/
