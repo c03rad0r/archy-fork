@@ -188,9 +188,7 @@ impl AuthManager {
         let _write = USER_WRITE.lock().await;
         if let Some(mut user) = self.get_user().await? {
             user.onboarding_complete = true;
-            let user_file = self.data_dir.join("user.json");
-            let content = serde_json::to_string_pretty(&user)?;
-            fs::write(&user_file, content).await?;
+            self.write_user_atomically(&user).await?;
         }
         Ok(())
     }
@@ -203,9 +201,7 @@ impl AuthManager {
         let _write = USER_WRITE.lock().await;
         if let Some(mut user) = self.get_user().await? {
             user.onboarding_complete = false;
-            let user_file = self.data_dir.join("user.json");
-            let content = serde_json::to_string_pretty(&user)?;
-            fs::write(&user_file, content).await?;
+            self.write_user_atomically(&user).await?;
         }
         Ok(())
     }
@@ -271,9 +267,7 @@ impl AuthManager {
             .await?
             .ok_or_else(|| anyhow::anyhow!("User not set up"))?;
         user.totp = Some(totp_data);
-        let user_file = self.data_dir.join("user.json");
-        fs::write(&user_file, serde_json::to_string_pretty(&user)?).await?;
-        Ok(())
+        self.write_user_atomically(&user).await
     }
 
     /// Remove TOTP data from user.json (disable 2FA).
@@ -284,9 +278,7 @@ impl AuthManager {
             .await?
             .ok_or_else(|| anyhow::anyhow!("User not set up"))?;
         user.totp = None;
-        let user_file = self.data_dir.join("user.json");
-        fs::write(&user_file, serde_json::to_string_pretty(&user)?).await?;
-        Ok(())
+        self.write_user_atomically(&user).await
     }
 
     /// Update TOTP data in place (e.g. after consuming a backup code or recording a used step).
@@ -458,8 +450,7 @@ impl AuthManager {
                     if let Some(mut upgraded) = self.get_user().await? {
                         if upgraded.password_hash == user.password_hash {
                             upgraded.password_hash = new_hash;
-                            let user_file = self.data_dir.join("user.json");
-                            fs::write(&user_file, serde_json::to_string_pretty(&upgraded)?).await?;
+                            self.write_user_atomically(&upgraded).await?;
                             tracing::info!("Upgraded password hash from bcrypt to Argon2id");
                         }
                     }
@@ -504,9 +495,7 @@ impl AuthManager {
             user.totp = Some(rekeyed);
         }
 
-        let user_file = self.data_dir.join("user.json");
-        let content = serde_json::to_string_pretty(&user)?;
-        fs::write(&user_file, content).await?;
+        self.write_user_atomically(&user).await?;
         // Not held across the SSH password change.
         drop(write);
 
@@ -663,6 +652,142 @@ fn argon2id_verify(password: &str, hash: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An already-open descriptor must keep the complete old account after
+    /// replacement. A truncate/write update would modify these same bytes,
+    /// reproducing what concurrent password/TOTP readers could observe.
+    fn retained_user(dir: &std::path::Path) -> (std::fs::File, Vec<u8>) {
+        let path = dir.join("user.json");
+        (
+            std::fs::File::open(&path).unwrap(),
+            std::fs::read(path).unwrap(),
+        )
+    }
+
+    fn assert_user_replaced(
+        dir: &std::path::Path,
+        (mut retained, expected): (std::fs::File, Vec<u8>),
+    ) {
+        use std::io::Read;
+        use std::os::unix::fs::PermissionsExt;
+        let mut original = Vec::new();
+        retained.read_to_end(&mut original).unwrap();
+        assert_eq!(original, expected, "account was modified in place");
+        let path = dir.join("user.json");
+        let current = std::fs::read(&path).unwrap();
+        assert_ne!(current, expected, "account change was not committed");
+        serde_json::from_slice::<User>(&current).unwrap();
+        assert_eq!(
+            std::fs::metadata(path).unwrap().permissions().mode() & 0o077,
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn all_account_mutations_replace_complete_records_without_changing_open_readers() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth = AuthManager::new(dir.path().to_owned());
+        let password = "Original-Password123!";
+        auth.setup_user(password).await.unwrap();
+        auth.add_login_signer(login_signer("preserved"))
+            .await
+            .unwrap();
+        let totp = crate::totp::setup(password).unwrap().totp_data;
+        for operation in ["complete", "reset", "enable", "disable", "password"] {
+            let retained = retained_user(dir.path());
+            match operation {
+                "complete" => auth.complete_onboarding().await.unwrap(),
+                "reset" => auth.reset_onboarding().await.unwrap(),
+                "enable" => auth.save_totp(totp.clone()).await.unwrap(),
+                "disable" => auth.remove_totp().await.unwrap(),
+                "password" => {
+                    auth.change_password(password, "Changed-Password123!", false)
+                        .await
+                        .unwrap();
+                }
+                _ => unreachable!(),
+            }
+            assert_user_replaced(dir.path(), retained);
+            assert_eq!(
+                auth.login_signers().await.unwrap(),
+                vec![login_signer("preserved")]
+            );
+        }
+        assert!(auth.verify_password("Changed-Password123!").await.unwrap());
+        assert!(!auth.verify_password(password).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn failed_account_staging_preserves_password_totp_and_signers() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth = AuthManager::new(dir.path().to_owned());
+        let password = "Original-Password123!";
+        auth.setup_user(password).await.unwrap();
+        auth.add_login_signer(login_signer("preserved"))
+            .await
+            .unwrap();
+        let totp = crate::totp::setup(password).unwrap().totp_data;
+        auth.save_totp(totp.clone()).await.unwrap();
+        let original = std::fs::read(dir.path().join("user.json")).unwrap();
+        // A directory at the staging path deterministically refuses creation,
+        // even when tests run as root. Its contents must also be preserved.
+        let blocked = dir.path().join("user.json.tmp");
+        std::fs::create_dir(&blocked).unwrap();
+        std::fs::write(blocked.join("preserve"), b"fixture").unwrap();
+        for operation in ["complete", "reset", "enable", "disable", "password"] {
+            let result = match operation {
+                "complete" => auth.complete_onboarding().await,
+                "reset" => auth.reset_onboarding().await,
+                "enable" => auth.save_totp(totp.clone()).await,
+                "disable" => auth.remove_totp().await,
+                "password" => auth
+                    .change_password(password, "Changed-Password123!", false)
+                    .await
+                    .map(|_| ()),
+                _ => unreachable!(),
+            };
+            assert!(
+                result.is_err(),
+                "{operation} reported success despite storage failure"
+            );
+            assert_eq!(
+                std::fs::read(dir.path().join("user.json")).unwrap(),
+                original
+            );
+            assert_eq!(std::fs::read(blocked.join("preserve")).unwrap(), b"fixture");
+        }
+        assert!(auth.verify_password(password).await.unwrap());
+        assert!(!auth.verify_password("Changed-Password123!").await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn legacy_password_upgrade_is_atomic_and_preserves_record_on_staging_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth = AuthManager::new(dir.path().to_owned());
+        let password = "Original-Password123!";
+        auth.setup_user(password).await.unwrap();
+        let mut legacy = auth.get_user().await.unwrap().unwrap();
+        legacy.password_hash = bcrypt::hash(password, 4).unwrap();
+        let path = dir.path().join("user.json");
+        std::fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let retained = retained_user(dir.path());
+        let original = std::fs::read(&path).unwrap();
+        let blocked = dir.path().join("user.json.tmp");
+        std::fs::create_dir(&blocked).unwrap();
+        assert!(auth.verify_password(password).await.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        std::fs::remove_dir(blocked).unwrap();
+        assert!(auth.verify_password(password).await.unwrap());
+        assert_user_replaced(dir.path(), retained);
+        assert!(auth
+            .get_user()
+            .await
+            .unwrap()
+            .unwrap()
+            .password_hash
+            .starts_with("$argon2id$"));
+    }
+
     #[tokio::test]
     async fn fresh_totp_proof_requires_password_and_atomically_consumes_code() {
         let dir = tempfile::tempdir().unwrap();
