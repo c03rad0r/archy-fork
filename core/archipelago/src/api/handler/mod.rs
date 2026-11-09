@@ -52,6 +52,26 @@ pub(super) fn build_response(
         .unwrap_or_else(|_| Response::new(hyper::Body::from("Internal error")))
 }
 
+/// Health remains available without reading attacker-controlled request bodies.
+fn public_health_response(method: &Method, path: &str) -> Option<Response<hyper::Body>> {
+    if method != Method::GET || path != "/health" {
+        return None;
+    }
+    let recovery_complete = crate::crash_recovery::is_recovery_complete();
+    let status = serde_json::json!({
+        "status": if recovery_complete { "ok" } else { "degraded" },
+        "crash_recovery_complete": recovery_complete,
+        "uptime_seconds": crate::crash_recovery::uptime_seconds(),
+        "version": env!("CARGO_PKG_VERSION"),
+        "services": { "rpc": true, "sessions": true },
+    });
+    Some(build_response(
+        StatusCode::OK,
+        "application/json",
+        hyper::Body::from(status.to_string()),
+    ))
+}
+
 fn zero_sats(value: Option<&serde_json::Value>) -> bool {
     match value {
         Some(serde_json::Value::Number(number)) => number.as_u64() == Some(0),
@@ -820,6 +840,9 @@ impl ApiHandler {
     pub async fn handle_request(&self, req: Request<hyper::Body>) -> Result<Response<hyper::Body>> {
         let path = req.uri().path().to_string();
         let method = req.method().clone();
+        if let Some(response) = public_health_response(&method, &path) {
+            return Ok(response);
+        }
 
         // Legacy public DWN had no message authorization. Refuse before
         // buffering or opening the store; owner DWN RPCs remain session gated.
@@ -1006,7 +1029,14 @@ impl ApiHandler {
             crate::api::body_limits::PEER_LIMIT
         };
         let (parts, body) = req.into_parts();
-        let bounded_body = match crate::api::body_limits::read(body, &headers, limit).await {
+        let bounded_body = match crate::api::body_limits::read_with_session(
+            body,
+            &headers,
+            limit,
+            &self.session_store,
+        )
+        .await
+        {
             Ok(body) => body,
             Err(status) => {
                 return Ok(build_response(
@@ -1043,30 +1073,6 @@ impl ApiHandler {
             // requests are refused unless the operator has armed a budget.
             (_, p) if p.starts_with("/aiui/api/routstr/") => {
                 self.handle_routstr_proxy(req_with_bytes, p).await
-            }
-
-            // Health — unauthenticated, returns JSON with service status
-            (Method::GET, "/health") => {
-                let recovery_complete = crate::crash_recovery::is_recovery_complete();
-                let uptime = crate::crash_recovery::uptime_seconds();
-                let health_status = if recovery_complete { "ok" } else { "degraded" };
-                let status = serde_json::json!({
-                    "status": health_status,
-                    "crash_recovery_complete": recovery_complete,
-                    "uptime_seconds": uptime,
-                    "version": env!("CARGO_PKG_VERSION"),
-                    "services": {
-                        "rpc": true,
-                        "sessions": true,
-                    }
-                });
-                Ok(Response::builder()
-                    .status(StatusCode::OK)
-                    .header("Content-Type", "application/json")
-                    .body(hyper::Body::from(
-                        serde_json::to_vec(&status).unwrap_or_default(),
-                    ))
-                    .unwrap())
             }
 
             (Method::GET, "/api/terminal/sessions") => {
@@ -1496,6 +1502,21 @@ mod terminal_origin_tests {
             Some("https://evil.example"),
             Some("same-origin")
         ));
+    }
+}
+
+#[cfg(test)]
+mod security_health_tests {
+    use super::*;
+    #[tokio::test]
+    async fn security_health_response_never_needs_a_body_or_credentials() {
+        let response = public_health_response(&Method::GET, "/health").unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = hyper::body::to_bytes(response.into_body()).await.unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert!(value["crash_recovery_complete"].is_boolean());
+        assert!(public_health_response(&Method::POST, "/health").is_none());
+        assert!(public_health_response(&Method::GET, "/api/terminal/sessions").is_none());
     }
 }
 

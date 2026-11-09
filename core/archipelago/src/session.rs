@@ -513,6 +513,49 @@ impl SessionStore {
         crate::settings::session_policy::load(&self.data_dir).await
     }
 
+    /// Read-only proof for reserving HTTP body capacity. This never restores a
+    /// session, refreshes activity, writes storage or bypasses later RPC auth.
+    pub(crate) async fn valid_for_body_admission(
+        &self,
+        session_token: Option<&str>,
+        remember_token: Option<&str>,
+    ) -> bool {
+        let well_formed =
+            |token: &str| token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit());
+        if !session_token.is_some_and(well_formed) && !remember_token.is_some_and(well_formed) {
+            return false;
+        }
+        let policy = self.policy().await;
+        let sessions = self.sessions.read().await;
+        if let Some(token) = session_token.filter(|token| well_formed(token)) {
+            if let Some(session) = sessions.get(&hash_token(token)) {
+                let age = session.created_at.elapsed().unwrap_or_default().as_secs();
+                let idle = session
+                    .last_activity
+                    .elapsed()
+                    .unwrap_or_default()
+                    .as_secs();
+                if matches!(session.session_type, SessionType::Full)
+                    && !policy.is_expired(session.device_class, age, idle)
+                {
+                    match session.remember_hash {
+                        Some(hash) if self.remember_live(&sessions, &hash, &policy).await => {
+                            return true
+                        }
+                        None => return true,
+                        _ => (),
+                    }
+                }
+            }
+        }
+        if let Some(token) = remember_token.filter(|token| well_formed(token)) {
+            return self
+                .remember_live(&sessions, &hash_token(token), &policy)
+                .await;
+        }
+        false
+    }
+
     /// Get the TOTP secret from a pending session. Returns None if not a valid pending session.
     /// Increments the attempt counter.
     pub async fn get_pending_secret(&self, token: &str) -> Option<Vec<u8>> {
