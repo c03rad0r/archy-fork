@@ -307,8 +307,23 @@ mod security_node_message_tests {
         assert!(saved.authenticated);
         assert_eq!(saved.id, id);
         assert!(!dir.path().join("peers.json").exists());
+        let path = dir
+            .path()
+            .join("connection_requests")
+            .join(format!("{id}.json"));
+        let original = std::fs::read(&path).unwrap();
         assert!(node_msg::handle_connection(dir.path(), &key, &request)
             .await
-            .is_err());
+            .unwrap());
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        for field in ["message", "from_name", "extension"] {
+            let mut changed = request.clone();
+            changed[field] = json!("different signed payload");
+            assert!(node_msg::handle_connection(dir.path(), &key, &changed)
+                .await
+                .is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), original);
+        }
+        assert!(!dir.path().join("peers.json").exists());
     }
 }

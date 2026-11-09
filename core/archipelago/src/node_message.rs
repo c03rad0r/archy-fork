@@ -8,7 +8,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 mod connection;
-pub(crate) use connection::{begin_connection, handle_connection, ConnectionRequest};
+pub(crate) use connection::{
+    accept_pending_request, begin_connection, begin_connection_with_payload, handle_connection,
+    list_pending_requests, reject_pending_request, ConnectionRequest,
+};
 
 /// Every field that influences routing, interpretation or replay handling is
 /// signed with a purpose/version prefix; legacy message-only signatures fail.
