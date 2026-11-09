@@ -404,11 +404,11 @@ impl RpcHandler {
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::api::rpc) mod tests {
     use super::*;
     use hyper::header::HeaderValue;
 
-    async fn linked_fixture(
+    pub(in crate::api::rpc) async fn linked_fixture(
         enrolled: bool,
     ) -> (
         Arc<RpcHandler>,

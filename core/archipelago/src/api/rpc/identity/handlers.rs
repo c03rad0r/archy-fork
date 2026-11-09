@@ -314,6 +314,7 @@ impl RpcHandler {
         let manager = IdentityManager::new(&self.config.data_dir).await?;
         // Its login enrolment goes first, so a delete that fails part-way
         // never leaves an enrolment behind. Password login is unaffected.
+        self.signer_logins.cancel_enrolment(id);
         if self.auth_manager.remove_login_signer(id).await? {
             tracing::info!(identity = %id, "Removed the login enrolment of a deleted identity");
         }

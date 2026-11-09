@@ -577,7 +577,6 @@ impl RpcHandler {
             "auth.login"
                 | "auth.login.totp"
                 | "auth.login.backup"
-                | "auth.login.signer.finish"
                 | "auth.logout"
                 | "auth.setup"
                 | "auth.changePassword"
@@ -586,7 +585,7 @@ impl RpcHandler {
                 | "auth.revokeDeviceToken"
                 | "auth.createDeviceToken"
                 | "auth.signer.remove"
-                | "auth.signer.enrol.finish"
+                | "identity.delete"
         ) {
             Some(self.session_store.credential_transition().await)
         } else {
@@ -1168,20 +1167,21 @@ impl RpcHandler {
                 self.set_signer_binding_cookie(response, &cookie, "", secure_suffix);
             }
             if approved {
-                let upgraded = rpc_resp
+                let _transition = self.session_store.credential_transition().await;
+                let token = rpc_resp
                     .result
                     .as_mut()
                     .and_then(|r| r.as_object_mut())
                     .and_then(|obj| obj.remove("new_session_token"))
-                    .and_then(|v| v.as_str().map(str::to_string));
-                // A 2FA login: the pending session was upgraded in place of
-                // the TOTP code, and its new token is set here as
-                // `auth.login.totp` sets it. Otherwise a session is minted
-                // as `auth.login` mints one.
-                let token = match upgraded {
-                    Some(token) => token,
-                    None => self.session_store.create().await,
-                };
+                    .and_then(|v| v.as_str().map(str::to_string))
+                    .context("Signer login did not produce an authenticated session")?;
+                // Final dispatch minted this token under the same transition.
+                // Password/logout/device changes may have revoked it while we
+                // built the response; never replace a missing token with a new one.
+                anyhow::ensure!(
+                    self.session_store.validate(&token).await,
+                    "Session security configuration changed; please sign in again"
+                );
                 let csrf_token = derive_csrf_token(&token).await?;
                 let remember_token = self
                     .session_store
@@ -1746,7 +1746,9 @@ mod signer_login_tests {
     #[tokio::test]
     async fn an_approved_login_without_2fa_mints_a_session_and_clears_its_binding() {
         let (handler, _dir) = test_rpc_handler().await;
-        let mut resp = rpc(serde_json::json!({ "status": "approved" }));
+        let authenticated = handler.session_store.create().await;
+        let mut resp =
+            rpc(serde_json::json!({ "status": "approved", "new_session_token": authenticated }));
         let response = apply(
             &handler,
             "auth.login.signer.finish",
@@ -1836,20 +1838,22 @@ mod signer_login_tests {
     #[tokio::test]
     async fn a_2fa_login_whose_pending_session_was_used_meanwhile_mints_nothing() {
         use crate::signer_login::{Approval, Purpose};
-        let (handler, _dir) = test_rpc_handler().await;
+        let (handler, _dir, _manager, signer) = signer_login::tests::linked_fixture(true).await;
         let pending = handler.session_store.create_pending(vec![1, 2, 3]).await;
         let started = handler
             .signer_logins
-            .start(Purpose::Login, "pending-used-test", Some(&pending), async {
-                Ok(Approval {
-                    signer: crate::auth::LoginSigner {
-                        identity_id: "id".to_string(),
-                        pubkey: "ab".repeat(32),
-                        added_at: "now".to_string(),
-                    },
-                    approval: std::time::Duration::ZERO,
-                })
-            })
+            .start(
+                Purpose::Login,
+                "pending-used-test",
+                Some(&pending),
+                async move {
+                    Ok(Approval {
+                        signer,
+                        enrolment: None,
+                        approval: std::time::Duration::ZERO,
+                    })
+                },
+            )
             .unwrap();
         // The TOTP code was entered in another tab while the signer asked.
         handler
@@ -2032,13 +2036,10 @@ mod signer_login_tests {
         ));
     }
 
-    fn approved_login() -> crate::signer_login::Approval {
+    fn approved_login(signer: crate::auth::LoginSigner) -> crate::signer_login::Approval {
         crate::signer_login::Approval {
-            signer: crate::auth::LoginSigner {
-                identity_id: "id".to_string(),
-                pubkey: "ab".repeat(32),
-                added_at: "now".to_string(),
-            },
+            signer,
+            enrolment: None,
             approval: std::time::Duration::ZERO,
         }
     }
@@ -2046,17 +2047,16 @@ mod signer_login_tests {
     #[tokio::test]
     async fn a_password_less_login_mints_nothing_if_2fa_was_switched_on_meanwhile() {
         use crate::signer_login::Purpose;
-        let (handler, dir) = test_rpc_handler().await;
+        let (handler, dir, _manager, signer) = signer_login::tests::linked_fixture(true).await;
         let started = handler
             .signer_logins
-            .start(Purpose::Login, "totp-switch-test", None, async {
-                Ok(approved_login())
+            .start(Purpose::Login, "totp-switch-test", None, async move {
+                Ok(approved_login(signer))
             })
             .unwrap();
         // The owner turns 2FA on while the signer is asking.
         let auth = crate::auth::AuthManager::new(dir.path().to_path_buf());
-        auth.setup_user("password123").await.unwrap();
-        let setup = crate::totp::setup("password123").unwrap();
+        let setup = crate::totp::setup("Signer-Fixture123!").unwrap();
         auth.save_totp(setup.totp_data).await.unwrap();
 
         let name = crate::signer_login::binding_cookie_name(&started.attempt_id).unwrap();
@@ -2080,11 +2080,11 @@ mod signer_login_tests {
     #[tokio::test]
     async fn a_password_less_login_still_works_without_2fa() {
         use crate::signer_login::Purpose;
-        let (handler, _dir) = test_rpc_handler().await;
+        let (handler, _dir, _manager, signer) = signer_login::tests::linked_fixture(true).await;
         let started = handler
             .signer_logins
-            .start(Purpose::Login, "no-totp-test", None, async {
-                Ok(approved_login())
+            .start(Purpose::Login, "no-totp-test", None, async move {
+                Ok(approved_login(signer))
             })
             .unwrap();
         let name = crate::signer_login::binding_cookie_name(&started.attempt_id).unwrap();

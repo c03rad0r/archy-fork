@@ -18,6 +18,8 @@ export const protectedOperationLabels: Record<string, string> = {
   'backup.upload-s3': 'Upload a backup',
   'auth.session-policy.set': 'Change session security settings',
   'auth.createDeviceToken': 'Authorize a device',
+  'auth.signer.enrol.start': 'Enable a login signer',
+  'auth.signer.remove': 'Remove a login signer',
   'package.credentials-authorize': 'Show application credentials',
   'security.rotate-secrets': 'Replace application secrets',
   'security.rotate-app-admin': 'Replace an application administrator password',

@@ -554,3 +554,36 @@ async fn actual_device_login_binds_family_and_does_not_expose_verifier_snapshot(
             .is_none());
     }
 }
+
+#[tokio::test]
+async fn signer_cookie_stage_never_resurrects_missing_or_revoked_approval_sessions() {
+    for revoked in [false, true] {
+        let (handler, _dir) = test_rpc_handler().await;
+        let mut result = serde_json::json!({"status":"approved"});
+        if revoked {
+            let token = handler.session_store.create().await;
+            handler.session_store.remove(&token).await.unwrap();
+            result["new_session_token"] = token.into();
+        }
+        let mut rpc_response = RpcResponse {
+            result: Some(result),
+            error: None,
+        };
+        let mut response = json_response(StatusCode::OK, b"{}");
+        assert!(handler
+            .apply_auth_cookies(
+                "auth.login.signer.finish",
+                &mut rpc_response,
+                &mut response,
+                &None,
+                &None,
+                &None,
+                "127.0.0.1".parse().unwrap(),
+                "; Secure",
+            )
+            .await
+            .is_err());
+        assert!(!response.headers().contains_key("set-cookie"));
+        assert_eq!(handler.session_store.active_session_count().await, 0);
+    }
+}
