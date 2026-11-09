@@ -529,10 +529,9 @@ RUN echo "en_US.UTF-8 UTF-8" > /etc/locale.gen && locale-gen
 # only way the kiosk's audio can open the hardware.
 RUN useradd -m -s /bin/bash -G sudo,dialout,audio archipelago && \
     passwd --lock archipelago && \
-    passwd --lock root && \
-    echo "archipelago ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/archipelago && \
-    chmod 0440 /etc/sudoers.d/archipelago && \
-    visudo -c -f /etc/sudoers.d/archipelago
+    passwd --lock root
+# Privileged node operations must use the installed typed owners/scoped policy.
+# Never grant the network-facing daemon unrestricted passwordless root.
 # Fail the build if a login credential was introduced before owner setup.
 RUN awk -F: '($1 == "archipelago" || $1 == "root") { seen++; if ($2 !~ /^[!*]/) bad=1 } END { exit (seen != 2 || bad) }' /etc/shadow
 
@@ -540,9 +539,9 @@ RUN awk -F: '($1 == "archipelago" || $1 == "root") { seen++; if ($2 !~ /^[!*]/) 
 RUN echo "archipelago" > /etc/hostname
 
 # Configure SSH
-RUN mkdir -p /etc/ssh && \
-    sed -i 's/#PermitRootLogin.*/PermitRootLogin no/' /etc/ssh/sshd_config || true && \
-    sed -i 's/#PasswordAuthentication.*/PasswordAuthentication yes/' /etc/ssh/sshd_config || true
+RUN mkdir -p /etc/ssh/sshd_config.d && \
+    printf '%s\n' 'PasswordAuthentication no' 'KbdInteractiveAuthentication no' 'PermitRootLogin no' \
+      > /etc/ssh/sshd_config.d/00-archipelago-hardening.conf
 
 # Configure nginx for Archipelago
 RUN rm -f /etc/nginx/sites-enabled/default

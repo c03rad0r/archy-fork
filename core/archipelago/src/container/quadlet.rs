@@ -186,6 +186,8 @@ pub struct QuadletUnit {
     pub command: Vec<String>,
     pub read_only_root: bool,
     pub no_new_privileges: bool,
+    pub apparmor_profile: Option<String>,
+    pub seccomp_profile: Option<String>,
     pub cpu_quota: Option<u32>,
     pub restart_policy: RestartPolicy,
     pub stop_grace_secs: Option<u64>,
@@ -349,6 +351,22 @@ impl QuadletUnit {
         if self.no_new_privileges {
             let _ = writeln!(s, "NoNewPrivileges=true");
         }
+        if let Some(profile) = &self.apparmor_profile {
+            let _ = writeln!(
+                s,
+                "PodmanArgs={}",
+                shell_join(&[format!("--security-opt=apparmor={profile}")])
+            );
+        }
+        let policy = archipelago_container::SecurityPolicy {
+            seccomp_profile: self.seccomp_profile.clone(),
+            ..Default::default()
+        };
+        let _ = writeln!(
+            s,
+            "SeccompProfile={}",
+            archipelago_container::security_options::seccomp_profile_path(&policy)
+        );
         if let Some(cpus) = self.cpu_quota {
             let _ = writeln!(s, "PodmanArgs=--cpus={cpus}");
         }
@@ -622,6 +640,8 @@ impl QuadletUnit {
             command: app.container.custom_args.clone(),
             read_only_root: app.security.readonly_root,
             no_new_privileges: app.security.no_new_privileges,
+            apparmor_profile: app.security.apparmor_profile.clone(),
+            seccomp_profile: app.security.seccomp_profile.clone(),
             cpu_quota: app.resources.cpu_limit,
             // Always, not OnFailure: with quadlet's `--rm`, OnFailure left a
             // cleanly-exited app deleted and unrestarted. See RestartPolicy.
@@ -861,6 +881,13 @@ async fn retire_managed_network_override(path: &Path) -> Result<()> {
 /// Atomically write the manifest unit and retire known redundant managed
 /// overrides. Returns true whenever systemd needs a daemon-reload.
 pub async fn write_if_changed(unit: &QuadletUnit, dir: &Path) -> Result<bool> {
+    archipelago_container::security_options::validate_profiles(
+        &archipelago_container::SecurityPolicy {
+            apparmor_profile: unit.apparmor_profile.clone(),
+            seccomp_profile: unit.seccomp_profile.clone(),
+            ..Default::default()
+        },
+    )?;
     let path = dir.join(unit.unit_filename());
     let new_bytes = unit.render();
     let redundant = redundant_managed_network_override(unit, dir).await?;
@@ -1151,21 +1178,29 @@ pub fn publish_ports_changed(old_body: &str, new_body: &str) -> bool {
 }
 
 pub fn security_changed(old_body: &str, new_body: &str) -> bool {
-    [
-        "AddCapability=",
-        "DropCapability=",
-        "NoNewPrivileges=",
-        "ReadOnly=",
-        "User=",
-    ]
-    .iter()
-    .any(|directive| {
-        let mut old = directive_values(old_body, directive);
-        let mut new = directive_values(new_body, directive);
-        old.sort();
-        new.sort();
-        old != new
-    })
+    let security_args = |body: &str| {
+        directive_values(body, "PodmanArgs=")
+            .into_iter()
+            .filter(|arg| arg.contains("--security-opt"))
+            .collect::<Vec<_>>()
+    };
+    security_args(old_body) != security_args(new_body)
+        || [
+            "AddCapability=",
+            "DropCapability=",
+            "NoNewPrivileges=",
+            "SeccompProfile=",
+            "ReadOnly=",
+            "User=",
+        ]
+        .iter()
+        .any(|directive| {
+            let mut old = directive_values(old_body, directive);
+            let mut new = directive_values(new_body, directive);
+            old.sort();
+            new.sort();
+            old != new
+        })
 }
 
 pub fn network_aliases_changed(old_body: &str, new_body: &str) -> bool {
@@ -1510,6 +1545,32 @@ app:
         let u = sample_unit();
         assert_eq!(u.unit_filename(), "archy-bitcoin-ui.container");
         assert_eq!(u.service_name(), "archy-bitcoin-ui.service");
+    }
+
+    #[tokio::test]
+    async fn confinement_profiles_render_and_invalid_changes_preserve_unit() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut unit = sample_unit();
+        unit.apparmor_profile = Some("archipelago-example".into());
+        unit.seccomp_profile = Some("/etc/archipelago/seccomp/example.json".into());
+        let rendered = unit.render();
+        assert!(rendered.contains("--security-opt=apparmor=archipelago-example"));
+        assert!(rendered.contains("SeccompProfile=/etc/archipelago/seccomp/example.json"));
+        assert!(security_changed(&sample_unit().render(), &rendered));
+        write_if_changed(&unit, dir.path()).await.unwrap();
+        let before = fs::read(dir.path().join(unit.unit_filename()))
+            .await
+            .unwrap();
+        for invalid in ["unconfined", "bad\nPodmanArgs=--privileged"] {
+            unit.apparmor_profile = Some(invalid.into());
+            assert!(write_if_changed(&unit, dir.path()).await.is_err());
+            assert_eq!(
+                fs::read(dir.path().join(unit.unit_filename()))
+                    .await
+                    .unwrap(),
+                before
+            );
+        }
     }
 
     #[tokio::test]

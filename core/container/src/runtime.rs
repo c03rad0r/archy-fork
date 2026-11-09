@@ -820,7 +820,10 @@ impl ContainerRuntime for DockerRuntime {
         port_offset: u16,
     ) -> Result<String> {
         let mut cmd = self.docker_async();
-        cmd.arg("create");
+        cmd.args(["create", "--pull=never"]);
+        cmd.args(crate::security_options::docker_security_args(
+            &manifest.app.security,
+        )?);
 
         cmd.arg("--name").arg(name);
 

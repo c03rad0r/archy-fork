@@ -536,6 +536,8 @@ pub struct SecurityPolicy {
     pub network_policy: String,
     #[serde(default)]
     pub apparmor_profile: Option<String>,
+    #[serde(default)]
+    pub seccomp_profile: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -1221,6 +1223,8 @@ fn is_dangerous_network_mode(mode: &str) -> bool {
 }
 
 fn validate_security(policy: &SecurityPolicy) -> Result<(), ManifestError> {
+    crate::security_options::validate_profiles(policy)
+        .map_err(|error| ManifestError::Invalid(error.to_string()))?;
     let allowed_network_policies = ["isolated", "bridge", "host"];
     if !policy.network_policy.is_empty()
         && !allowed_network_policies.contains(&policy.network_policy.as_str())

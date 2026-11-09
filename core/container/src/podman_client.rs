@@ -442,6 +442,10 @@ impl PodmanClient {
                 "nsmode": net_mode
             },
         });
+        let security = crate::security_options::podman_security_fields(&manifest.app.security)?;
+        body.as_object_mut()
+            .unwrap()
+            .extend(security.as_object().unwrap().clone());
         if matches!(
             manifest.app.container.network.as_deref(),
             Some(

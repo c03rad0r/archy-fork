@@ -6,6 +6,7 @@ pub mod manifest;
 pub mod podman_client;
 pub mod port_manager;
 pub mod runtime;
+pub mod security_options;
 
 pub use bitcoin_simulator::{BitcoinSimulationMode, BitcoinSimulator};
 pub use health_monitor::HealthMonitor;
