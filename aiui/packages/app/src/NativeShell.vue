@@ -16,10 +16,14 @@ import { useVideoPlayerStore } from './stores/videoPlayer'
 import { useArticleOverlayStore } from './stores/articleOverlay'
 import { clearSessionKey } from './utils/crypto'
 import { lockNWC } from './composables/useNWC'
+import { resetComparisonSession } from './composables/useComparisonMode'
+import { resetCodeContextSession } from './composables/useCodeContext'
 const pinia = getActivePinia()
 onBeforeUnmount(() => {
   flushPendingSaves()
   lockNWC()
+  resetComparisonSession()
+  resetCodeContextSession()
   clearSessionKey()
   useContentPanel().resetSession()
   usePlayer().clearQueue()

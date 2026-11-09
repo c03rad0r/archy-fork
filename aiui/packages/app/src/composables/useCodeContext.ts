@@ -27,6 +27,24 @@ const selectedDesignTokens = ref<string[]>([])
 const selectedFiles = ref<string[]>([])
 const fileLoading = ref(false)
 const fileError = ref('')
+let sessionController = new AbortController()
+
+/** Clear transient file previews; no persisted project or preference is removed. */
+export function resetCodeContextSession() {
+  sessionController.abort()
+  sessionController = new AbortController()
+  codeMode.value = false
+  activeProject.value = null
+  projectList.value = []
+  fileTree.value = []
+  activeFile.value = null
+  activeFileContent.value = ''
+  activeFileLanguage.value = 'plaintext'
+  selectedDesignTokens.value = []
+  selectedFiles.value = []
+  fileLoading.value = false
+  fileError.value = ''
+}
 
 // Demo projects path
 const PROJECTS_ROOT = '/Users/dorian/Projects'
@@ -63,15 +81,18 @@ export function useCodeContext() {
   const hasActiveProject = computed(() => activeProject.value !== null)
 
   async function loadProjects(): Promise<void> {
+    const signal = sessionController.signal
     // In dev/demo mode, scan the Projects folder
     // This would be replaced by Archy integration later
     try {
-      const response = await apiFetch(`/api/fs/list?path=${encodeURIComponent(PROJECTS_ROOT)}`)
+      const response = await apiFetch(`/api/fs/list?path=${encodeURIComponent(PROJECTS_ROOT)}`, { signal })
       if (response.ok) {
         const data = await response.json()
+        if (signal.aborted) return
         projectList.value = data.projects ?? []
       }
     } catch {
+      if (signal.aborted) return
       // Fallback: use hardcoded list from build time
       // In real app, this would come from local filesystem or Archy nodes
       projectList.value = getDemoProjects()
@@ -96,13 +117,7 @@ export function useCodeContext() {
   }
 
   function exitCodeMode(): void {
-    codeMode.value = false
-    activeProject.value = null
-    activeFile.value = null
-    activeFileContent.value = ''
-    fileTree.value = []
-    selectedDesignTokens.value = []
-    selectedFiles.value = []
+    resetCodeContextSession()
   }
 
   function toggleDesignToken(id: string): void {
@@ -139,13 +154,16 @@ export function useCodeContext() {
   }
 
   async function loadFileTree(projectPath: string): Promise<void> {
+    const signal = sessionController.signal
     try {
-      const response = await apiFetch(`/api/fs/tree?path=${encodeURIComponent(projectPath)}`)
+      const response = await apiFetch(`/api/fs/tree?path=${encodeURIComponent(projectPath)}`, { signal })
       if (response.ok) {
         const data = await response.json()
+        if (signal.aborted) return
         fileTree.value = data.files ?? []
       }
     } catch {
+      if (signal.aborted) return
       // Demo fallback: generate a simple tree
       fileTree.value = getDemoFileTree()
     }
@@ -166,6 +184,7 @@ export function useCodeContext() {
   }
 
   async function openFile(filePath: string): Promise<void> {
+    const signal = sessionController.signal
     activeFile.value = filePath
     activeFileLanguage.value = detectLanguage(filePath)
     fileLoading.value = true
@@ -175,7 +194,8 @@ export function useCodeContext() {
       const fullPath = activeProject.value
         ? `${activeProject.value.path}/${filePath}`
         : filePath
-      const response = await apiFetch(`/api/fs/read?path=${encodeURIComponent(fullPath)}`)
+      const response = await apiFetch(`/api/fs/read?path=${encodeURIComponent(fullPath)}`, { signal })
+      if (signal.aborted) return
       if (response.status === 413) {
         fileError.value = 'File too large to preview (max 1MB)'
         activeFileContent.value = ''
@@ -183,13 +203,15 @@ export function useCodeContext() {
       }
       if (response.ok) {
         const data = await response.json()
+        if (signal.aborted) return
         activeFileContent.value = data.content ?? ''
       }
     } catch {
+      if (signal.aborted) return
       // Demo fallback
       activeFileContent.value = getDemoFileContent(filePath)
     } finally {
-      fileLoading.value = false
+      if (!signal.aborted) fileLoading.value = false
     }
   }
 
@@ -214,6 +236,7 @@ export function useCodeContext() {
   }
 
   async function createProject(name: string): Promise<void> {
+    const signal = sessionController.signal
     const safeName = name.trim().replace(/[^a-zA-Z0-9_\-. ]/g, '')
     if (!safeName) return
 
@@ -221,6 +244,7 @@ export function useCodeContext() {
 
     try {
       const res = await apiFetch('/api/fs/mkdir', {
+        signal,
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ path: projectPath }),
@@ -233,6 +257,7 @@ export function useCodeContext() {
       console.warn('[AIUI code] Could not create directory:', err)
     }
 
+    if (signal.aborted) return
     const newProject: ProjectInfo = {
       name: safeName,
       path: projectPath,
