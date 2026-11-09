@@ -55,7 +55,10 @@ pub fn inventory() -> Result<Inventory> {
     ensure!(
         inventory.token.len() == 64
             && inventory.token.bytes().all(|b| b.is_ascii_hexdigit())
-            && matches!(inventory.board.as_str(), "heltecv3" | "heltecv4"),
+            && matches!(
+                inventory.board.as_str(),
+                "heltecv3" | "heltecv4" | "rak4631"
+            ),
         "invalid serial appointment"
     );
     Ok(inventory)

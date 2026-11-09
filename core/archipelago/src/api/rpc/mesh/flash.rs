@@ -19,7 +19,8 @@ fn parse_board(s: &str) -> Result<FlashBoard> {
     match s.trim().to_lowercase().as_str() {
         "heltec-v3" | "heltec_v3" | "heltecv3" => Ok(FlashBoard::HeltecV3),
         "heltec-v4" | "heltec_v4" | "heltecv4" => Ok(FlashBoard::HeltecV4),
-        other => anyhow::bail!("Unknown board: {other} (expected heltec-v3|heltec-v4)"),
+        "rak4631" => Ok(FlashBoard::Rak4631),
+        other => anyhow::bail!("Unknown board: {other} (expected heltec-v3|heltec-v4|rak4631)"),
     }
 }
 

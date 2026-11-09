@@ -5,6 +5,7 @@ import { useI18n } from 'vue-i18n'
 import { rpcClient } from '@/api/rpc-client'
 import ScreensaverRing from '@/components/ScreensaverRing.vue'
 import ScreensaverLogo from '@/components/ScreensaverLogo.vue'
+import SystemShutdown from './SystemShutdown.vue'
 
 const router = useRouter()
 const { t } = useI18n()
@@ -212,6 +213,8 @@ async function performFactoryReset() {
       </div>
     </Transition>
   </Teleport>
+
+  <SystemShutdown />
 
   <!-- Factory Reset Section -->
   <div class="glass-card px-6 py-6 mb-6 border border-red-500/30">

@@ -132,6 +132,7 @@
               <option value="">Choose…</option>
               <option value="heltec-v3">Heltec LoRa 32 V3</option>
               <option value="heltec-v4">Heltec LoRa 32 V4</option>
+              <option value="rak4631">RAK4631 (Meshtastic UF2)</option>
             </select>
             <p class="text-[11px] text-amber-400/80 mt-1">
               Select the model printed on your board. USB adapters are shared across models.
@@ -139,26 +140,34 @@
           </div>
         </div>
 
+        <p v-if="flashBoard === 'rak4631'" class="text-xs text-amber-300 mt-4">
+          Meshtastic only. Double-press the radio's reset button, open the RAK4631 drive
+          on this node, then select its bootloader serial port. This updates the application
+          without erasing settings or replacing the bootloader. After copying, reconnect
+          and check the detected firmware before configuring the radio.
+        </p>
         <div class="rounded-xl bg-red-500/10 border border-red-500/30 p-3 mt-4">
           <label class="flex items-start gap-2 text-xs text-red-300">
             <input type="checkbox" v-model="flashConfirmed" class="mt-0.5" />
-            <span>
+            <span v-if="flashBoard === 'rak4631'">I have selected the RAK4631 bootloader and am ready to update its firmware.</span>
+            <span v-else>
               This <strong>erases the entire chip</strong>, including any existing
               keys, identity, and contacts. This cannot be undone.
             </span>
           </label>
         </div>
 
+        <p v-if="unsupportedFlash" class="text-xs text-red-400 mt-3">Choose Meshtastic for RAK4631. Other firmware families are not supported on this board yet.</p>
         <p v-if="error" class="text-xs text-red-400 mt-3">{{ error }}</p>
 
         <div class="flex gap-2 mt-6">
           <button class="glass-button px-4 py-2 rounded-lg text-sm" @click="step = 1">Back</button>
           <button
             class="flex-1 glass-button px-4 py-2 rounded-lg text-sm font-medium bg-red-500/80 hover:bg-red-500 text-white disabled:opacity-50"
-            :disabled="!flashFamily || !flashBoard || !flashConfirmed || starting || probing || checkingFlash"
+            :disabled="!flashFamily || !flashBoard || !flashConfirmed || unsupportedFlash || starting || probing || checkingFlash"
             @click="startFlash"
           >
-            {{ probing ? 'Probing radio…' : checkingFlash ? 'Checking flash status…' : starting ? 'Starting…' : 'Erase & Flash Now' }}
+            {{ probing ? 'Probing radio…' : checkingFlash ? 'Checking flash status…' : starting ? 'Starting…' : flashBoard === 'rak4631' ? 'Copy UF2 Firmware' : 'Erase & Flash Now' }}
           </button>
         </div>
       </template>
@@ -192,7 +201,7 @@
             class="flex-1 glass-button glass-button-warning px-4 py-2 rounded-lg text-sm font-medium"
             @click="closeFlashStep"
           >
-            Done
+            {{ flashJob?.stage === 'awaitingreconnect' ? 'Close — verification pending' : 'Done' }}
           </button>
         </div>
       </template>
@@ -515,6 +524,7 @@ async function applySetup() {
 const flashFamily = ref<FlashFirmwareFamily | ''>('')
 const flashBoard = ref<FlashBoard | ''>('')
 const flashConfirmed = ref(false)
+const unsupportedFlash = computed(() => flashBoard.value === 'rak4631' && flashFamily.value !== 'meshtastic')
 const starting = ref(false)
 const checkingFlash = ref(false)
 const flashJob = ref<FlashJobStatus | null>(null)
@@ -530,6 +540,7 @@ const flashStageLabel = computed(() => {
     case 'writing': return 'Writing firmware…'
     case 'autoinstalling': return 'Installing (rnodeconf)…'
     case 'verifying': return 'Verifying firmware and device signature…'
+    case 'awaitingreconnect': return 'Firmware copied — reconnect and check detected firmware'
     case 'done': return 'Flash complete'
     case 'failed': return 'Flash failed'
     default: return ''
@@ -553,10 +564,10 @@ function openFlashStep() {
   checkingFlash.value = true
   void mesh.flashStatus().then(status => {
     if (generation !== flashViewGeneration) return
-    if (status?.active) {
+    if (status?.active || status?.stage === 'awaitingreconnect') {
       flashJob.value = status
       stopFlashPoll()
-      flashPollTimer = setInterval(pollFlashStatus, 1500)
+      if (status.active) flashPollTimer = setInterval(pollFlashStatus, 1500)
     }
   }).catch(e => {
     if (generation !== flashViewGeneration) return
@@ -583,7 +594,7 @@ async function pollFlashStatus() {
     error.value = ''
     if (!status.active) {
       stopFlashPoll()
-      if (status.done && !status.error) {
+      if (status.done && !status.error && status.stage === 'done') {
         // Mirrors the unplug/replug hot-swap flow: re-probe so the details
         // card reflects whatever firmware is actually on the board now.
         const path = devicePath.value
@@ -606,7 +617,7 @@ async function pollFlashStatus() {
 }
 
 async function startFlash() {
-  if (starting.value || checkingFlash.value || probing.value || flashJob.value?.active || !flashFamily.value || !flashBoard.value || !flashConfirmed.value) return
+  if (starting.value || checkingFlash.value || probing.value || flashJob.value?.active || unsupportedFlash.value || !flashFamily.value || !flashBoard.value || !flashConfirmed.value) return
   starting.value = true
   error.value = ''
   try {

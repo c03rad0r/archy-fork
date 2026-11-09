@@ -658,6 +658,7 @@ impl RpcHandler {
             "system.disk-status" => self.handle_system_disk_status().await,
             "system.disk-cleanup" => self.handle_system_disk_cleanup().await,
             "system.reboot" => self.handle_system_reboot(params).await,
+            "system.shutdown" => self.handle_system_shutdown(params).await,
             "system.factory-reset" => self.handle_system_factory_reset(params).await,
             "auth.session-policy.get" => self.handle_session_policy_get().await,
             "auth.session-policy.set" => self.handle_session_policy_set(params).await,

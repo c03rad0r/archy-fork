@@ -97,7 +97,7 @@ class Appointment:
     def __init__(self, fd, path, expected, board):
         require(stat.S_ISCHR(os.fstat(fd).st_mode) and identity(fd) == expected, 'TTY capability identity differs')
         require(fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE == os.O_RDWR and os.isatty(fd), 'read/write TTY capability required')
-        require(board in ('heltecv3', 'heltecv4'), 'appointed board required')
+        require(board in ('heltecv3', 'heltecv4', 'rak4631'), 'appointed board required')
         fcntl.ioctl(fd, termios.TIOCEXCL)
         # Linux asm-generic ioctl ABI (x86_64/aarch64); Python omits TIOCGEXCL.
         require(struct.unpack('i', fcntl.ioctl(fd, 0x80045440, struct.pack('i', 0)))[0] == 1, 'TTY exclusion absent')
@@ -432,6 +432,8 @@ class Owner:
                     re.fullmatch('[a-f0-9]{32}', args['nonce']) is not None, 'radio tool binding')
             action = args['action']
             require(action in ('capabilities', 'install', 'verify', 'write', 'write-slow'), 'fixed radio action required')
+            require(self.radio.board != 'rak4631' or action == 'write',
+                    'RAK4631 supports Meshtastic application UF2 only; ESP32 and RNode operations are refused')
             key_snapshot = self.custody()
             tool = self.tools['rnode']
             argv = ['/usr/local/bin/archy-rnodeconf', '--archy-owned', action, self.radio.path,
@@ -440,6 +442,7 @@ class Owner:
                      if action == 'install' else b'')
             fds = {3: fd, 4: self.home}
             key_fd = None
+            destination_fd = None
             if action in ('install', 'verify') and key_snapshot is not None:
                 key_fd = os.memfd_create('retained-radio-keys', os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
                 raw = json.dumps(key_snapshot, separators=(',', ':')).encode()
@@ -463,6 +466,17 @@ class Owner:
                         '--port', self.radio.path,
                         *(['--baud','115200'] if action == 'write-slow' else []),
                         'write_flash', '--erase-all', '0x0', '/proc/self/fd/5']
+                if self.radio.board == 'rak4631':
+                    import radio_uf2
+                    radio_uf2.validate_fd(image)
+                    # The sysfs/mount lookup must still refer to the appointed
+                    # TTY, not a reused path after USB reenumeration.
+                    meta = os.stat(self.radio.path, follow_symlinks=False)
+                    require([meta.st_dev, meta.st_ino, meta.st_rdev, meta.st_ctime_ns] == self.radio.expected,
+                            'bootloader path differs from appointed radio')
+                    destination_fd = radio_uf2.open_destination(self.radio.path, args['nonce'])
+                    fds[6] = destination_fd
+                    argv = ['/usr/local/bin/archy-esptool', '--archy-uf2-owned', args['nonce']]
             try:
                 self.job = Job(self.groups, argv, fds,
                                {'HOME': '/proc/self/fd/4', 'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8', 'TERM': 'dumb'},
@@ -471,6 +485,7 @@ class Owner:
                 raise RuntimeError('radio helper reservation requires owner retirement') from error
             finally:
                 if key_fd is not None: os.close(key_fd)
+                if destination_fd is not None: os.close(destination_fd)
             self.job_result = None
             return True
         raise ValueError('unknown serial operation')

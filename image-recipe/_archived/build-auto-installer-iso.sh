@@ -522,18 +522,19 @@ RUN chmod 0755 /tmp/install-ngit.sh && \
 # Configure locale
 RUN echo "en_US.UTF-8 UTF-8" > /etc/locale.gen && locale-gen
 
-# Create archipelago user with password "archipelago"
+# Password logins stay locked until owner setup chooses a password. Never bake
+# a reusable credential into an image; the local kiosk remains available.
 # audio group: PipeWire runs under the lingering user manager (no logind seat
 # session), so udev's seat ACLs on /dev/snd never apply — group access is the
 # only way the kiosk's audio can open the hardware.
 RUN useradd -m -s /bin/bash -G sudo,dialout,audio archipelago && \
-    echo "archipelago:archipelago" | chpasswd && \
-    echo "root:archipelago" | chpasswd && \
+    passwd --lock archipelago && \
+    passwd --lock root && \
     echo "archipelago ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/archipelago && \
     chmod 0440 /etc/sudoers.d/archipelago && \
     visudo -c -f /etc/sudoers.d/archipelago
-# Verify password hash was set (not locked)
-RUN grep -q "^archipelago:$" /etc/shadow && echo "Password set OK" || echo "WARNING: password may not be set"
+# Fail the build if a login credential was introduced before owner setup.
+RUN awk -F: '($1 == "archipelago" || $1 == "root") { seen++; if ($2 !~ /^[!*]/) bad=1 } END { exit (seen != 2 || bad) }' /etc/shadow
 
 # Set hostname
 RUN echo "archipelago" > /etc/hostname
@@ -1030,8 +1031,8 @@ echo "   [container] Configuring installer environment..."
 # Set hostname
 echo "archipelago-installer" > /installer/etc/hostname
 
-# Set root password
-echo "root:archipelago" | chroot /installer chpasswd
+# The installer console uses physical autologin, never a shared root password.
+chroot /installer passwd --lock root
 
 # Auto-login on tty1
 mkdir -p /installer/etc/systemd/system/getty@tty1.service.d
@@ -1907,6 +1908,7 @@ Before=ssh.service nginx.service archipelago.service
 [Service]
 Type=oneshot
 ExecStart=/opt/archipelago/scripts/first-boot-secrets.sh
+ExecStartPre=/usr/local/bin/archipelago migrate-login-v1
 RemainAfterExit=yes
 
 [Install]
@@ -3477,8 +3479,7 @@ if [ -t 0 ] && [ -z "$ARCHIPELAGO_WELCOMED" ]; then
             echo -e "  ${W}          http://$(hostname).local${N}"
         fi
         echo -e "  ${W}ssh       archipelago@$IP${N}"
-        echo -e "  ${W}password  archipelago (SSH)${N}"
-        echo -e "  ${OD}web ui asks you to create a password on first visit${N}"
+        echo -e "  ${OD}create your password in the web UI before using password-based SSH${N}"
     else
         echo -e "  ${OD}Waiting for network...${N}"
     fi
@@ -3789,24 +3790,12 @@ mount --bind /proc /mnt/target/proc
 mount --bind /sys /mnt/target/sys
 mount --bind /run /mnt/target/run
 
-# Set passwords reliably by directly editing /etc/shadow
-# chpasswd fails silently in chroot due to missing PAM — use sed instead
-echo "   Setting user passwords..."
-# Pre-computed SHA-512 hash of "archipelago"
-ARCHY_HASH='$6$archipelago.salt1$QpB5VPzGHOKRVKQ5cTfd4R7PYqmMH5MUx6MxFN7MbZkxWKR3WxFp.RV4tBVbJiv.6iWXfHeq3vDph7G.XfPz0'
-# Generate hash at install time if openssl is available, otherwise use pre-computed
-if command -v openssl >/dev/null 2>&1; then
-    ARCHY_HASH=$(openssl passwd -6 -salt "archy.install" "archipelago")
+# Retain the image's locked accounts. auth.setup assigns the owner's chosen
+# password; installation and later upgrades must never restore a shared one.
+if ! awk -F: '($1 == "archipelago" || $1 == "root") { seen++; if ($2 !~ /^[!*]/) bad=1 } END { exit (seen != 2 || bad) }' /mnt/target/etc/shadow; then
+    fail "Fresh image contains an unexpected login credential; refusing installation"
 fi
-# Direct shadow file manipulation — works without PAM
-sed -i "s|^archipelago:[^:]*:|archipelago:${ARCHY_HASH}:|" /mnt/target/etc/shadow
-sed -i "s|^root:[^:]*:|root:${ARCHY_HASH}:|" /mnt/target/etc/shadow
-# Verify the password was set (not locked/empty)
-if grep -q "^archipelago:[!*]" /mnt/target/etc/shadow 2>/dev/null; then
-    echo "   WARNING: Password still locked, trying chpasswd fallback..."
-    chroot /mnt/target bash -c 'echo "archipelago:archipelago" | chpasswd' 2>/dev/null || true
-fi
-echo "   Passwords set for archipelago and root users"
+echo "   Password logins remain locked until owner setup"
 
 # Remove shim-signed before grub-install to prevent hooks re-creating shim files
 chroot /mnt/target dpkg --purge shim-signed shim-helpers-amd64-signed shim-helpers-arm64-signed 2>/dev/null || true
@@ -4331,8 +4320,8 @@ echo ""
 p "${ORANGE}  http://<this machine's IP>${NC}"
 echo ""
 p "${WHITE}  SSH       ssh archipelago@<IP>${NC}"
-p "${WHITE}  Password  archipelago${NC}"
 p "${WHITE}  Web Login create your password on first visit${NC}"
+p "${WHITE}  SSH       use your chosen password after setup${NC}"
 echo ""
 hrule
 echo ""

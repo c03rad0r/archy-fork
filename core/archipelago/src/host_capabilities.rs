@@ -5,7 +5,7 @@ use super::{now, open_at, MAX_SECRET};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs::File;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::net::SocketAddr;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
@@ -47,6 +47,7 @@ pub(crate) enum Operation {
     Qualify,
     FipsPublicFacts,
     GatePublicFacts,
+    SystemPoweroff,
     WifiRadio {
         enabled: bool,
     },
@@ -195,6 +196,8 @@ impl OnionService {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Capability {
+    LoginPassword,
+    SystemPoweroff,
     WifiRadio,
     FipsPeers,
     FipsConnect,
@@ -230,6 +233,7 @@ pub(crate) async fn qualify(required: &[Capability]) -> Result<Qualification> {
 
 #[derive(Clone, Copy)]
 enum Program {
+    Chpasswd,
     Wg,
     Nmcli,
     Fipsctl,
@@ -240,6 +244,7 @@ enum Program {
 impl Program {
     fn components(self) -> &'static [&'static str] {
         match self {
+            Self::Chpasswd => &["usr", "sbin", "chpasswd"],
             Self::Wg => &["usr", "bin", "wg"],
             Self::Nmcli => &["usr", "bin", "nmcli"],
             Self::Fipsctl => &["usr", "bin", "fipsctl"],
@@ -281,9 +286,12 @@ fn executable(program: Program) -> Result<File> {
 
 fn program(capability: Capability) -> Program {
     match capability {
+        Capability::LoginPassword => Program::Chpasswd,
         Capability::WifiRadio => Program::Nmcli,
         Capability::FipsPeers | Capability::FipsConnect => Program::Fipsctl,
-        Capability::FipsService | Capability::KioskDisplay => Program::Systemctl,
+        Capability::FipsService | Capability::KioskDisplay | Capability::SystemPoweroff => {
+            Program::Systemctl
+        }
         Capability::Journal => Program::Journalctl,
         Capability::WebsitePorts => Program::Nft,
     }
@@ -296,6 +304,8 @@ fn qualification() -> Qualification {
         missing_executable_capabilities: vec![],
     };
     for capability in [
+        Capability::LoginPassword,
+        Capability::SystemPoweroff,
         Capability::WifiRadio,
         Capability::FipsPeers,
         Capability::FipsConnect,
@@ -315,6 +325,14 @@ fn qualification() -> Qualification {
 
 fn plan(operation: Operation) -> Result<(Program, Vec<String>)> {
     let (program, args): (_, Vec<String>) = match operation {
+        // PID1 accepts the request before the manager goes away. Normal unit
+        // stop ordering/timeouts still apply; never force or bypass inhibitors.
+        Operation::SystemPoweroff => (
+            Program::Systemctl,
+            ["--no-ask-password", "--when=+5s", "poweroff"]
+                .map(String::from)
+                .to_vec(),
+        ),
         Operation::Qualify | Operation::FipsPublicFacts | Operation::GatePublicFacts => {
             anyhow::bail!("observation is not a caller command")
         }
@@ -527,6 +545,33 @@ pub(super) fn fips_wg_probe(
 }
 
 fn run(file: File, args: Vec<String>, end: Duration) -> Result<Vec<u8>> {
+    run_with_input(file, args, None, end)
+}
+
+pub(super) fn set_login_password(
+    hash: &super::login::PasswordHash,
+    end: Duration,
+) -> Result<Vec<u8>> {
+    ensure!(now()? < end, "login password update expired");
+    let input = hash.input();
+    run_with_input(
+        executable(Program::Chpasswd)?,
+        vec!["--encrypted".into()],
+        Some(input.as_bytes()),
+        end,
+    )
+}
+
+fn run_with_input(
+    file: File,
+    args: Vec<String>,
+    input: Option<&[u8]>,
+    end: Duration,
+) -> Result<Vec<u8>> {
+    ensure!(
+        input.is_none_or(|bytes| bytes.len() <= 256),
+        "host input exceeds bound"
+    );
     let parent = unsafe { libc::getpid() };
     let mut command = Command::new(format!("/proc/self/fd/{}", file.as_raw_fd()));
     command
@@ -536,7 +581,11 @@ fn run(file: File, args: Vec<String>, end: Duration) -> Result<Vec<u8>> {
         .env("LANG", "C")
         .env("LC_ALL", "C")
         .current_dir("/")
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     unsafe {
@@ -555,6 +604,18 @@ fn run(file: File, args: Vec<String>, end: Duration) -> Result<Vec<u8>> {
             .spawn()
             .context("finite host executable unavailable")?,
     );
+    if let Some(input) = input {
+        let mut stdin = child.0.stdin.take().context("missing host input pipe")?;
+        let fd = stdin.as_raw_fd();
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        ensure!(
+            flags >= 0 && unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } == 0,
+            "host input pipe cannot be bounded"
+        );
+        ensure!(now()? < end, "host input expired");
+        // Less than PIPE_BUF, one write to a fresh pipe. Never block the owner.
+        ensure!(stdin.write(input)? == input.len(), "incomplete host input");
+    }
     let mut stdout = child.0.stdout.take().context("missing host output pipe")?;
     let fd = stdout.as_raw_fd();
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
@@ -606,16 +667,65 @@ fn run(file: File, args: Vec<String>, end: Duration) -> Result<Vec<u8>> {
 mod tests {
     use super::*;
     #[test]
+    #[ignore = "requires ARCHY_TEST_LOGIN_PASSWORD=1 and the isolated empty /etc mount"]
+    fn login_password_owner_fixture() {
+        use std::ffi::CString;
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::env::var("ARCHY_TEST_ISOLATED").as_deref(), Ok("1"));
+        assert_eq!(
+            std::env::var("ARCHY_TEST_LOGIN_PASSWORD").as_deref(),
+            Ok("1")
+        );
+        assert_eq!(unsafe { libc::geteuid() }, 0);
+        let path = CString::new("/etc").unwrap();
+        let mut filesystem = std::mem::MaybeUninit::<libc::statfs>::uninit();
+        assert_eq!(
+            unsafe { libc::statfs(path.as_ptr(), filesystem.as_mut_ptr()) },
+            0
+        );
+        assert_eq!(
+            unsafe { filesystem.assume_init() }.f_type,
+            libc::TMPFS_MAGIC
+        );
+        // Refuse any nonempty fixture; accidental host account access is fatal.
+        assert_eq!(std::fs::read_dir("/etc").unwrap().count(), 0);
+        std::fs::write("/etc/passwd", "root:x:0:0:root:/root:/bin/bash\narchipelago:x:1000:1000:Owner:/home/archipelago:/bin/bash\n").unwrap();
+        std::fs::write(
+            "/etc/shadow",
+            "root:!:20000:0:99999:7:::\narchipelago:!:20000:0:99999:7:::\n",
+        )
+        .unwrap();
+        std::fs::set_permissions("/etc/shadow", std::fs::Permissions::from_mode(0o600)).unwrap();
+        let hash = format!("$6$fixturesalt${}", "a".repeat(86));
+        let value = super::super::login::PasswordHash::try_from(hash.clone()).unwrap();
+        set_login_password(&value, now().unwrap() + Duration::from_secs(2)).unwrap();
+        let shadow = std::fs::read_to_string("/etc/shadow").unwrap();
+        assert!(shadow.lines().any(|s| s == "root:!:20000:0:99999:7:::"));
+        assert!(shadow
+            .lines()
+            .any(|s| s.starts_with(&format!("archipelago:{hash}:"))));
+        assert!(set_login_password(&value, Duration::ZERO).is_err());
+        assert_eq!(std::fs::read_to_string("/etc/shadow").unwrap(), shadow);
+    }
+    #[test]
     fn wire_cannot_select_root_code_paths_units_or_journal_sizes() {
         for raw in [
             r#"{"Execute":{"argv":["sh"]}}"#,
             r#"{"FipsService":{"unit":"archipelago.service","action":"Restart"}}"#,
             r#"{"WifiRadio":{"enabled":true,"command":"id"}}"#,
             r#"{"JournalVacuum":{"size":"0"}}"#,
+            r#"{"SystemPoweroff":{"force":true}}"#,
         ] {
             assert!(serde_json::from_str::<Operation>(raw).is_err(), "{raw}");
         }
         assert!(serde_json::from_str::<Operation>(r#"{"WifiRadio":{"enabled":false}}"#).is_ok());
+    }
+    #[test]
+    fn shutdown_preserves_pid1_graceful_stop_and_has_no_caller_arguments() {
+        let (_, args) = plan(Operation::SystemPoweroff).unwrap();
+        assert_eq!(args, ["--no-ask-password", "--when=+5s", "poweroff"]);
+        assert!(serde_json::from_str::<Operation>(r#""SystemPoweroff""#).is_ok());
+        assert!(execute(Operation::SystemPoweroff, Duration::ZERO).is_err());
     }
     #[test]
     fn stop_decisions_and_manager_authority_cannot_be_overridden() {
@@ -663,7 +773,7 @@ mod tests {
                     .as_array()
                     .unwrap()
                     .len(),
-            7
+            9
         );
     }
     #[test]

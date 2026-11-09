@@ -126,23 +126,6 @@ impl AuthManager {
         Self { data_dir }
     }
 
-    /// Ensure a default user exists on first boot.
-    /// Called once at startup — creates user with default password if none exists.
-    #[allow(dead_code)]
-    pub async fn ensure_default_user(&self) -> Result<()> {
-        if self.is_setup().await? {
-            return Ok(());
-        }
-        tracing::info!(
-            "[onboarding] no user found — creating default user (password: password123)"
-        );
-        self.setup_user("password123").await?;
-        tracing::info!(
-            "[onboarding] default user created — user should change password after login"
-        );
-        Ok(())
-    }
-
     pub async fn is_setup(&self) -> Result<bool> {
         let user_file = self.data_dir.join("user.json");
         Ok(user_file.exists())
@@ -160,8 +143,16 @@ impl AuthManager {
     }
 
     pub async fn setup_user(&self, password: &str) -> Result<()> {
+        anyhow::ensure!(
+            password != "archipelago",
+            "Choose a password other than the old image default"
+        );
         let password_hash = argon2id_hash(password)?;
         let _write = USER_WRITE.lock().await;
+        anyhow::ensure!(
+            !self.is_setup().await?,
+            "Already set up. Use auth.changePassword to change."
+        );
 
         // If onboarding was already completed (before setup), preserve that
         let onboarding_complete = self.is_onboarding_complete().await?;
@@ -176,8 +167,14 @@ impl AuthManager {
         };
 
         let user_file = self.data_dir.join("user.json");
-        let content = serde_json::to_string_pretty(&user)?;
-        fs::write(&user_file, content).await?;
+        let content = serde_json::to_vec_pretty(&user)?;
+        // A second setup or a symlink must never overwrite an owner account.
+        // Readers see either no account or the complete private file.
+        let mut staged = tempfile::NamedTempFile::new_in(&self.data_dir)?;
+        std::io::Write::write_all(&mut staged, &content)?;
+        staged.as_file().sync_all()?;
+        staged.persist_noclobber(&user_file).map_err(|e| e.error)?;
+        std::fs::File::open(&self.data_dir)?.sync_all()?;
 
         Ok(())
     }
@@ -481,6 +478,14 @@ fn validate_password_strength(password: &str) -> Result<()> {
 /// Uses usermod + openssl to bypass PAM (avoids "Authentication token manipulation" errors).
 /// Uses absolute paths (/usr/bin/openssl, /usr/sbin/usermod) for systemd's minimal PATH.
 pub(crate) async fn change_ssh_password(new_password: &str) -> Result<()> {
+    anyhow::ensure!(
+        new_password != "archipelago",
+        "Choose a password other than the old image default"
+    );
+    anyhow::ensure!(
+        !new_password.bytes().any(|b| matches!(b, 0 | b'\n' | b'\r')),
+        "SSH passwords cannot contain line breaks or NUL"
+    );
     let ssh_user =
         std::env::var("ARCHIPELAGO_SSH_USER").unwrap_or_else(|_| "archipelago".to_string());
 
@@ -509,15 +514,23 @@ pub(crate) async fn change_ssh_password(new_password: &str) -> Result<()> {
         let stderr = String::from_utf8_lossy(&hash_result.stderr);
         anyhow::bail!("openssl passwd failed: {}", stderr);
     }
-    let hash = String::from_utf8(hash_result.stdout)?.trim().to_string();
+    let raw_hash = zeroize::Zeroizing::new(String::from_utf8(hash_result.stdout)?);
+    let hash = zeroize::Zeroizing::new(raw_hash.trim().to_string());
     if hash.is_empty() {
         anyhow::bail!("openssl passwd produced empty hash");
+    }
+
+    if crate::host_access::installed() {
+        let hash = crate::host_access::login::PasswordHash::try_from(hash.to_string())?;
+        crate::host_access::set_login_password(hash).await?;
+        tracing::info!("SSH password updated through host owner");
+        return Ok(());
     }
 
     // usermod -p writes directly to /etc/shadow, bypassing PAM
     // Use /usr/sbin/usermod - not always in systemd's PATH
     let status = tokio::process::Command::new("/usr/bin/sudo")
-        .args(["-n", "/usr/sbin/usermod", "-p", &hash, &ssh_user])
+        .args(["-n", "/usr/sbin/usermod", "-p", hash.as_str(), &ssh_user])
         .output()
         .await?;
 
@@ -577,6 +590,31 @@ mod tests {
         assert!(auth.is_setup().await.unwrap());
         assert!(auth.verify_password("password123").await.unwrap());
         assert!(!auth.verify_password("wrong").await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn setup_password_rejects_image_default_and_cannot_replace_owner() {
+        let directory = tempfile::tempdir().unwrap();
+        let auth = AuthManager::new(directory.path().to_owned());
+        assert!(auth.setup_user("archipelago").await.is_err());
+        assert!(!auth.is_setup().await.unwrap());
+        let (first, second) = tokio::join!(
+            auth.setup_user("first password"),
+            auth.setup_user("second password")
+        );
+        assert_ne!(first.is_ok(), second.is_ok());
+        let expected = if first.is_ok() {
+            "first password"
+        } else {
+            "second password"
+        };
+        assert!(auth.verify_password(expected).await.unwrap());
+        let before = std::fs::read(directory.path().join("user.json")).unwrap();
+        assert!(auth.setup_user("third password").await.is_err());
+        assert_eq!(
+            std::fs::read(directory.path().join("user.json")).unwrap(),
+            before
+        );
     }
 
     fn login_signer(identity_id: &str) -> LoginSigner {

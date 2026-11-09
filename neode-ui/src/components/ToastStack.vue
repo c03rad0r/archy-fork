@@ -1,6 +1,6 @@
 <template>
   <Teleport to="body">
-    <div class="fixed right-4 z-[9999] flex flex-col gap-2 pointer-events-none max-w-sm w-full" style="top: calc(var(--safe-area-top, env(safe-area-inset-top, 0px)) + 16px);">
+    <div class="fixed right-4 z-[9999] flex flex-col gap-2 pointer-events-none max-w-sm w-[calc(100vw-2rem)]" style="top: calc(var(--safe-area-top, env(safe-area-inset-top, 0px)) + 16px);">
       <TransitionGroup name="toast-stack">
         <div
           v-for="toast in toasts"

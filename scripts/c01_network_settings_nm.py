@@ -26,9 +26,10 @@ def validate(mutation):
         require(set(value) == {'ssid', 'password'})
         ssid, secret = value['ssid'], value['password']
         require(type(ssid) is str and 0 < len(ssid.encode()) <= 32 and '\0' not in ssid)
-        require(type(secret) is str and (secret == '' or
-                8 <= len(secret) <= 63 and all(32 <= ord(c) <= 126 for c in secret) or
-                len(secret) == 64 and all(c in '0123456789abcdefABCDEF' for c in secret)))
+        # This is the IPC bound, not WPA2 policy. SAE passphrases can be longer
+        # than 63 characters; protocol validation happens before the write fence.
+        require(type(secret) is str and len(secret.encode()) <= 1024 and
+                all(ord(c) >= 32 and ord(c) != 127 for c in secret))
     elif kind == 'Ethernet':
         require(set(value) == {'interface', 'ipv4'})
         name = value['interface']
@@ -73,6 +74,11 @@ def dns_policy(policy):
         require(not ip.is_unspecified and not ip.is_multicast and
                 value != '255.255.255.255' and not (ip.version == 6 and ip.is_link_local) and ip not in parsed)
         parsed.append(ip)
+
+
+def valid_psk(secret):
+    return (8 <= len(secret) <= 63 and all(32 <= ord(c) <= 126 for c in secret) or
+            len(secret) == 64 and all(c in '0123456789abcdefABCDEF' for c in secret))
 
 
 def variant_settings(value):
@@ -239,11 +245,12 @@ class NetworkManager:
             if bytes(settings.get('802-11-wireless', {}).get('ssid', v('ay', [])).unpack()) == ssid:
                 matches.append((path, settings))
         require(len(matches) <= 1, 'ambiguous Wi-Fi profiles')
+        old = None
         if matches:
             profile, settings = matches[0]
             require(settings.get('user', {}).get('data', v('a{ss}', {})).unpack().get('archipelago.network-settings') == '1', 'operator profile preserved')
             old = settings.get('802-11-wireless-security', {}).get('key-mgmt', v('s', '')).unpack()
-            require(old in ('', 'wpa-psk') and bool(old) == bool(value['password']), 'Wi-Fi security downgrade/change refused')
+            require(old in ('', 'wpa-psk', 'sae') and bool(old) == bool(value['password']), 'Wi-Fi security downgrade/change refused')
             version = self.prop(profile, CONNECTION, 'VersionId')
         else:
             profile, version = None, None
@@ -259,8 +266,20 @@ class NetworkManager:
                         if key in previous.get(group, {}):
                             settings[group][key] = previous[group][key]
         if value['password']:
+            security = 'wpa-psk'
+            if old == 'sae':
+                security = 'sae'  # Never downgrade a saved WPA3-only profile.
+            elif not valid_psk(value['password']):
+                points = self.call(device, DEVICE + '.Wireless', 'GetAllAccessPoints').unpack()[0]
+                require(len(points) <= 512, 'too many Wi-Fi access points')
+                sae = any(bytes(self.prop(ap, SERVICE + '.AccessPoint', 'Ssid')) == ssid and
+                          self.prop(ap, SERVICE + '.AccessPoint', 'RsnFlags') & 0x400 for ap in points)
+                require(sae, 'WPA2 needs 8–63 ASCII characters or a 64-digit hexadecimal key; this password requires a WPA3/SAE network')
+                security = 'sae'
             settings.setdefault('802-11-wireless-security', {}).update(
-                {'key-mgmt': v('s', 'wpa-psk'), 'psk': v('s', value['password']), 'psk-flags': v('u', 0)})
+                {'key-mgmt': v('s', security), 'psk': v('s', value['password']), 'psk-flags': v('u', 0)})
+            if security == 'sae':
+                settings['802-11-wireless-security']['pmf'] = v('i', 3)
         before_effect([settings['connection']['uuid'].unpack()])
         try:
             if profile:

@@ -142,6 +142,9 @@ use container::{
 use server::Server;
 
 fn main() -> Result<()> {
+    if std::env::args().nth(1).as_deref() == Some("migrate-login-v1") {
+        return c01_supervisor::migrate_default_login();
+    }
     match std::env::args().nth(1).as_deref() {
         Some("c01-power-prepare-v1") => return c01_supervisor::power("prepare"),
         Some("c01-power-return-v1") => return c01_supervisor::power("return"),
@@ -544,10 +547,7 @@ async fn run(c01_application: Option<c01_launcher::ApplicationLaunch>) -> Result
         (Some(trait_obj), None)
     };
 
-    // Ensure a default user exists so login works after install/onboarding.
-    // In production, the default password is "password123" (shown during install).
-    // In dev mode, the dev default password is used.
-    // Don't auto-create default user — let onboarding flow handle password setup
+    // Never create a shared default user. Onboarding handles password setup
     // via auth.setup RPC. The Login page detects is_setup=false and shows
     // "Create Password" form instead of login form.
 

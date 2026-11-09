@@ -12,6 +12,7 @@ const store = vi.hoisted(() => ({
   logout: vi.fn(),
 }))
 const replaceMock = vi.hoisted(() => vi.fn().mockResolvedValue(undefined))
+const pushMock = vi.hoisted(() => vi.fn().mockResolvedValue(undefined))
 
 vi.mock('@/stores/app', () => ({ useAppStore: () => store }))
 vi.mock('@/api/rpc-client', () => ({
@@ -36,7 +37,7 @@ vi.mock('@/components/AnimatedLogo.vue', () => ({
   default: defineComponent({ name: 'AnimatedLogo', render: () => h('div') }),
 }))
 vi.mock('vue-router', () => ({
-  useRouter: () => ({ push: vi.fn(), replace: replaceMock }),
+  useRouter: () => ({ push: pushMock, replace: replaceMock }),
   useRoute: () => ({ query: {} }),
   createRouter: vi.fn(),
   createWebHistory: vi.fn(),
@@ -47,6 +48,7 @@ vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, status: 200, json: 
 import Login from '../Login.vue'
 import { rpcClient } from '@/api/rpc-client'
 import { signerApi } from '@/api/signer-login'
+import { useToast } from '@/composables/useToast'
 
 const rpc = vi.mocked(rpcClient)
 const api = vi.mocked(signerApi)
@@ -72,6 +74,30 @@ describe('Login with a signer', () => {
     api.loginAvailable.mockResolvedValue(false)
   })
   afterEach(() => vi.useRealTimers())
+
+  it('preserves dashboard access and gives a persistent retry action when setup cannot set SSH password', async () => {
+    rpc.call.mockImplementation(async (opts: { method: string }) => {
+      if (opts.method === 'auth.isSetup') return false
+      if (opts.method === 'auth.setup') return { success: true, ssh_updated: false }
+      return { message: 'pong' }
+    })
+    store.login.mockResolvedValue(undefined)
+    const w = mountLogin()
+    await flushPromises()
+    await w.get('#setup-password').setValue('Owner password 123!')
+    await w.get('#setup-confirm-password').setValue('Owner password 123!')
+    await w.get('#setup-confirm-password').trigger('keydown.enter')
+    await flushPromises()
+    expect(store.login).toHaveBeenCalledWith('Owner password 123!')
+    const notices = useToast().toasts.value
+    const notice = notices[notices.length - 1]
+    expect(notice?.message).toContain('SSH password could not be set')
+    expect(notice?.action?.label).toBe('Password settings')
+    expect(notice?.variant).toBe('error')
+    notice?.action?.onClick()
+    expect(pushMock).toHaveBeenCalledWith('/dashboard/settings')
+    w.unmount()
+  })
 
   it('shows no signer button unless the node says a signer is enrolled', async () => {
     const w = mountLogin()

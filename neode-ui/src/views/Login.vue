@@ -283,6 +283,7 @@ import SignerLoginPanel from '@/components/signer/SignerLoginPanel.vue'
 import { signerApi, signerLoginAllowedHere, type LoginFinish } from '@/api/signer-login'
 import { useSignerApproval } from '@/composables/useSignerApproval'
 import { recordLogin } from '@/composables/loginRecord'
+import { useToast } from '@/composables/useToast'
 
 const { t } = useI18n()
 import { useLoginTransitionStore } from '../stores/loginTransition'
@@ -516,12 +517,19 @@ async function handleSetup() {
   error.value = null
 
   try {
-    await rpcClient.call({ 
+    const setup = await rpcClient.call<true | { success: boolean; ssh_updated: boolean }>({
       method: 'auth.setup', 
       params: { password: password.value.trim() }
     })
 
     await store.login(password.value.trim())
+    if (setup && setup !== true && setup.ssh_updated === false) {
+      useToast().action(
+        'Your dashboard password is saved, but the SSH password could not be set. Retry in password settings.',
+        { label: 'Password settings', onClick: () => { void router.push('/dashboard/settings') } },
+        { variant: 'error', duration: 0 },
+      )
+    }
     // Verify session cookie works before navigating (prevents connection lost on first login)
     try {
       await rpcClient.call({ method: 'server.echo', params: { message: 'session-check' } })
