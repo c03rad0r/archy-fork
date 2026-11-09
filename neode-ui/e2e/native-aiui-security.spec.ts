@@ -97,3 +97,45 @@ test('structured content cards reject executable link schemes', async ({ page })
   await link.click()
   expect(await page.evaluate(() => (window as any).richExecuted)).toBe(false)
 })
+
+
+function syntheticPdf(): Buffer {
+  const content = 'BT /F1 16 Tf 20 100 Td (Patched worker extraction) Tj ET\n0 0 0 rg 20 20 100 20 re f\n'
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 150] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    `<< /Length ${Buffer.byteLength(content)} >>\nstream\n${content}endstream`,
+  ]
+  let document = '%PDF-1.4\n'
+  const offsets = [0]
+  for (const [index, body] of objects.entries()) { offsets.push(Buffer.byteLength(document)); document += `${index + 1} 0 obj\n${body}\nendobj\n` }
+  const xref = Buffer.byteLength(document)
+  document += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.slice(1).map(offset => `${offset.toString().padStart(10, '0')} 00000 n \n`).join('')}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`
+  return Buffer.from(document)
+}
+
+test('patched PDF worker renders and extracts while patched KaTeX preserves safe math', async ({ page }) => {
+  const workers: string[] = []
+  page.on('worker', worker => workers.push(worker.url()))
+  await page.route('**/e2e/fixtures/native-document.pdf', route => route.fulfill({ contentType: 'application/pdf', body: syntheticPdf() }))
+  await expect(page.locator('[data-aiui-native]')).toBeVisible({ timeout: 90_000 })
+  await page.evaluate(() => (window as any).preparePdfAndMath())
+  const viewer = page.locator('#payload-fixture .pdf-viewer')
+  await expect(viewer.getByText('1 / 1', { exact: true })).toBeVisible()
+  await expect(viewer.getByText('Loading PDF...', { exact: true })).toHaveCount(0)
+  await expect(viewer.getByText('Failed to', { exact: false })).toHaveCount(0)
+  const canvas = viewer.locator('canvas')
+  await expect(canvas).toBeVisible()
+  expect(await canvas.evaluate(element => { const canvas = element as HTMLCanvasElement; return [...canvas.getContext('2d')!.getImageData(20, 110, 100, 20).data].filter((value, index) => index % 4 !== 3 && value < 40).length })).toBeGreaterThan(1000)
+  expect(workers.some(url => url.includes('pdf.worker'))).toBe(true)
+  const extracted = await page.evaluate(() => (window as any).extractFixturePdf())
+  expect(extracted.version).toMatch(/^6\./)
+  expect(extracted.text).toContain('Patched worker extraction')
+  expect(await page.evaluate(() => (window as any).fixtureKatexVersion)).toMatch(/^0\.18\./)
+  await expect(page.locator('#rich-fixture math').first()).toBeAttached()
+  await expect(page.locator('#rich-fixture msup')).toHaveCount(3)
+  await expect(page.locator('#rich-fixture [href^="javascript:"]')).toHaveCount(0)
+  expect(await page.evaluate(() => Boolean((window as any).richExecuted))).toBe(false)
+})
