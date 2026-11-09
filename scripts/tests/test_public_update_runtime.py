@@ -161,6 +161,31 @@ class RuntimeTransaction(unittest.TestCase):
         self.ns['runtime_resume_units'](state)
         self.assertEqual(self.commands, [('/usr/bin/systemctl', 'start', 'archipelago-npm-bridge.timer')])
 
+    def test_runtime_startup_guards_mask_only_manager_and_hold_maintenance(self):
+        state = {'dropin': '[Unit]\nRequires=recovery.service\n', 'runtime_startup_guard': True}
+        manager = self.ns['owner_dropin'](state, self.ns['DROPIN']).decode()
+        self.assertIn('InaccessiblePaths=-/opt/archipelago/web-ui/archipelago-runtime\n', manager)
+        self.assertNotIn('ConditionPathExists', manager)
+        for path in self.ns['OWNER_DROPINS'][1:]:
+            value = self.ns['owner_dropin'](state, path).decode()
+            self.assertIn('ConditionPathExists=!/var/lib/archipelago-public-transactions/maintenance-paused\n', value)
+            self.assertNotIn('InaccessiblePaths', value)
+
+    def test_maintenance_pause_cannot_release_another_transaction(self):
+        self.ns['TRANSACTIONS'] = self.root
+        state = {'id': '1' * 32, 'runtime_startup_guard': True}
+        self.ns['runtime_hold_maintenance'](state)
+        marker = self.root / 'maintenance-paused'
+        self.assertEqual(marker.read_text(), state['id'])
+        other = dict(state, id='2' * 32)
+        with self.assertRaisesRegex(ValueError, 'different public transaction'):
+            self.ns['runtime_hold_maintenance'](other)
+        with self.assertRaisesRegex(ValueError, 'different public transaction'):
+            self.ns['runtime_resume_units'](other)
+        self.assertEqual(marker.read_text(), state['id'])
+        self.ns['runtime_resume_units'](state)
+        self.assertFalse(marker.exists())
+
 
 if __name__ == '__main__':
     unittest.main()

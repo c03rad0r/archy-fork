@@ -87,10 +87,24 @@ def current():
 
 
 def check_owner_dropins(previous, incoming=None):
-    allowed = [value['dropin'].encode() for value in (previous, incoming) if value]
     for path in OWNER_DROPINS:
+        allowed = [owner_dropin(value, path) for value in (previous, incoming) if value]
         if os.path.lexists(path) and secure_read(path) not in allowed:
             raise ValueError('foreign public-update service drop-in')
+
+
+def owner_dropin(state, path):
+    value = state['dropin']
+    if state.get('runtime_startup_guard'):
+        if path == DROPIN:
+            # Historical binaries unconditionally repromote the frontend's
+            # runtime on every startup, deleting locally retained app sources.
+            # Hide only that bootstrap input inside the manager namespace. The
+            # host owner and nginx still see the exact authenticated frontend.
+            value += '[Service]\nInaccessiblePaths=-/opt/archipelago/web-ui/archipelago-runtime\n'
+        else:
+            value += 'ConditionPathExists=!/var/lib/archipelago-public-transactions/maintenance-paused\n'
+    return value.encode()
 
 
 def install_owner_dropins(state):
@@ -99,7 +113,7 @@ def install_owner_dropins(state):
     for path in OWNER_DROPINS:
         path.parent.mkdir(mode=0o755, exist_ok=True)
         os.close(trusted_open(path.parent, directory=True))
-        atomic(path, state['dropin'].encode(), 0o644)
+        atomic(path, owner_dropin(state, path), 0o644)
     command('/usr/bin/systemctl', 'daemon-reload')
 
 
@@ -435,6 +449,7 @@ def recovery(tx, state, boot=False):
             stop_manager()
         check_preimages(tx, state)
         if state.get('runtime'):
+            runtime_hold_maintenance(state)
             runtime_replace(tx, state, 'old')
         replace_pair(tx, state, 'old')
         retain_legacy_marker(tx, state)
@@ -602,6 +617,7 @@ def schedule_transaction(tx, state, bundle):
     worker_unit = 'archipelago-public-worker-' + tx.name + '.service'
     dropin = f'[Unit]\nRequires={recovery_unit}\nAfter={recovery_unit}\n'
     state.update(dropin=dropin, worker_unit=worker_unit,
+                 runtime_startup_guard=bool(state.get('runtime_requested')),
                  previous_id=previous['id'] if previous else None)
     state = journal(tx, state, 'queued')
     sync_directory(TRANSACTIONS)

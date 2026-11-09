@@ -46,6 +46,15 @@ requires the actual `/proc/PID/exe` hash, backend health/version, exact served
 frontend entry bytes, and exact installed code/runtime identities. Recovery is
 resumable and must verify the old running pair before reporting `restored`.
 
+The manager namespace hides the frontend's runtime bootstrap input after a
+runtime transaction. This prevents an authenticated historical binary from
+repromoting that payload on rollback and deleting restored private app sources.
+The host owner and nginx retain the complete authenticated frontend. A durable
+transaction marker also holds maintenance services and timers while startup is
+being verified. If the historical binary re-enables a previously disabled timer,
+recovery removes only its exact standard enablement link before releasing the
+pause; foreign links remain a reconciliation error.
+
 No worker destination is a wallet, container store, app data directory or
 install/uninstall/stopped record. The application prefix directory itself gains
 root custody so an application cannot rename installation paths; this does not

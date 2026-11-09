@@ -79,6 +79,7 @@ def runtime_unit_states():
 def runtime_pause_units(tx, state):
     state['maintenance_units'] = runtime_unit_states()
     state = journal(tx, state, 'preparing')
+    runtime_hold_maintenance(state)
     # Timer state is retained before stopping any unit. Start only previously
     # active units on recovery; disabled/masked/inactive decisions remain intact.
     for unit, value in state['maintenance_units'].items():
@@ -91,16 +92,44 @@ def runtime_pause_units(tx, state):
     return state
 
 
+def runtime_hold_maintenance(state):
+    if not state.get('runtime_startup_guard'):
+        return
+    marker = TRANSACTIONS / 'maintenance-paused'
+    if os.path.lexists(marker) and secure_read(marker) != state['id'].encode():
+        raise ValueError('different public transaction owns maintenance pause')
+    atomic(marker, state['id'].encode())
+
+
 def runtime_resume_units(state):
     for unit, before in state.get('maintenance_units', {}).items():
         enabled = command('/usr/bin/systemctl', 'show', unit, '-p', 'UnitFileState', '--value').strip()
         expected = before.get('UnitFileState', '')
+        if (state.get('runtime_startup_guard') and state.get('phase') == 'restored-pending-start'
+                and unit.endswith('.timer') and expected == 'disabled' and enabled == 'enabled'):
+            # The authenticated older binary enables these two timers during
+            # startup. The pause condition prevents execution; remove only its
+            # exact standard link to restore a recorded disabled decision.
+            link = UNIT_DIR / 'timers.target.wants' / unit
+            info = link.lstat()
+            if (not stat.S_ISLNK(info.st_mode) or info.st_uid
+                    or os.readlink(link) != str(UNIT_DIR / unit)):
+                raise ValueError('foreign maintenance enablement link')
+            link.unlink(); sync_directory(link.parent)
+            command('/usr/bin/systemctl', 'daemon-reload')
+            enabled = command('/usr/bin/systemctl', 'show', unit, '-p', 'UnitFileState', '--value').strip()
         if before.get('LoadState') == 'not-found' and enabled in ('disabled', 'static'):
             expected = enabled
         # Adding/removing an [Install] section changes static/disabled while
         # both still mean no enablement link. Preserve that operator decision.
         if enabled != expected and {enabled, expected} != {'static', 'disabled'}:
             raise ValueError('maintenance enablement changed during update')
+    marker = TRANSACTIONS / 'maintenance-paused'
+    if state.get('runtime_startup_guard') and os.path.lexists(marker):
+        if secure_read(marker) != state['id'].encode():
+            raise ValueError('different public transaction owns maintenance pause')
+        marker.unlink(); sync_directory(marker.parent)
+    for unit, before in state.get('maintenance_units', {}).items():
         if before['ActiveState'] == 'active':
             command('/usr/bin/systemctl', 'start', unit)
 
