@@ -548,10 +548,11 @@ impl RpcHandler {
         let mut session_token = session::extract_session_cookie(&parts.headers);
         let secure_suffix = self.cookie_suffix_for_request(&parts.headers);
 
-        let bounded_body = match crate::api::body_limits::read(
+        let bounded_body = match crate::api::body_limits::read_with_session(
             body,
             &parts.headers,
             crate::api::body_limits::RPC_LIMIT,
+            &self.session_store,
         )
         .await
         {

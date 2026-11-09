@@ -85,7 +85,7 @@ async fn archive_inactive(data_dir: &Path, directory: &str) -> Result<()> {
         let metadata = tokio::fs::symlink_metadata(&path).await?;
         ensure!(
             metadata.is_file() && metadata.len() <= MAX_RECORD_BYTES,
-            "Connection evidence needs operator maintenance; original preserved"
+            "Rate limit: connection evidence needs operator maintenance; original preserved"
         );
         let archive = data_dir
             .join("connection_request_archive")
@@ -98,7 +98,7 @@ async fn archive_inactive(data_dir: &Path, directory: &str) -> Result<()> {
             let (count, bytes) = archive_usage(&archive).await?;
             ensure!(count < MAX_EVIDENCE_ARCHIVE
                 && bytes + metadata.len() <= MAX_EVIDENCE_ARCHIVE as u64 * MAX_RECORD_BYTES,
-                "Connection evidence archive is full; operator maintenance required; original preserved");
+                "Rate limit: connection evidence archive is full; operator maintenance required; original preserved");
         }
         tokio::fs::rename(
             &path,
@@ -138,7 +138,7 @@ async fn archive_usage(root: &Path) -> Result<(usize, u64)> {
         let meta = tokio::fs::symlink_metadata(entry.path()).await?;
         ensure!(
             meta.is_file() && meta.len() <= MAX_RECORD_BYTES,
-            "Connection archive needs operator maintenance; existing evidence preserved"
+            "Rate limit: connection archive needs operator maintenance; existing evidence preserved"
         );
         count += 1;
         bytes += meta.len();
@@ -160,7 +160,7 @@ async fn compact_expired(root: &Path, reserve_one: bool) -> Result<()> {
             .num_seconds();
         ensure!(
             age > REQUEST_TTL_SECS,
-            "Unexpected active archived request; operator maintenance required"
+            "Invalid unexpected active archived request; operator maintenance required"
         );
         records.push((created, path, age));
     }
@@ -241,7 +241,7 @@ pub(crate) async fn list_pending_requests(data_dir: &Path) -> Result<Vec<Connect
         requests.push(read_request(&entry.path()).await?);
         ensure!(
             requests.len() <= MAX_REQUESTS,
-            "Pending request store needs operator maintenance"
+            "Invalid pending request store needs operator maintenance"
         );
     }
     requests.sort_by(|a, b| a.created_at.cmp(&b.created_at));
