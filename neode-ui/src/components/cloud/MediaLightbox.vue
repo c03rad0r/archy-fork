@@ -509,6 +509,7 @@ onUnmounted(() => {
   transform: translateY(-50%);
   width: 3rem;
   height: 3rem;
+  padding: 0;
   border-radius: 50%;
   display: flex;
   align-items: center;
@@ -532,7 +533,7 @@ onUnmounted(() => {
 
 .lightbox-connecting { position: absolute; align-self: center; padding: 12px 20px; border-radius: 12px; background: #111c; color: #eee; pointer-events: none; }
 .lightbox-content {
-  position: relative; flex: 1; display: flex; align-items: center; justify-content: center; width: 100%; min-height: 0;
+  position: relative; flex: 1; display: flex; align-items: center; justify-content: center; width: 100%; min-height: 0; max-width: none; max-height: none;
   box-sizing: border-box; overflow: hidden; padding: 20px 72px; background: #090c10;
 }
 

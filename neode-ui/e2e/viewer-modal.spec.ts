@@ -17,6 +17,9 @@ for (const viewport of [{ width: 360, height: 800 }, { width: 390, height: 844 }
     await expect(dialog).toBeVisible()
     const close = page.getByRole('button', { name: 'Close viewer', exact: true })
     await expect(close).toBeFocused()
+    const panel = await dialog.locator('.lightbox-panel').boundingBox()
+    const content = await dialog.locator('.lightbox-content').boundingBox()
+    expect(Math.abs(panel!.x + panel!.width / 2 - content!.x - content!.width / 2)).toBeLessThan(2)
     for (const label of ['Close viewer', 'Fullscreen', 'Previous file', 'Next file']) {
       const box = await page.getByRole('button', { name: label, exact: true }).boundingBox()
       expect(box).not.toBeNull()

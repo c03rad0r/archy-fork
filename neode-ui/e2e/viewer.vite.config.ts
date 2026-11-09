@@ -5,5 +5,5 @@ import path from 'node:path'
 export default defineConfig({
   plugins: [vue()],
   resolve: { alias: { '@': path.resolve(import.meta.dirname, '../src') } },
-  server: { host: '127.0.0.1', port: 8194, strictPort: true },
+  server: { host: '127.0.0.1', port: 8194, strictPort: true, watch: null },
 })
