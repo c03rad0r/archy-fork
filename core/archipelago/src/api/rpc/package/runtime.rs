@@ -1482,6 +1482,9 @@ async fn do_orchestrator_package_restart(
     for name in to_restart {
         orchestrator.validate_start(name).await?;
     }
+    for name in to_restart {
+        orchestrator.prepare_restart(name).await?;
+    }
     let stop_order: Vec<String> = to_restart.iter().rev().cloned().collect();
     do_orchestrator_package_stop(orchestrator, &stop_order, data_dir).await?;
     do_orchestrator_package_start(orchestrator, to_restart, data_dir).await

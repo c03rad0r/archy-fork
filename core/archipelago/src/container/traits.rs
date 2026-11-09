@@ -67,6 +67,13 @@ pub trait ContainerOrchestrator: Send + Sync {
         Ok(())
     }
 
+    /// Prepare dependencies before an explicit restart stops a working app.
+    /// Caller holds the package lifecycle lease. Implementations must preserve
+    /// the parent's configuration, running state and uninstall decisions.
+    async fn prepare_restart(&self, app_id: &str) -> Result<()> {
+        self.validate_start(app_id).await
+    }
+
     /// Start an already-created container.
     async fn start(&self, app_id: &str) -> Result<()>;
 

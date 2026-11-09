@@ -375,6 +375,52 @@ async fn lnd_dependency_staged_dependency_is_not_started_or_replaced() {
 }
 
 #[tokio::test]
+async fn lnd_dependency_restart_prepares_proxy_before_config_or_wallet_stop() {
+    for failure in ["pull", "paused", "unverified-image"] {
+        let units = tempfile::tempdir().unwrap();
+        let image = format!("docker.io/library/alpine@sha256:{}", "c".repeat(64));
+        lnd_dependency::TEST_QUALIFIED_IMAGE
+            .scope(image.clone(), quadlet::TEST_UNIT_DIR.scope(units.path().to_owned(), async {
+                let (rt, mut orch) = lnd_dependency_fixture().await;
+                rt.set_state("lnd", ContainerState::Running);
+                orch.insert_manifest_for_test(pull_manifest("lnd-tor", &image), PathBuf::from("/synthetic")).await;
+                let data = tempfile::tempdir().unwrap();
+                let conf_path = data.path().join("lnd.conf");
+                let original = "alias=operator-name\nbitcoin.node=bitcoind\nbitcoind.rpchost=operator-bitcoin:8332\n";
+                tokio::fs::write(&conf_path, original).await.unwrap();
+                let wallet = data.path().join("wallet.db");
+                tokio::fs::write(&wallet, b"untouched-wallet").await.unwrap();
+                orch.set_lnd_paths(lnd::EnsurePaths { data_dir: data.path().to_owned(), conf_path: conf_path.clone() });
+                let unit = units.path().join("lnd.container");
+                let unit_body = "[Container]\nImage=original-lnd\n";
+                tokio::fs::write(&unit, unit_body).await.unwrap();
+                match failure {
+                    "pull" => *rt.fail_pull.lock().unwrap() = Some("proxy pull unavailable".into()),
+                    "paused" => rt.set_state("lnd-tor", ContainerState::Paused),
+                    _ => rt.set_state("lnd-tor", ContainerState::Running),
+                }
+                let expected = match failure {
+                    "pull" => "proxy pull unavailable",
+                    "paused" => "stopped or paused",
+                    _ => "Unknown accepted image",
+                };
+                // The package RPC uses stop + start, while internal callers
+                // can use restart directly. Both must fail before wallet stop.
+                for result in [orch.prepare_restart("lnd").await, orch.restart("lnd").await] {
+                    let error = format!("{:#}", result.unwrap_err());
+                    assert!(error.contains(expected), "{error}");
+                }
+                assert_eq!(tokio::fs::read_to_string(&conf_path).await.unwrap(), original);
+                assert_eq!(tokio::fs::read(&wallet).await.unwrap(), b"untouched-wallet");
+                assert_eq!(tokio::fs::read_to_string(&unit).await.unwrap(), unit_body);
+                assert!(!rt.calls().iter().any(|c| c == "stop_container:lnd" || c == "start_container:lnd" || c == "remove_container:lnd"));
+                assert!(matches!(rt.get_container_status("lnd").await.unwrap().state, ContainerState::Running));
+            }))
+            .await;
+    }
+}
+
+#[tokio::test]
 async fn lnd_dependency_synthetic_admission_pull_failure_and_repeat_preserve_parent() {
     // This is a fake runtime and task-local synthetic admission, NOT image
     // qualification. Exercise real install ordering and failure propagation.

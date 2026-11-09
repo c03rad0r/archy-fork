@@ -1274,7 +1274,7 @@ pub(super) async fn run_mesh_session(
             // still carries whatever pre-set name the firmware reported and the
             // self-filter never matches.
             let mut status = state.status.write().await;
-            status.self_advert_name = Some(desired_advert_name.clone());
+            status.self_advert_name = device.advert_name();
         }
     }
 
