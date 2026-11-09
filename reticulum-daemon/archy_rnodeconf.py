@@ -77,8 +77,33 @@ def packaged_flasher(args):
         if not getattr(sys, "frozen", False):
             prefix.append(os.path.abspath(__file__))
         mode = ["--archy-owned-esptool", OWNED_PATH] if OWNED_PATH is not None else ["--archy-esptool"]
-        return [*prefix, *mode, *args[2:]]
+        return [*prefix, *mode, *esptool_v5_args(args[2:])]
     return args
+
+
+def esptool_v5_args(args):
+    """Translate RNS 1.3.5's CLI spellings without changing operands/offsets."""
+    options = {"--flash_size": "--flash-size", "--flash_mode": "--flash-mode",
+               "--flash_freq": "--flash-freq"}
+    global_values = {"--chip", "--port", "--baud", "--before", "--after",
+                     "--connect-attempts", "--port-filter"}
+    commands = {"write_flash": "write-flash", "read_flash": "read-flash",
+                "erase_flash": "erase-flash", "flash_id": "flash-id",
+                "read_mac": "read-mac", "chip_id": "chip-id"}
+    result, command_seen, value_for = [], False, None
+    for arg in args:
+        if value_for is not None:
+            result.append(arg.replace("_", "-") if value_for in ("--before", "--after") else arg)
+            value_for = None
+        elif not command_seen and arg in global_values:
+            result.append(arg)
+            value_for = arg
+        elif not command_seen and not arg.startswith("-"):
+            result.append(commands.get(arg, arg))
+            command_seen = True
+        else:
+            result.append(options.get(arg, arg))
+    return result
 
 
 def install(upstream, path):
@@ -123,23 +148,20 @@ def main():
             adopt_serial(OWNED_PATH)
             args = ["--archy-esptool", *args[2:]]
     if args[:1] == ["--archy-esptool"]:
-        import esptool
-        sys.argv = ["archy-esptool", *args[1:]]
-        esptool._main()
+        from archy_esptool import run_esptool
+        run_esptool(args[1:])
         return
     if args == ["--archy-capabilities"]:
         # Exercise packaged resources as well as the JSON dispatch. A binary
         # missing its ESP32-S3 stub must fail before listener shutdown.
-        from esptool.loader import StubFlasher
-        stub = StubFlasher("ESP32-S3")
-        if not stub.text or not stub.text_start or not stub.entry:
-            raise ValueError("Packaged ESP32-S3 flashing stub is incomplete")
+        from archy_esptool import check_stub, ESPTOOL_VERSION
+        check_stub()
         if OWNED_PATH is not None:
             # Qualify the real frozen descendant and its inherited TTY/HOME/
             # extraction FDs without sending any bytes or modem controls.
             output = subprocess.run(packaged_flasher([sys.executable, 'esptool.py', 'version']),
                                     pass_fds=(3, 4, 8), capture_output=True, timeout=20, check=True)
-            if b'4.8.1' not in output.stdout:
+            if ESPTOOL_VERSION.encode() not in output.stdout:
                 raise ValueError('Owned packaged flasher version differs')
         print('{"contract":1}')
         return

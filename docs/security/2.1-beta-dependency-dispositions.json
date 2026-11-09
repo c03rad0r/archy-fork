@@ -1821,16 +1821,19 @@
       ],
       "title": "Minerva timing attack on P-256 in python-ecdsa",
       "source": "https://github.com/tlsfuzzer/python-ecdsa/security/advisories/GHSA-wj6h-64fc-37mp",
-      "disposition": "retained high finding; no patched ecdsa release planned; no suppression",
-      "reachability": "Exact esptool 4.8.1 uses affected signing/key-generation APIs in espsecure. Archipelago wrapper invokes esptool._main(); inspected esptool module and cmds do not import espsecure. Build graph presence is confirmed; frozen-artifact exclusion and other entry points are not qualified.",
-      "next_action": "Reviewed migration to esptool v5 (which replaces ecdsa with cryptography), with CLI/API/reset/log parsing and serial workflow regression coverage; do not blindly change pinned hardware tooling.",
+      "disposition": "removed from the current resolved Python runtime/build graph by the esptool5.6.0 migration; no advisory suppression; frozen-artifact and physical ESP acceptance remain pending",
+      "reachability": "Historical esptool4.8.1 brought ecdsa0.19.2. Pinned esptool5.6.0 declares cryptography instead; all23 newly resolved coordinates and exact artifact hashes are recorded, with ecdsa absent and zero OSV findings. Real v5 source CLI/resource/reset/PTY tests pass. This does not prove old installed artifacts have been replaced.",
+      "next_action": "Parent isolated flash.rs regression, then later immutable frozen-binary content/self-test qualification and authorized physical ESP serial workflow acceptance. No release or live flash performed by this source change.",
       "evidence": [
         "/home/archipelago/Reports/next-release-nine-issues-20261109/python-osv-resolved-r1.json",
-        "/home/archipelago/Reports/next-release-nine-issues-20261109/python-resolution-linux-x86_64-r1.json"
+        "/home/archipelago/Reports/next-release-nine-issues-20261109/python-resolution-linux-x86_64-r1.json",
+        "/home/archipelago/Reports/next-release-nine-issues-20261109/python-resolution-linux-x86_64-r2.json",
+        "/home/archipelago/Reports/next-release-nine-issues-20261109/python-osv-resolved-r2.json",
+        "docs/security/2.1-beta-esptool-v5.md"
       ],
       "migration_sources": [
-        "https://github.com/espressif/esptool/blob/v4.9.0/pyproject.toml",
-        "https://github.com/espressif/esptool/blob/v5.0.0/CHANGELOG.md",
+        "https://github.com/espressif/esptool/blob/v5.6.0/pyproject.toml",
+        "https://github.com/espressif/esptool/blob/v5.6.0/esptool/__init__.py",
         "https://docs.espressif.com/projects/esptool/en/latest/esp32/migration-guide.html"
       ]
     }
@@ -1854,7 +1857,7 @@
     },
     {
       "packages": [
-        "esptool@4.8.1"
+        "esptool@5.6.0"
       ],
       "terms": "GPL-2.0-or-later with additional bundled stub notices",
       "status": "declared; frozen artifact contents and notices remain unqualified"

@@ -28,7 +28,7 @@ def qualify(binary):
         assert result.returncode == 0, result.stderr
         assert json.loads(result.stdout) == {"contract": 1}
         result = run("--archy-esptool", "version")
-        assert result.returncode == 0 and b"4.8.1" in result.stdout, result
+        assert result.returncode == 0 and b"5.6.0" in result.stdout, result
         # Exercise the real substitution call chain into the actual frozen
         # child, with a downloaded script that must never execute.
         marker = home / "downloaded-code-ran"
