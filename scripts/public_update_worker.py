@@ -15,6 +15,9 @@ BINARY = Path('/usr/local/bin/archipelago')
 FRONTEND = Path('/opt/archipelago/web-ui')
 UNIT_DIR = Path('/etc/systemd/system')
 DROPIN = UNIT_DIR / 'archipelago.service.d/70-public-application-update.conf'
+OWNER_DROPINS = (DROPIN, *(UNIT_DIR / (unit + '.d/70-public-application-update.conf')
+                         for unit in MAINTENANCE_UNITS))
+BOOT_WANTS = UNIT_DIR / 'basic.target.wants'
 TERMINAL = {'committed', 'restored', 'aborted'}
 ENV = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'HOME': '/nonexistent', 'LANG': 'C'}
 
@@ -65,11 +68,7 @@ def owner_lock():
         os.close(fd)
 
 
-def current():
-    try:
-        name = secure_read(TRANSACTIONS / 'current').decode()
-    except FileNotFoundError:
-        return None, None
+def load_transaction(name):
     if not re.fullmatch('[0-9a-f]{32}', name):
         raise ValueError('invalid transaction pointer')
     tx = TRANSACTIONS / name
@@ -77,6 +76,46 @@ def current():
     if state.get('schema') != 1 or state.get('id') != name:
         raise ValueError('invalid transaction state')
     return tx, state
+
+
+def current():
+    try:
+        name = secure_read(TRANSACTIONS / 'current').decode()
+    except FileNotFoundError:
+        return None, None
+    return load_transaction(name)
+
+
+def check_owner_dropins(previous, incoming=None):
+    allowed = [value['dropin'].encode() for value in (previous, incoming) if value]
+    for path in OWNER_DROPINS:
+        if os.path.lexists(path) and secure_read(path) not in allowed:
+            raise ValueError('foreign public-update service drop-in')
+
+
+def install_owner_dropins(state):
+    previous = load_transaction(state['previous_id'])[1] if state.get('previous_id') else None
+    check_owner_dropins(previous, state)
+    for path in OWNER_DROPINS:
+        path.parent.mkdir(mode=0o755, exist_ok=True)
+        os.close(trusted_open(path.parent, directory=True))
+        atomic(path, state['dropin'].encode(), 0o644)
+    command('/usr/bin/systemctl', 'daemon-reload')
+
+
+def retain_boot_recovery(unit):
+    BOOT_WANTS.mkdir(mode=0o755, exist_ok=True)
+    os.close(trusted_open(BOOT_WANTS, directory=True))
+    link = BOOT_WANTS / unit
+    target = str(UNIT_DIR / unit)
+    if os.path.lexists(link):
+        info = link.lstat()
+        if not stat.S_ISLNK(info.st_mode) or info.st_uid or os.readlink(link) != target:
+            raise ValueError('foreign public recovery boot link')
+    else:
+        link.symlink_to(target)
+        sync_directory(BOOT_WANTS)
+
 
 
 def digest_file(path):
@@ -413,9 +452,11 @@ def recovery(tx, state, boot=False):
     return state
 
 
-def run_worker():
+def run_worker(expected_id=None):
     with owner_lock():
         tx, state = current()
+        if state and expected_id is not None and state['id'] != expected_id:
+            return
         if not state or state['phase'] in TERMINAL:
             return
         if state['phase'] != 'queued' or state.get('recovery_requested'):
@@ -428,6 +469,7 @@ def run_worker():
             return
         try:
             require_legacy_service()
+            install_owner_dropins(state)
             if not (manager_adoptable() if state.get('adoption') else manager_active()):
                 if state.get('adoption'):
                     recovery(tx, state)
@@ -522,10 +564,7 @@ def submit(identity, bundle):
             raise ValueError('unresolved historical OTA verification marker')
         if not manager_active():
             raise ValueError('only an active standard manager may request activation')
-        # Never adopt an unrelated/custom dependency file as our own.
-        if os.path.lexists(DROPIN):
-            if not previous or secure_read(DROPIN).decode() != previous['dropin']:
-                raise ValueError('foreign public-update service drop-in')
+        check_owner_dropins(previous)
         tx = TRANSACTIONS / uuid.uuid4().hex
         tx.mkdir(mode=0o700)
         for component in components:
@@ -549,42 +588,51 @@ def submit(identity, bundle):
 
 
 def schedule_transaction(tx, state, bundle):
-    # Called while holding the root owner lock, with frozen authenticated
-    # inputs. First-generation adoption and normal updates share this job.
-    # Persist the installed owner's code, NOT code supplied by the candidate.
+    # Frozen authenticated inputs and the installed owner's source; the caller
+    # holds the root lock. No candidate-supplied worker is executed.
     runner = TRANSACTIONS / ('worker-' + hashlib.sha256(bundle.encode()).hexdigest() + '.py')
     if runner.exists():
         if secure_read(runner, 1024**2) != bundle.encode():
             raise ValueError('worker code identity changed')
     else:
         write_manifest(runner, bundle.encode())
+    _, previous = current()
+    check_owner_dropins(previous)
     recovery_unit = 'archipelago-public-recovery-' + tx.name + '.service'
     worker_unit = 'archipelago-public-worker-' + tx.name + '.service'
     dropin = f'[Unit]\nRequires={recovery_unit}\nAfter={recovery_unit}\n'
-    state.update(dropin=dropin, worker_unit=worker_unit)
+    state.update(dropin=dropin, worker_unit=worker_unit,
+                 previous_id=previous['id'] if previous else None)
     state = journal(tx, state, 'queued')
     sync_directory(TRANSACTIONS)
     os.close(trusted_open(UNIT_DIR, directory=True))
-    atomic(UNIT_DIR / recovery_unit, (
-        '[Unit]\nDescription=Recover interrupted public application pair\n'
-        'Before=archipelago.service\n[Service]\nType=oneshot\nRemainAfterExit=yes\n'
-        f'ExecStart=/usr/bin/python3 -I {runner} recover-boot {tx.name}\nTimeoutStartSec=300\n').encode(), 0o644)
+    mounts = 'RequiresMountsFor=/var/lib/archipelago /var/lib/archipelago-public-transactions /opt/archipelago\n'
+    before = ' '.join(('basic.target', 'archipelago.service', *MAINTENANCE_UNITS))
+    recovery_prefix = ('[Unit]\nDescription=Recover interrupted public application transaction\n'
+        'DefaultDependencies=no\nAfter=local-fs.target\n' + mounts + f'Before={before}\n'
+        '[Service]\nType=oneshot\nRemainAfterExit=yes\nTimeoutStartSec=900\n')
+    # Validate/arm this boot's dependency without replaying an upgrade whose
+    # pointer is not published yet. Its persistent boot command is installed
+    # and enabled BEFORE the pointer can make the transaction authoritative.
+    atomic(UNIT_DIR / recovery_unit, (recovery_prefix +
+        f'ExecStart=/usr/bin/python3 -I {runner} arm {tx.name}\n').encode(), 0o644)
     atomic(UNIT_DIR / worker_unit, (
-        '[Unit]\nDescription=Independent public application pair worker\n'
+        '[Unit]\nDescription=Independent public application transaction worker\n' + mounts +
         'StartLimitIntervalSec=600\nStartLimitBurst=3\n[Service]\nType=exec\n'
         'ExecStartPre=/usr/bin/sleep 2\n'
-        f'ExecStart=/usr/bin/python3 -I {runner} run\nRestart=on-failure\nRestartSec=2\n'
+        f'ExecStart=/usr/bin/python3 -I {runner} run {tx.name}\nRestart=on-failure\nRestartSec=2\n'
         'TimeoutStopSec=10\nRuntimeMaxSec=900\nUMask=0077\n').encode(), 0o644)
-    DROPIN.parent.mkdir(mode=0o755, exist_ok=True)
-    os.close(trusted_open(DROPIN.parent, directory=True))
-    atomic(DROPIN, dropin.encode(), 0o644)
     command('/usr/bin/systemctl', 'daemon-reload')
-    # Satisfy the boot dependency BEFORE publishing queued work. It remains
-    # active for this boot; on the next boot it restores interrupted work.
     command('/usr/bin/systemctl', 'start', recovery_unit)
+    atomic(UNIT_DIR / recovery_unit, (recovery_prefix +
+        f'ExecStart=/usr/bin/python3 -I {runner} recover-boot {tx.name}\n').encode(), 0o644)
+    retain_boot_recovery(recovery_unit)
+    command('/usr/bin/systemctl', 'daemon-reload')
     atomic(TRANSACTIONS / 'current', tx.name.encode())
+    install_owner_dropins(state)
     command('/usr/bin/systemctl', 'start', '--no-block', worker_unit)
     return state
+
 
 def worker_main():
     if os.geteuid() != 0:
@@ -614,8 +662,16 @@ def worker_main():
         if bundle is None:
             bundle = secure_read(Path(__file__), 1024**2).decode()
         print(json.dumps(adopt_legacy_pair(bundle)))
-    elif sys.argv[1:] == ['run']:
-        run_worker()
+    elif sys.argv[1:] == ['run'] or (len(sys.argv) == 3 and sys.argv[1] == 'run'
+            and re.fullmatch('[0-9a-f]{32}', sys.argv[2])):
+        run_worker(sys.argv[2] if len(sys.argv) == 3 else None)
+    elif len(sys.argv) == 3 and sys.argv[1] == 'arm':
+        tx, state = load_transaction(sys.argv[2])
+        require_legacy_service()
+        if state['phase'] != 'queued' or pair_identity(tx / 'new-binary', tx / 'new-frontend') != state['new']:
+            raise ValueError('unprepared public recovery dependency')
+        if state.get('adoption'):
+            check_preimages(tx, state)
     elif sys.argv[1:] == ['request-recovery']:
         with owner_lock():
             require_legacy_service()
@@ -626,14 +682,26 @@ def worker_main():
             journal(tx, state, 'recovery-requested' if state['phase'] == 'committed' else state['phase'])
             command('/usr/bin/systemctl', 'start', '--no-block', state['worker_unit'])
     elif len(sys.argv) == 3 and sys.argv[1] == 'recover-boot':
-        # Initial dependency activation happens before publishing this pointer;
-        # no lock acquisition is needed for an unrelated/absent transaction.
-        _, state = current()
-        if not state or state['id'] != sys.argv[2]:
-            return
+        own_tx, own = load_transaction(sys.argv[2])
+        _, selected = current()
+        if selected and selected['id'] != own['id']:
+            # An old enabled recovery unit must never operate on a later job.
+            # Only a durable, not-yet-published admission whose predecessor is
+            # still current may acquire its pointer after a scheduling crash.
+            if (own['phase'] != 'queued' or own.get('previous_id') != selected['id']
+                    or selected['phase'] not in TERMINAL):
+                return
+        elif selected is None and own.get('previous_id') is not None:
+            raise ValueError('public recovery predecessor disappeared')
         with owner_lock():
+            _, selected = current()
+            if not selected or selected['id'] != own['id']:
+                if (own['phase'] != 'queued' or
+                        (selected and (selected['id'] != own.get('previous_id') or selected['phase'] not in TERMINAL))):
+                    raise ValueError('public recovery pointer changed')
+                atomic(TRANSACTIONS / 'current', own['id'].encode())
             tx, state = current()
-            if state and state['id'] == sys.argv[2] and state['phase'] not in TERMINAL:
+            if state['phase'] not in TERMINAL:
                 recovery(tx, state, True)
     elif sys.argv[1:] == ['status']:
         _, state = current()

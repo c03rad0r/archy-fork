@@ -73,10 +73,10 @@ def adopt_legacy_pair(bundle):
         if previous and previous['phase'] not in TERMINAL:
             # A caller restart may observe its already queued independent job.
             if previous.get('adoption'):
+                command('/usr/bin/systemctl', 'start', '--no-block', previous['worker_unit'])
                 return previous
             raise ValueError('different public transaction pending')
-        if os.path.lexists(DROPIN):
-            raise ValueError('existing update dependency needs explicit reconciliation')
+        check_owner_dropins(previous)
         if not manager_adoptable():
             raise ValueError('legacy admission requires the actual starting manager')
         fd = os.open(LEGACY_MARKER, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)

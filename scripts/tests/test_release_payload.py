@@ -73,6 +73,27 @@ class PayloadTests(unittest.TestCase):
     def test_complete_flat_archive(self):
         self.check()
 
+    def test_staging_filters_private_apps_without_changing_source_or_public_apps(self):
+        for domain in ('apps', 'docker'):
+            for name in ('kithmoot', 'V4V', 'node-demo-v4v', 'public-app'):
+                original = self.source / domain / name / 'retained.txt'
+                original.parent.mkdir(parents=True)
+                original.write_text('source must remain')
+                staged = self.dist / 'archipelago-runtime' / domain / name / 'retained.txt'
+                staged.parent.mkdir(parents=True)
+                staged.write_bytes(original.read_bytes())
+        catalog = self.dist / 'catalog.json'
+        catalog.write_text(json.dumps({'apps': [{'id': 'kithmoot'}, {'id': 'public-app'}],
+                                       'storefront': {'promotions': [{'appId': 'v4v'}]}}))
+        payload.stage(self.source, self.dist, VERSION, COMMIT)
+        for domain in ('apps', 'docker'):
+            for name in ('kithmoot', 'V4V', 'node-demo-v4v'):
+                self.assertFalse((self.dist / 'archipelago-runtime' / domain / name).exists())
+                self.assertEqual((self.source / domain / name / 'retained.txt').read_text(), 'source must remain')
+            self.assertTrue((self.dist / 'archipelago-runtime' / domain / 'public-app/retained.txt').exists())
+        self.assertEqual(json.loads(catalog.read_bytes()), {'apps': [{'id': 'public-app'}], 'storefront': {'promotions': []}})
+        self.check()
+
     def test_new_helper_is_required_without_allowlist_update(self):
         (self.source / 'scripts/host_concurrent.py').write_text('new lane helper')
         with self.assertRaisesRegex(ValueError, 'missing payload'):

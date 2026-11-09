@@ -33,8 +33,13 @@ transaction. On that startup, the backend skips the older nontransactional host
 runtime promotion and repair routines. Normal application startup, container
 reconciliation and API behavior continue after the code owner releases startup.
 
-All code mutation follows durable preparation. A persistent manager dependency
-restores interrupted transactions before startup after reboot. Every forward or
+All code mutation follows durable preparation. Boot recovery is durably linked before
+the transaction becomes current. It restores interrupted transactions before the
+manager, doctor and NPM maintenance units can start. A submission interrupted
+before publishing its pointer can recover only while its original predecessor
+remains the current completed transaction. Old recovery units cannot operate on
+a newer transaction. Retried upgrades after rollback reuse only the previous
+owner's exact known service dependencies. Every forward or
 reverse replacement checks the complete installed and saved identity domains;
 foreign edits and corrupt preimages are retained for reconciliation. Success
 requires the actual `/proc/PID/exe` hash, backend health/version, exact served

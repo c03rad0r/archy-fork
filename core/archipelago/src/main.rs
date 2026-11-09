@@ -143,7 +143,10 @@ use server::Server;
 
 fn main() -> Result<()> {
     if std::env::args().nth(1).as_deref() == Some("public-update-prepare-v1") {
-        anyhow::ensure!(std::env::args().count() == 2, "unexpected preparation arguments");
+        anyhow::ensure!(
+            std::env::args().count() == 2,
+            "unexpected preparation arguments"
+        );
         return update::prepare_public_update_owner();
     }
     if std::env::args().nth(1).as_deref() == Some("public-update-owner-v1") {

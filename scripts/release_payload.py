@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import struct
 import stat
 import subprocess
@@ -305,6 +306,23 @@ def stage(root, dest, version, commit):
         (dest / 'nostr-vpn/index.html').write_bytes(regular(vpn_ui))
     (dest / 'archipelago-runtime/RELEASE-PAYLOAD.json').write_text(
         json.dumps(declaration(root, version, commit), sort_keys=True, indent=2) + '\n')
+    # This is an unpublished packaging tree, never an installed app tree.
+    # The archive checker independently refuses any private app which remains.
+    for domain in ('apps', 'docker'):
+        parent = dest / 'archipelago-runtime' / domain
+        if parent.is_dir():
+            for child in parent.iterdir():
+                if excluded(child.name):
+                    if child.is_symlink() or not child.is_dir():
+                        child.unlink()
+                    else:
+                        shutil.rmtree(child)
+    for path in dest.rglob('*.json'):
+        if path.name in ('catalog.json', 'app-catalog.json', 'node-app-catalog.json'):
+            before = json.loads(regular(path))
+            after = public_catalog(before)
+            if before != after:
+                path.write_text(json.dumps(after, indent=2) + '\n')
 
 
 def check_archive(root, archive, version, commit):

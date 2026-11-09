@@ -24,6 +24,7 @@ class LegacyAdoption(unittest.TestCase):
         for name in ('TRANSACTIONS', 'BINARY', 'FRONTEND', 'LEGACY_MARKER', 'LEGACY_BINARY',
                      'LEGACY_FRONTEND', 'RUNTIME_RECORD', 'DROPIN', 'STAGING'):
             self.ns[name] = self.root / name.lower()
+        self.ns['OWNER_DROPINS'] = (self.ns['DROPIN'],)
         self.ns['TRANSACTIONS'].mkdir()
         self.ns['owner_lock'] = contextlib.nullcontext
         self.ns['require_legacy_service'] = lambda: None

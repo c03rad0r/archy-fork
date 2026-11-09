@@ -93,6 +93,31 @@ class RuntimeTransaction(unittest.TestCase):
         self.assertTrue(private.exists())
         self.assertFalse((self.dest / 'apps/public-app').exists())
 
+    def test_guarded_routes_and_old_template_survive_forward_and_recovery(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('dashboard_guard', SCRIPTS / 'dashboard-public-guard.py')
+        guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard)
+        source = ('server { listen 80 default_server; server_name _; location / { return 200 "dashboard"; } }\n'
+                  'server { listen 443 ssl default_server; server_name _; location / { return 200 "dashboard"; } }\n'
+                  'server { listen 80; server_name operator.example; location / { return 200 "private"; } }\n')
+        protected = guard.guarded(source).encode()
+        (self.dest / 'routing').write_bytes(protected)
+        relative = 'archipelago-runtime/image-recipe/configs/nginx-archipelago.conf'
+        old_template = self.tx / 'old-frontend' / relative
+        old_template.parent.mkdir(parents=True)
+        old_template.write_bytes(protected)
+        (self.tx / 'new-frontend' / relative).write_bytes(source.encode())
+        state = self.prepare()
+        self.assertEqual((self.tx / 'new-frontend' / relative).read_bytes(), protected)
+        for generation in ('new', 'old'):
+            self.ns['runtime_replace'](self.tx, state, generation)
+            self.assertEqual((self.dest / 'routing').read_bytes(), protected)
+            # Even an older bootstrap which copies its restored template keeps
+            # the same management guard and operator routes.
+            self.assertEqual(old_template.read_bytes(), protected)
+            self.assertEqual(guard.guarded(old_template.read_text()), protected.decode())
+
     def test_foreign_configuration_change_refuses_before_other_replacements(self):
         state = self.prepare()
         (self.dest / 'routing').write_text('new operator edit\n')

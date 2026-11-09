@@ -92,6 +92,8 @@ hooks = '''
 original_journal = journal
 original_replace = os.replace
 original_rename = os.rename
+original_atomic = atomic
+original_boot_recovery = retain_boot_recovery
 def pause_at(name):
     fault = Path('/opt/public-fixture/fault')
     if fault.exists() and fault.read_text() == name:
@@ -115,6 +117,12 @@ def renamed(source, target):
     if Path(target) == Path('/opt/archipelago/scripts'):
         pause_at('runtime-scripts-installed')
 os.rename = renamed
+def atomic(path, data, mode=0o600):
+    original_atomic(path, data, mode)
+    if path == TRANSACTIONS / 'current': pause_at('pointer-published')
+def retain_boot_recovery(unit):
+    original_boot_recovery(unit)
+    pause_at('boot-recovery-linked')
 worker_main()
 '''
 write(PACKAGE / 'fault-owner.py', bundle.rsplit("\nif __name__ == '__main__':", 1)[0] + hooks, 0o444)
@@ -201,8 +209,11 @@ def reset(case, fail=False, bad_health=False, runtime=False):
         run('systemctl', 'stop', prior['worker_unit'], check=False)
     run('systemctl', 'stop', 'archipelago.service', check=False)
     dropin = Path('/etc/systemd/system/archipelago.service.d/70-public-application-update.conf')
-    if dropin.exists():
-        dropin.unlink()
+    for path in [dropin, *(Path('/etc/systemd/system') / (unit + '.d/70-public-application-update.conf')
+            for unit in ('archipelago-doctor.timer','archipelago-doctor.service','archipelago-npm-bridge.timer','archipelago-npm-bridge.service'))]:
+        path.unlink(missing_ok=True)
+    for path in Path('/etc/systemd/system/basic.target.wants').glob('archipelago-public-recovery-*.service'):
+        path.unlink()
     if ROOT.exists():
         ROOT.rename(EVIDENCE / ('transactions-before-' + case))
     if SNAPSHOTS.exists():
@@ -416,6 +427,28 @@ if os.environ.get('ARCHY_PUBLIC_WORKER_RUNTIME_ONLY') != '1':
     assert_preserved()
     print('PASS foreign installed code edit is retained, not overwritten', flush=True)
 
+# A killed submission must have durable boot recovery even before all service
+# dependencies or the authoritative pointer are published.
+for boundary in ('boot-recovery-linked', 'pointer-published'):
+    identity, old = reset('schedule-' + boundary, runtime=True)
+    write(PACKAGE / 'fault', boundary)
+    with (EVIDENCE / ('schedule-' + boundary + '.log')).open('w') as output:
+        caller = subprocess.Popen(['python3', '-I', str(PACKAGE / 'fault-owner.py'), 'submit', identity],
+                                  stdout=output, stderr=subprocess.STDOUT)
+        wait(lambda: (PACKAGE / 'paused').exists(), boundary + ' caller interruption')
+        caller.kill(); caller.wait(timeout=10)
+    transactions = [p for p in ROOT.iterdir() if p.is_dir() and len(p.name) == 32]
+    assert len(transactions) == 1
+    selected = json.loads((transactions[0] / 'state.json').read_bytes())
+    recovery_unit = 'archipelago-public-recovery-' + selected['id'] + '.service'
+    assert (Path('/etc/systemd/system/basic.target.wants') / recovery_unit).is_symlink()
+    # A new PID1 loads the persisted unit, not the pre-interruption arm command.
+    run('systemctl', 'daemon-reload')
+    run('systemctl', 'restart', recovery_unit)
+    terminal('aborted')
+    assert pair() == old
+    save_case('submission-death-' + boundary)
+
 # Runtime ownership is tested with the same real PID1/journal worker, including
 # crashes between directory renames. The unchanged pair-only matrix above also
 # remains a distinct result rather than being called a product upgrade.
@@ -512,13 +545,56 @@ for boundary in (None, 'preparing', 'prepared', 'runtime-scripts-installed'):
     assert not (DATA / 'update-pending-verify.json').exists()
     assert not Path('/etc/archipelago/public-update-runtime.json').exists()
     save_case(label)
+    if boundary is None:
+        # Retry through the older updater after recovery, retaining the previous
+        # owner's real journal and drop-ins instead of resetting the fixture.
+        run('systemctl', 'stop', 'archipelago.service')
+        write(DATA / 'update-backup/archipelago', BINARY.read_bytes(), 0o755)
+        previous_frontend.rename(EVIDENCE / 'legacy-before-retry')
+        FRONTEND.rename(previous_frontend)
+        FRONTEND.mkdir()
+        with tarfile.open(current_dir / 'archipelago-frontend-2.0.4-alpha.tar.gz') as archive:
+            archive.extractall(FRONTEND, filter='data')
+        shutil.copytree(previous_frontend / 'aiui', FRONTEND / 'aiui')
+        for directory, _, files in os.walk(FRONTEND):
+            Path(directory).chmod(0o755)
+            for filename in files: (Path(directory) / filename).chmod(0o644)
+        write(BINARY, (current_dir / 'archipelago').read_bytes(), 0o755)
+        write(DATA / 'update-pending-verify.json', json.dumps({'previous_version': '1.9.1-alpha', 'new_version': '2.0.4-alpha'}))
+        run('systemctl', 'start', '--no-block', 'archipelago.service')
+        wait(manager_pid, 'retry starting manager')
+        prior_id = state()['id']
+        run('python3', '-I', str(PACKAGE / 'adopt-owner.py'), 'adopt')
+        terminal('committed')
+        assert state()['id'] != prior_id
+        run('python3', '-I', str(PACKAGE / 'adopt-owner.py'), 'request-recovery')
+        terminal('restored')
+        assert pair() == old_pair
+        save_case('legacy-retry-after-rollback-with-retained-owner')
 
 # Leave a genuinely interrupted mixed pair for the outer container restart.
-identity, old = reset('full-reboot')
+identity, old = reset('full-reboot', runtime=True)
+# A real enabled maintenance timer witnesses the restored code domain on boot.
+write(PACKAGE / 'boot-maintenance-witness.py', """import hashlib,json,time
+from pathlib import Path
+root=Path('/var/lib/archipelago-public-transactions')
+state=json.loads((root/(root/'current').read_text()/'state.json').read_bytes()) if (root/'current').exists() else None
+value={'phase':state['phase'] if state else None,
+       'binary':hashlib.sha256(Path('/usr/local/bin/archipelago').read_bytes()).hexdigest(),
+       'runtime_record':Path('/etc/archipelago/public-update-runtime.json').exists()}
+with Path('/var/lib/public-worker-evidence/boot-maintenance.jsonl').open('a') as stream:stream.write(json.dumps(value)+'\\n')
+""")
+write('/etc/systemd/system/archipelago-npm-bridge.service', '[Service]\nType=oneshot\nExecStart=/usr/bin/python3 -I /opt/public-fixture/boot-maintenance-witness.py\n')
+write('/etc/systemd/system/archipelago-npm-bridge.timer', '[Timer]\nOnBootSec=1s\n[Install]\nWantedBy=timers.target\n')
+run('systemctl', 'daemon-reload')
+run('systemctl', 'enable', 'archipelago-npm-bridge.timer')
+run('systemctl', 'start', 'archipelago-npm-bridge.timer')
+wait(lambda: run('systemctl','show','archipelago-npm-bridge.service','-p','ActiveState','--value').stdout.strip() == 'inactive', 'baseline maintenance completed')
 write(PACKAGE / 'fault', 'frontend-installed')
 submit(identity, faults=True)
 wait(lambda: (PACKAGE / 'paused').exists(), 'mixed pair awaiting full PID1 restart')
 run('systemctl', 'stop', state()['worker_unit'])
+write(EVIDENCE / 'boot-maintenance.jsonl', '')
 write(PACKAGE / 'reboot-expected.json', json.dumps({'binary': old[0], 'frontend': old[1].decode(),
       'boot_id': Path('/proc/sys/kernel/random/boot_id').read_text(), 'pid1_start': Path('/proc/1/stat').read_text()}))
 write(PACKAGE / 'after-reboot.py', '''import hashlib,json,time
@@ -534,6 +610,14 @@ while time.monotonic()<deadline:
 else:raise AssertionError(state)
 assert hashlib.sha256(Path('/usr/local/bin/archipelago').read_bytes()).hexdigest()==expected['binary']
 assert Path('/opt/archipelago/web-ui/index.html').read_text()==expected['frontend']
+assert not Path('/etc/archipelago/public-update-runtime.json').exists()
+observations=Path('/var/lib/public-worker-evidence/boot-maintenance.jsonl')
+for _ in range(100):
+ if observations.exists() and observations.read_text().strip():break
+ time.sleep(.1)
+seen=[json.loads(line) for line in observations.read_text().splitlines()]
+assert seen and all(item['binary']==expected['binary'] and not item['runtime_record'] and item['phase'] in ('restored-pending-start','restored') for item in seen), seen
+print('PASS maintenance timer starts only after runtime recovery',flush=True)
 Path('/var/lib/public-worker-evidence/full-pid1-restart.json').write_text(json.dumps(state))
 print('PASS full PID1 restart restores interrupted pair before verified manager startup')
 ''')
