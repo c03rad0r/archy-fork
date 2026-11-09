@@ -37,11 +37,11 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
         with:
-          # The demo registry is plain HTTP — teach buildkit to push without TLS
-          # (the host docker daemon needs it in insecure-registries for login too).
+          # Use the public HTTPS registry, including for BuildKit pushes.
+          # Plain HTTP redirects can change upload POST requests into GET requests.
           buildkitd-config-inline: |
             [registry."${{ vars.DEMO_REGISTRY_HOST || vars.DEMO_REGISTRY }}"]
-              http = true
+              http = false
 
       - name: Log in to registry
         uses: docker/login-action@v3
