@@ -243,10 +243,10 @@ async fn inline_download_limits_known_and_chunked_bodies_without_draining_them()
         Arc,
     };
     let response: reqwest::Response =
-        tokio_tungstenite::tungstenite::http::Response::new("small").into();
+        tokio_tungstenite_026::tungstenite::http::Response::new("small").into();
     assert!(bounded_content_bytes(response, 4).await.is_err());
     let response: reqwest::Response =
-        tokio_tungstenite::tungstenite::http::Response::new("small").into();
+        tokio_tungstenite_026::tungstenite::http::Response::new("small").into();
     assert_eq!(bounded_content_bytes(response, 5).await.unwrap(), b"small");
     let consumed = Arc::new(AtomicUsize::new(0));
     let counter = consumed.clone();
@@ -256,7 +256,7 @@ async fn inline_download_limits_known_and_chunked_bodies_without_draining_them()
     });
     let body = reqwest::Body::wrap_stream(chunks);
     let response: reqwest::Response =
-        tokio_tungstenite::tungstenite::http::Response::new(body).into();
+        tokio_tungstenite_026::tungstenite::http::Response::new(body).into();
     assert!(bounded_content_bytes(response, 4).await.is_err());
     assert_eq!(consumed.load(Ordering::SeqCst), 2);
 }
@@ -265,7 +265,7 @@ async fn inline_download_limits_known_and_chunked_bodies_without_draining_them()
 async fn onchain_delivery_streams_to_owned_cache_and_preserves_incomplete_recovery() {
     use tokio::io::AsyncReadExt;
     let dir = tempfile::tempdir().unwrap();
-    let response: reqwest::Response = tokio_tungstenite::tungstenite::http::Response::builder()
+    let response: reqwest::Response = tokio_tungstenite_026::tungstenite::http::Response::builder()
         .header("content-length", "2097152")
         .body(reqwest::Body::from(vec![71u8; 2 * 1024 * 1024]))
         .unwrap()
@@ -297,17 +297,18 @@ async fn onchain_delivery_streams_to_owned_cache_and_preserves_incomplete_recove
     assert_eq!(reply["owned"], true);
     assert!(reply.get("data").is_none());
 
-    let truncated: reqwest::Response = tokio_tungstenite::tungstenite::http::Response::builder()
-        .header("content-length", "100")
-        .body(reqwest::Body::wrap_stream(futures_util::stream::iter([
-            Ok(bytes::Bytes::from_static(b"short")),
-            Err(std::io::Error::new(
-                std::io::ErrorKind::UnexpectedEof,
-                "connection closed before delivery completed",
-            )),
-        ])))
-        .unwrap()
-        .into();
+    let truncated: reqwest::Response =
+        tokio_tungstenite_026::tungstenite::http::Response::builder()
+            .header("content-length", "100")
+            .body(reqwest::Body::wrap_stream(futures_util::stream::iter([
+                Ok(bytes::Bytes::from_static(b"short")),
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "connection closed before delivery completed",
+                )),
+            ])))
+            .unwrap()
+            .into();
     assert!(cache_peer_response(
         dir.path(),
         "seller.onion",
