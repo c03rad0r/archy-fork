@@ -518,7 +518,7 @@ impl AuthManager {
 }
 
 /// Validate password strength: 12+ chars, upper, lower, digit, special.
-fn ensure_same_totp_config(current: &TotpData, expected: &TotpData) -> Result<()> {
+pub(crate) fn ensure_same_totp_config(current: &TotpData, expected: &TotpData) -> Result<()> {
     anyhow::ensure!(
         current.kek_salt == expected.kek_salt
             && current.mek_nonce == expected.mek_nonce

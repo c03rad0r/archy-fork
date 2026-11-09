@@ -10,8 +10,9 @@
 //! password always works as well; enrolment never replaces it.
 //!
 //! The first valid approval logs in, if its signer is still enrolled and
-//! linked to the same key when it arrives (a signer removed during the press
-//! counts as refused), and the requests still out are dropped:
+//! linked to the same key both when it arrives and when the current login
+//! is committed (removal invalidates an unconsumed approval), and the requests
+//! still out are dropped:
 //! a later approval is ignored and makes no second session. A denial,
 //! timeout or offline signer does not fail the login while another is still
 //! being asked. When all have failed, the login reports the most informative
@@ -236,6 +237,15 @@ pub enum Bound {
 pub struct Approval {
     pub signer: LoginSigner,
     pub approval: Duration,
+    pub(crate) enrolment: Option<EnrollmentAuthorization>,
+}
+
+/// Proof of the local account state which authorized an enrolment request.
+/// This stays in memory and is checked again before the account is changed.
+#[derive(Debug, Clone)]
+pub(crate) struct EnrollmentAuthorization {
+    auth_state: [u8; 32],
+    generation: u64,
 }
 
 /// Where an attempt has got to.
@@ -252,6 +262,7 @@ fn settled(state: &AttemptState) -> bool {
 
 struct Attempt {
     purpose: Purpose,
+    enrolment_identity: Option<String>,
     /// The keys (hex) of the signers asked, whose slots it holds.
     signers: Vec<String>,
     bound: Bound,
@@ -403,6 +414,7 @@ pub struct LoginAttempts {
     pending: Mutex<HashMap<String, Attempt>>,
     budget: Mutex<Budget>,
     recent: Mutex<VecDeque<RecentStart>>,
+    enrolment_generations: Mutex<HashMap<String, u64>>,
 }
 
 impl Default for LoginAttempts {
@@ -417,6 +429,7 @@ impl LoginAttempts {
             pending: Mutex::default(),
             budget: Mutex::new(Budget::new(limited)),
             recent: Mutex::default(),
+            enrolment_generations: Mutex::default(),
         }
     }
 
@@ -449,6 +462,24 @@ impl LoginAttempts {
             entry.outcome = outcome;
             entry.identity_id = identity_id;
         }
+    }
+
+    fn enrolment_generation(&self, identity: &str) -> u64 {
+        lock(&self.enrolment_generations)
+            .get(identity)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Removal also cancels a not-yet-saved enrolment. A proof already removed
+    /// by `finish` still fails its generation check before account mutation.
+    pub(crate) fn cancel_enrolment(&self, identity: &str) {
+        let mut generations = lock(&self.enrolment_generations);
+        let generation = generations.entry(identity.to_owned()).or_default();
+        *generation = generation.wrapping_add(1);
+        drop(generations);
+        lock(&self.pending)
+            .retain(|_, attempt| attempt.enrolment_identity.as_deref() != Some(identity));
     }
 
     /// A password login succeeded: the owner is here, so clear the login
@@ -579,6 +610,7 @@ impl LoginAttempts {
             attempt_id.clone(),
             Attempt {
                 purpose,
+                enrolment_identity: None,
                 signers: signers.iter().map(|s| s.to_string()).collect(),
                 bound,
                 binding,
@@ -681,7 +713,7 @@ pub async fn available(auth: &AuthManager) -> Result<bool> {
 
 /// Whether `signer` is still enrolled for login and its identity still
 /// linked to the enrolled key.
-async fn still_enrolled(
+pub(crate) async fn still_enrolled(
     auth: &AuthManager,
     manager: &IdentityManager,
     signer: &LoginSigner,
@@ -737,6 +769,7 @@ async fn ask_signer(
     Ok(Approval {
         signer: enrolled,
         approval,
+        enrolment: None,
     })
 }
 
@@ -838,7 +871,8 @@ pub async fn finish(
 /// Start enrolling a linked identity for login: check the password again,
 /// then have its signer sign a login challenge, bound to the owner's
 /// session. Returns the attempt id and the code for the dashboard to show.
-/// The enrolment is saved when the signer approves.
+/// Remote approval has no account side effect. The current authenticated
+/// caller must explicitly finish and commit it under the credential transition.
 #[allow(clippy::too_many_arguments)]
 pub async fn enrol_start(
     attempts: &Arc<LoginAttempts>,
@@ -868,7 +902,10 @@ pub async fn enrol_start(
         PublicKey::from_hex(&linked.user_pubkey).context("Invalid linked signer user key")?;
     let challenge = LoginChallenge::new(relay, node_name)?;
     let code = challenge.code.clone();
-    let auth = auth.clone();
+    let authorization = EnrollmentAuthorization {
+        auth_state: enrolment_auth_state(auth).await?,
+        generation: attempts.enrolment_generation(identity_id),
+    };
     let identity = identity_id.to_string();
     let user_pubkey = linked.user_pubkey;
     let slot = user_pubkey.clone();
@@ -894,15 +931,20 @@ pub async fn enrol_start(
             pubkey: user_pubkey,
             added_at: chrono::Utc::now().to_rfc3339(),
         };
-        auth.add_login_signer(signer.clone()).await?;
-        tracing::info!(identity = %identity, "Enrolled a linked signer for login");
-        Ok(Approval { signer, approval })
+        Ok(Approval {
+            signer,
+            approval,
+            enrolment: Some(authorization),
+        })
     })?;
+    if let Some(attempt) = lock(&attempts.pending).get_mut(&started.attempt_id) {
+        attempt.enrolment_identity = Some(identity_id.to_owned());
+    }
     Ok((started.attempt_id, code))
 }
 
-/// Poll an enrolment started from `session`: the saved enrolment once the
-/// signer approves.
+/// Poll an enrolment started from `session`: remote proof only, with no account
+/// mutation. The RPC boundary validates the current session before committing.
 pub async fn enrol_finish(
     attempts: &LoginAttempts,
     attempt_id: &str,
@@ -912,6 +954,46 @@ pub async fn enrol_finish(
         .finish(attempt_id, Purpose::Enrol, None, Some(session))
         .await?
         .map(|finished| finished.approval))
+}
+
+async fn enrolment_auth_state(auth: &AuthManager) -> Result<[u8; 32]> {
+    let user = auth
+        .get_user()
+        .await?
+        .context("Unauthorized: user unavailable")?;
+    let totp = user.totp.map(|mut data| {
+        data.used_steps.clear();
+        data.backup_codes.clear();
+        data
+    });
+    Ok(*blake3::hash(&serde_json::to_vec(&(user.password_hash, totp, user.role))?).as_bytes())
+}
+
+/// The caller must hold the shared credential transition and validate the
+/// initiating full session. Never hold that transition during remote signing.
+pub(crate) async fn commit_enrolment(
+    attempts: &LoginAttempts,
+    auth: &AuthManager,
+    manager: &IdentityManager,
+    approval: &Approval,
+) -> Result<()> {
+    let authorization = approval
+        .enrolment
+        .as_ref()
+        .context("Invalid enrolment authorization")?;
+    anyhow::ensure!(
+        authorization.generation == attempts.enrolment_generation(&approval.signer.identity_id)
+            && authorization.auth_state == enrolment_auth_state(auth).await?,
+        "Session security configuration changed; start enrolment again"
+    );
+    let linked = manager.linked_signer(&approval.signer.identity_id).await?;
+    anyhow::ensure!(
+        linked.is_some_and(|linked| linked.user_pubkey == approval.signer.pubkey),
+        "Invalid identity: it is no longer linked to this signer"
+    );
+    auth.add_login_signer(approval.signer.clone()).await?;
+    tracing::info!(identity = %approval.signer.identity_id, "Enrolled a linked signer for login");
+    Ok(())
 }
 
 /// Remove an identity's login enrolment after re-checking the password. The
@@ -1078,6 +1160,7 @@ mod tests {
                 added_at: "now".to_string(),
             },
             approval: Duration::ZERO,
+            enrolment: None,
         }
     }
 
@@ -1631,6 +1714,7 @@ mod tests {
         assert_eq!(code.len(), 4);
         loop {
             if let Some(approval) = enrol_finish(attempts, &attempt_id, "owner-session").await? {
+                commit_enrolment(attempts, &node.auth, &node.manager, &approval).await?;
                 return Ok(approval);
             }
         }
@@ -1688,7 +1772,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_enrolment_is_saved_only_when_the_signer_approves() {
+    async fn an_enrolment_is_saved_only_when_a_current_session_commits_the_approval() {
         let node = node_with(FakeSigner::gated(Keys::generate(), FakeMode::Honest)).await;
         let attempts = attempts();
         let (attempt_id, _) = enrol_start(
@@ -1719,6 +1803,10 @@ mod tests {
                 break a;
             }
         };
+        assert!(node.auth.login_signers().await.unwrap().is_empty());
+        commit_enrolment(&attempts, &node.auth, &node.manager, &approval)
+            .await
+            .unwrap();
         assert_eq!(
             node.auth.login_signers().await.unwrap(),
             vec![approval.signer]
@@ -1734,6 +1822,113 @@ mod tests {
         assert_eq!(error.to_string(), "Password Incorrect");
         assert_eq!(node.signer.calls(), 0);
         assert!(!available(&node.auth).await.unwrap());
+    }
+
+    async fn approved_enrolment(node: &Node, attempts: &Arc<LoginAttempts>) -> Approval {
+        let (id, _) = enrol_start(
+            attempts,
+            &node.auth,
+            node.manager.clone(),
+            &node.record.id,
+            PASSWORD,
+            "owner-session",
+            RELAY,
+            "my node",
+        )
+        .await
+        .unwrap();
+        loop {
+            if let Some(approval) = enrol_finish(attempts, &id, "owner-session").await.unwrap() {
+                return approval;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn approved_enrolment_cannot_survive_password_or_totp_configuration_change() {
+        for change in ["password", "totp"] {
+            let node = node().await;
+            let attempts = attempts();
+            let approval = approved_enrolment(&node, &attempts).await;
+            assert!(node.auth.login_signers().await.unwrap().is_empty());
+            if change == "password" {
+                node.auth
+                    .change_password(PASSWORD, "Changed-Password123!", false)
+                    .await
+                    .unwrap();
+            } else {
+                node.auth
+                    .save_totp(crate::totp::setup(PASSWORD).unwrap().totp_data)
+                    .await
+                    .unwrap();
+            }
+            assert!(
+                commit_enrolment(&attempts, &node.auth, &node.manager, &approval)
+                    .await
+                    .is_err()
+            );
+            assert!(node.auth.login_signers().await.unwrap().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn cancellation_invalidates_an_enrolment_already_taken_by_finish() {
+        let node = node().await;
+        let attempts = attempts();
+        let approval = approved_enrolment(&node, &attempts).await;
+        attempts.cancel_enrolment(&node.record.id);
+        assert!(
+            commit_enrolment(&attempts, &node.auth, &node.manager, &approval)
+                .await
+                .is_err()
+        );
+        assert!(node.auth.login_signers().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn cancelled_enrolment_has_no_account_side_effect_after_late_remote_approval() {
+        let node = node_with(FakeSigner::gated(Keys::generate(), FakeMode::Honest)).await;
+        let attempts = attempts();
+        let (id, _) = enrol_start(
+            &attempts,
+            &node.auth,
+            node.manager.clone(),
+            &node.record.id,
+            PASSWORD,
+            "owner-session",
+            RELAY,
+            "my node",
+        )
+        .await
+        .unwrap();
+        attempts.cancel_enrolment(&node.record.id);
+        node.signer.release();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(enrol_finish(&attempts, &id, "owner-session").await.is_err());
+        assert!(node.auth.login_signers().await.unwrap().is_empty());
+        assert_eq!(attempts.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn approval_does_not_keep_a_removed_or_replaced_signer_current() {
+        let node = enrolled().await;
+        let approval = login_through(&node, None).await.unwrap().unwrap().approval;
+        assert!(still_enrolled(&node.auth, &node.manager, &approval.signer).await);
+        node.auth
+            .remove_login_signer(&node.record.id)
+            .await
+            .unwrap();
+        assert!(!still_enrolled(&node.auth, &node.manager, &approval.signer).await);
+        let mut replacement = approval.signer.clone();
+        replacement.added_at = "replacement-enrolment".into();
+        node.auth
+            .add_login_signer(replacement.clone())
+            .await
+            .unwrap();
+        assert!(!still_enrolled(&node.auth, &node.manager, &approval.signer).await);
+        assert!(still_enrolled(&node.auth, &node.manager, &replacement).await);
+        node.manager.delete(&node.record.id).await.unwrap();
+        assert!(!still_enrolled(&node.auth, &node.manager, &replacement).await);
     }
 
     #[tokio::test]
@@ -2052,6 +2247,7 @@ mod tests {
                 if let Some(approval) =
                     enrol_finish(&attempts, &attempt_id, "owner-session").await?
                 {
+                    commit_enrolment(&attempts, &self.auth, &self.manager, &approval).await?;
                     return Ok(approval);
                 }
             }
