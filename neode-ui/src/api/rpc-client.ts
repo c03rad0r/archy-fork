@@ -141,8 +141,8 @@ class RPCClient {
       return await this.callInner<T>(options)
     } catch (error) {
       if (!(error instanceof FreshAuthorizationRequired)
-        || !Object.hasOwn(protectedOperationLabels, options.method)
-        || Object.hasOwn(options.params ?? {}, 'reauth_token')) throw error
+        || !Object.prototype.hasOwnProperty.call(protectedOperationLabels, options.method)
+        || Object.prototype.hasOwnProperty.call(options.params ?? {}, 'reauth_token')) throw error
       const params = options.params ?? {}
       const token = await requestFreshAuthorization({
         method: options.method, params, signal: options.signal,
@@ -169,7 +169,7 @@ class RPCClient {
 
   private async callInner<T>(options: RPCOptions): Promise<T> {
     const { method, params = {}, timeout = 15000, signal: external } = options
-    const maxRetries = Object.hasOwn(protectedOperationLabels, method) || method === 'auth.reauthenticate'
+    const maxRetries = Object.prototype.hasOwnProperty.call(protectedOperationLabels, method) || method === 'auth.reauthenticate'
       ? 1 : Math.max(1, options.maxRetries ?? 3)
     let csrfRefreshed = false
 
