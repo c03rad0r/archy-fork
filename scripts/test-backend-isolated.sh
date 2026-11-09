@@ -72,6 +72,7 @@ PY
     --security-opt=no-new-privileges --read-only \
     --tmpfs /run:rw,size=64m --tmpfs /root:rw,size=64m \
     --tmpfs /var/lib/tor:rw,size=64m --tmpfs /tmp:rw,size=2g --network=none \
+    --tmpfs /var/lib/archipelago-public-updates:rw --tmpfs /var/lib/archipelago-public-transactions:rw \
     --volume "$artifacts/runtime/archipelago:/var/lib/archipelago:rw,Z" \
     --volume "$artifacts/runtime/containers:/var/lib/containers:rw,Z" \
     --volume "$REPO:/workspace:ro,Z" --workdir /workspace/core \
@@ -88,6 +89,7 @@ fi
 # Fresh tmpfs mounts isolate both data and free-space accounting. PrivateTmp=yes
 # would overlay these with private directories on the potentially full host /tmp.
 test_filesystems='/run:rw /var/lib/archipelago:rw /var/lib/containers:rw /root:rw /var/lib/tor:rw,size=64m /tmp:rw,size=2G,mode=1777 /var/tmp:rw,size=256M,mode=1777'
+test_filesystems+=' /var/lib/archipelago-public-updates:rw /var/lib/archipelago-public-transactions:rw'
 startup_environment=()
 if [[ ${ARCHY_TEST_LOGIN_PASSWORD:-0} == 1 ]]; then
   # Password owner qualification gets empty account files, never host shadow.

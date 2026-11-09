@@ -150,7 +150,7 @@ class GuardTests(unittest.TestCase):
         self.assertIn('"--install-runtime"', block)
         self.assertNotIn('"install",', block)
 
-    def test_rollback_payload_is_protected_idempotently_before_old_binary_can_copy_it(self):
+    def test_legacy_template_protection_is_idempotent_and_rollback_uses_independent_owner(self):
         with tempfile.TemporaryDirectory() as tmp:
             template = Path(tmp) / 'legacy.conf'
             template.write_text(SOURCE)
@@ -165,9 +165,12 @@ class GuardTests(unittest.TestCase):
                 guard.protect_template(template)
             self.assertEqual(template.read_text(), invalid)
         source = (Path(__file__).parents[2] / 'core/archipelago/src/update.rs').read_text()
-        rollback = source.split('pub async fn rollback_update', 1)[1]
-        self.assertLess(rollback.index('"--protect-template"'), rollback.index('host_sudo(&["cp"'))
-        self.assertIn('protected.success()', rollback)
+        rollback = source.split('pub async fn rollback_update', 1)[1].split('\n}', 1)[0]
+        # Public recovery now restores the retained code/routing transaction.
+        # No old in-process raw-copy rollback may bypass that owner. Actual
+        # guarded routing/template retention is exercised by RuntimeTransaction.
+        self.assertIn('return public_admission::request_recovery().await;', rollback)
+        self.assertNotIn('host_sudo(&["cp"', rollback)
 
 
 class RuntimePreservationTests(unittest.TestCase):

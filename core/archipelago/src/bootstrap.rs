@@ -218,6 +218,10 @@ const NGINX_FEDIMINT_SNIPPET_INSERT: &str = "proxy_pass http://127.0.0.1:8175/;\
 /// catalog refresh/reconciliation. Replacing the app tree in the background
 /// could let a reload observe its temporary empty state and forget disk-only apps.
 pub async fn ensure_runtime_assets_ready() {
+    if crate::update::public_runtime_managed() {
+        debug!("Runtime assets are owned by the public update transaction");
+        return;
+    }
     // Install the guard before any startup path can reload an older dashboard
     // vhost. The canonical OTA/ISO config contains the same guard inline.
     if Path::new(NGINX_CONF_PATH).exists() || Path::new(NGINX_ENABLED_CONF_PATH).exists() {
@@ -371,6 +375,9 @@ async fn run_npm_bridge_bootstrap() -> Result<()> {
 /// Entry point called from main startup. Never returns an error to the caller —
 /// failing to bootstrap host artifacts must not prevent the backend from serving.
 pub async fn ensure_doctor_installed() {
+    if crate::update::public_runtime_managed() {
+        return;
+    }
     if !crate::host_access::installed()
         && Path::new("/opt/archipelago/rootfs-identity-stripped").is_file()
     {
@@ -1733,6 +1740,9 @@ const MOUNT_REQUIRE_LINE: &str = "RequiresMountsFor=/var/lib/archipelago";
 /// (dev runs) or already patched. Harmless when the data dir is on rootfs (systemd maps
 /// the requirement to the always-mounted root).
 pub async fn ensure_archipelago_mount_ordering() {
+    if crate::update::public_runtime_managed() {
+        return;
+    }
     let current = match fs::read_to_string(ARCHIPELAGO_SERVICE_PATH).await {
         Ok(c) => c,
         Err(e) => {
@@ -1781,6 +1791,9 @@ pub async fn ensure_archipelago_mount_ordering() {
 /// No-op on nodes without the kiosk installed; only restarts the kiosk if it's
 /// actually running (so it never re-enables an operator-disabled kiosk).
 pub async fn ensure_kiosk_hardened() {
+    if crate::update::public_runtime_managed() {
+        return;
+    }
     if fs::metadata(KIOSK_SERVICE_PATH).await.is_err() {
         return; // kiosk not installed on this node
     }
@@ -1811,6 +1824,9 @@ pub async fn ensure_kiosk_hardened() {
 /// nudge) installed and current. No-op on nodes without the kiosk — audio
 /// only matters where media plays on an attached display.
 pub async fn ensure_audio_stack() {
+    if crate::update::public_runtime_managed() {
+        return;
+    }
     if fs::metadata(KIOSK_SERVICE_PATH).await.is_err() {
         return; // no kiosk → no display audio to route
     }
@@ -1897,6 +1913,9 @@ pub async fn ensure_audio_stack() {
 /// daemon (controller works inside every app iframe on the TV) installed and
 /// current. Same gating as audio: no kiosk → no display input to bridge.
 pub async fn ensure_gamepad_keys() {
+    if crate::update::public_runtime_managed() {
+        return;
+    }
     if fs::metadata(KIOSK_SERVICE_PATH).await.is_err() {
         return;
     }
@@ -2623,6 +2642,9 @@ mod tests {
 /// only the `Restart=` line is touched, so local edits elsewhere in the unit
 /// are preserved.
 pub async fn ensure_restart_policy() {
+    if crate::update::public_runtime_managed() {
+        return;
+    }
     const UNIT: &str = "/etc/systemd/system/archipelago.service";
     let Ok(body) = fs::read_to_string(UNIT).await else {
         return; // not a systemd install (container, dev box) — nothing to do

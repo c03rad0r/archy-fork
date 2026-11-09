@@ -1,5 +1,14 @@
 # Changelog
 
+## v2.0.4-alpha (2026-11-09)
+
+- Restore public upgrades from supported older nodes using authenticated release files.
+- Update the backend, dashboard and supporting runtime together, with recovery for interrupted application updates and failed startup.
+- Preserve wallets, app data, local private apps, existing web routing, and stopped or uninstalled app choices.
+- Retain the 2.0.3 login and dashboard corrections and Companion Android build 59.
+
+The public application upgrade preserves the existing privilege model. Protected installations retain their separately signed target plans. Historical installers retain their original recovery limitations before the new updater admits the first upgrade. Artifact and installed acceptance are recorded separately from these source changes.
+
 ## v2.0.3-alpha (2026-11-07)
 
 - Keep the signer alternative below the primary password Login action, retaining the Companion inset corrections and My Apps-aligned dashboard counts.

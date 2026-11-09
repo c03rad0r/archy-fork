@@ -50,7 +50,11 @@ import json, sys
 sys.path.insert(0, sys.argv[2])
 from release_payload import component_asset_name
 m = json.load(open(sys.argv[1]))
-c = next(c for c in m['components'] if c['name'] == 'os-update-plan.json')
+c = next((c for c in m['components'] if c['name'] == 'os-update-plan.json'), None)
+if c is None:
+    assert not sys.argv[3] and m.get('application_update') == {'version': 1, 'mode': 'signed-application-only'}, 'public application policy required'
+    print('')
+    raise SystemExit(0)
 name = component_asset_name(c, m['version'])
 if sys.argv[3]:
     assert c['sha256'] == sys.argv[3] and name == 'os-update-plan-' + sys.argv[3] + '.json', 'target OS-plan mismatch'
@@ -171,7 +175,11 @@ upload_asset() {
 
 upload_asset "$BACKEND" "archipelago"
 upload_asset "$FRONTEND" "archipelago-frontend-${VERSION}.tar.gz"
-upload_asset "$VERSION_DIR/$OS_ASSET" "$OS_ASSET"
+COMPONENT_ASSETS=("archipelago" "archipelago-frontend-${VERSION}.tar.gz")
+if [ -n "$OS_ASSET" ]; then
+    upload_asset "$VERSION_DIR/$OS_ASSET" "$OS_ASSET"
+    COMPONENT_ASSETS+=("$OS_ASSET")
+fi
 
 echo "Verifying public download URLs (full GET + size + sha256)..."
 # Delegated to check-release-assets.sh so the same verifier is used here and by
@@ -179,12 +187,10 @@ echo "Verifying public download URLs (full GET + size + sha256)..."
 # inline `while read` ran in a pipe subshell, where a `fail` (exit) killed only
 # the subshell and let this script march on to "published and verified".
 "$PROJECT_ROOT/scripts/check-release-assets.sh" "$MANIFEST" \
-    || fail "asset verification failed — NOT pushing main. The manifest stays off the branch nodes read, so no node sees a version it cannot fetch. Repair the assets and re-run."
+    || fail "asset verification failed; public feed promotion remains blocked"
 
 "$PROJECT_ROOT/scripts/check-gitea-release-download-links.sh" "$VERSION" \
-    "archipelago" \
-    "archipelago-frontend-${VERSION}.tar.gz" \
-    "$OS_ASSET" \
+    "${COMPONENT_ASSETS[@]}" \
     || fail "release page download links are not public HTTPS URLs — fix Gitea ROOT_URL/proxy configuration before publishing."
 
 echo "OTA uploads verified on $REMOTE. Public feed remains unchanged."
@@ -243,14 +249,16 @@ done
 echo "ISO for v${VERSION} published and verified on $REMOTE."
 if [ -n "$TARGET_PLAN" ]; then
     MANIFEST_ASSET="manifest-$TARGET_PLAN.json"
-    current=$(sha256sum "$MANIFEST")
-    [ "${current%% *}" = "$VERIFIED_MANIFEST_SHA" ] || fail 'verified target manifest changed before upload'
-    upload_asset "$MANIFEST" "$MANIFEST_ASSET"
-    actual=$(curl --fail --show-error --location --proto '=https' --proto-redir '=https' \
-        --connect-timeout 20 --max-time 120 "$BASE_URL/$MANIFEST_ASSET" | sha256sum)
-    [ "${actual%% *}" = "$VERIFIED_MANIFEST_SHA" ] || fail 'target manifest public byte mismatch'
-    "$PROJECT_ROOT/scripts/check-gitea-release-download-links.sh" "$VERSION" "$MANIFEST_ASSET" \
-        || fail 'target manifest download link is not public HTTPS'
-    echo "Target-specific signed manifest published and verified: $MANIFEST_ASSET"
+else
+    MANIFEST_ASSET="manifest.json"
 fi
+current=$(sha256sum "$MANIFEST")
+[ "${current%% *}" = "$VERIFIED_MANIFEST_SHA" ] || fail 'verified manifest changed before upload'
+upload_asset "$MANIFEST" "$MANIFEST_ASSET"
+actual=$(curl --fail --show-error --location --proto '=https' --proto-redir '=https' \
+    --connect-timeout 20 --max-time 120 "$BASE_URL/$MANIFEST_ASSET" | sha256sum)
+[ "${actual%% *}" = "$VERIFIED_MANIFEST_SHA" ] || fail 'manifest public byte mismatch'
+"$PROJECT_ROOT/scripts/check-gitea-release-download-links.sh" "$VERSION" "$MANIFEST_ASSET" \
+    || fail 'manifest download link is not public HTTPS'
+echo "Signed manifest published and verified: $MANIFEST_ASSET"
 echo 'Feed promotion remains a separate canonical reviewed commit after acceptance and public byte verification.'
