@@ -4,22 +4,12 @@ use super::RpcHandler;
 use crate::container::docker_packages;
 use crate::{identity, peers};
 use anyhow::{Context, Result};
-use serde::{Deserialize, Serialize};
 use tokio::fs;
 
 const VISIBILITY_FILE: &str = "network_visibility";
 const REQUESTS_DIR: &str = "connection_requests";
 
-/// A pending connection request from another node.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct ConnectionRequest {
-    id: String,
-    from_did: String,
-    from_onion: String,
-    from_pubkey: String,
-    message: Option<String>,
-    created_at: String,
-}
+use crate::node_message::ConnectionRequest;
 
 /// Node visibility levels for peer discovery.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,7 +109,17 @@ impl RpcHandler {
             .await
             .unwrap_or_default();
 
+        anyhow::ensure!(
+            identity::did_key_from_pubkey_hex(to_pubkey)? == to_did,
+            "Invalid peer DID"
+        );
+        let node_identity =
+            identity::NodeIdentity::load_existing(&self.config.data_dir.join("identity")).await?;
+        let request_id =
+            crate::node_message::begin_connection(&self.config.data_dir, to_pubkey, to_onion)
+                .await?;
         let req_msg = serde_json::json!({
+            "request_id": request_id,
             "type": "connection_request",
             "from_did": my_did,
             "from_onion": my_onion,
@@ -134,25 +134,14 @@ impl RpcHandler {
             to_fips_npub.as_deref(),
             my_pubkey,
             &req_msg.to_string(),
-            None,
-            None,
-            None,
+            Some(node_identity.signing_key()),
+            Some(to_pubkey),
+            data.server_info.name.as_deref(),
             Some(&self.config.data_dir),
         )
         .await?;
 
-        // Also add them as a pending peer locally
-        let req = ConnectionRequest {
-            id: uuid::Uuid::new_v4().to_string(),
-            from_did: to_did.to_string(),
-            from_onion: to_onion.to_string(),
-            from_pubkey: to_pubkey.to_string(),
-            message,
-            created_at: chrono::Utc::now().to_rfc3339(),
-        };
-        self.save_request(&req).await?;
-
-        Ok(serde_json::json!({ "ok": true, "request_id": req.id }))
+        Ok(serde_json::json!({ "ok": true, "request_id": request_id }))
     }
 
     /// List pending connection requests.
@@ -182,6 +171,11 @@ impl RpcHandler {
             .find(|r| r.id == request_id)
             .ok_or_else(|| anyhow::anyhow!("Request not found: {}", request_id))?
             .clone();
+
+        anyhow::ensure!(
+            req.authenticated,
+            "Unauthorized: legacy request must be sent again with a signature"
+        );
 
         // Add to known peers
         let peer = peers::KnownPeer {
@@ -275,16 +269,6 @@ impl RpcHandler {
             .await
             .context("Failed to create requests dir")?;
         Ok(dir)
-    }
-
-    async fn save_request(&self, req: &ConnectionRequest) -> Result<()> {
-        let dir = self.requests_dir().await?;
-        let path = dir.join(format!("{}.json", req.id));
-        let json = serde_json::to_string_pretty(req).context("Failed to serialize request")?;
-        fs::write(&path, json)
-            .await
-            .context("Failed to write request")?;
-        Ok(())
     }
 
     async fn load_requests(&self) -> Result<Vec<ConnectionRequest>> {

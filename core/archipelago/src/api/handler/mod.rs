@@ -1136,7 +1136,7 @@ impl ApiHandler {
 
             // Node message — P2P endpoint (authenticated by source validation, not cookie)
             (Method::POST, "/archipelago/node-message") => {
-                Self::handle_node_message(body_bytes).await
+                self.handle_node_message(body_bytes).await
             }
 
             // Mesh typed envelope relay over federation — peers POST

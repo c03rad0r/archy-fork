@@ -119,7 +119,12 @@ impl RpcHandler {
                 || n.onion == format!("{}.onion", onion)
                 || format!("{}.onion", n.onion) == onion
         });
-        let recipient_pubkey = recipient.map(|n| n.pubkey.clone());
+        let recipient_pubkey = recipient.map(|n| n.pubkey.clone()).or_else(|| {
+            known_peers
+                .iter()
+                .find(|p| p.onion.trim_end_matches(".onion") == onion.trim_end_matches(".onion"))
+                .map(|p| p.pubkey.clone())
+        });
         let recipient_fips_npub = recipient.and_then(|n| n.fips_npub.clone());
 
         // Include our node name so the recipient can display it
