@@ -232,44 +232,112 @@ struct RentalParams {
 #[cfg(test)]
 mod native_checkout_tests {
     use super::*;
+    use std::{path::Path, sync::Arc};
+
+    const PASSWORD: &str = "rental-fixture-password";
+
+    async fn checkout_handler(
+        root: &Path,
+        sessions: &crate::session::SessionStore,
+    ) -> Arc<RpcHandler> {
+        let mut config = crate::config::Config::default();
+        config.data_dir = root.into();
+        Arc::new(
+            RpcHandler::new(
+                config,
+                Arc::new(crate::state::StateManager::new()),
+                Arc::new(crate::monitoring::MetricsStore::new()),
+                sessions.clone(),
+                None,
+                None,
+            )
+            .await
+            .unwrap(),
+        )
+    }
+
+    async fn dispatch_with_fresh_proof(
+        handler: &Arc<RpcHandler>,
+        method: &str,
+        mut params: serde_json::Value,
+        session: &Option<String>,
+    ) -> Result<serde_json::Value> {
+        let grant = handler
+            .dispatch(
+                "auth.reauthenticate",
+                Some(serde_json::json!({
+                    "method": method, "params": params.clone(), "password": PASSWORD
+                })),
+                session,
+            )
+            .await
+            .expect("real password proof must authorize this exact fixture request");
+        assert!(grant["reauth_token"].as_str().is_some());
+        params["reauth_token"] = grant["reauth_token"].clone();
+        // Keep the central authorization dispatcher in the exercised path.
+        let result = handler.dispatch(method, Some(params), session).await;
+        if let Err(error) = &result {
+            assert!(
+                !error.to_string().starts_with("Requires fresh"),
+                "fixture proof did not reach the rental gate: {method}: {error}"
+            );
+        }
+        result
+    }
+
     #[tokio::test]
     async fn unsigned_checkout_and_self_rental_refuse_before_peer_or_payment_journals() {
         let root = tempfile::tempdir().unwrap();
         let identity = crate::identity::NodeIdentity::load_or_create(&root.path().join("identity"))
             .await
             .unwrap();
-        let mut config = crate::config::Config::default();
-        config.data_dir = root.path().into();
-        let handler = RpcHandler::new(
-            config,
-            std::sync::Arc::new(crate::state::StateManager::new()),
-            std::sync::Arc::new(crate::monitoring::MetricsStore::new()),
-            crate::session::SessionStore::new_for_tests(root.path().join("sessions.json")),
-            None,
-            None,
-        )
-        .await
-        .unwrap();
-        let handler = std::sync::Arc::new(handler);
+        let sessions =
+            crate::session::SessionStore::new_for_tests(root.path().join("sessions.json"));
+        let handler = checkout_handler(root.path(), &sessions).await;
+        handler.auth_manager.setup_user(PASSWORD).await.unwrap();
+        let session = Some(sessions.create().await);
         let params = serde_json::json!({"seller_did":identity.did_key().unwrap(),
             "content_id":"registered_fixture", "expected_sha256":"ab".repeat(32),
             "expected_price_sats":8,"expected_viewing_seconds":3600,"max_wallet_debit":8});
-        let missing = handler
-            .dispatch(
-                "content.native-rental-checkout",
-                Some(params.clone()),
-                &None,
-            )
-            .await
-            .unwrap_err();
+        // Neither an anonymous caller nor a logged-in session without fresh
+        // proof may reach either payment-capable rental entrypoint.
+        for method in ["content.rental-purchase", "content.native-rental-checkout"] {
+            for caller in [None, session.clone()] {
+                let error = handler
+                    .dispatch(method, Some(params.clone()), &caller)
+                    .await
+                    .unwrap_err();
+                assert!(
+                    error.to_string().starts_with("Requires fresh"),
+                    "{method}: {error}"
+                );
+            }
+        }
+        let missing = dispatch_with_fresh_proof(
+            &handler,
+            "content.native-rental-checkout",
+            params.clone(),
+            &session,
+        )
+        .await
+        .unwrap_err();
         assert!(missing
             .to_string()
             .contains("Signed rental publication required"));
-        let owner = handler
-            .dispatch("content.rental-purchase", Some(params.clone()), &None)
-            .await
-            .unwrap_err();
+        let owner = dispatch_with_fresh_proof(
+            &handler,
+            "content.rental-purchase",
+            params.clone(),
+            &session,
+        )
+        .await
+        .unwrap_err();
         assert!(owner.to_string().contains("Owner preview required"));
+        // Use separate handler lifetimes for the independent phases, retaining
+        // account/session/data while staying within the unchanged five-proof
+        // budget. No limiter state or authorization policy is modified.
+        drop(handler);
+        let handler = checkout_handler(root.path(), &sessions).await;
         // Actual legacy dispatch, distinct seller, and unknown consent must
         // all refuse omission before peer lookup, wallet planning or journals.
         let mut foreign = params;
@@ -285,8 +353,7 @@ mod native_checkout_tests {
                 }),
             ] {
                 foreign["consent"] = consent;
-                let error = handler
-                    .dispatch(method, Some(foreign.clone()), &None)
+                let error = dispatch_with_fresh_proof(&handler, method, foreign.clone(), &session)
                     .await
                     .unwrap_err();
                 assert!(
@@ -328,20 +395,30 @@ mod native_checkout_tests {
                 .await
                 .unwrap();
         }
+        drop(handler);
+        let handler = checkout_handler(root.path(), &sessions).await;
         foreign["consent"]["operation_id"] = original_id.clone().into();
-        let error = handler
-            .dispatch("content.rental-purchase", Some(foreign.clone()), &None)
-            .await
-            .unwrap_err();
+        let error = dispatch_with_fresh_proof(
+            &handler,
+            "content.rental-purchase",
+            foreign.clone(),
+            &session,
+        )
+        .await
+        .unwrap_err();
         assert!(error
             .to_string()
             .contains("Signed rental publication required"));
         foreign["publication"] = serde_json::to_value(&publication).unwrap();
         foreign["publication"]["content"] = "tampered".into();
-        assert!(handler
-            .dispatch("content.rental-purchase", Some(foreign.clone()), &None)
-            .await
-            .is_err());
+        assert!(dispatch_with_fresh_proof(
+            &handler,
+            "content.rental-purchase",
+            foreign.clone(),
+            &session,
+        )
+        .await
+        .is_err());
         let journal = Journal::open(root.path()).await.unwrap();
         journal
             .check_rental_publication(&original_id, &publication)
