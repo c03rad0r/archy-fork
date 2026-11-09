@@ -25,12 +25,10 @@ use std::path::Path;
 /// why it does not (`auth.onboardingComplete` takes the *opposite* guard — see
 /// `api/rpc/auth.rs::handle_auth_onboarding_complete`).
 ///
-/// This constant is the anti-drift anchor for `gate_calls_are_present`, the
-/// source-guard test at the bottom of this file. It does not itself dispatch
-/// anything, so it is dead in a non-test build by design — it exists to make
-/// the sweep set reviewable in one place and to fail a test when a sixth door
-/// is added without a gate.
-#[allow(dead_code)]
+/// This set also selects the shared provisioning/credential transition in
+/// the outer RPC handler. A gate check and the following key operation cannot
+/// straddle setup, seed restoration or completion. The source guard below
+/// still checks that each method retains its own fail-closed boundary.
 pub(in crate::api::rpc) const IDENTITY_MUTATING_ONBOARDING_METHODS: &[&str] = &[
     "seed.generate",
     "seed.restore",

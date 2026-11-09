@@ -587,3 +587,59 @@ async fn signer_cookie_stage_never_resurrects_missing_or_revoked_approval_sessio
         assert_eq!(handler.session_store.active_session_count().await, 0);
     }
 }
+
+#[tokio::test]
+async fn queued_onboarding_key_operations_recheck_after_setup_transition() {
+    for method in [
+        "node.createBackup",
+        "node.signChallenge",
+        "identity.create",
+        "seed.generate",
+        "seed.restore",
+        "seed.save-encrypted",
+        "backup.restore-identity",
+    ] {
+        let (handler, dir) = test_rpc_handler().await;
+        let key = dir.path().join("identity/node_key");
+        std::fs::create_dir_all(key.parent().unwrap()).unwrap();
+        std::fs::write(&key, b"retained-provisioned-key").unwrap();
+        let transition = handler.session_store.credential_transition().await;
+        let queued_handler = handler.clone();
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let mut operation = tokio::spawn(async move {
+            let request = BrowserCookies::default().request(method, serde_json::json!({"passphrase":"Caller-Chosen123!", "challenge":"chosen message", "name":"injected"}), true);
+            started.send(()).unwrap();
+            queued_handler.handle(request).await.unwrap()
+        });
+        ready.await.unwrap();
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(20), &mut operation)
+                .await
+                .is_err(),
+            "{method} bypassed the provisioning transition"
+        );
+        handler
+            .auth_manager
+            .setup_user("Original-Password123!")
+            .await
+            .unwrap();
+        drop(transition);
+        let response = operation.await.unwrap();
+        let body: serde_json::Value =
+            serde_json::from_slice(&hyper::body::to_bytes(response.into_body()).await.unwrap())
+                .unwrap();
+        assert!(
+            body["result"].is_null() && body["error"].is_object(),
+            "{method}: {body}"
+        );
+        assert_eq!(
+            std::fs::read(&key).unwrap(),
+            b"retained-provisioned-key",
+            "{method}"
+        );
+        assert!(
+            !dir.path().join("identities").exists(),
+            "{method} created an identity after setup"
+        );
+    }
+}

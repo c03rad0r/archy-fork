@@ -572,21 +572,23 @@ impl RpcHandler {
         // Serialize complete credential transitions, including dispatch and
         // cookie minting. Revocation cannot race a login authenticated using
         // the previous password, TOTP policy or paired-device credential.
-        let _credential_transition = if matches!(
-            rpc_req.method.as_str(),
-            "auth.login"
-                | "auth.login.totp"
-                | "auth.login.backup"
-                | "auth.logout"
-                | "auth.setup"
-                | "auth.changePassword"
-                | "auth.totp.setup.confirm"
-                | "auth.totp.disable"
-                | "auth.revokeDeviceToken"
-                | "auth.createDeviceToken"
-                | "auth.signer.remove"
-                | "identity.delete"
-        ) {
+        let _credential_transition = if onboarding_gate::IDENTITY_MUTATING_ONBOARDING_METHODS
+            .contains(&rpc_req.method.as_str())
+            || matches!(
+                rpc_req.method.as_str(),
+                "auth.login"
+                    | "auth.login.totp"
+                    | "auth.login.backup"
+                    | "auth.logout"
+                    | "auth.setup"
+                    | "auth.changePassword"
+                    | "auth.totp.setup.confirm"
+                    | "auth.totp.disable"
+                    | "auth.revokeDeviceToken"
+                    | "auth.createDeviceToken"
+                    | "auth.signer.remove"
+                    | "identity.delete"
+            ) {
             Some(self.session_store.credential_transition().await)
         } else {
             None
