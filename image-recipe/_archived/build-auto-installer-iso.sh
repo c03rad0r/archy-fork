@@ -103,6 +103,7 @@ case "$ARCH" in
         LINUX_IMAGE_PKG="linux-image-amd64"
         GRUB_EFI_PKG="grub-efi-amd64"
         GRUB_EFI_SIGNED_PKG="grub-efi-amd64-signed"
+        SHIM_HELPERS_PKG="shim-helpers-amd64-signed"
         GRUB_PC_PKG="grub-pc-bin"
         GRUB_TARGET="x86_64-efi"
         GRUB_BIOS_TARGET="i386-pc"
@@ -115,6 +116,7 @@ case "$ARCH" in
         LINUX_IMAGE_PKG="linux-image-arm64"
         GRUB_EFI_PKG="grub-efi-arm64"
         GRUB_EFI_SIGNED_PKG="grub-efi-arm64-signed"
+        SHIM_HELPERS_PKG="shim-helpers-arm64-signed"
         GRUB_PC_PKG=""
         GRUB_TARGET="arm64-efi"
         GRUB_BIOS_TARGET=""
@@ -264,6 +266,7 @@ check_tools
 
 mkdir -p "$WORK_DIR"
 cp "$SCRIPT_DIR/../../scripts/kernel-security.py" "$WORK_DIR/kernel-security.py"
+cp "$SCRIPT_DIR/../../scripts/secure_boot.py" "$WORK_DIR/secure_boot.py"
 cp "$SCRIPT_DIR/../../scripts/uat_kernel.py" "$WORK_DIR/uat_kernel.py"
 if [ -n "$UAT_KERNEL" ]; then cp "$UAT_KERNEL" "$WORK_DIR/uat-kernel.json"; else : > "$WORK_DIR/uat-kernel.json"; fi
 mkdir -p "$OUTPUT_DIR"
@@ -296,6 +299,7 @@ RECIPE_HASH=$(
         sed -n '/^# STEP 1: Build complete root filesystem/,/^# STEP 2: Build minimal installer/p' "$0"
         cat "$SCRIPT_DIR/../configs/install-ngit.sh"
         cat "$WORK_DIR/kernel-security.py"
+        cat "$WORK_DIR/secure_boot.py"
         cat "$WORK_DIR/uat_kernel.py"
         cat "$WORK_DIR/uat-kernel.json"
     } | sha256sum | cut -d' ' -f1
@@ -395,10 +399,12 @@ DOCKERFILE_HEAD
     # The ONLY build-time interpolation in the entire Dockerfile: the kernel and
     # GRUB package names, which vary by architecture and Debian suite.
     printf '    %s \\\n' \
-        "$LINUX_IMAGE_PKG" "$GRUB_EFI_PKG" "$GRUB_EFI_SIGNED_PKG" "$GRUB_PC_PKG" \
+        "$LINUX_IMAGE_PKG" "$GRUB_EFI_PKG" "$GRUB_EFI_SIGNED_PKG" "$SHIM_HELPERS_PKG" "$GRUB_PC_PKG" \
         >> "$WORK_DIR/Dockerfile.rootfs"
 
     cat >> "$WORK_DIR/Dockerfile.rootfs" <<'DOCKERFILE_TAIL'
+    shim-signed \
+    sbsigntool \
     systemd \
     systemd-sysv \
     dbus \
@@ -482,6 +488,7 @@ DOCKERFILE_HEAD
     && rm -rf /var/lib/apt/lists/*
 
 COPY kernel-security.py /usr/local/lib/archipelago/kernel-security.py
+COPY secure_boot.py /usr/local/lib/archipelago/secure_boot.py
 # CVE-2026-98432: fail the rootfs build if the signed Debian package floor
 # has not reached this security fix. A newer userspace does not patch a kernel.
 RUN apt-get update && \
@@ -730,6 +737,9 @@ RUN apt-get update && \
         python3 /usr/local/lib/archipelago/uat_kernel.py prepare /usr/local/lib/archipelago/uat-kernel.json && \
         python3 /usr/local/lib/archipelago/uat_kernel.py verify /usr/local/lib/archipelago/uat-kernel.json; fi
 
+# Record exact signed EFI bytes from authenticated Debian archives before indexes disappear.
+RUN python3 /usr/local/lib/archipelago/secure_boot.py record --architecture "$(dpkg --print-architecture)"
+
 # Clean up
 RUN apt-get clean && \
     rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
@@ -960,7 +970,7 @@ APT_V4='-o Acquire::ForceIPv4=true'
 
 apt-get $APT_V4 update -qq
 apt-get $APT_V4 install -y -qq debootstrap squashfs-tools initramfs-tools dosfstools mtools python3 \
-    grub-efi-amd64-bin grub-pc-bin grub-common isolinux syslinux-common
+    grub-efi-amd64-bin grub-pc-bin grub-common isolinux syslinux-common sbsigntool
 
 # wget gets its v4 pin AFTER its package is installed — editing /etc/wgetrc
 # beforehand makes dpkg's conffile prompt fatal on a non-interactive shell
@@ -983,7 +993,7 @@ debootstrap --variant=minbase --arch=${DEB_ARCH} \
     --include=systemd,systemd-sysv,udev,dbus,bash,coreutils,mount,util-linux,\
 kmod,procps,iproute2,ca-certificates,gdisk,python3,\
 cryptsetup,cryptsetup-initramfs,parted,dosfstools,e2fsprogs,\
-${KERNEL_INCLUDE}grub-efi-${DEB_ARCH},grub-pc-bin,\
+${KERNEL_INCLUDE}grub-efi-${DEB_ARCH},grub-efi-${DEB_ARCH}-signed,shim-signed,shim-helpers-${DEB_ARCH}-signed,sbsigntool,grub-pc-bin,\
 ifupdown,isc-dhcp-client,\
 wpasupplicant,wireless-regdb,iw,rfkill,\
 pciutils,usbutils,less,nano \
@@ -1010,6 +1020,8 @@ chroot /installer apt-get -o Acquire::ForceIPv4=true -y -qq full-upgrade
 chroot /installer apt-get -o Acquire::ForceIPv4=true install -y --no-install-recommends live-boot live-boot-initramfs-tools "$KERNEL_INSTALL" python3-apt
 mkdir -p /installer/usr/local/lib/archipelago
 cp /output/kernel-security.py /installer/usr/local/lib/archipelago/kernel-security.py
+cp /output/secure_boot.py /installer/usr/local/lib/archipelago/secure_boot.py
+chroot /installer python3 /usr/local/lib/archipelago/secure_boot.py record --architecture "$DEB_ARCH"
 chroot /installer python3 /usr/local/lib/archipelago/kernel-security.py --installed --record-provenance
 chroot /installer apt-get clean
 umount /installer/dev 2>/dev/null || true
@@ -1186,53 +1198,17 @@ umount /installer/proc 2>/dev/null || true
 echo "   [container] Creating installer squashfs..."
 mksquashfs /installer /output/filesystem.squashfs -comp xz -Xbcj x86 -noappend -quiet
 
-# Build GRUB EFI image with embedded bootstrap config (grub-mkstandalone)
-echo "   [container] Building GRUB EFI image..."
-cat > /tmp/grub-embed.cfg <<GRUBEMBED
-insmod part_gpt
-insmod part_msdos
-insmod fat
-insmod iso9660
-insmod search
-insmod search_label
-insmod search_fs_file
-insmod normal
-insmod linux
-insmod all_video
+# Preserve the Debian shim -> signed GRUB -> signed kernel chain on the media.
+# Authentication was recorded from APT before its indexes were removed. The
+# helper refuses changed/unsigned EFI payloads and never generates an EFI binary.
+python3 /output/secure_boot.py stage --root /installer --esp /output/efi-tree \
+    --architecture "$DEB_ARCH" --label ARCHIPELAGO
 
-# Try label first (standard path)
-search --no-floppy --set=root --label ARCHIPELAGO
-
-# Fallback: search for a known file on the ISO
-if [ -z "\$root" ]; then
-    search --no-floppy --set=root --file /archipelago/auto-install.sh
-fi
-
-# Fallback: try configfile from the EFI partition path
-if [ -z "\$root" ]; then
-    set root=\$cmdpath
-fi
-
-set prefix=(\$root)/boot/grub
-configfile (\$root)/boot/grub/grub.cfg
-
-# If configfile fails, try normal
-normal
-GRUBEMBED
-
-grub-mkstandalone -O x86_64-efi \
-    --modules="part_gpt part_msdos fat iso9660 search search_label search_fs_file normal linux all_video font gfxterm configfile echo cat ls test true loopback png" \
-    --locales="" \
-    --themes="" \
-    --fonts="" \
-    --output=/output/BOOTX64.EFI \
-    "boot/grub/grub.cfg=/tmp/grub-embed.cfg"
-
-# Create EFI FAT image (20MB — includes GRUB binary + grub.cfg)
+# Include both removable and Debian vendor paths; the bootstrap config searches
+# the ISO label and loads /boot/grub/grub.cfg from the ISO filesystem.
 dd if=/dev/zero of=/output/efi.img bs=1M count=20 2>/dev/null
 mkfs.vfat /output/efi.img >/dev/null
-mmd -i /output/efi.img ::/EFI ::/EFI/BOOT
-mcopy -i /output/efi.img /output/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI
+mcopy -s -i /output/efi.img /output/efi-tree/EFI ::/
 
 # Copy ISOLINUX files for legacy BIOS boot
 cp /usr/lib/ISOLINUX/isolinux.bin /output/isolinux.bin
@@ -1263,7 +1239,7 @@ $CONTAINER_CMD run --rm --privileged --platform $CONTAINER_PLATFORM \
     debian:trixie bash /installer-env.sh
 
 # Verify artifacts
-for artifact in vmlinuz initrd.img filesystem.squashfs BOOTX64.EFI efi.img isolinux.bin isohdpfx.bin; do
+for artifact in vmlinuz initrd.img filesystem.squashfs efi.img isolinux.bin isohdpfx.bin; do
     if [ ! -f "$WORK_DIR/$artifact" ]; then
         echo "   FATAL: Missing build artifact: $artifact"
         exit 1
@@ -1274,7 +1250,7 @@ done
 cp "$WORK_DIR/vmlinuz" "$INSTALLER_ISO/live/vmlinuz"
 cp "$WORK_DIR/initrd.img" "$INSTALLER_ISO/live/initrd.img"
 cp "$WORK_DIR/filesystem.squashfs" "$INSTALLER_ISO/live/filesystem.squashfs"
-cp "$WORK_DIR/BOOTX64.EFI" "$INSTALLER_ISO/EFI/BOOT/BOOTX64.EFI"
+cp -a "$WORK_DIR/efi-tree/EFI/." "$INSTALLER_ISO/EFI/"
 cp "$WORK_DIR/efi.img" "$INSTALLER_ISO/boot/grub/efi.img"
 cp "$WORK_DIR/isolinux.bin" "$INSTALLER_ISO/isolinux/isolinux.bin"
 cp "$WORK_DIR/ldlinux.c32" "$INSTALLER_ISO/isolinux/ldlinux.c32"
@@ -3796,58 +3772,9 @@ if ! awk -F: '($1 == "archipelago" || $1 == "root") { seen++; if ($2 !~ /^[!*]/)
 fi
 echo "   Password logins remain locked until owner setup"
 
-# Remove shim-signed before grub-install to prevent hooks re-creating shim files
-chroot /mnt/target dpkg --purge shim-signed shim-helpers-amd64-signed shim-helpers-arm64-signed 2>/dev/null || true
-
-# UEFI boot: install to fallback path (/EFI/BOOT/BOOTX64.EFI) for maximum compatibility
-echo "   Installing UEFI bootloader..."
-if run chroot /mnt/target grub-install --target=${GRUB_TARGET} --efi-directory=/boot/efi --bootloader-id=archipelago --removable; then
-    ok "UEFI bootloader installed (removable/fallback path)"
-else
-    warn "UEFI removable install failed, trying standard..."
-    if run chroot /mnt/target grub-install --target=${GRUB_TARGET} --efi-directory=/boot/efi --bootloader-id=archipelago; then
-        ok "UEFI bootloader installed (standard)"
-    else
-        fail "UEFI bootloader installation failed"
-    fi
-fi
-
-# EFI boot: grub-install --removable places unsigned GRUB at /EFI/BOOT/BOOTX64.EFI
-# No shim chain — Secure Boot must be disabled. shim-signed was removed from rootfs
-# because it installs BOOTX64.CSV + shimx64.efi which cause "Failed to open \EFI\BOOT\"
-# errors with garbled filenames on every boot.
-echo "   Verifying EFI boot files..."
-EFI_BOOT_DIR="/mnt/target/boot/efi/EFI/BOOT"
-if [ "$ARCH" = "x86_64" ]; then
-    EFI_BOOT_BINARY="BOOTX64.EFI"
-else
-    EFI_BOOT_BINARY="BOOTAA64.EFI"
-fi
-# Remove any residual shim chain files (from grub-efi-*-signed package hooks)
-# These cause firmware to try loading garbled vendor paths before falling back
-for shim_file in shimx64.efi mmx64.efi fbx64.efi BOOTX64.CSV shimaa64.efi mmaa64.efi fbaa64.efi BOOTAA64.CSV; do
-    if [ -f "$EFI_BOOT_DIR/$shim_file" ] && [ "$shim_file" != "$EFI_BOOT_BINARY" ]; then
-        rm -f "$EFI_BOOT_DIR/$shim_file"
-        echo "   Removed shim artifact: $shim_file"
-    fi
-done
-# Also remove vendor-specific EFI directory (shim creates /EFI/archipelago/)
-rm -rf "/mnt/target/boot/efi/EFI/archipelago" 2>/dev/null || true
-# Nuclear cleanup: remove everything except the GRUB binary from EFI/BOOT
-if [ -d "$EFI_BOOT_DIR" ]; then
-    for f in "$EFI_BOOT_DIR"/*; do
-        [ "$(basename "$f")" = "$EFI_BOOT_BINARY" ] && continue
-        [ "$(basename "$f")" = "grub.cfg" ] && continue
-        rm -f "$f" 2>/dev/null && echo "   Removed: $(basename "$f")"
-    done
-fi
-if [ -f "$EFI_BOOT_DIR/$EFI_BOOT_BINARY" ]; then
-    echo "   ✅ UEFI boot binary present: $EFI_BOOT_DIR/$EFI_BOOT_BINARY"
-    ls -la "$EFI_BOOT_DIR/"
-else
-    echo "   ❌ Missing $EFI_BOOT_DIR/$EFI_BOOT_BINARY — boot will fail!"
-fi
-
+# Stage the authenticated signed UEFI chain after update-grub below. Never
+# purge shim or replace the firmware entry with a locally generated unsigned
+# GRUB. Removable EFI paths also work when NVRAM writes are unavailable.
 # Legacy BIOS boot: only install if the installer booted in Legacy BIOS mode
 # (if /sys/firmware/efi exists, the machine supports UEFI — no need for BIOS fallback)
 if [ -n "${GRUB_BIOS_TARGET}" ] && [ ! -d /sys/firmware/efi ]; then
@@ -3923,21 +3850,14 @@ if [ -s /mnt/target/usr/local/lib/archipelago/uat-kernel.json ]; then
     run chroot /mnt/target python3 /usr/local/lib/archipelago/uat_kernel.py verify /usr/local/lib/archipelago/uat-kernel.json
 fi
 
-# CRITICAL: Write EFI grub.cfg that finds the root filesystem and loads the full config.
-# grub-install --removable creates a BOOTX64.EFI that looks for grub.cfg on the
-# EFI FAT partition (/EFI/BOOT/grub.cfg). This stub must search for the root FS
-# and then load the full /boot/grub/grub.cfg from ext4.
+# Preserve signed Debian EFI payloads and bind both fallback/vendor GRUB
+# configurations to this installed root. Missing provenance or UUID is fatal.
 ROOT_UUID=$(blkid -s UUID -o value "$ROOT_PART")
-if [ -n "$ROOT_UUID" ] && [ -d "/mnt/target/boot/efi/EFI/BOOT" ]; then
-    cat > /mnt/target/boot/efi/EFI/BOOT/grub.cfg <<EFICFG
-search.fs_uuid $ROOT_UUID root
-set prefix=(\$root)/boot/grub
-configfile \$prefix/grub.cfg
-EFICFG
-    echo "   Wrote EFI grub.cfg (root UUID=$ROOT_UUID)"
-else
-    echo "   WARNING: Could not write EFI grub.cfg (UUID=$ROOT_UUID)"
-fi
+[ -n "$ROOT_UUID" ] || fail "Cannot identify installed root for signed UEFI chain"
+run chroot /mnt/target python3 /usr/local/lib/archipelago/secure_boot.py stage \
+    --architecture "$(chroot /mnt/target dpkg --print-architecture)" \
+    --esp /boot/efi --uuid "$ROOT_UUID"
+ok "Authenticated Debian shim/GRUB chain installed (fallback and vendor paths)"
 
 # Install udev rule for mesh radio stable naming (/dev/mesh-radio)
 MESH_RULES=""
@@ -4463,13 +4383,9 @@ menuentry "Boot from local disk" --hotkey=b {
 }
 GRUBCFG
 
-# Copy grub.cfg to EFI/BOOT on ISO filesystem AND into the FAT EFI image
-# The embedded grub bootstrap does configfile "${cmdpath}/grub.cfg"
-cp "$INSTALLER_ISO/boot/grub/grub.cfg" "$INSTALLER_ISO/EFI/BOOT/grub.cfg"
-if [ -f "$WORK_DIR/efi.img" ]; then
-    mcopy -oi "$WORK_DIR/efi.img" "$INSTALLER_ISO/boot/grub/grub.cfg" ::/EFI/BOOT/grub.cfg 2>/dev/null || \
-        echo "   WARNING: Could not copy grub.cfg into efi.img (mtools required)"
-fi
+# The verified EFI tree already contains a bootstrap grub.cfg in EFI/BOOT and
+# EFI/debian, on both the ISO and FAT image. Keep that label-based indirection;
+# the full themed menu above lives on the ISO at /boot/grub/grub.cfg.
 
 # Create ISOLINUX configuration (legacy BIOS boot)
 echo "   Writing ISOLINUX config..."
