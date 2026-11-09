@@ -6,7 +6,10 @@ safe_config() {
             count++
             if (NF != 2 || $2 != "br-tollgate") bad=1
         }
-        END { exit (count != 1 || bad) }
+        # OpenWrt 25.12.5 emits both its fixed GatewayInterface and the
+        # lower-case UCI gatewayinterface. Every occurrence must name the
+        # same dedicated bridge; zero or any conflicting value is unsafe.
+        END { exit (count < 1 || bad) }
     ' "$1"
 }
 cleanup() {
