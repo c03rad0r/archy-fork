@@ -289,7 +289,7 @@ mod tests {
         let handle = handles.insert(binding.clone(), Instant::now()).unwrap();
         assert!(sessions.validate(&token).await);
         assert!(handles.lookup(&handle, &token, &binding.context).is_ok());
-        sessions.remove(&token).await;
+        sessions.remove(&token).await.unwrap();
         assert!(!sessions.validate(&token).await);
         let replacement = sessions.create().await;
         assert!(handles

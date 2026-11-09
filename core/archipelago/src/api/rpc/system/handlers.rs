@@ -1052,7 +1052,7 @@ impl RpcHandler {
         }
 
         // 5. Clear all sessions
-        self.session_store.invalidate_all_except("").await;
+        self.session_store.invalidate_all_except("").await?;
 
         tracing::warn!("Factory reset complete — all data wiped, restarting service");
 

@@ -47,6 +47,7 @@ impl RpcHandler {
     pub(super) async fn handle_totp_setup_confirm(
         &self,
         params: Option<serde_json::Value>,
+        session_token: &Option<String>,
     ) -> Result<serde_json::Value> {
         let params = params.ok_or_else(|| anyhow::anyhow!("Missing params"))?;
         let code = params
@@ -88,11 +89,14 @@ impl RpcHandler {
             anyhow::bail!("Invalid code. Please check your authenticator app and try again.");
         }
 
-        // Persist TOTP data
+        // Revoke old browser credentials before enabling the second factor.
+        self.session_store
+            .invalidate_all_except(session_token.as_deref().unwrap_or(""))
+            .await?;
         self.auth_manager.save_totp(totp_data).await?;
 
         // Clean up the pending session
-        self.session_store.remove(pending_token).await;
+        self.session_store.remove(pending_token).await?;
 
         tracing::info!("2FA enabled successfully");
 
@@ -106,6 +110,7 @@ impl RpcHandler {
     pub(super) async fn handle_totp_disable(
         &self,
         params: Option<serde_json::Value>,
+        session_token: &Option<String>,
     ) -> Result<serde_json::Value> {
         let params = params.ok_or_else(|| anyhow::anyhow!("Missing params"))?;
         let password = params
@@ -134,6 +139,9 @@ impl RpcHandler {
             anyhow::bail!("Invalid TOTP code");
         }
 
+        self.session_store
+            .invalidate_all_except(session_token.as_deref().unwrap_or(""))
+            .await?;
         self.auth_manager.remove_totp().await?;
         tracing::info!("2FA disabled successfully");
 

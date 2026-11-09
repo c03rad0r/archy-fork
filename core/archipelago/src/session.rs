@@ -1,6 +1,5 @@
 #[path = "session_secret.rs"]
 mod secret_file;
-use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -13,8 +12,6 @@ use zeroize::Zeroize;
 
 /// Cached remember secret — loaded once, never regenerated within a process.
 static REMEMBER_SECRET: OnceCell<Vec<u8>> = OnceCell::const_new();
-
-type HmacSha256 = Hmac<Sha256>;
 
 const FULL_SESSION_TTL: u64 = 86400; // 24 hours of inactivity
 const PENDING_SESSION_TTL: u64 = 300; // 5 minutes
@@ -121,7 +118,15 @@ mod protected_root_tests {
 #[derive(Clone)]
 enum SessionType {
     Full,
-    PendingTotp { totp_secret: Vec<u8>, attempts: u8 },
+    PendingTotp {
+        totp_secret: Vec<u8>,
+        attempts: u8,
+        config: Option<crate::totp::TotpData>,
+    },
+    Remember {
+        expires_at: u64,
+        device: Option<String>,
+    },
 }
 
 impl Drop for SessionType {
@@ -141,6 +146,7 @@ struct Session {
     /// be signed out for sitting still — nobody is there to type a password
     /// back in — while a browser must be.
     device_class: crate::settings::session_policy::DeviceClass,
+    remember_hash: Option<[u8; 32]>,
 }
 
 #[derive(Clone)]
@@ -158,13 +164,25 @@ struct PersistedSession {
     hash_hex: String,
     created_at: u64,    // Unix timestamp
     last_activity: u64, // Unix timestamp
+    #[serde(default)]
+    version: u8,
+    #[serde(default)]
+    remember: Option<RememberRecord>,
+    #[serde(default)]
+    remember_hash: Option<[u8; 32]>,
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct RememberRecord {
+    expires_at: u64,
+    device: Option<String>,
 }
 
 impl SessionStore {
     pub async fn new() -> std::io::Result<Self> {
         let data_dir = session_root()?;
         let persist_path = data_dir.join("sessions.json");
-        let sessions = Self::load_from_disk(&persist_path).await;
+        let sessions = Self::load_from_disk(&persist_path).await?;
         let count = sessions.len();
         if count > 0 {
             tracing::info!("Restored {} sessions from disk", count);
@@ -196,26 +214,54 @@ impl SessionStore {
     }
 
     /// Load persisted sessions from disk (only Full sessions).
-    async fn load_from_disk(path: &Path) -> HashMap<[u8; 32], Session> {
+    async fn load_from_disk(path: &Path) -> std::io::Result<HashMap<[u8; 32], Session>> {
         let mut map = HashMap::new();
-        let data = match tokio::fs::read_to_string(path).await {
-            Ok(d) => d,
-            Err(_) => return map,
-        };
-        let persisted: Vec<PersistedSession> = match serde_json::from_str(&data) {
-            Ok(v) => v,
-            Err(e) => {
-                tracing::warn!("Failed to parse sessions file: {}", e);
-                return map;
+        let path = path.to_owned();
+        let bytes = tokio::task::spawn_blocking(move || {
+            use std::io::Read;
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(path)?;
+            let metadata = file.metadata()?;
+            if !metadata.is_file() || metadata.len() > 256 * 1024 {
+                return Err(std::io::Error::other(
+                    "Invalid session storage; existing bytes preserved",
+                ));
             }
+            let mut bytes = Vec::new();
+            file.take(256 * 1024 + 1).read_to_end(&mut bytes)?;
+            Ok(bytes)
+        })
+        .await
+        .map_err(std::io::Error::other)?;
+        let bytes = match bytes {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(map),
+            Err(error) => return Err(error),
         };
+        let persisted: Vec<PersistedSession> =
+            serde_json::from_slice(&bytes).map_err(std::io::Error::other)?;
+        if persisted.len() > MAX_CONCURRENT_SESSIONS * 2 {
+            return Err(std::io::Error::other(
+                "Session storage exceeds its record limit",
+            ));
+        }
         let now_unix = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
         for p in persisted {
-            // Skip expired sessions
-            if now_unix.saturating_sub(p.last_activity) >= FULL_SESSION_TTL {
+            // v1 timestamp-HMAC cookies had no revocation record. Existing
+            // browsers reauthenticate once; no identity or pairing is removed.
+            if p.version != 2 || p.created_at > now_unix {
+                continue;
+            }
+            let expired = match &p.remember {
+                Some(record) => record.expires_at <= now_unix,
+                None => now_unix.saturating_sub(p.last_activity) >= FULL_SESSION_TTL,
+            };
+            if expired {
                 continue;
             }
             let hash = match hex::decode(&p.hash_hex) {
@@ -233,19 +279,30 @@ impl SessionStore {
                 Session {
                     created_at,
                     last_activity,
-                    session_type: SessionType::Full,
+                    session_type: match p.remember {
+                        Some(record) => SessionType::Remember {
+                            expires_at: record.expires_at,
+                            device: record.device,
+                        },
+                        None => SessionType::Full,
+                    },
                     device_class: crate::settings::session_policy::DeviceClass::Browser,
+                    remember_hash: p.remember_hash,
                 },
             );
         }
-        map
+        Ok(map)
     }
 
-    /// Save all Full sessions to disk. Called after mutations.
-    async fn save_to_disk(sessions: &HashMap<[u8; 32], Session>, path: &Path) {
+    /// Pending TOTP secrets never reach disk. Remember records contain only
+    /// hashes and are committed with their sessions in one private atomic file.
+    async fn save_durable(
+        sessions: &HashMap<[u8; 32], Session>,
+        path: &Path,
+    ) -> std::io::Result<()> {
         let persisted: Vec<PersistedSession> = sessions
             .iter()
-            .filter(|(_, s)| matches!(s.session_type, SessionType::Full))
+            .filter(|(_, s)| !matches!(s.session_type, SessionType::PendingTotp { .. }))
             .map(|(hash, s)| PersistedSession {
                 hash_hex: hex::encode(hash),
                 created_at: s
@@ -258,10 +315,55 @@ impl SessionStore {
                     .duration_since(UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_secs(),
+                version: 2,
+                remember: match &s.session_type {
+                    SessionType::Remember { expires_at, device } => Some(RememberRecord {
+                        expires_at: *expires_at,
+                        device: device.clone(),
+                    }),
+                    _ => None,
+                },
+                remember_hash: s.remember_hash,
             })
             .collect();
-        if let Ok(json) = serde_json::to_string(&persisted) {
-            let _ = tokio::fs::write(path, json).await;
+        let bytes = serde_json::to_vec(&persisted).map_err(std::io::Error::other)?;
+        let path = path.to_owned();
+        tokio::task::spawn_blocking(move || {
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            let parent = path
+                .parent()
+                .ok_or_else(|| std::io::Error::other("Session file has no parent"))?;
+            std::fs::create_dir_all(parent)?;
+            match std::fs::symlink_metadata(&path) {
+                Ok(meta) if !meta.is_file() => {
+                    return Err(std::io::Error::other("Session file is not a regular file"))
+                }
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
+            let temporary = parent.join(format!(".sessions-{}", uuid::Uuid::new_v4()));
+            let result = (|| {
+                let mut file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(&temporary)?;
+                file.write_all(&bytes)?;
+                file.sync_all()?;
+                std::fs::rename(&temporary, &path)?;
+                std::fs::File::open(parent)?.sync_all()
+            })();
+            let _ = std::fs::remove_file(&temporary);
+            result
+        })
+        .await
+        .map_err(std::io::Error::other)?
+    }
+
+    async fn save_to_disk(sessions: &HashMap<[u8; 32], Session>, path: &Path) {
+        if let Err(error) = Self::save_durable(sessions, path).await {
+            tracing::error!(%error, "Session persistence failed");
         }
     }
 
@@ -276,6 +378,7 @@ impl SessionStore {
             last_activity: now,
             session_type: SessionType::Full,
             device_class: crate::settings::session_policy::DeviceClass::Browser,
+            remember_hash: None,
         };
 
         let mut sessions = self.sessions.write().await;
@@ -299,14 +402,45 @@ impl SessionStore {
             session_type: SessionType::PendingTotp {
                 totp_secret,
                 attempts: 0,
+                config: None,
             },
             // A half-finished login is always treated as a browser: it lives
             // for PENDING_SESSION_TTL either way, and a kiosk exemption on a
             // session that has not passed 2FA yet would be the wrong default.
             device_class: crate::settings::session_policy::DeviceClass::Browser,
+            remember_hash: None,
         };
         self.sessions.write().await.insert(hash, session);
         token
+    }
+
+    /// Keep the encrypted configuration alongside a pending login so a TOTP
+    /// configuration change cannot authorize an old cached secret.
+    pub async fn create_pending_login(
+        &self,
+        secret: Vec<u8>,
+        config: crate::totp::TotpData,
+    ) -> String {
+        let token = self.create_pending(secret).await;
+        if let Some(Session {
+            session_type:
+                SessionType::PendingTotp {
+                    config: expected, ..
+                },
+            ..
+        }) = self.sessions.write().await.get_mut(&hash_token(&token))
+        {
+            *expected = Some(config);
+        }
+        token
+    }
+
+    pub async fn pending_login_config(&self, token: &str) -> Option<crate::totp::TotpData> {
+        let sessions = self.sessions.read().await;
+        match &sessions.get(&hash_token(token))?.session_type {
+            SessionType::PendingTotp { config, .. } => config.clone(),
+            _ => None,
+        }
     }
 
     /// Validate a full session token. Returns true if the session exists and hasn't expired.
@@ -315,6 +449,11 @@ impl SessionStore {
         let policy = self.policy().await;
         let hash = hash_token(token);
         let mut sessions = self.sessions.write().await;
+        let remembered = sessions.get(&hash).and_then(|s| s.remember_hash);
+        if remembered.is_some_and(|remember| !Self::remember_live(&sessions, &remember)) {
+            sessions.remove(&hash);
+            return false;
+        }
         if let Some(session) = sessions.get_mut(&hash) {
             if !matches!(session.session_type, SessionType::Full) {
                 return false;
@@ -359,6 +498,7 @@ impl SessionStore {
             if let SessionType::PendingTotp {
                 ref totp_secret,
                 ref mut attempts,
+                ..
             } = session.session_type
             {
                 *attempts += 1;
@@ -390,8 +530,13 @@ impl SessionStore {
     pub async fn upgrade_to_full(&self, token: &str) -> Option<String> {
         let old_hash = hash_token(token);
         let mut sessions = self.sessions.write().await;
-        // Only upgrade if the old session exists and is pending
-        if sessions.remove(&old_hash).is_some() {
+        // A full session or remembered credential is never a pending challenge.
+        let pending = sessions.get(&old_hash).is_some_and(|s| {
+            matches!(s.session_type, SessionType::PendingTotp { .. })
+                && s.created_at.elapsed().unwrap_or_default().as_secs() < PENDING_SESSION_TTL
+        });
+        if pending {
+            sessions.remove(&old_hash);
             let new_token = fresh_session_token();
             let new_hash = hash_token(&new_token);
             let now = SystemTime::now();
@@ -403,6 +548,7 @@ impl SessionStore {
                     last_activity: now,
                     session_type: SessionType::Full,
                     device_class: crate::settings::session_policy::DeviceClass::Browser,
+                    remember_hash: None,
                 },
             );
             Self::save_to_disk(&sessions, &self.persist_path).await;
@@ -412,43 +558,87 @@ impl SessionStore {
         }
     }
 
-    pub async fn remove(&self, token: &str) {
+    /// Explicit revocation removes the whole remembered browser family. Idle
+    /// expiry only removes the short-lived session and can still be restored.
+    pub async fn remove(&self, token: &str) -> std::io::Result<()> {
         let hash = hash_token(token);
         let mut sessions = self.sessions.write().await;
-        sessions.remove(&hash);
-        Self::save_to_disk(&sessions, &self.persist_path).await;
+        let mut next = sessions.clone();
+        let family = next
+            .get(&hash)
+            .and_then(|s| s.remember_hash)
+            .unwrap_or(hash);
+        next.retain(|h, s| *h != hash && *h != family && s.remember_hash != Some(family));
+        Self::save_durable(&next, &self.persist_path).await?;
+        *sessions = next;
+        Ok(())
     }
 
-    /// Invalidate all sessions except the one matching the given token.
-    /// Used after sensitive operations like password change.
-    pub async fn invalidate_all_except(&self, keep_token: &str) {
+    /// Password/TOTP changes revoke every remembered credential and all other
+    /// sessions. Persist before changing authentication configuration.
+    pub async fn invalidate_all_except(&self, keep_token: &str) -> std::io::Result<()> {
         let keep_hash = hash_token(keep_token);
         let mut sessions = self.sessions.write().await;
-        sessions.retain(|hash, _| *hash == keep_hash);
-        Self::save_to_disk(&sessions, &self.persist_path).await;
+        let mut next = sessions.clone();
+        next.retain(|hash, s| *hash == keep_hash && matches!(s.session_type, SessionType::Full));
+        if let Some(session) = next.get_mut(&keep_hash) {
+            session.remember_hash = None;
+        }
+        Self::save_durable(&next, &self.persist_path).await?;
+        *sessions = next;
+        Ok(())
     }
 
-    /// Rotate a session: invalidate the old token and create a new one.
-    /// Returns the new plaintext token.
-    pub async fn rotate(&self, old_token: &str) -> String {
+    pub async fn revoke_device_sessions(&self, device: &str) -> std::io::Result<()> {
+        let mut sessions = self.sessions.write().await;
+        let revoked: Vec<_> = sessions
+            .iter()
+            .filter_map(|(hash, s)| match &s.session_type {
+                SessionType::Remember {
+                    device: Some(name), ..
+                } if name == device => Some(*hash),
+                _ => None,
+            })
+            .collect();
+        let mut next = sessions.clone();
+        next.retain(|hash, s| {
+            !revoked.contains(hash) && !s.remember_hash.is_some_and(|r| revoked.contains(&r))
+        });
+        Self::save_durable(&next, &self.persist_path).await?;
+        *sessions = next;
+        Ok(())
+    }
+
+    /// Rotate only an existing full session, never revive a revoked session.
+    pub async fn rotate(&self, old_token: &str) -> std::io::Result<String> {
         let old_hash = hash_token(old_token);
         let new_token = fresh_session_token();
-        let new_hash = hash_token(&new_token);
-        let now = SystemTime::now();
-
         let mut sessions = self.sessions.write().await;
-        sessions.remove(&old_hash);
-        sessions.insert(
-            new_hash,
-            Session {
-                created_at: now,
-                last_activity: now,
-                session_type: SessionType::Full,
-                device_class: crate::settings::session_policy::DeviceClass::Browser,
-            },
-        );
-        Self::save_to_disk(&sessions, &self.persist_path).await;
-        new_token
+        let mut next = sessions.clone();
+        let mut session = next
+            .remove(&old_hash)
+            .filter(|s| matches!(s.session_type, SessionType::Full))
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "Session has been revoked",
+                )
+            })?;
+        session.created_at = SystemTime::now();
+        session.last_activity = session.created_at;
+        next.insert(hash_token(&new_token), session);
+        Self::save_durable(&next, &self.persist_path).await?;
+        *sessions = next;
+        Ok(new_token)
+    }
+
+    #[cfg(test)]
+    pub async fn expire_for_tests(&self, token: &str) {
+        if let Some(session) = self.sessions.write().await.get_mut(&hash_token(token)) {
+            session.created_at = UNIX_EPOCH;
+            session.last_activity = UNIX_EPOCH;
+        }
+        assert!(!self.validate(token).await);
     }
 
     /// Remove all expired sessions (cleanup).
@@ -466,6 +656,13 @@ impl SessionStore {
             }
             SessionType::PendingTotp { .. } => {
                 session.created_at.elapsed().unwrap_or_default().as_secs() < PENDING_SESSION_TTL
+            }
+            SessionType::Remember { expires_at, .. } => {
+                *expires_at
+                    > SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs()
             }
         });
     }
@@ -503,70 +700,101 @@ impl SessionStore {
             .count()
     }
 
-    // ── Remember-me token ──────────────────────────────────────────────
-    // HMAC-signed token that survives backend restarts. Secret is on disk.
-    // Format: "timestamp_hex:hmac_hex"
-
-    /// Create a remember-me token. Returns the cookie value.
-    pub async fn create_remember_token(&self) -> std::io::Result<String> {
-        let secret = Self::load_or_create_remember_secret().await?;
+    // Remember cookies are random opaque credentials, hashed at rest. Legacy
+    // timestamp-HMAC cookies are deliberately refused: they cannot be revoked
+    // per browser and mint the same credential for logins in the same second.
+    fn remember_live(sessions: &HashMap<[u8; 32], Session>, hash: &[u8; 32]) -> bool {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        let ts_hex = hex::encode(now.to_be_bytes());
-        let mut mac = HmacSha256::new_from_slice(&secret).expect("HMAC key");
-        mac.update(format!("remember:{}", ts_hex).as_bytes());
-        let sig = hex::encode(mac.finalize().into_bytes());
-        Ok(format!("{}:{}", ts_hex, sig))
+        matches!(sessions.get(hash).map(|s| &s.session_type), Some(SessionType::Remember { expires_at, .. }) if *expires_at > now)
     }
 
-    /// Validate a remember-me token. Returns true if valid and not expired.
-    pub async fn validate_remember_token(token: &str) -> bool {
-        let path = match session_root() {
-            Ok(root) => root.join("remember_secret"),
-            Err(_) => return false,
-        };
-        let secret =
-            match tokio::task::spawn_blocking(move || secret_file::read_existing(&path)).await {
-                Ok(Ok(s)) => s,
-                _ => return false,
-            };
-        let parts: Vec<&str> = token.splitn(2, ':').collect();
-        if parts.len() != 2 {
-            return false;
+    pub async fn create_remember_token(
+        &self,
+        session_token: &str,
+        device: Option<String>,
+    ) -> std::io::Result<String> {
+        let token = fresh_session_token();
+        let hash = hash_token(&token);
+        let session_hash = hash_token(session_token);
+        let now = SystemTime::now();
+        let mut sessions = self.sessions.write().await;
+        let mut next = sessions.clone();
+        let session = next
+            .get_mut(&session_hash)
+            .filter(|s| matches!(s.session_type, SessionType::Full))
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "No full session for remembered login",
+                )
+            })?;
+        let previous = session.remember_hash.replace(hash);
+        if let Some(previous) = previous {
+            next.retain(|h, s| {
+                *h != previous && (*h == session_hash || s.remember_hash != Some(previous))
+            });
         }
-        let ts_hex = parts[0];
-        let sig_hex = parts[1];
-
-        // Verify HMAC
-        let mut mac = match HmacSha256::new_from_slice(&secret) {
-            Ok(m) => m,
-            Err(_) => return false,
-        };
-        mac.update(format!("remember:{}", ts_hex).as_bytes());
-        let expected_sig = match hex::decode(sig_hex) {
-            Ok(s) => s,
-            Err(_) => return false,
-        };
-        if mac.verify_slice(&expected_sig).is_err() {
-            return false;
+        let now_secs = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+        next.retain(|_, s| !matches!(&s.session_type, SessionType::Remember { expires_at, .. } if *expires_at <= now_secs));
+        let mut records: Vec<_> = next
+            .iter()
+            .filter(|(_, s)| matches!(s.session_type, SessionType::Remember { .. }))
+            .map(|(h, s)| (*h, s.created_at))
+            .collect();
+        records.sort_by_key(|(_, created)| *created);
+        while records.len() >= MAX_CONCURRENT_SESSIONS {
+            let old = records.remove(0).0;
+            next.retain(|h, s| *h != old && s.remember_hash != Some(old));
         }
+        next.insert(
+            hash,
+            Session {
+                created_at: now,
+                last_activity: now,
+                session_type: SessionType::Remember {
+                    expires_at: now_secs + REMEMBER_TTL,
+                    device,
+                },
+                device_class: crate::settings::session_policy::DeviceClass::Browser,
+                remember_hash: None,
+            },
+        );
+        Self::save_durable(&next, &self.persist_path).await?;
+        *sessions = next;
+        Ok(token)
+    }
 
-        // Check expiry
-        let ts_bytes = match hex::decode(ts_hex) {
-            Ok(b) if b.len() == 8 => {
-                let mut arr = [0u8; 8];
-                arr.copy_from_slice(&b);
-                u64::from_be_bytes(arr)
-            }
-            _ => return false,
-        };
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        now.saturating_sub(ts_bytes) < REMEMBER_TTL
+    /// Validation and session creation share the revocation lock. A concurrent
+    /// logout cannot be followed by a session minted from its revoked cookie.
+    pub async fn restore_remembered_session(&self, token: &str) -> std::io::Result<Option<String>> {
+        if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Ok(None);
+        }
+        let hash = hash_token(token);
+        let mut sessions = self.sessions.write().await;
+        if !Self::remember_live(&sessions, &hash) {
+            return Ok(None);
+        }
+        let fresh = fresh_session_token();
+        let now = SystemTime::now();
+        let mut next = sessions.clone();
+        self.evict_if_over_limit(&mut next);
+        next.insert(
+            hash_token(&fresh),
+            Session {
+                created_at: now,
+                last_activity: now,
+                session_type: SessionType::Full,
+                device_class: crate::settings::session_policy::DeviceClass::Browser,
+                remember_hash: Some(hash),
+            },
+        );
+        Self::save_durable(&next, &self.persist_path).await?;
+        *sessions = next;
+        Ok(Some(fresh))
     }
 
     pub async fn load_or_create_remember_secret() -> std::io::Result<Vec<u8>> {
@@ -612,6 +840,143 @@ fn hash_token(token: &str) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(token.as_bytes());
     hasher.finalize().into()
+}
+
+#[cfg(test)]
+mod remember_security_tests {
+    use super::*;
+
+    async fn reload(store: &SessionStore) -> SessionStore {
+        SessionStore {
+            sessions: Arc::new(RwLock::new(
+                SessionStore::load_from_disk(&store.persist_path)
+                    .await
+                    .unwrap(),
+            )),
+            persist_path: store.persist_path.clone(),
+            data_dir: store.data_dir.clone(),
+        }
+    }
+
+    #[tokio::test]
+    async fn remember_revocation_survives_restart_and_keeps_other_devices() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new_for_tests(dir.path().join("sessions.json"));
+        let owner = store.create().await;
+        let remember = store
+            .create_remember_token(&owner, Some("phone".into()))
+            .await
+            .unwrap();
+        let other = store.create().await;
+        let other_remember = store.create_remember_token(&other, None).await.unwrap();
+        assert_ne!(
+            remember, other_remember,
+            "same-second logins must have distinct credentials"
+        );
+        let persisted = std::fs::read_to_string(&store.persist_path).unwrap();
+        assert!(!persisted.contains(&owner) && !persisted.contains(&remember));
+        assert_eq!(
+            std::fs::metadata(&store.persist_path).unwrap().mode() & 0o777,
+            0o600
+        );
+        let store = reload(&store).await;
+        let restored = store
+            .restore_remembered_session(&remember)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(store.validate(&restored).await);
+        store.revoke_device_sessions("phone").await.unwrap();
+        assert!(!store.validate(&owner).await && !store.validate(&restored).await);
+        let store = reload(&store).await;
+        assert!(store
+            .restore_remembered_session(&remember)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(store
+            .restore_remembered_session(&other_remember)
+            .await
+            .unwrap()
+            .is_some());
+    }
+
+    #[tokio::test]
+    async fn expired_and_legacy_remember_credentials_are_not_accepted() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new_for_tests(dir.path().join("sessions.json"));
+        let session = store.create().await;
+        let remember = store.create_remember_token(&session, None).await.unwrap();
+        let before = std::fs::read(&store.persist_path).unwrap();
+        for bad in ["legacy-timestamp:legacy-signature", "", &"f".repeat(64)] {
+            assert!(store
+                .restore_remembered_session(bad)
+                .await
+                .unwrap()
+                .is_none());
+        }
+        assert_eq!(before, std::fs::read(&store.persist_path).unwrap());
+        if let SessionType::Remember { expires_at, .. } = &mut store
+            .sessions
+            .write()
+            .await
+            .get_mut(&hash_token(&remember))
+            .unwrap()
+            .session_type
+        {
+            *expires_at = 0;
+        }
+        assert!(store
+            .restore_remembered_session(&remember)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(!store.validate(&session).await);
+    }
+
+    #[tokio::test]
+    async fn logout_racing_restoration_never_leaves_a_valid_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new_for_tests(dir.path().join("sessions.json"));
+        let owner = store.create().await;
+        let remember = store.create_remember_token(&owner, None).await.unwrap();
+        let (revoked, restored) = tokio::join!(
+            store.remove(&owner),
+            store.restore_remembered_session(&remember)
+        );
+        revoked.unwrap();
+        if let Some(restored) = restored.unwrap() {
+            assert!(!store.validate(&restored).await);
+        }
+        assert!(store
+            .restore_remembered_session(&remember)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(reload(&store)
+            .await
+            .restore_remembered_session(&remember)
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn corrupt_or_symlinked_session_storage_is_preserved_and_rejected() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions.json");
+        std::fs::write(&path, b"partial session file").unwrap();
+        assert!(SessionStore::load_from_disk(&path).await.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"partial session file");
+        let link = dir.path().join("link");
+        symlink(&path, &link).unwrap();
+        assert!(SessionStore::load_from_disk(&link).await.is_err());
+        assert!(SessionStore::save_durable(&HashMap::new(), &link)
+            .await
+            .is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"partial session file");
+    }
 }
 
 /// Extract the session token from a Cookie header value.
@@ -669,7 +1034,7 @@ mod tests {
         let token = store.create().await;
 
         assert!(store.validate(&token).await);
-        store.remove(&token).await;
+        store.remove(&token).await.unwrap();
         assert!(!store.validate(&token).await);
     }
 
@@ -771,7 +1136,7 @@ mod tests {
         let token3 = store.create().await;
 
         // Invalidate all except token2
-        store.invalidate_all_except(&token2).await;
+        store.invalidate_all_except(&token2).await.unwrap();
 
         assert!(!store.validate(&token1).await);
         assert!(store.validate(&token2).await);
@@ -787,7 +1152,7 @@ mod tests {
 
         assert!(store.validate(&old_token).await);
 
-        let new_token = store.rotate(&old_token).await;
+        let new_token = store.rotate(&old_token).await.unwrap();
 
         // Old token should be invalid
         assert!(!store.validate(&old_token).await);
@@ -838,7 +1203,7 @@ mod tests {
         let _token2 = store.create().await;
         assert_eq!(store.active_session_count().await, 2);
 
-        store.remove(&token1).await;
+        store.remove(&token1).await.unwrap();
         assert_eq!(store.active_session_count().await, 1);
     }
 
@@ -865,7 +1230,7 @@ mod tests {
         let token = store.create().await;
         assert_eq!(store.active_session_count().await, 1);
 
-        let new_token = store.rotate(&token).await;
+        let new_token = store.rotate(&token).await.unwrap();
         assert_eq!(store.active_session_count().await, 1);
         assert!(store.validate(&new_token).await);
     }

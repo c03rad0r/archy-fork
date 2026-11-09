@@ -179,8 +179,8 @@ impl RpcHandler {
 
             // TOTP 2FA
             "auth.totp.setup.begin" => self.handle_totp_setup_begin(params).await,
-            "auth.totp.setup.confirm" => self.handle_totp_setup_confirm(params).await,
-            "auth.totp.disable" => self.handle_totp_disable(params).await,
+            "auth.totp.setup.confirm" => self.handle_totp_setup_confirm(params, session_token).await,
+            "auth.totp.disable" => self.handle_totp_disable(params, session_token).await,
             "auth.totp.status" => self.handle_totp_status().await,
             "auth.login.totp" => self.handle_login_totp(params, session_token).await,
             "auth.login.backup" => self.handle_login_backup(params, session_token).await,

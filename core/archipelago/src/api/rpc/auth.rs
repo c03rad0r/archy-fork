@@ -154,6 +154,7 @@ impl RpcHandler {
             .and_then(|p| p.get("name"))
             .and_then(|v| v.as_str())
             .ok_or_else(|| anyhow::anyhow!("Missing name"))?;
+        self.session_store.revoke_device_sessions(name).await?;
         let removed = crate::device_tokens::remove(&self.config.data_dir, name).await?;
         Ok(serde_json::json!({ "removed": removed }))
     }
@@ -182,15 +183,18 @@ impl RpcHandler {
             .and_then(|v| v.as_bool())
             .unwrap_or(true);
 
+        // Persist revocation before changing the password. A storage failure
+        // must not report a changed password while old remembered logins survive.
+        if !self.auth_manager.verify_password(current_password).await? {
+            anyhow::bail!("Current password is incorrect");
+        }
+        self.session_store
+            .invalidate_all_except(session_token.as_deref().unwrap_or(""))
+            .await?;
         let outcome = self
             .auth_manager
             .change_password(current_password, new_password, also_change_ssh)
             .await?;
-
-        // Session rotation: invalidate all other sessions, rotate the caller's session
-        if let Some(token) = session_token {
-            self.session_store.invalidate_all_except(token).await;
-        }
 
         Ok(serde_json::json!({
             "success": true,

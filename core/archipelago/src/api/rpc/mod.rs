@@ -636,8 +636,11 @@ impl RpcHandler {
             // If session invalid, try remember-me token to auto-restore session
             if !authenticated {
                 if let Some(remember) = extract_cookie(&parts.headers, "remember") {
-                    if crate::session::SessionStore::validate_remember_token(&remember).await {
-                        let new_token = self.session_store.create().await;
+                    if let Some(new_token) = self
+                        .session_store
+                        .restore_remembered_session(&remember)
+                        .await?
+                    {
                         let new_csrf = derive_csrf_token(&new_token).await?;
                         tracing::info!("Auto-restored session from remember-me token");
                         new_session_cookies = Some((new_token.clone(), new_csrf));
@@ -986,20 +989,16 @@ impl RpcHandler {
                 .as_ref()
                 .and_then(|p| p.get("password"))
                 .and_then(|v| v.as_str());
-            let is_token_login = login_params
+            let presented_credential = login_params
                 .as_ref()
                 .and_then(|p| p.get("token"))
                 .and_then(|v| v.as_str())
-                .is_some()
-                || match password {
-                    // Companion device tokens also arrive through the password
-                    // field (see handle_auth_login) — those logins get a full
-                    // session too; there's no password to decrypt TOTP with.
-                    Some(pw) => crate::device_tokens::verify(&self.config.data_dir, pw)
-                        .await
-                        .is_some(),
-                    None => false,
-                };
+                .or(password);
+            let device = match presented_credential {
+                Some(value) => crate::device_tokens::verify(&self.config.data_dir, value).await,
+                None => None,
+            };
+            let is_token_login = device.is_some();
             let totp_enabled =
                 !is_token_login && self.auth_manager.is_totp_enabled().await.unwrap_or(false);
             if totp_enabled {
@@ -1010,7 +1009,10 @@ impl RpcHandler {
                     .unwrap_or("");
                 if let Ok(Some(totp_data)) = self.auth_manager.get_totp_data().await {
                     if let Ok(secret) = crate::totp::decrypt_secret(&totp_data, password) {
-                        let token = self.session_store.create_pending(secret).await;
+                        let token = self
+                            .session_store
+                            .create_pending_login(secret, totp_data)
+                            .await;
                         let csrf_token = derive_csrf_token(&token).await?;
                         self.set_session_cookie(response, &token, secure_suffix);
                         self.set_csrf_cookie(response, &csrf_token, secure_suffix);
@@ -1033,7 +1035,10 @@ impl RpcHandler {
             } else {
                 let token = self.session_store.create().await;
                 let csrf_token = derive_csrf_token(&token).await?;
-                let remember_token = self.session_store.create_remember_token().await?;
+                let remember_token = self
+                    .session_store
+                    .create_remember_token(&token, device)
+                    .await?;
                 self.set_session_cookie(response, &token, secure_suffix);
                 self.set_csrf_cookie(response, &csrf_token, secure_suffix);
                 self.set_remember_cookie(response, &remember_token, secure_suffix);
@@ -1098,7 +1103,10 @@ impl RpcHandler {
                     None => self.session_store.create().await,
                 };
                 let csrf_token = derive_csrf_token(&token).await?;
-                let remember_token = self.session_store.create_remember_token().await?;
+                let remember_token = self
+                    .session_store
+                    .create_remember_token(&token, None)
+                    .await?;
                 self.set_session_cookie(response, &token, secure_suffix);
                 self.set_csrf_cookie(response, &csrf_token, secure_suffix);
                 self.set_remember_cookie(response, &remember_token, secure_suffix);
@@ -1120,7 +1128,10 @@ impl RpcHandler {
 
             if let Some(new_token) = new_token_opt {
                 let csrf_token = derive_csrf_token(&new_token).await?;
-                let remember_token = self.session_store.create_remember_token().await?;
+                let remember_token = self
+                    .session_store
+                    .create_remember_token(&new_token, None)
+                    .await?;
                 self.set_session_cookie(response, &new_token, secure_suffix);
                 self.set_csrf_cookie(response, &csrf_token, secure_suffix);
                 self.set_remember_cookie(response, &remember_token, secure_suffix);
@@ -1135,20 +1146,32 @@ impl RpcHandler {
             }
         }
 
-        // On password change, rotate the session token for the caller
-        if method == "auth.changePassword" && rpc_resp.error.is_none() {
+        // Credential-policy changes revoke old browser credentials in their
+        // handlers, then issue only the freshly verified caller a replacement.
+        if matches!(
+            method,
+            "auth.changePassword" | "auth.totp.setup.confirm" | "auth.totp.disable"
+        ) && rpc_resp.error.is_none()
+        {
             if let Some(token) = session_token {
-                let new_token = self.session_store.rotate(token).await;
+                let new_token = self.session_store.rotate(token).await?;
                 let csrf_token = derive_csrf_token(&new_token).await?;
                 self.set_session_cookie(response, &new_token, secure_suffix);
                 self.set_csrf_cookie(response, &csrf_token, secure_suffix);
+                let remember = self
+                    .session_store
+                    .create_remember_token(&new_token, None)
+                    .await?;
+                self.set_remember_cookie(response, &remember, secure_suffix);
             }
+            // A restore queued before dispatch refers to the now-revoked token.
+            return Ok(());
         }
 
         // On logout, invalidate session and expire cookies
-        if method == "auth.logout" {
+        if method == "auth.logout" && rpc_resp.error.is_none() {
             if let Some(token) = session_token {
-                self.session_store.remove(token).await;
+                self.session_store.remove(token).await?;
             }
             response.headers_mut().append(
                 "Set-Cookie",
@@ -1164,6 +1187,15 @@ impl RpcHandler {
                     secure_suffix
                 )),
             );
+            response.headers_mut().append(
+                "Set-Cookie",
+                cookie_header(&format!(
+                    "remember=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0{}",
+                    secure_suffix
+                )),
+            );
+            // Logout wins over any remember-me recovery earlier in this request.
+            return Ok(());
         }
 
         // If session was auto-restored from remember-me, set new cookies
@@ -1464,6 +1496,9 @@ mod csrf_recovery_tests {
 
 #[cfg(test)]
 mod handshake_authorization_regression_tests;
+
+#[cfg(test)]
+mod auth_cookie_regression_tests;
 
 #[cfg(test)]
 pub(crate) mod tests_support {
