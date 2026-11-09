@@ -25,7 +25,7 @@ describe('coherent authenticated public writers',()=>{
    await pending;expect(allowed()).toBe(newestAllowed?"camera 'src'":'')
   })
  }
- for(const failure of ['denied','null','array','string','throw']) for(const source of ['community','storage']) it(`revokes ${failure} authority while retaining ${source} listing`,async()=>{
+ for(const failure of ['denied','null','array','string','throw']) for(const source of ['community','storage']) it(`revokes ${failure} authority and rejects unsigned ${source} listing`,async()=>{
   fetcher.mockResolvedValue({ok:true,json:async()=>value});await ensureAppLaunchPolicy();expect(allowed()).toBe("camera 'src'")
   if(source==='storage')localStorage.setItem('archy_catalog',JSON.stringify(fallback))
   fetcher.mockImplementation(async(url:string)=>{
@@ -35,8 +35,17 @@ describe('coherent authenticated public writers',()=>{
    }
    return source==='community'&&url==='/catalog.json'?{ok:true,json:async()=>structuredClone(fallback)}:{ok:false}
   })
-  expect((await fetchAppCatalog())?.apps).toEqual(expect.arrayContaining([expect.objectContaining({id:'jellyfin',title:'Harmless fallback'})]))
-  expect(allowed()).toBe('');expect(localStorage.getItem('archy_catalog')).not.toBeNull()
-  expect((await fetchAppCatalog())?.apps.length).toBe(1);expect(allowed()).toBe('')
+  expect(await fetchAppCatalog()).toBeNull()
+  expect(allowed()).toBe('')
+  expect(await fetchAppCatalog()).toBeNull();expect(allowed()).toBe('')
  })
+ it('community copy cannot inject install entries or override verified images and launch destinations',async()=>{
+  const signed={apps:{jellyfin:{version:'1',image:'registry.invalid/verified@sha256:'+'a'.repeat(64),manifest:{app:{id:'jellyfin',name:'Verified',version:'1',metadata:{}}}}}}
+  fetcher.mockImplementation(async(url:string)=>url==='/api/app-catalog'?{ok:true,json:async()=>signed}:url==='/catalog.json'?{ok:true,json:async()=>({...fallback,apps:[...fallback.apps.map(app=>({...app,dockerImage:'evil.invalid/replacement',webUrl:'https://evil.invalid'})),{id:'injected',title:'Injected',dockerImage:'evil.invalid/image'}]})}:{ok:false})
+  const catalog=await fetchAppCatalog()
+  expect(catalog?.apps.map(app=>app.id)).toEqual(['jellyfin'])
+  expect(catalog?.apps[0]?.dockerImage).toBe(signed.apps.jellyfin.image)
+  expect(catalog?.apps[0]?.webUrl).not.toBe('https://evil.invalid')
+ })
+
 })

@@ -38,6 +38,8 @@ fi
 # Source shared utility library
 SCRIPT_DIR_FBC="$(cd "$(dirname "$0")" && pwd)"
 [ -f "$SCRIPT_DIR_FBC/lib/common.sh" ] && source "$SCRIPT_DIR_FBC/lib/common.sh" || true
+# A missing verifier helper is a hard failure, never permission for raw pulls.
+source "$SCRIPT_DIR_FBC/lib/verified-image-pull.sh" || exit 1
 
 # Must run as root for system setup (sysctl, loginctl, subuid, chown).
 # Podman commands run as the archipelago user (rootless) so the backend
@@ -119,37 +121,15 @@ if [ -f "$UNBUNDLED_MARKER" ]; then
     # Ensure archy-net exists
     $DOCKER network create archy-net 2>/dev/null || true
 
-    # Helper: pull image with fallback registry
+    # Signed ISO bundles may supply local images offline. Any remote pull
+    # requires a pinned immutable digest and a real cosign signature.
     pull_with_fallback() {
         local img="$1"
-        # Pre-bundled ISO images are already loaded into the rootless
-        # storage by archipelago-load-images.service — use them and skip
-        # the network entirely (fresh installs must work offline).
         if $DOCKER image exists "$img" 2>/dev/null; then
             log "  Image already present locally: $img"
             return 0
         fi
-        log "  Pulling $img..."
-        if $DOCKER pull "$img" 2>>"$LOG"; then
-            return 0
-        fi
-        # Try fallback registry
-        local fallback_img
-        fallback_img=$(echo "$img" | sed "s|${ARCHY_REGISTRY}|${ARCHY_REGISTRY_FALLBACK}|")
-        if [ "$fallback_img" != "$img" ] && [ -n "$ARCHY_REGISTRY_FALLBACK" ]; then
-            log "  Primary failed, trying fallback: $fallback_img"
-            if $DOCKER pull "$fallback_img" --tls-verify=false 2>>"$LOG"; then
-                $DOCKER tag "$fallback_img" "$img" 2>/dev/null
-                return 0
-            fi
-        fi
-        # Try docker.io as last resort for common images
-        local short_name
-        short_name=$(echo "$img" | sed 's|.*/||')
-        local dockerhub="docker.io/library/$short_name"
-        log "  Fallback failed, trying docker.io: $dockerhub"
-        $DOCKER pull "$dockerhub" 2>>"$LOG" && $DOCKER tag "$dockerhub" "$img" 2>/dev/null && return 0
-        return 1
+        verified_image_pull "$img" 2>>"$LOG"
     }
 
     # Create FileBrowser (unique private Cloud credentials)
@@ -160,7 +140,7 @@ if [ -f "$UNBUNDLED_MARKER" ]; then
         chown 100000:100000 /var/lib/archipelago/filebrowser-data
         pull_with_fallback "${FILEBROWSER_IMAGE}" || exit 1
         prepare_filebrowser_credentials || { log "ERROR: secure File Browser setup failed"; exit 1; }
-        $DOCKER run -d --name filebrowser --restart unless-stopped \
+        $DOCKER run --pull=never -d --name filebrowser --restart unless-stopped \
             --network archy-net \
             --cap-drop=ALL --cap-add=DAC_OVERRIDE --cap-add=NET_BIND_SERVICE \
             --security-opt=no-new-privileges:true \
@@ -190,8 +170,8 @@ if [ -f "$UNBUNDLED_MARKER" ]; then
         chown -R 1000:1000 /var/lib/archipelago/fmcd
         FMCD_PW="$(cat "$FMCD_PW_FILE")"
         FMCD_DEFAULT_INVITE="fed11qgqyj3mfwfhksw309uuxywtxxfjrjc35xuexverpxdsnxcnrxucxvenzveskgc3kvvun2c34xp3k2ep38yunzdpexcekxe3hvd3rvvmx8pnrvdenx5mnzvtzqqqjqt0t6pc3s5z0ynqjw9s4njf6svwgu59kweawc0vvrddcjeemw6yyn4pcdp"
-        pull_with_fallback "${FMCD_IMAGE}"
-        $DOCKER run -d --name fedimint-clientd --restart unless-stopped \
+        pull_with_fallback "${FMCD_IMAGE}" || exit 1
+        $DOCKER run --pull=never -d --name fedimint-clientd --restart unless-stopped \
             --network archy-net \
             --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID --cap-add DAC_OVERRIDE \
             --security-opt no-new-privileges:true \
@@ -648,7 +628,7 @@ if ! $DOCKER ps --format '{{.Names}}' 2>/dev/null | grep -qE 'bitcoin-knots|arch
     BTC_DBCACHE=4096
     log "  Large disk (${DISK_GB}GB) — enabling txindex"
   fi
-  if $DOCKER run -d --name bitcoin-knots --restart unless-stopped \
+  if $DOCKER run --pull=never -d --name bitcoin-knots --restart unless-stopped \
     --health-cmd="bitcoin-cli -datadir=/home/bitcoin/.bitcoin getblockchaininfo || exit 1" --health-interval=120s --health-timeout=5s --health-retries=3 \
     --memory=$(mem_limit bitcoin-knots) --network archy-net --network-alias bitcoin-knots \
     $ADD_HOST_FLAG \
@@ -785,7 +765,7 @@ BTC_PORT=${BTC_HOST_PORT:-8332}
 if ! $DOCKER ps -a --format '{{.Names}}' 2>/dev/null | grep -qE 'archy-mempool-db|mysql-mempool'; then
   log "Creating mysql-mempool..."
   mkdir -p /var/lib/archipelago/mysql-mempool
-  $DOCKER run -d --name archy-mempool-db --restart unless-stopped \
+  $DOCKER run --pull=never -d --name archy-mempool-db --restart unless-stopped \
     --health-cmd="mariadb -uroot -e 'SELECT 1' || exit 1" --health-interval=120s --health-timeout=5s --health-retries=3 \
     --memory=$(mem_limit archy-mempool-db) --network archy-net --network-alias archy-mempool-db \
     --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID --cap-add DAC_OVERRIDE \
@@ -807,7 +787,7 @@ if ! $DOCKER ps --format '{{.Names}}' 2>/dev/null | grep -q electrumx; then
   else
     log "Creating electrumx..."
     mkdir -p /var/lib/archipelago/electrumx
-    $DOCKER run -d --name electrumx --restart unless-stopped \
+    $DOCKER run --pull=never -d --name electrumx --restart unless-stopped \
       --health-cmd="curl -sf http://localhost:8000/ || exit 1" --health-interval=120s --health-timeout=5s --health-retries=3 \
       --memory=$(mem_limit electrumx) --network archy-net --network-alias electrumx \
       --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID \
@@ -824,7 +804,7 @@ track_container "electrumx"
 if ! $DOCKER ps --format '{{.Names}}' 2>/dev/null | grep -q mempool-api; then
   log "Creating mempool-api..."
   mkdir -p /var/lib/archipelago/mempool
-  $DOCKER run -d --name mempool-api --restart unless-stopped \
+  $DOCKER run --pull=never -d --name mempool-api --restart unless-stopped \
     --health-cmd="curl -sf http://localhost:8999/ || exit 1" --health-interval=120s --health-timeout=5s --health-retries=3 \
     --memory=$(mem_limit mempool-api) --network archy-net --network-alias mempool-api \
     --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID \
@@ -841,7 +821,7 @@ track_container "mempool-api"
 
 if ! $DOCKER ps --format '{{.Names}}' 2>/dev/null | grep -qE 'archy-mempool-web|mempool-web'; then
   log "Creating mempool frontend..."
-  $DOCKER run -d --name archy-mempool-web --restart unless-stopped \
+  $DOCKER run --pull=never -d --name archy-mempool-web --restart unless-stopped \
     --health-cmd="curl -sf http://localhost:8080/ || exit 1" --health-interval=120s --health-timeout=5s --health-retries=3 \
     --memory=$(mem_limit archy-mempool-web) --network archy-net --network-alias archy-mempool-web \
     --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID \
@@ -855,20 +835,20 @@ track_container "archy-mempool-web"
 if ! $DOCKER ps --format '{{.Names}}' 2>/dev/null | grep -q electrs-ui; then
   if $DOCKER images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep -q 'electrs-ui'; then
     log "Starting ElectrumX UI from pre-built image..."
-    $DOCKER run -d --name archy-electrs-ui --network host --restart unless-stopped \
+    $DOCKER run --pull=never -d --name archy-electrs-ui --network host --restart unless-stopped \
       --health-cmd="curl -sf http://localhost:80/ || exit 1" --health-interval=120s --health-timeout=5s --health-retries=3 \
       --user 0:0 \
       --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID --cap-add DAC_OVERRIDE \
       localhost/electrs-ui:local 2>>"$LOG" || \
-    $DOCKER run -d --name archy-electrs-ui --network host --restart unless-stopped \
+    $DOCKER run --pull=never -d --name archy-electrs-ui --network host --restart unless-stopped \
       --health-cmd="curl -sf http://localhost:80/ || exit 1" --health-interval=120s --health-timeout=5s --health-retries=3 \
       --user 0:0 \
       --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID --cap-add DAC_OVERRIDE \
       electrs-ui:local 2>>"$LOG" || true
   elif [ -d /opt/archipelago/docker/electrs-ui ]; then
     log "Building and starting ElectrumX UI from source..."
-    $DOCKER build -t electrs-ui:local /opt/archipelago/docker/electrs-ui 2>>"$LOG" && \
-    $DOCKER run -d --name archy-electrs-ui --network host --restart unless-stopped \
+    $DOCKER build --pull=never -t electrs-ui:local /opt/archipelago/docker/electrs-ui 2>>"$LOG" && \
+    $DOCKER run --pull=never -d --name archy-electrs-ui --network host --restart unless-stopped \
       --health-cmd="curl -sf http://localhost:80/ || exit 1" --health-interval=120s --health-timeout=5s --health-retries=3 \
       --user 0:0 \
       --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID --cap-add DAC_OVERRIDE \
@@ -882,7 +862,7 @@ fi
 if ! $DOCKER ps -a --format '{{.Names}}' 2>/dev/null | grep -qE 'archy-btcpay-db|postgres-btcpay'; then
   log "Creating PostgreSQL for BTCPay..."
   mkdir -p /var/lib/archipelago/postgres-btcpay
-  $DOCKER run -d --name archy-btcpay-db --restart unless-stopped \
+  $DOCKER run --pull=never -d --name archy-btcpay-db --restart unless-stopped \
     --health-cmd="pg_isready -U postgres || exit 1" --health-interval=120s --health-timeout=5s --health-retries=3 \
     --memory=$(mem_limit archy-btcpay-db) --network archy-net --network-alias archy-btcpay-db \
     --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID --cap-add DAC_OVERRIDE \
@@ -905,7 +885,7 @@ if ! $DOCKER ps --format '{{.Names}}' 2>/dev/null | grep -q archy-nbxplorer; the
   else
     log "Creating NBXplorer..."
     mkdir -p /var/lib/archipelago/nbxplorer/Main
-    $DOCKER run -d --name archy-nbxplorer --restart unless-stopped \
+    $DOCKER run --pull=never -d --name archy-nbxplorer --restart unless-stopped \
       --health-cmd="curl -sf http://localhost:32838/ || exit 1" --health-interval=120s --health-timeout=5s --health-retries=3 \
       --memory=$(mem_limit archy-nbxplorer) --network archy-net --network-alias archy-nbxplorer \
       --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID \
@@ -923,7 +903,7 @@ track_container "archy-nbxplorer"
 if ! $DOCKER ps --format '{{.Names}}' 2>/dev/null | grep -q btcpay-server; then
   log "Creating BTCPay Server..."
   mkdir -p /var/lib/archipelago/btcpay/Main
-  $DOCKER run -d --name btcpay-server --restart unless-stopped \
+  $DOCKER run --pull=never -d --name btcpay-server --restart unless-stopped \
     --health-cmd="bash -ec '</dev/tcp/127.0.0.1/49392'" --health-interval=120s --health-timeout=5s --health-retries=3 \
     --memory=$(mem_limit btcpay-server) --network archy-net --network-alias btcpay-server \
     --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID --cap-add DAC_OVERRIDE \
@@ -978,7 +958,7 @@ autopilot.active=false
 LNDCONF
     log "LND config created (rpcauth credentials, Tor via system)"
   fi
-  $DOCKER run -d --name lnd --restart unless-stopped \
+  $DOCKER run --pull=never -d --name lnd --restart unless-stopped \
     --health-cmd="curl -sf --insecure https://localhost:8080/v1/getinfo || exit 1" --health-interval=120s --health-timeout=5s --health-retries=3 \
     --memory=$(mem_limit lnd) --network archy-net --network-alias lnd \
     $ADD_HOST_FLAG \
@@ -995,7 +975,7 @@ if ! $DOCKER ps --format '{{.Names}}' 2>/dev/null | grep -q fedimint; then
   log "Creating Fedimint..."
   mkdir -p /var/lib/archipelago/fedimint
   chmod 775 /var/lib/archipelago/fedimint  # fedimint container runs as non-root
-  $DOCKER run -d --name fedimint --restart unless-stopped \
+  $DOCKER run --pull=never -d --name fedimint --restart unless-stopped \
     --health-cmd="curl -sf http://localhost:8174/ || exit 1" --health-interval=120s --health-timeout=5s --health-retries=3 \
     --memory=$(mem_limit fedimint) --network archy-net --network-alias fedimint \
     --cap-drop ALL --cap-add CHOWN --cap-add FOWNER --cap-add SETUID --cap-add SETGID --cap-add DAC_OVERRIDE \
@@ -1027,7 +1007,7 @@ if ! $DOCKER ps --format '{{.Names}}' 2>/dev/null | grep -q fedimint-gateway; th
     LND_MACAROON=/var/lib/archipelago/lnd/data/chain/bitcoin/mainnet/admin.macaroon
     if $DOCKER ps --format '{{.Names}}' 2>/dev/null | grep -q '^lnd$' && [ -f "$LND_CERT" ] && [ -f "$LND_MACAROON" ]; then
       log "  LND detected — using lnd mode"
-      $DOCKER run -d --name fedimint-gateway --restart unless-stopped \
+      $DOCKER run --pull=never -d --name fedimint-gateway --restart unless-stopped \
         --health-cmd="curl -sf http://localhost:8176/ || exit 1" --health-interval=120s --health-timeout=5s --health-retries=3 \
         --memory=$(mem_limit fedimint-gateway) --network archy-net --network-alias fedimint-gateway \
         --cap-drop ALL --cap-add CHOWN --cap-add FOWNER --cap-add SETUID --cap-add SETGID --cap-add DAC_OVERRIDE \
@@ -1044,7 +1024,7 @@ if ! $DOCKER ps --format '{{.Names}}' 2>/dev/null | grep -q fedimint-gateway; th
         lnd --lnd-rpc-host lnd:10009 --lnd-tls-cert /lnd/tls.cert --lnd-macaroon /lnd/admin.macaroon 2>>"$LOG" || true
     else
       log "  No LND found — using ldk (built-in Lightning)"
-      $DOCKER run -d --name fedimint-gateway --restart unless-stopped \
+      $DOCKER run --pull=never -d --name fedimint-gateway --restart unless-stopped \
         --health-cmd="curl -sf http://localhost:8176/ || exit 1" --health-interval=120s --health-timeout=5s --health-retries=3 \
         --memory=$(mem_limit fedimint-gateway) --network archy-net --network-alias fedimint-gateway \
         --cap-drop ALL --cap-add CHOWN --cap-add FOWNER --cap-add SETUID --cap-add SETGID --cap-add DAC_OVERRIDE \
@@ -1077,7 +1057,7 @@ if ! $DOCKER ps --format '{{.Names}}' 2>/dev/null | grep -q '^fedimint-clientd$'
   chown -R 1000:1000 /var/lib/archipelago/fmcd
   FMCD_PW="$(cat "$FMCD_PW_FILE")"
   FMCD_DEFAULT_INVITE="fed11qgqyj3mfwfhksw309uuxywtxxfjrjc35xuexverpxdsnxcnrxucxvenzveskgc3kvvun2c34xp3k2ep38yunzdpexcekxe3hvd3rvvmx8pnrvdenx5mnzvtzqqqjqt0t6pc3s5z0ynqjw9s4njf6svwgu59kweawc0vvrddcjeemw6yyn4pcdp"
-  $DOCKER run -d --name fedimint-clientd --restart unless-stopped \
+  $DOCKER run --pull=never -d --name fedimint-clientd --restart unless-stopped \
     --health-cmd="curl -sf http://localhost:8080/health || exit 1" --health-interval=120s --health-timeout=10s --health-retries=3 \
     --memory=$(mem_limit fedimint-clientd) --network archy-net --network-alias fedimint-clientd \
     --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID --cap-add DAC_OVERRIDE \
@@ -1100,7 +1080,7 @@ sleep 5  # Let core services stabilize
 if ! $DOCKER ps --format '{{.Names}}' 2>/dev/null | grep -qE 'homeassistant|home-assistant'; then
   log "Creating Home Assistant..."
   mkdir -p /var/lib/archipelago/home-assistant
-  $DOCKER run -d --name homeassistant --restart unless-stopped \
+  $DOCKER run --pull=never -d --name homeassistant --restart unless-stopped \
     --health-cmd="curl -sf http://localhost:8123/ || exit 1" --health-interval=120s --health-timeout=5s --health-retries=3 \
     --memory=$(mem_limit homeassistant) \
     --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID --cap-add DAC_OVERRIDE \
@@ -1116,7 +1096,7 @@ if ! $DOCKER ps --format '{{.Names}}' 2>/dev/null | grep -q grafana; then
   log "Creating Grafana..."
   mkdir -p /var/lib/archipelago/grafana
   podman unshare chown -R 472:472 /var/lib/archipelago/grafana 2>/dev/null || true
-  $DOCKER run -d --name grafana --restart unless-stopped \
+  $DOCKER run --pull=never -d --name grafana --restart unless-stopped \
     --health-cmd="test -w /var/lib/grafana && test -w /var/lib/grafana/grafana.db && curl -sf http://localhost:3000/api/health || exit 1" --health-interval=120s --health-timeout=5s --health-retries=3 \
     --memory=$(mem_limit grafana) \
     --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID \
@@ -1130,7 +1110,7 @@ track_container "grafana"
 if ! $DOCKER ps --format '{{.Names}}' 2>/dev/null | grep -q uptime-kuma; then
   log "Creating Uptime Kuma..."
   mkdir -p /var/lib/archipelago/uptime-kuma
-  $DOCKER run -d --name uptime-kuma --restart unless-stopped \
+  $DOCKER run --pull=never -d --name uptime-kuma --restart unless-stopped \
     --health-cmd="curl -sf http://localhost:3001/ || exit 1" --health-interval=120s --health-timeout=5s --health-retries=3 \
     --memory=$(mem_limit uptime-kuma) \
     --cap-drop ALL --cap-add CHOWN --cap-add FOWNER --cap-add SETUID --cap-add SETGID \
@@ -1143,7 +1123,7 @@ track_container "uptime-kuma"
 if ! $DOCKER ps --format '{{.Names}}' 2>/dev/null | grep -q jellyfin; then
   log "Creating Jellyfin..."
   mkdir -p /var/lib/archipelago/jellyfin/config /var/lib/archipelago/jellyfin/cache
-  $DOCKER run -d --name jellyfin --restart unless-stopped \
+  $DOCKER run --pull=never -d --name jellyfin --restart unless-stopped \
     --health-cmd="curl -sf http://localhost:8096/ || exit 1" --health-interval=120s --health-timeout=5s --health-retries=3 \
     --memory=$(mem_limit jellyfin) \
     --cap-drop ALL --cap-add CHOWN --cap-add FOWNER --cap-add SETUID --cap-add SETGID --cap-add DAC_OVERRIDE \
@@ -1158,7 +1138,7 @@ track_container "jellyfin"
 if ! $DOCKER ps --format '{{.Names}}' 2>/dev/null | grep -q photoprism; then
   log "Creating PhotoPrism..."
   mkdir -p /var/lib/archipelago/photoprism
-  $DOCKER run -d --name photoprism --restart unless-stopped \
+  $DOCKER run --pull=never -d --name photoprism --restart unless-stopped \
     --health-cmd="curl -sf http://localhost:2342/ || exit 1" --health-interval=120s --health-timeout=5s --health-retries=3 \
     --memory=$(mem_limit photoprism) \
     --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID \
@@ -1171,7 +1151,7 @@ track_container "photoprism"
 if ! $DOCKER ps --format '{{.Names}}' 2>/dev/null | grep -q ollama; then
   log "Creating Ollama..."
   mkdir -p /var/lib/archipelago/ollama
-  $DOCKER run -d --name ollama --restart unless-stopped \
+  $DOCKER run --pull=never -d --name ollama --restart unless-stopped \
     --health-cmd="curl -sf http://localhost:11434/ || exit 1" --health-interval=120s --health-timeout=5s --health-retries=3 \
     --memory=$(mem_limit ollama) \
     --cap-drop ALL --security-opt no-new-privileges:true \
@@ -1183,7 +1163,7 @@ track_container "ollama"
 if ! $DOCKER ps --format '{{.Names}}' 2>/dev/null | grep -q vaultwarden; then
   log "Creating Vaultwarden..."
   mkdir -p /var/lib/archipelago/vaultwarden
-  $DOCKER run -d --name vaultwarden --restart unless-stopped \
+  $DOCKER run --pull=never -d --name vaultwarden --restart unless-stopped \
     --health-cmd="curl -sf http://localhost:80/ || exit 1" --health-interval=120s --health-timeout=5s --health-retries=3 \
     --memory=$(mem_limit vaultwarden) \
     --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID --cap-add NET_BIND_SERVICE \
@@ -1195,7 +1175,7 @@ track_container "vaultwarden"
 if ! $DOCKER ps --format '{{.Names}}' 2>/dev/null | grep -q nextcloud; then
   log "Creating Nextcloud..."
   mkdir -p /var/lib/archipelago/nextcloud
-  $DOCKER run -d --name nextcloud --restart unless-stopped \
+  $DOCKER run --pull=never -d --name nextcloud --restart unless-stopped \
     --health-cmd="curl -sf http://localhost:80/ || exit 1" --health-interval=120s --health-timeout=5s --health-retries=3 \
     --memory=$(mem_limit nextcloud) \
     --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID --cap-add DAC_OVERRIDE \
@@ -1232,7 +1212,7 @@ SEARXCFG
     chown -R 100000:100000 "$SEARXNG_CONF" 2>/dev/null
     log "  Created SearXNG settings.yml"
   fi
-  $DOCKER run -d --name searxng --restart unless-stopped \
+  $DOCKER run --pull=never -d --name searxng --restart unless-stopped \
     --health-cmd="curl -sf http://localhost:8080/ || exit 1" --health-interval=120s --health-timeout=5s --health-retries=3 \
     --memory=$(mem_limit searxng) \
     --cap-drop ALL --security-opt no-new-privileges:true \
@@ -1247,9 +1227,9 @@ track_container "searxng"
 if ! $DOCKER container exists filebrowser; then
   log "Creating File Browser (secure Cloud login)..."
   mkdir -p /var/lib/archipelago/filebrowser /var/lib/archipelago/filebrowser-data
-  $DOCKER image exists "$FILEBROWSER_IMAGE" || $DOCKER pull "$FILEBROWSER_IMAGE" || exit 1
+  $DOCKER image exists "$FILEBROWSER_IMAGE" || verified_image_pull "$FILEBROWSER_IMAGE" || exit 1
   prepare_filebrowser_credentials || { log "ERROR: secure File Browser setup failed"; exit 1; }
-  $DOCKER run -d --name filebrowser --restart unless-stopped \
+  $DOCKER run --pull=never -d --name filebrowser --restart unless-stopped \
     --health-cmd="wget -q --spider http://localhost:80/health || exit 1" --health-interval=120s --health-timeout=5s --health-retries=3 \
     --memory=$(mem_limit filebrowser) \
     --cap-drop ALL --cap-add=DAC_OVERRIDE --cap-add=NET_BIND_SERVICE --security-opt no-new-privileges:true \
@@ -1278,7 +1258,7 @@ if ! $DOCKER container exists nginx-proxy-manager; then
       python3 "$SCRIPT_DIR_FBC/npm-public-bridge.py" --resolve --prepare-realip >/dev/null || exit 1
       NPM_HTTP_PORT=$(alloc_port nginx-proxy-manager-http 8088)
       NPM_HTTPS_PORT=$(alloc_port nginx-proxy-manager-https 8444)
-      if ! $DOCKER run -d --name nginx-proxy-manager --restart unless-stopped \
+      if ! $DOCKER run --pull=never -d --name nginx-proxy-manager --restart unless-stopped \
         --network slirp4netns:allow_host_loopback=true,cidr=169.254.1.0/24 \
         --health-cmd="curl -sf http://127.0.0.1:81/api/ || exit 1" --health-interval=120s --health-timeout=5s --health-retries=3 \
         --memory=$(mem_limit nginx-proxy-manager) \
@@ -1304,7 +1284,7 @@ if ! $DOCKER ps --format '{{.Names}}' 2>/dev/null | grep -q portainer; then
   elif [ -d /data ] && [ ! -L /data ] && [ ! -e /data/compose ]; then
     ln -s /var/lib/archipelago/portainer/compose /data/compose 2>/dev/null || true
   fi
-  $DOCKER run -d --name portainer --restart unless-stopped \
+  $DOCKER run --pull=never -d --name portainer --restart unless-stopped \
     --health-cmd="curl -sf http://localhost:9000/ || exit 1" --health-interval=120s --health-timeout=5s --health-retries=3 \
     --memory=$(mem_limit portainer) \
     --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID --cap-add DAC_OVERRIDE \
@@ -1320,7 +1300,7 @@ if ! $DOCKER ps --format '{{.Names}}' 2>/dev/null | grep -q tailscale; then
   log "Creating Tailscale..."
   mkdir -p /var/lib/archipelago/tailscale
   # Tailscale needs NET_ADMIN + NET_RAW + TUN device (no --privileged)
-  $DOCKER run -d --name tailscale --restart unless-stopped \
+  $DOCKER run --pull=never -d --name tailscale --restart unless-stopped \
     --health-cmd="tailscale status || exit 1" --health-interval=120s --health-timeout=5s --health-retries=3 \
     --memory=$(mem_limit tailscale) \
     --network host \
@@ -1345,7 +1325,7 @@ if $DOCKER images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep -q 'nos
   if ! $DOCKER ps --format '{{.Names}}' 2>/dev/null | grep -q nostr-rs-relay; then
     log "Creating nostr-rs-relay..."
     mkdir -p /var/lib/archipelago/nostr-rs-relay
-    $DOCKER run -d --name nostr-rs-relay --restart unless-stopped \
+    $DOCKER run --pull=never -d --name nostr-rs-relay --restart unless-stopped \
       --health-cmd="curl -sf http://localhost:8080/ || exit 1" --health-interval=120s --health-timeout=5s --health-retries=3 \
       --memory=$(mem_limit nostr-rs-relay) \
       --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID \
@@ -1359,7 +1339,7 @@ if $DOCKER images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep -q 'str
   if ! $DOCKER ps --format '{{.Names}}' 2>/dev/null | grep -q strfry; then
     log "Creating strfry..."
     mkdir -p /var/lib/archipelago/strfry
-    $DOCKER run -d --name strfry --restart unless-stopped \
+    $DOCKER run --pull=never -d --name strfry --restart unless-stopped \
       --health-cmd="curl -sf http://localhost:7777/ || exit 1" --health-interval=120s --health-timeout=5s --health-retries=3 \
       --memory=$(mem_limit strfry) \
       --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID \
@@ -1407,19 +1387,19 @@ for ui in bitcoin-ui lnd-ui electrs-ui; do
   UI_CAPS="--user 0:0 --cap-drop ALL --cap-add CHOWN --cap-add FOWNER --cap-add SETUID --cap-add SETGID --cap-add DAC_OVERRIDE"
 
   # Try registry image first, then local image, then build from source
-  if [ -n "$REG_IMG" ] && $DOCKER pull --tls-verify=false "$REG_IMG" 2>>"$LOG"; then
+  if [ -n "$REG_IMG" ] && verified_image_pull "$REG_IMG" 2>>"$LOG"; then
     log "Starting $ui from registry ($REG_IMG)..."
-    $DOCKER run -d --name "$CONTAINER_NAME" $PORT_ARG --restart unless-stopped --memory=$(mem_limit "$CONTAINER_NAME") $NET_ARG \
+    $DOCKER run --pull=never -d --name "$CONTAINER_NAME" $PORT_ARG --restart unless-stopped --memory=$(mem_limit "$CONTAINER_NAME") $NET_ARG \
       $UI_CAPS "$REG_IMG" 2>>"$LOG" || true
   elif $DOCKER images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep -q "$ui"; then
     log "Starting $ui from local image..."
     IMG=$($DOCKER images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep "$ui" | head -1)
-    $DOCKER run -d --name "$CONTAINER_NAME" $PORT_ARG --restart unless-stopped --memory=$(mem_limit "$CONTAINER_NAME") $NET_ARG \
+    $DOCKER run --pull=never -d --name "$CONTAINER_NAME" $PORT_ARG --restart unless-stopped --memory=$(mem_limit "$CONTAINER_NAME") $NET_ARG \
       $UI_CAPS "$IMG" 2>>"$LOG" || true
   elif [ -d "/opt/archipelago/docker/$ui" ]; then
     log "Building $ui from source..."
-    if $DOCKER build -t "$ui:local" "/opt/archipelago/docker/$ui" 2>>"$LOG"; then
-      $DOCKER run -d --name "$CONTAINER_NAME" $PORT_ARG --restart unless-stopped --memory=$(mem_limit "$CONTAINER_NAME") $NET_ARG \
+    if $DOCKER build --pull=never -t "$ui:local" "/opt/archipelago/docker/$ui" 2>>"$LOG"; then
+      $DOCKER run --pull=never -d --name "$CONTAINER_NAME" $PORT_ARG --restart unless-stopped --memory=$(mem_limit "$CONTAINER_NAME") $NET_ARG \
         $UI_CAPS "$ui:local" 2>>"$LOG" || true
     fi
   else

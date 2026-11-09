@@ -1230,12 +1230,16 @@ impl RpcHandler {
         package_id: &str,
         user_tmp: &str,
     ) -> Result<bool> {
-        let mut pull_args = vec!["pull".to_string(), url.to_string()];
-        if !tls_verify {
-            pull_args.push("--tls-verify=false".to_string());
-        }
+        anyhow::ensure!(tls_verify, "Registry TLS verification is required");
+        crate::container::app_catalog::require_catalog_image_signature(url).await?;
+        let pull_args = vec![
+            "pull".to_string(),
+            "--tls-verify=true".to_string(),
+            url.to_string(),
+        ];
         let mut child = tokio::process::Command::new("podman")
             .args(&pull_args)
+            .kill_on_drop(true)
             .env("TMPDIR", user_tmp)
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
@@ -1809,21 +1813,18 @@ impl RpcHandler {
             .and_then(|v| v.as_bool())
             .unwrap_or(true);
 
+        anyhow::ensure!(tls_verify, "Registry TLS verification is required");
+
         // Registries are configured as `host[:port]/namespace` (for
         // example `source.archipelago-foundation.org/lfg2025`), but the Docker V2
         // registry API lives at `/v2/` on the ROOT of the host — NOT
         // under the namespace. Strip the namespace before appending
         // `/v2/` so the reachability probe hits the correct URL.
         let host = url.split('/').next().unwrap_or(url);
-        let test_url = if tls_verify {
-            format!("https://{}/v2/", host)
-        } else {
-            format!("http://{}/v2/", host)
-        };
+        let test_url = format!("https://{}/v2/", host);
 
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(10))
-            .danger_accept_invalid_certs(!tls_verify)
             .build()
             .unwrap_or_default();
 

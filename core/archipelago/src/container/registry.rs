@@ -51,7 +51,7 @@ impl Default for RegistryConfig {
             registries: vec![Registry {
                 url: OVH_REGISTRY_URL.to_string(),
                 name: "Server 1 (OVH)".to_string(),
-                tls_verify: false,
+                tls_verify: true,
                 enabled: true,
                 priority: 0,
             }],
@@ -128,6 +128,12 @@ pub async fn load_registries(data_dir: &Path) -> Result<RegistryConfig> {
         .registries
         .retain(|r| !r.url.contains("146.59.87.168"));
     let mut changed = config.registries.len() != before;
+    for registry in &mut config.registries {
+        if !registry.tls_verify {
+            registry.tls_verify = true;
+            changed = true;
+        }
+    }
 
     // Migrate: any default registry URL that isn't already in the
     // saved list gets appended at the end (so existing priority order
@@ -183,7 +189,7 @@ fn force_ovh_registry_primary(config: &mut RegistryConfig) {
         match registry.url.as_str() {
             OVH_REGISTRY_URL => {
                 registry.name = "Server 1 (OVH)".to_string();
-                registry.tls_verify = false;
+                registry.tls_verify = true;
                 registry.enabled = true;
                 registry.priority = 0;
             }
@@ -198,6 +204,10 @@ fn force_ovh_registry_primary(config: &mut RegistryConfig) {
 
 /// Save registry config to disk.
 pub async fn save_registries(data_dir: &Path, config: &RegistryConfig) -> Result<()> {
+    anyhow::ensure!(
+        config.registries.iter().all(|r| r.tls_verify),
+        "Registry TLS verification is required"
+    );
     let dir = data_dir.join("config");
     fs::create_dir_all(&dir)
         .await
@@ -250,6 +260,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn legacy_insecure_registries_migrate_and_new_insecure_settings_fail() {
+        let tmp = TempDir::new().unwrap();
+        let mut config = RegistryConfig::default();
+        config.registries[0].tls_verify = false;
+        assert!(save_registries(tmp.path(), &config).await.is_err());
+        std::fs::create_dir_all(tmp.path().join("config")).unwrap();
+        std::fs::write(
+            tmp.path().join(REGISTRY_FILE),
+            serde_json::to_vec(&config).unwrap(),
+        )
+        .unwrap();
+        let loaded = load_registries(tmp.path()).await.unwrap();
+        assert!(loaded.registries.iter().all(|r| r.tls_verify));
+        let persisted: RegistryConfig =
+            serde_json::from_slice(&std::fs::read(tmp.path().join(REGISTRY_FILE)).unwrap())
+                .unwrap();
+        assert!(persisted.registries.iter().all(|r| r.tls_verify));
+    }
+
+    #[tokio::test]
     async fn test_load_default() {
         let tmp = TempDir::new().unwrap();
         let config = load_registries(tmp.path()).await.unwrap();
@@ -274,7 +304,7 @@ mod tests {
                 Registry {
                     url: OVH_REGISTRY_URL.into(),
                     name: "Server 1 (OVH)".into(),
-                    tls_verify: false,
+                    tls_verify: true,
                     enabled: true,
                     priority: 0,
                 },

@@ -505,11 +505,10 @@ impl RpcHandler {
             "The exact private image must be imported before updating this app"
         );
 
+        crate::container::app_catalog::require_catalog_image_signature(image).await?;
+
         let mut cmd = tokio::process::Command::new("podman");
-        cmd.arg("pull");
-        if archipelago_container::image_uses_insecure_registry(image) {
-            cmd.arg("--tls-verify=false");
-        }
+        cmd.args(["pull", "--tls-verify=true"]);
         cmd.kill_on_drop(true);
         let mut child = cmd
             .arg(image)

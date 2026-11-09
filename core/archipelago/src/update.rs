@@ -376,28 +376,42 @@ fn rewrite_manifest_origins(manifest: &mut UpdateManifest, manifest_url: &str) {
     }
 }
 
-/// Parse a fetched manifest body, verifying its detached release-root
-/// signature if one is present. Returns the manifest plus whether it was
-/// signed by the pinned release-root anchor.
-///
-/// * Present-but-invalid signature (tampered payload, wrong signer, bad
-///   hex…) → `Err`; the caller treats the mirror as failed. This is the
-///   teeth: a MITM can strip the signature but can never forge one.
-/// * Unsigned → accepted with `signed == false` during the migration
-///   window; the scheduler refuses to auto-apply such manifests and the
-///   state surfaces `manifest_signed` to the UI.
+/// Require the pinned release-root signature before interpreting any OTA metadata.
+/// Verify the raw JSON so unknown fields remain covered by the signature.
 fn parse_and_verify_manifest(raw: serde_json::Value) -> Result<(UpdateManifest, bool)> {
-    let signed = match crate::trust::verify_detached(&raw).context("manifest signature")? {
-        crate::trust::SignatureStatus::Verified { anchored, .. } => anchored,
-        crate::trust::SignatureStatus::Unsigned => false,
-    };
+    anyhow::ensure!(
+        matches!(
+            crate::trust::verify_detached(&raw).context("manifest signature")?,
+            crate::trust::SignatureStatus::Verified { anchored: true, .. }
+        ),
+        "Updates require a signed release manifest anchored to the release root"
+    );
     let manifest: UpdateManifest = serde_json::from_value(raw).context("parse update manifest")?;
     validate_os_release(&manifest)?;
+    Ok((manifest, true))
+}
+
+/// Mutable status fields and `manifest_signed` are not authentication evidence.
+/// Recheck the original signed document and bind every effective field to it,
+/// permitting only the established transport-origin rewrite for mirrors.
+fn authenticated_state_manifest(state: &UpdateState) -> Result<UpdateManifest> {
+    let raw = state
+        .manifest_document
+        .clone()
+        .context("Updates require a signed release manifest; check for updates again")?;
+    let (mut authenticated, _) = parse_and_verify_manifest(raw)?;
+    if let Some(mirror) = &state.manifest_mirror {
+        rewrite_manifest_origins(&mut authenticated, mirror);
+    }
+    let offered = state
+        .available_update
+        .as_ref()
+        .context("Update manifest missing from state")?;
     anyhow::ensure!(
-        manifest.os_update.is_none() || signed,
-        "OS updates require a signed release manifest; obtain the authenticated release"
+        serde_json::to_value(&authenticated)? == serde_json::to_value(offered)?,
+        "Update state differs from its signed release manifest; check for updates again"
     );
-    Ok((manifest, signed))
+    Ok(authenticated)
 }
 
 /// Which manifest URL to try FIRST — operator override via env wins,
@@ -489,14 +503,13 @@ pub struct UpdateState {
     /// their node actually hit (vs. just which is configured primary).
     #[serde(default)]
     pub manifest_mirror: Option<String>,
-    /// True when `available_update` came from a manifest whose detached
-    /// Ed25519 signature verified against the pinned release-root anchor
-    /// (`trust::verify_detached`). Unsigned manifests are still offered for
-    /// MANUAL apply during the signing-migration window, but the scheduler
-    /// refuses to auto-apply them — otherwise a mirror/MITM could push an
-    /// arbitrary root binary to the fleet unattended.
+    /// Informational UI status only; authentication is rechecked from the document.
     #[serde(default)]
     pub manifest_signed: bool,
+    /// Original signed JSON, retained before URL rewriting or typed deserialization.
+    /// Old state without this evidence must be rediscovered before download/apply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest_document: Option<serde_json::Value>,
 }
 
 impl Default for UpdateState {
@@ -510,6 +523,7 @@ impl Default for UpdateState {
             schedule: UpdateSchedule::DailyCheck,
             manifest_mirror: None,
             manifest_signed: false,
+            manifest_document: None,
         }
     }
 }
@@ -805,6 +819,7 @@ pub async fn load_state(data_dir: &Path) -> Result<UpdateState> {
             state.available_update = None;
             state.manifest_mirror = None;
             state.manifest_signed = false;
+            state.manifest_document = None;
         }
         changed = true;
     }
@@ -964,19 +979,13 @@ async fn check_for_updates_locked(data_dir: &Path) -> Result<UpdateState> {
                     .json::<serde_json::Value>()
                     .await
                     .map_err(anyhow::Error::from)
-                    .and_then(parse_and_verify_manifest)
-                {
-                    Ok((mut manifest, signed)) => {
+                    .and_then(|raw| {
+                        parse_and_verify_manifest(raw.clone())
+                            .map(|(manifest, signed)| (manifest, signed, raw))
+                    }) {
+                    Ok((mut manifest, signed, raw)) => {
                         rewrite_manifest_origins(&mut manifest, manifest_url);
                         if is_newer(&manifest.version, &state.current_version) {
-                            if !signed {
-                                warn!(
-                                    available = %manifest.version,
-                                    mirror = %manifest_url,
-                                    "Update manifest is NOT signed by the release root — \
-                                     offering for manual apply only; auto-apply is refused"
-                                );
-                            }
                             info!(
                                 current = %state.current_version,
                                 available = %manifest.version,
@@ -987,6 +996,7 @@ async fn check_for_updates_locked(data_dir: &Path) -> Result<UpdateState> {
                             state.available_update = Some(manifest);
                             state.manifest_mirror = Some(manifest_url.clone());
                             state.manifest_signed = signed;
+                            state.manifest_document = Some(raw);
                         } else {
                             // Manifest version matches us or is behind
                             // us — either we're current, or this mirror
@@ -1002,6 +1012,7 @@ async fn check_for_updates_locked(data_dir: &Path) -> Result<UpdateState> {
                             state.manifest_mirror = None;
                             state.available_update = None;
                             state.manifest_signed = false;
+                            state.manifest_document = None;
                             handled = true;
                             continue 'mirrors;
                         }
@@ -1175,6 +1186,7 @@ async fn reconcile_d09_completion(
         state.available_update = None;
         state.manifest_mirror = None;
         state.manifest_signed = false;
+        state.manifest_document = None;
     }
     save_state(data_dir, state).await
 }
@@ -1205,16 +1217,9 @@ pub async fn download_update(data_dir: &Path) -> Result<DownloadProgress> {
     if state.available_update.is_none() {
         state = check_for_updates_locked(data_dir).await?;
     }
-    let manifest = state
-        .available_update
-        .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("No update is available to download"))?;
-
-    validate_os_release(manifest)?;
-    anyhow::ensure!(
-        manifest.os_update.is_none() || state.manifest_signed,
-        "OS updates require a signed release manifest; no unsigned OS fallback is available"
-    );
+    // This must precede staging writes and all component network requests.
+    let authenticated = authenticated_state_manifest(&state)?;
+    let manifest = &authenticated;
 
     let staging_dir = data_dir.join("update-staging");
     fs::create_dir_all(&staging_dir)
@@ -1916,12 +1921,7 @@ async fn validate_staged_update(data_dir: &Path) -> Result<UpdateManifest> {
             .context("Reading update state")?,
     )
     .context("Parsing update state")?;
-    let manifest = state.available_update.ok_or_else(|| {
-        anyhow::anyhow!("Update manifest missing from state — re-download the update")
-    })?;
-    validate_os_release(&manifest)?;
-    anyhow::ensure!(manifest.os_update.is_none() || state.manifest_signed,
-        "OS updates require a signed release manifest; obtain the authenticated release before applying");
+    let manifest = authenticated_state_manifest(&state)?;
     verify_staged_components(&staging_dir, &manifest).await?;
     Ok(manifest)
 }
@@ -2771,10 +2771,8 @@ mod tests {
     }
 
     #[test]
-    fn unsigned_manifest_parses_but_reports_unsigned() {
-        let (manifest, signed) = parse_and_verify_manifest(sample_manifest_value()).unwrap();
-        assert_eq!(manifest.version, "9.9.9");
-        assert!(!signed, "unsigned manifest must not report as signed");
+    fn unsigned_manifest_is_rejected() {
+        assert!(parse_and_verify_manifest(sample_manifest_value()).is_err());
     }
 
     #[test]
@@ -2795,6 +2793,103 @@ mod tests {
             .unwrap()
             .insert("version".into(), serde_json::json!("99.0.0"));
         assert!(parse_and_verify_manifest(doc).is_err());
+    }
+
+    #[test]
+    fn stripped_wrong_key_and_mixed_manifest_documents_are_rejected() {
+        let key = test_release_key();
+        let signed = sign_value(&key, sample_manifest_value());
+        let mut stripped = signed.clone();
+        stripped.as_object_mut().unwrap().remove("signature");
+        assert!(parse_and_verify_manifest(stripped).is_err());
+        let wrong = ed25519_dalek::SigningKey::from_bytes(&[19; 32]);
+        assert!(parse_and_verify_manifest(sign_value(&wrong, sample_manifest_value())).is_err());
+        let (manifest, _) = parse_and_verify_manifest(signed.clone()).unwrap();
+        let mut state = UpdateState {
+            available_update: Some(manifest),
+            manifest_signed: true,
+            manifest_document: Some(signed),
+            ..UpdateState::default()
+        };
+        assert!(authenticated_state_manifest(&state).is_ok());
+        state.available_update.as_mut().unwrap().components[0].sha256 = "bad".into();
+        assert!(authenticated_state_manifest(&state).is_err());
+        state.manifest_document = None;
+        assert!(
+            authenticated_state_manifest(&state).is_err(),
+            "UI boolean cannot replace signed evidence"
+        );
+    }
+
+    #[tokio::test]
+    async fn authenticated_os_and_app_staging_and_rejected_downloads_preserve_evidence() {
+        use sha2::Digest;
+        let _serial = APPLY_TEST_SERIAL.lock().await;
+        let key = test_release_key();
+        for with_os in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let staging = dir.path().join("update-staging");
+            fs::create_dir_all(&staging).await.unwrap();
+            let bytes = b"authenticated test-only release bytes";
+            let mut raw = sample_manifest_value();
+            raw["components"][0]["sha256"] = hex::encode(sha2::Sha256::digest(bytes)).into();
+            raw["components"][0]["size_bytes"] = (bytes.len() as u64).into();
+            if with_os {
+                let mut plan = raw["components"][0].clone();
+                plan["name"] = OS_PLAN_COMPONENT.into();
+                raw["os_update"] = serde_json::json!({"version":1,"plan_sha256":plan["sha256"]});
+                raw["components"].as_array_mut().unwrap().push(plan);
+                fs::write(staging.join(OS_PLAN_COMPONENT), bytes)
+                    .await
+                    .unwrap();
+            }
+            let signed = sign_value(&key, raw.clone());
+            let (mut manifest, _) = parse_and_verify_manifest(signed.clone()).unwrap();
+            let mirror = "https://mirror.invalid/manifest.json";
+            rewrite_manifest_origins(&mut manifest, mirror);
+            let state = UpdateState {
+                available_update: Some(manifest),
+                manifest_mirror: Some(mirror.into()),
+                manifest_document: Some(signed.clone()),
+                manifest_signed: true,
+                update_in_progress: true,
+                ..UpdateState::default()
+            };
+            fs::write(staging.join("archipelago"), bytes).await.unwrap();
+            fs::write(staging.join(STAGED_COMPLETE_MARKER), b"complete")
+                .await
+                .unwrap();
+            save_state(dir.path(), &state).await.unwrap();
+            assert!(validate_staged_update(dir.path()).await.is_ok());
+            let mut tampered = signed.clone();
+            tampered["components"][0]["sha256"] = "0".repeat(64).into();
+            let mut stripped = signed.clone();
+            stripped.as_object_mut().unwrap().remove("signature");
+            let wrong = sign_value(
+                &ed25519_dalek::SigningKey::from_bytes(&[19; 32]),
+                raw.clone(),
+            );
+            for document in [None, Some(raw), Some(stripped), Some(tampered), Some(wrong)] {
+                let mut rejected = state.clone();
+                rejected.manifest_document = document;
+                save_state(dir.path(), &rejected).await.unwrap();
+                let before = fs::read(dir.path().join(UPDATE_STATE_FILE)).await.unwrap();
+                assert!(download_update(dir.path()).await.is_err());
+                assert!(validate_staged_update(dir.path()).await.is_err());
+                assert_eq!(
+                    fs::read(dir.path().join(UPDATE_STATE_FILE)).await.unwrap(),
+                    before
+                );
+                assert_eq!(fs::read(staging.join("archipelago")).await.unwrap(), bytes);
+                assert_eq!(
+                    fs::read(staging.join(STAGED_COMPLETE_MARKER))
+                        .await
+                        .unwrap(),
+                    b"complete"
+                );
+                assert!(!staging.join(STAGED_ATTEMPT_MARKER).exists());
+            }
+        }
     }
 
     #[test]
@@ -2977,6 +3072,7 @@ mod tests {
             schedule: UpdateSchedule::AutoApply,
             manifest_mirror: None,
             manifest_signed: false,
+            manifest_document: None,
         };
         let json = serde_json::to_string(&state).unwrap();
         let deserialized: UpdateState = serde_json::from_str(&json).unwrap();
@@ -3109,6 +3205,7 @@ mod tests {
                     .to_string(),
             ),
             manifest_signed: false,
+            manifest_document: None,
         };
         save_state(dir.path(), &state).await.unwrap();
         let loaded = load_state(dir.path()).await.unwrap();
@@ -3237,9 +3334,9 @@ mod tests {
         doc.as_object_mut().unwrap().remove("signature");
         doc.as_object_mut().unwrap().remove("signed_by");
         assert!(parse_and_verify_manifest(doc).is_err());
-        // App-only historical documents retain their explicitly legacy behavior.
+        // App-only releases require the same authenticated signature.
         let legacy = serde_json::to_value(d09_manifest("1.9.0-alpha")).unwrap();
-        assert!(!parse_and_verify_manifest(legacy).unwrap().1);
+        assert!(parse_and_verify_manifest(legacy).is_err());
     }
 
     #[tokio::test]
@@ -3267,6 +3364,7 @@ mod tests {
                 available_update: Some(manifest),
                 update_in_progress: true,
                 manifest_signed: false,
+                manifest_document: None,
                 ..UpdateState::default()
             },
         )
@@ -3365,7 +3463,11 @@ mod tests {
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/manifest.json", listener.local_addr().unwrap());
-        let body = serde_json::to_vec(manifest).unwrap();
+        let body = serde_json::to_vec(&sign_value(
+            &test_release_key(),
+            serde_json::to_value(manifest).unwrap(),
+        ))
+        .unwrap();
         let (arrived_tx, arrived) = tokio::sync::oneshot::channel();
         let (release, release_rx) = tokio::sync::oneshot::channel();
         let task = tokio::spawn(async move {
@@ -3715,7 +3817,7 @@ mod tests {
         tokio::fs::write(staging.join("archipelago"), b"truncated-garbage")
             .await
             .unwrap();
-        let state = UpdateState {
+        let mut state = UpdateState {
             available_update: Some(UpdateManifest {
                 version: "999.0.0".to_string(),
                 os_update: None,
@@ -3734,6 +3836,10 @@ mod tests {
             update_in_progress: true,
             ..UpdateState::default()
         };
+        state.manifest_document = Some(sign_value(
+            &test_release_key(),
+            serde_json::to_value(state.available_update.as_ref().unwrap()).unwrap(),
+        ));
         save_state(dir.path(), &state).await.unwrap();
         let err = apply_update(dir.path()).await.unwrap_err();
         assert!(
@@ -3765,7 +3871,7 @@ mod tests {
             .unwrap();
         let bytes = b"verified fixture bytes";
         fs::write(staging.join("archipelago"), bytes).await.unwrap();
-        let state = UpdateState {
+        let mut state = UpdateState {
             // load_state would repair this version and erase the manifest.
             current_version: "old-fixture-version".into(),
             available_update: Some(UpdateManifest {
@@ -3786,6 +3892,10 @@ mod tests {
             update_in_progress: true,
             ..UpdateState::default()
         };
+        state.manifest_document = Some(sign_value(
+            &test_release_key(),
+            serde_json::to_value(state.available_update.as_ref().unwrap()).unwrap(),
+        ));
         save_state(dir.path(), &state).await.unwrap();
         let before = fs::read(dir.path().join(UPDATE_STATE_FILE)).await.unwrap();
         assert_eq!(

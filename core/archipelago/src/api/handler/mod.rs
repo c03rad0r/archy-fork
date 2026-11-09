@@ -204,88 +204,33 @@ impl ApiHandler {
         }
     }
 
-    /// Server-side fetch of the upstream app catalog so the browser can
-    /// load it without fighting CORS (upstream Gitea emits no ACAO) or
-    /// CSP (the fallback IP-port URL isn't in `connect-src`). The upstream
-    /// list is derived from the operator's configured container registries
-    /// so switching mirrors in Settings changes the App Store source too —
-    /// each active registry contributes one Gitea `raw/branch/main/catalog.json`
-    /// URL (http or https per `tls_verify`), tried in priority order.
-    /// If registry config can't be loaded, falls back to the hardcoded OVH
-    /// URL so the App Store still renders on nodes that haven't persisted
-    /// a registry config yet. 15s total timeout.
+    /// Serve only the release-root-authenticated catalog. A cache miss may
+    /// refresh through the same verified mirror path used for installation.
     async fn handle_app_catalog_proxy(&self) -> Result<Response<hyper::Body>> {
-        // The daemon already refreshes and verifies releases/app-catalog.json.
-        // Serve that release-root-anchored cache first so a newly published app
-        // appears immediately, without a frontend release. The old external UI
-        // catalog below is emergency compatibility only; it must never override
-        // a healthy signed catalog (Cuprate was invisible for exactly that reason).
-        if let Ok(body) =
-            crate::container::app_catalog::verified_catalog_body(&self.config.data_dir).await
-        {
-            return Ok(Response::builder()
+        use crate::container::app_catalog::{refresh_catalog, verified_catalog_body};
+        let cached = verified_catalog_body(&self.config.data_dir).await;
+        let body = match cached {
+            Ok(body) => Ok(body),
+            Err(_) => match refresh_catalog(&self.config.data_dir).await {
+                Ok(_) => verified_catalog_body(&self.config.data_dir).await,
+                Err(error) => Err(error),
+            },
+        };
+        match body {
+            Ok(body) => Ok(Response::builder()
                 .status(hyper::StatusCode::OK)
                 .header("Content-Type", "application/json")
                 .header("Cache-Control", "no-cache")
-                .body(hyper::Body::from(body))?);
-        }
-
-        let mut upstreams: Vec<String> = Vec::new();
-        if let Ok(config) = crate::container::registry::load_registries(&self.config.data_dir).await
-        {
-            for reg in config.active_registries() {
-                let scheme = if reg.tls_verify { "https" } else { "http" };
-                // Gitea raw URL: <scheme>://<host>/<namespace>/app-catalog/raw/branch/main/catalog.json.
-                // reg.url already includes the namespace (e.g. "host/lfg2025"),
-                // so we just tack on the repo + raw path.
-                upstreams.push(format!(
-                    "{}://{}/app-catalog/raw/branch/main/catalog.json",
-                    scheme, reg.url
-                ));
-            }
-        }
-        if upstreams.is_empty() {
-            upstreams.push(
-                "https://source.archipelago-foundation.org/lfg2025/app-catalog/raw/branch/main/catalog.json"
-                    .to_string(),
-            );
-        }
-
-        let client = match reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(15))
-            .build()
-        {
-            Ok(c) => c,
-            Err(e) => {
-                return Ok(build_response(
-                    hyper::StatusCode::INTERNAL_SERVER_ERROR,
+                .body(hyper::Body::from(body))?),
+            Err(error) => {
+                tracing::warn!(%error, "No authenticated app catalog is available");
+                Ok(build_response(
+                    hyper::StatusCode::BAD_GATEWAY,
                     "text/plain",
-                    hyper::Body::from(format!("client build failed: {}", e)),
-                ));
-            }
-        };
-        for url in &upstreams {
-            match client.get(url).send().await {
-                Ok(resp) if resp.status().is_success() => {
-                    if let Ok(bytes) = resp.bytes().await {
-                        return Ok(Response::builder()
-                            .status(hyper::StatusCode::OK)
-                            .header("Content-Type", "application/json")
-                            .header("Cache-Control", "public, max-age=3600")
-                            .body(hyper::Body::from(bytes))
-                            .unwrap_or_else(|_| {
-                                Response::new(hyper::Body::from("proxy response build failed"))
-                            }));
-                    }
-                }
-                _ => continue,
+                    hyper::Body::from("No authenticated app catalog is available"),
+                ))
             }
         }
-        Ok(build_response(
-            hyper::StatusCode::BAD_GATEWAY,
-            "text/plain",
-            hyper::Body::from("all upstream catalog URLs failed"),
-        ))
     }
 
     /// Serve IndeeHub's sanitized public project catalog on the FIPS peer

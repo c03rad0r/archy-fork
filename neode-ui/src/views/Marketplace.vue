@@ -188,7 +188,6 @@ import {
   MULTI_VERSION_APP_IDS,
   getAppTier,
   categorizeCommunityApp,
-  getCuratedAppList,
 } from './marketplace/marketplaceData'
 import { fetchAppCatalog } from './discover/curatedApps'
 import { isServiceContainer } from './apps/serviceNames'
@@ -256,22 +255,17 @@ watch(() => route.query.category, (category) => {
   }
 })
 
-// Community marketplace state — cached (D-09/D-06: near-static catalog, long
-// TTL) behind a shared key so Discover.vue's identical loader picks up the
-// same cache entry without its own conversion (plan 02-04). Non-sensitive
-// and small, so it persists across reloads. Dynamic-catalog-first: the
-// daemon-verified signed catalog is what makes a newly published app appear
-// without a dashboard release — the static list below is only the offline
-// fallback (same fetcher contract as Discover.vue for this shared key).
+// Share authenticated catalog data with Discover; persisted browser data is
+// not proof of a release-root signature and cannot supply install entries.
 const catalogResource = useCachedResource<MarketplaceApp[]>({
-  key: 'app-catalog',
+  key: 'authenticated-app-catalog',
   fetcher: async () => {
     const catalog = await fetchAppCatalog()
     if (catalog && catalog.apps.length) return catalog.apps
-    return getCuratedAppList()
+    return []
   },
   ttlMs: 300_000,
-  persist: true,
+  persist: false,
 })
 const communityApps = computed(() => normalizeStoreApps(catalogResource.data.value ?? []))
 const loadingCommunity = computed(() => catalogResource.entry.loadState === 'loading')

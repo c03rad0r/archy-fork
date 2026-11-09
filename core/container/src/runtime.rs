@@ -665,6 +665,68 @@ impl DockerRuntime {
     }
 }
 
+// Docker has no per-pull TLS switch. Refuse a daemon configured to permit
+// insecure registries or HTTP mirrors rather than inherit its downgrade policy.
+fn require_docker_registry_tls(config: &serde_json::Value) -> Result<()> {
+    let indexes = config
+        .get("IndexConfigs")
+        .and_then(|v| v.as_object())
+        .context("Docker registry TLS policy is unavailable")?;
+    anyhow::ensure!(
+        indexes
+            .values()
+            .all(|v| v.get("Secure").and_then(|v| v.as_bool()) == Some(true)),
+        "Docker is configured with an insecure registry; TLS verification is required"
+    );
+    let cidrs = config
+        .get("InsecureRegistryCIDRs")
+        .and_then(|v| v.as_array())
+        .context("Docker insecure-registry CIDR policy is unavailable")?;
+    // Docker always lists loopback as insecure. Remote verified image pulls
+    // separately reject loopback hosts, including DNS aliases resolving there.
+    anyhow::ensure!(
+        cidrs
+            .iter()
+            .all(|v| matches!(v.as_str(), Some("127.0.0.0/8" | "::1/128"))),
+        "Docker has an insecure registry CIDR; TLS verification is required"
+    );
+    let mirrors = config
+        .get("Mirrors")
+        .and_then(|v| v.as_array())
+        .context("Docker registry mirror TLS policy is unavailable")?;
+    anyhow::ensure!(
+        mirrors
+            .iter()
+            .all(|v| v.as_str().is_some_and(|v| v.starts_with("https://"))),
+        "Docker registry mirrors must use HTTPS"
+    );
+    Ok(())
+}
+
+async fn require_non_loopback_registry(image: &str) -> Result<()> {
+    let host = image
+        .split('/')
+        .next()
+        .context("Image registry is missing")?;
+    let address = if host.contains(':') {
+        host.to_owned()
+    } else {
+        format!("{host}:443")
+    };
+    let addresses = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        tokio::net::lookup_host(address),
+    )
+    .await
+    .context("Registry DNS lookup timed out")??;
+    let addresses: Vec<_> = addresses.collect();
+    anyhow::ensure!(
+        !addresses.is_empty() && addresses.iter().all(|v| !v.ip().is_loopback()),
+        "Docker loopback registries cannot enforce registry TLS"
+    );
+    Ok(())
+}
+
 // Docker is a development fallback. Refuse Podman-only network modes instead
 // of silently installing a different topology; still honor binds for other apps.
 fn docker_network_and_ports(manifest: &AppManifest, offset: u16) -> Result<Vec<String>> {
@@ -718,10 +780,22 @@ impl ContainerRuntime for DockerRuntime {
     }
 
     async fn pull_image(&self, image: &str, signature: Option<&str>) -> Result<()> {
-        // Same signature gate as the podman path — the docker fallback is
-        // dev-only, but a declared signature must never be skippable by
-        // switching runtimes.
         crate::image_verify::enforce_signature_claim(image, signature, false).await?;
+        require_non_loopback_registry(image).await?;
+        let output = tokio::time::timeout(
+            std::time::Duration::from_secs(15),
+            self.docker_async()
+                .args(["info", "--format", "{{json .RegistryConfig}}"])
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .context("Docker TLS policy check timed out")??;
+        anyhow::ensure!(
+            output.status.success(),
+            "Cannot inspect Docker registry TLS policy"
+        );
+        require_docker_registry_tls(&serde_json::from_slice(&output.stdout)?)?;
 
         let mut cmd = self.docker_async();
         cmd.arg("pull").arg(image);
@@ -1249,5 +1323,30 @@ mod tests {
         assert_eq!(containers[0].health.as_deref(), Some("healthy"));
         assert_eq!(containers[0].exit_code, Some(0));
         assert_eq!(containers[0].ports, vec!["0.0.0.0:4080->8080/tcp"]);
+    }
+}
+
+#[cfg(test)]
+mod registry_tls_tests {
+    use super::require_docker_registry_tls;
+    #[test]
+    fn docker_registry_policy_fails_closed() {
+        let good = serde_json::json!({"IndexConfigs":{"docker.io":{"Secure":true}},"InsecureRegistryCIDRs":["127.0.0.0/8"],"Mirrors":[]});
+        assert!(require_docker_registry_tls(&good).is_ok());
+        for bad in [
+            serde_json::json!({}),
+            serde_json::json!({"IndexConfigs":{}}),
+        ] {
+            assert!(require_docker_registry_tls(&bad).is_err());
+        }
+        let mut insecure = good.clone();
+        insecure["IndexConfigs"]["docker.io"]["Secure"] = false.into();
+        assert!(require_docker_registry_tls(&insecure).is_err());
+        insecure = good.clone();
+        insecure["InsecureRegistryCIDRs"] = serde_json::json!(["10.0.0.0/8"]);
+        assert!(require_docker_registry_tls(&insecure).is_err());
+        insecure = good;
+        insecure["Mirrors"] = serde_json::json!(["http://mirror.invalid"]);
+        assert!(require_docker_registry_tls(&insecure).is_err());
     }
 }

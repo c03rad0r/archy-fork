@@ -18,7 +18,7 @@
 //! is deliberately extensible so the later phases bolt on WITHOUT a breaking
 //! change:
 //!   - `signature` / `signed_by` (top level) — Phase 0 seed-derived release-root
-//!     signature over the canonical JSON. Absent today; verified when present.
+//!     signature over the canonical JSON. Required before use.
 //!   - per-image `digest` / `size` — BLAKE3/SHA-256 content address + length, so
 //!     the iroh swarm can fetch images by hash with the registry as origin.
 //! Unknown fields are ignored (no `deny_unknown_fields`), so adding fields on the
@@ -39,6 +39,7 @@ pub const APP_CATALOG_FILE: &str = "app-catalog.json";
 static CACHE: Mutex<Option<CacheEntry>> = Mutex::new(None);
 
 struct CacheEntry {
+    path: PathBuf,
     mtime: SystemTime,
     catalog: AppCatalog,
 }
@@ -56,7 +57,7 @@ pub struct AppCatalog {
     #[serde(default)]
     pub apps: HashMap<String, AppCatalogEntry>,
     /// DHT-plan forward-compat: detached signature over the canonical JSON,
-    /// produced by the seed-derived release-root key. Absent today.
+    /// produced by the seed-derived release-root key. Required before use.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signature: Option<String>,
     /// DHT-plan forward-compat: publisher identity (did:key / npub).
@@ -187,7 +188,7 @@ fn load_global_catalog() -> AppCatalog {
     {
         let cache = CACHE.lock().unwrap();
         if let Some(ref entry) = *cache {
-            if entry.mtime == mtime {
+            if entry.path == path && entry.mtime == mtime {
                 return entry.catalog.clone();
             }
         }
@@ -200,10 +201,10 @@ fn load_global_catalog() -> AppCatalog {
             return AppCatalog::default();
         }
     };
-    let catalog: AppCatalog = match serde_json::from_str(&content) {
+    let catalog: AppCatalog = match parse_verified_catalog(&content) {
         Ok(c) => c,
         Err(e) => {
-            warn!("app-catalog: invalid JSON at {}: {}", path.display(), e);
+            warn!("app-catalog: untrusted cache at {}: {}", path.display(), e);
             return AppCatalog::default();
         }
     };
@@ -211,6 +212,7 @@ fn load_global_catalog() -> AppCatalog {
     {
         let mut cache = CACHE.lock().unwrap();
         *cache = Some(CacheEntry {
+            path,
             mtime,
             catalog: catalog.clone(),
         });
@@ -243,21 +245,53 @@ pub async fn verified_catalog_body(data_dir: &Path) -> anyhow::Result<String> {
     let body = tokio::fs::read_to_string(&path)
         .await
         .with_context(|| format!("read signed app catalog {}", path.display()))?;
-    let raw: serde_json::Value = serde_json::from_str(&body)?;
-    match crate::trust::verify_detached(&raw)? {
-        crate::trust::SignatureStatus::Verified { anchored: true, .. } => Ok(body),
-        crate::trust::SignatureStatus::Verified {
-            anchored: false, ..
-        } => {
-            anyhow::bail!("app catalog signer is not anchored to the release root")
-        }
-        crate::trust::SignatureStatus::Unsigned => anyhow::bail!("app catalog is unsigned"),
-    }
+    parse_verified_catalog(&body)?;
+    Ok(body)
+}
+
+/// Shared by remote, candidate, disk-cache and browser paths. Never accept a
+/// self-consistent signature from a key outside the pinned release root.
+fn parse_verified_catalog(body: &str) -> anyhow::Result<AppCatalog> {
+    let raw: serde_json::Value = serde_json::from_str(body)?;
+    anyhow::ensure!(
+        matches!(
+            crate::trust::verify_detached(&raw)?,
+            crate::trust::SignatureStatus::Verified { anchored: true, .. }
+        ),
+        "app catalog is unsigned or its signer is not anchored to the release root"
+    );
+    Ok(serde_json::from_value(raw)?)
 }
 
 /// Primary image for an app per the remote catalog, if covered.
 pub fn catalog_primary_image(app_id: &str) -> Option<String> {
     entry_for(app_id).and_then(|e| e.image)
+}
+
+/// Find the declaration only in authenticated catalog manifests. Legacy
+/// direct-pull paths must not invent a signing claim for hardcoded images.
+pub async fn require_catalog_image_signature(image: &str) -> anyhow::Result<()> {
+    let catalog = load_catalog();
+    let claim = catalog.apps.into_values().find_map(|entry| {
+        let manifest = selected_manifest(entry)?;
+        let container = manifest.pointer("/app/container")?;
+        let declared = container.get("image").and_then(|v| v.as_str())?;
+        // A mirror may change the repository, never the authenticated digest.
+        let same_digest = image
+            .rsplit_once("@sha256:")
+            .zip(declared.rsplit_once("@sha256:"))
+            .is_some_and(|((_, requested), (_, pinned))| requested == pinned);
+        if declared == image || same_digest {
+            container
+                .get("image_signature")?
+                .as_str()
+                .map(str::to_owned)
+        } else {
+            None
+        }
+    });
+    archipelago_container::image_verify::enforce_signature_claim(image, claim.as_deref(), false)
+        .await
 }
 
 /// Per-container stack image overrides from the catalog (container_name -> image).
@@ -500,12 +534,16 @@ pub async fn refresh_catalog(data_dir: &Path) -> anyhow::Result<CatalogRefresh> 
         });
     }
 
+    refresh_from_urls(data_dir, &urls).await
+}
+
+async fn refresh_from_urls(data_dir: &Path, urls: &[String]) -> anyhow::Result<CatalogRefresh> {
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(20))
         .build()?;
 
     let mut last_err: Option<anyhow::Error> = None;
-    for url in &urls {
+    for url in urls {
         match fetch_one(&client, url).await {
             Ok((catalog, body)) => {
                 let count = catalog.apps.len();
@@ -553,15 +591,7 @@ async fn refresh_candidate_catalog(data_dir: &Path, path: &Path) -> anyhow::Resu
         body.len() <= 4 * 1024 * 1024,
         "candidate catalog exceeds 4 MiB"
     );
-    let raw: serde_json::Value = serde_json::from_str(&body)?;
-    anyhow::ensure!(
-        matches!(
-            crate::trust::verify_detached(&raw)?,
-            crate::trust::SignatureStatus::Verified { anchored: true, .. }
-        ),
-        "candidate catalog requires a signature anchored to the release root"
-    );
-    let catalog: AppCatalog = serde_json::from_value(raw)?;
+    let catalog = parse_verified_catalog(&body)?;
     let changed = write_cache(data_dir, &body)?;
     if changed {
         *CACHE.lock().unwrap() = None;
@@ -583,38 +613,7 @@ async fn fetch_one(client: &reqwest::Client, url: &str) -> anyhow::Result<(AppCa
         anyhow::bail!("HTTP {}", resp.status());
     }
     let body = resp.text().await?;
-    let catalog: AppCatalog = serde_json::from_str(&body)?;
-
-    // DHT Phase 0 authenticity: verify the release-root signature when present.
-    // We verify against the raw JSON (the exact bytes the publisher signed),
-    // not a re-serialization of the typed struct, so unknown forward-compat
-    // fields stay part of the signed preimage. Unsigned catalogs are still
-    // accepted during the migration window — same trust level as today's
-    // manifest — but a *present* signature that fails is a hard reject so a
-    // tampering mirror cannot pass off altered bytes.
-    let raw: serde_json::Value = serde_json::from_str(&body)?;
-    match crate::trust::verify_detached(&raw)? {
-        crate::trust::SignatureStatus::Unsigned => {
-            debug!("app-catalog: unsigned (accepted during migration window)");
-        }
-        crate::trust::SignatureStatus::Verified {
-            signer_did,
-            anchored,
-        } => {
-            if anchored {
-                info!(
-                    "app-catalog: release-root signature verified ({})",
-                    signer_did
-                );
-            } else {
-                warn!(
-                    "app-catalog: signature self-consistent but release-root anchor \
-                     not pinned ({}); cannot confirm signer identity",
-                    signer_did
-                );
-            }
-        }
-    }
+    let catalog = parse_verified_catalog(&body)?;
 
     Ok((catalog, body))
 }
@@ -658,6 +657,61 @@ mod tests {
         value["signature"] = sig.into();
         value["signed_by"] = did.into();
         value
+    }
+
+    async fn catalog_fixture_server(body: String) -> (String, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/app-catalog.json", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(stream.read_u8().await.unwrap());
+                assert!(request.len() < 16384);
+            }
+            stream
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+            stream.write_all(body.as_bytes()).await.unwrap();
+        });
+        (url, task)
+    }
+
+    #[tokio::test]
+    async fn catalog_mirrors_fail_closed_and_preserve_verified_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let good = signed_candidate(7).to_string();
+        let (url, server) = catalog_fixture_server(good.clone()).await;
+        assert_eq!(refresh_from_urls(dir.path(), &[url]).await.unwrap().apps, 1);
+        server.await.unwrap();
+        assert_eq!(verified_catalog_body(dir.path()).await.unwrap(), good);
+        let mut stripped = signed_candidate(7);
+        stripped.as_object_mut().unwrap().remove("signature");
+        let mut tampered = signed_candidate(7);
+        tampered["future_field"]["retain"] = false.into();
+        for bad in [
+            r#"{"schema":1,"apps":{}}"#.to_owned(),
+            stripped.to_string(),
+            tampered.to_string(),
+            signed_candidate(11).to_string(),
+        ] {
+            let (url, server) = catalog_fixture_server(bad.clone()).await;
+            assert!(refresh_from_urls(dir.path(), &[url]).await.is_err());
+            server.await.unwrap();
+            assert_eq!(verified_catalog_body(dir.path()).await.unwrap(), good);
+            assert!(
+                parse_verified_catalog(&bad).is_err(),
+                "disk read and remote fetch share the gate"
+            );
+        }
     }
 
     #[tokio::test]
