@@ -5,6 +5,15 @@ set -euo pipefail
 SCRIPT_REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 REPO=${ARCHY_TEST_REPO:-$SCRIPT_REPO}
 REPO=$(cd "$REPO" && pwd)
+if [[ ${ARCHY_TEST_PACKAGE:-archipelago} == gashboard ]]; then
+  [[ $# == 0 ]] || { echo 'Gashboard isolation accepts no command arguments' >&2; exit 2; }
+  [[ -z ${ARCHY_TEST_TERMINAL_FIXTURE:-}${ARCHY_TEST_CLOUD_FIXTURE_CONTAINER:-} &&
+     ${ARCHY_TEST_C01_STARTUP:-0} == 0 && ${ARCHY_TEST_CLOUD_COMPILE_ONLY:-0} == 0 &&
+     ${ARCHY_TEST_RADIO_OWNER:-0} == 0 ]] || {
+    echo 'Gashboard isolation cannot be combined with another fixture mode' >&2; exit 2;
+  }
+  exec bash "$SCRIPT_REPO/scripts/test-gashboard-isolated.sh" "$REPO"
+fi
 if [[ ${ARCHY_TEST_C01_STARTUP:-0} == 1 && ${ARCHY_TEST_ISOLATOR:-systemd} != systemd ]]; then
   echo 'C01 startup qualification requires the systemd fixture namespace' >&2; exit 2
 fi
