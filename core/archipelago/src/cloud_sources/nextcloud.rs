@@ -517,7 +517,9 @@ pub(super) fn parse_multistatus(xml: &str) -> Result<Vec<DavEntry>> {
             }
             Event::Text(text) => append_text(
                 &stack,
-                &text.xml_content()?,
+                // quick-xml 0.39's xml_content() was an XML 1.1 alias.
+                // Keep its normalization when using the explicit 0.41 API.
+                &text.xml11_content()?,
                 &mut current,
                 &mut properties,
                 &mut status,
@@ -1016,6 +1018,21 @@ mod tests {
             .properties
             .contains_key(&(OC.into(), "permissions".into())));
     }
+    #[test]
+    fn text_normalization_entities_and_cdata_keep_existing_listing_semantics() {
+        let xml = "<d:multistatus xmlns:d=\"DAV:\"><d:response><d:href>/file</d:href><d:propstat><d:prop><d:displayname>A\r\nB\u{85}C\u{2028}D &amp; <![CDATA[E\rF]]></d:displayname></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>";
+        let rows = parse_multistatus(xml).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].href, "/file");
+        assert_eq!(
+            rows[0]
+                .properties
+                .get(&(DAV.into(), "displayname".into()))
+                .unwrap(),
+            "A\nB\nC\nD & E\rF"
+        );
+    }
+
     #[test]
     fn malformed_or_entity_expanding_documents_are_rejected() {
         for xml in [

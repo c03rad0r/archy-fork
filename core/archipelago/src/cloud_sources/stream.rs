@@ -1,8 +1,8 @@
 //! Conditional, bounded upstream byte responses. No credential or upstream URL
 //! is returned to the browser; dropping the HTTP body drops the upstream stream.
 use anyhow::{ensure, Context, Result};
-use hyper::{Body, HeaderMap, Response, StatusCode};
-use reqwest::header::HeaderValue;
+use hyper::{Body, HeaderMap as DownstreamHeaders, Response, StatusCode};
+use reqwest::header::{HeaderMap as UpstreamHeaders, HeaderValue};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, PartialEq, Eq)]
@@ -60,7 +60,12 @@ impl Representation {
         }
         Ok(request)
     }
-    fn validate(&self, status: u16, headers: &HeaderMap, range: Option<(u64, u64)>) -> Result<u64> {
+    fn validate(
+        &self,
+        status: u16,
+        headers: &UpstreamHeaders,
+        range: Option<(u64, u64)>,
+    ) -> Result<u64> {
         ensure!(
             status == if range.is_some() { 206 } else { 200 },
             "Source did not honor conditional byte request"
@@ -130,7 +135,10 @@ impl std::fmt::Display for RangeNotSatisfiable {
     }
 }
 impl std::error::Error for RangeNotSatisfiable {}
-pub(super) fn selected_range(headers: &HeaderMap, total: u64) -> Result<Option<(u64, u64)>> {
+pub(super) fn selected_range(
+    headers: &DownstreamHeaders,
+    total: u64,
+) -> Result<Option<(u64, u64)>> {
     if headers.get_all("range").iter().count() > 1 {
         return Err(RangeNotSatisfiable(total).into());
     }
@@ -225,12 +233,15 @@ mod tests {
             etag: "\"revision\"".parse().unwrap(),
             modified: None,
         };
-        let mut headers = HeaderMap::new();
+        let mut headers = UpstreamHeaders::new();
         headers.insert("etag", expected.etag.clone());
         headers.insert("content-length", "4".parse().unwrap());
         headers.insert("content-range", "bytes 2-5/10".parse().unwrap());
         assert_eq!(expected.validate(206, &headers, Some((2, 5))).unwrap(), 4);
         assert!(expected.validate(200, &headers, Some((2, 5))).is_err());
+        headers.insert("content-length", "5".parse().unwrap());
+        assert!(expected.validate(206, &headers, Some((2, 5))).is_err());
+        headers.insert("content-length", "4".parse().unwrap());
         headers.insert("etag", "\"changed\"".parse().unwrap());
         assert!(expected.validate(206, &headers, Some((2, 5))).is_err());
         headers.insert("etag", expected.etag.clone());
@@ -239,5 +250,32 @@ mod tests {
         headers.insert("content-range", "bytes 2-5/10".parse().unwrap());
         headers.insert("content-encoding", "gzip".parse().unwrap());
         assert!(expected.validate(206, &headers, Some((2, 5))).is_err());
+    }
+
+    #[test]
+    fn downstream_ranges_and_upstream_weak_validators_keep_separate_http_types() {
+        let mut downstream = DownstreamHeaders::new();
+        downstream.insert("range", "bytes=2-5".parse().unwrap());
+        assert_eq!(selected_range(&downstream, 10).unwrap(), Some((2, 5)));
+        downstream.append("range", "bytes=6-9".parse().unwrap());
+        assert!(selected_range(&downstream, 10).is_err());
+
+        let expected = Representation {
+            length: 10,
+            etag: "W/\"revision\"".parse().unwrap(),
+            modified: Some("Mon, 09 Nov 2026 12:00:00 GMT".parse().unwrap()),
+        };
+        let mut upstream = UpstreamHeaders::new();
+        upstream.insert("etag", expected.etag.clone());
+        upstream.insert("last-modified", expected.modified.clone().unwrap());
+        upstream.insert("content-length", "10".parse().unwrap());
+        assert_eq!(expected.validate(200, &upstream, None).unwrap(), 10);
+        upstream.insert(
+            "last-modified",
+            "Mon, 09 Nov 2026 12:00:01 GMT".parse().unwrap(),
+        );
+        assert!(expected.validate(200, &upstream, None).is_err());
+        upstream.remove("last-modified");
+        assert!(expected.validate(200, &upstream, None).is_err());
     }
 }
