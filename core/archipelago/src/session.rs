@@ -125,7 +125,7 @@ enum SessionType {
     },
     Remember {
         expires_at: u64,
-        device: Option<String>,
+        device: Option<crate::device_tokens::DeviceToken>,
     },
 }
 
@@ -153,6 +153,7 @@ struct Session {
 pub struct SessionStore {
     sessions: Arc<RwLock<HashMap<[u8; 32], Session>>>,
     persist_path: PathBuf,
+    credential_transition: Arc<tokio::sync::Mutex<()>>,
     /// Where the session policy lives. Held rather than looked up globally
     /// so tests can point at a temp dir.
     data_dir: PathBuf,
@@ -170,12 +171,14 @@ struct PersistedSession {
     remember: Option<RememberRecord>,
     #[serde(default)]
     remember_hash: Option<[u8; 32]>,
+    #[serde(default)]
+    device_class: Option<crate::settings::session_policy::DeviceClass>,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct RememberRecord {
     expires_at: u64,
-    device: Option<String>,
+    device: Option<crate::device_tokens::DeviceToken>,
 }
 
 impl SessionStore {
@@ -190,6 +193,7 @@ impl SessionStore {
         Ok(Self {
             sessions: Arc::new(RwLock::new(sessions)),
             persist_path,
+            credential_transition: Arc::new(tokio::sync::Mutex::new(())),
             data_dir,
         })
     }
@@ -209,13 +213,22 @@ impl SessionStore {
         Self {
             sessions: Arc::new(RwLock::new(HashMap::new())),
             persist_path,
+            credential_transition: Arc::new(tokio::sync::Mutex::new(())),
             data_dir,
         }
+    }
+
+    /// Shared by the dashboard and app gate: verification, credential changes
+    /// and cookie minting form one transition, not separate raceable checks.
+    pub async fn credential_transition(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        self.credential_transition.clone().lock_owned().await
     }
 
     /// Load persisted sessions from disk (only Full sessions).
     async fn load_from_disk(path: &Path) -> std::io::Result<HashMap<[u8; 32], Session>> {
         let mut map = HashMap::new();
+        let policy =
+            crate::settings::session_policy::load(path.parent().unwrap_or(Path::new("."))).await;
         let path = path.to_owned();
         let bytes = tokio::task::spawn_blocking(move || {
             use std::io::Read;
@@ -258,8 +271,18 @@ impl SessionStore {
                 continue;
             }
             let expired = match &p.remember {
-                Some(record) => record.expires_at <= now_unix,
-                None => now_unix.saturating_sub(p.last_activity) >= FULL_SESSION_TTL,
+                Some(record) => {
+                    record.expires_at <= now_unix
+                        || policy
+                            .absolute_timeout_secs
+                            .is_some_and(|cap| now_unix.saturating_sub(p.created_at) >= cap)
+                }
+                None => policy.is_expired(
+                    p.device_class
+                        .unwrap_or(crate::settings::session_policy::DeviceClass::Browser),
+                    now_unix.saturating_sub(p.created_at),
+                    now_unix.saturating_sub(p.last_activity),
+                ),
             };
             if expired {
                 continue;
@@ -286,7 +309,9 @@ impl SessionStore {
                         },
                         None => SessionType::Full,
                     },
-                    device_class: crate::settings::session_policy::DeviceClass::Browser,
+                    device_class: p
+                        .device_class
+                        .unwrap_or(crate::settings::session_policy::DeviceClass::Browser),
                     remember_hash: p.remember_hash,
                 },
             );
@@ -324,6 +349,7 @@ impl SessionStore {
                     _ => None,
                 },
                 remember_hash: s.remember_hash,
+                device_class: Some(s.device_class),
             })
             .collect();
         let bytes = serde_json::to_vec(&persisted).map_err(std::io::Error::other)?;
@@ -450,9 +476,11 @@ impl SessionStore {
         let hash = hash_token(token);
         let mut sessions = self.sessions.write().await;
         let remembered = sessions.get(&hash).and_then(|s| s.remember_hash);
-        if remembered.is_some_and(|remember| !Self::remember_live(&sessions, &remember)) {
-            sessions.remove(&hash);
-            return false;
+        if let Some(remember) = remembered {
+            if !self.remember_live(&sessions, &remember, &policy).await {
+                sessions.remove(&hash);
+                return false;
+            }
         }
         if let Some(session) = sessions.get_mut(&hash) {
             if !matches!(session.session_type, SessionType::Full) {
@@ -596,7 +624,7 @@ impl SessionStore {
             .filter_map(|(hash, s)| match &s.session_type {
                 SessionType::Remember {
                     device: Some(name), ..
-                } if name == device => Some(*hash),
+                } if name.name == device => Some(*hash),
                 _ => None,
             })
             .collect();
@@ -703,18 +731,41 @@ impl SessionStore {
     // Remember cookies are random opaque credentials, hashed at rest. Legacy
     // timestamp-HMAC cookies are deliberately refused: they cannot be revoked
     // per browser and mint the same credential for logins in the same second.
-    fn remember_live(sessions: &HashMap<[u8; 32], Session>, hash: &[u8; 32]) -> bool {
+    async fn remember_live(
+        &self,
+        sessions: &HashMap<[u8; 32], Session>,
+        hash: &[u8; 32],
+        policy: &crate::settings::session_policy::SessionPolicy,
+    ) -> bool {
+        let Some(session) = sessions.get(hash) else {
+            return false;
+        };
+        let SessionType::Remember { expires_at, device } = &session.session_type else {
+            return false;
+        };
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        matches!(sessions.get(hash).map(|s| &s.session_type), Some(SessionType::Remember { expires_at, .. }) if *expires_at > now)
+        if *expires_at <= now
+            || policy.absolute_timeout_secs.is_some_and(|cap| {
+                session.created_at.elapsed().unwrap_or_default().as_secs() >= cap
+            })
+        {
+            return false;
+        }
+        match device {
+            Some(binding) => {
+                crate::device_tokens::login_binding_active(&self.data_dir, binding).await
+            }
+            None => true,
+        }
     }
 
     pub async fn create_remember_token(
         &self,
         session_token: &str,
-        device: Option<String>,
+        device: Option<crate::device_tokens::DeviceToken>,
     ) -> std::io::Result<String> {
         let token = fresh_session_token();
         let hash = hash_token(&token);
@@ -731,6 +782,8 @@ impl SessionStore {
                     "No full session for remembered login",
                 )
             })?;
+        let authenticated_at = session.created_at;
+        let device_class = session.device_class;
         let previous = session.remember_hash.replace(hash);
         if let Some(previous) = previous {
             next.retain(|h, s| {
@@ -752,13 +805,17 @@ impl SessionStore {
         next.insert(
             hash,
             Session {
-                created_at: now,
+                created_at: authenticated_at,
                 last_activity: now,
                 session_type: SessionType::Remember {
-                    expires_at: now_secs + REMEMBER_TTL,
+                    expires_at: device
+                        .as_ref()
+                        .and_then(|d| d.expires_at)
+                        .unwrap_or(u64::MAX)
+                        .min(now_secs + REMEMBER_TTL),
                     device,
                 },
-                device_class: crate::settings::session_policy::DeviceClass::Browser,
+                device_class,
                 remember_hash: None,
             },
         );
@@ -774,10 +831,13 @@ impl SessionStore {
             return Ok(None);
         }
         let hash = hash_token(token);
+        let policy = self.policy().await;
         let mut sessions = self.sessions.write().await;
-        if !Self::remember_live(&sessions, &hash) {
+        if !self.remember_live(&sessions, &hash, &policy).await {
             return Ok(None);
         }
+        let authenticated_at = sessions[&hash].created_at;
+        let device_class = sessions[&hash].device_class;
         let fresh = fresh_session_token();
         let now = SystemTime::now();
         let mut next = sessions.clone();
@@ -785,10 +845,10 @@ impl SessionStore {
         next.insert(
             hash_token(&fresh),
             Session {
-                created_at: now,
+                created_at: authenticated_at,
                 last_activity: now,
                 session_type: SessionType::Full,
-                device_class: crate::settings::session_policy::DeviceClass::Browser,
+                device_class,
                 remember_hash: Some(hash),
             },
         );
@@ -854,6 +914,7 @@ mod remember_security_tests {
                     .unwrap(),
             )),
             persist_path: store.persist_path.clone(),
+            credential_transition: Arc::new(tokio::sync::Mutex::new(())),
             data_dir: store.data_dir.clone(),
         }
     }
@@ -863,8 +924,14 @@ mod remember_security_tests {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::new_for_tests(dir.path().join("sessions.json"));
         let owner = store.create().await;
+        let device_token = crate::device_tokens::create(dir.path(), "phone")
+            .await
+            .unwrap();
+        let device = crate::device_tokens::verified_login_token(dir.path(), &device_token)
+            .await
+            .unwrap();
         let remember = store
-            .create_remember_token(&owner, Some("phone".into()))
+            .create_remember_token(&owner, Some(device))
             .await
             .unwrap();
         let other = store.create().await;
@@ -899,6 +966,146 @@ mod remember_security_tests {
             .await
             .unwrap()
             .is_some());
+    }
+
+    #[tokio::test]
+    async fn remembered_family_absolute_lifetime_survives_restore_and_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new_for_tests(dir.path().join("sessions.json"));
+        crate::settings::session_policy::save(
+            dir.path(),
+            crate::settings::session_policy::SessionPolicy {
+                idle_timeout_secs: 60,
+                absolute_timeout_secs: Some(300),
+                reauth_for_funds: true,
+            },
+        )
+        .await
+        .unwrap();
+        let session = store.create().await;
+        let remember = store.create_remember_token(&session, None).await.unwrap();
+        let authenticated = SystemTime::now() - std::time::Duration::from_secs(240);
+        {
+            let mut entries = store.sessions.write().await;
+            entries.get_mut(&hash_token(&remember)).unwrap().created_at = authenticated;
+            entries.get_mut(&hash_token(&session)).unwrap().created_at = authenticated;
+        }
+        let restored = store
+            .restore_remembered_session(&remember)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            store.sessions.read().await[&hash_token(&restored)].created_at,
+            authenticated
+        );
+        assert!(reload(&store).await.validate(&restored).await);
+        {
+            let mut entries = store.sessions.write().await;
+            entries.get_mut(&hash_token(&remember)).unwrap().created_at =
+                SystemTime::now() - std::time::Duration::from_secs(301);
+            SessionStore::save_durable(&entries, &store.persist_path)
+                .await
+                .unwrap();
+        }
+        assert!(!store.validate(&restored).await);
+        assert!(store
+            .restore_remembered_session(&remember)
+            .await
+            .unwrap()
+            .is_none());
+        let restarted = reload(&store).await;
+        assert!(!restarted.validate(&restored).await);
+        assert!(restarted
+            .restore_remembered_session(&remember)
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn replacement_and_expiry_of_device_token_revoke_session_family() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new_for_tests(dir.path().join("sessions.json"));
+        let token = crate::device_tokens::create(dir.path(), "phone")
+            .await
+            .unwrap();
+        let binding = crate::device_tokens::verified_login_token(dir.path(), &token)
+            .await
+            .unwrap();
+        let session = store.create().await;
+        let remember = store
+            .create_remember_token(&session, Some(binding))
+            .await
+            .unwrap();
+        assert!(store.validate(&session).await);
+        crate::device_tokens::create(dir.path(), "phone")
+            .await
+            .unwrap();
+        assert!(!store.validate(&session).await);
+        assert!(reload(&store)
+            .await
+            .restore_remembered_session(&remember)
+            .await
+            .unwrap()
+            .is_none());
+        let token = crate::device_tokens::create(dir.path(), "phone")
+            .await
+            .unwrap();
+        let binding = crate::device_tokens::verified_login_token(dir.path(), &token)
+            .await
+            .unwrap();
+        let session = store.create().await;
+        let remember = store
+            .create_remember_token(&session, Some(binding))
+            .await
+            .unwrap();
+        let path = dir.path().join("device-tokens.json");
+        let mut devices: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        devices[0]["expires_at"] = serde_json::json!(1);
+        std::fs::write(path, serde_json::to_vec(&devices).unwrap()).unwrap();
+        assert!(!store.validate(&session).await);
+        assert!(reload(&store)
+            .await
+            .restore_remembered_session(&remember)
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn restart_honours_configured_idle_lifetime_and_kiosk_class() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new_for_tests(dir.path().join("sessions.json"));
+        crate::settings::session_policy::save(
+            dir.path(),
+            crate::settings::session_policy::SessionPolicy {
+                idle_timeout_secs: 3 * 86400,
+                absolute_timeout_secs: Some(30 * 86400),
+                reauth_for_funds: true,
+            },
+        )
+        .await
+        .unwrap();
+        let browser = store.create().await;
+        let kiosk = store.create().await;
+        {
+            let mut entries = store.sessions.write().await;
+            entries
+                .get_mut(&hash_token(&browser))
+                .unwrap()
+                .last_activity = SystemTime::now() - std::time::Duration::from_secs(2 * 86400);
+            let kiosk = entries.get_mut(&hash_token(&kiosk)).unwrap();
+            kiosk.device_class = crate::settings::session_policy::DeviceClass::Kiosk;
+            kiosk.last_activity = SystemTime::now() - std::time::Duration::from_secs(4 * 86400);
+            SessionStore::save_durable(&entries, &store.persist_path)
+                .await
+                .unwrap();
+        }
+        let restarted = reload(&store).await;
+        assert!(restarted.validate(&browser).await);
+        assert!(restarted.validate(&kiosk).await);
     }
 
     #[tokio::test]

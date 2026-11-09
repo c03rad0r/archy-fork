@@ -14,10 +14,12 @@ impl RpcHandler {
         // carried by the pairing QR. Verified here so it shares the login rate
         // limiter with password attempts.
         if let Some(token) = params.get("token").and_then(|v| v.as_str()) {
-            return match crate::device_tokens::verify(&self.config.data_dir, token).await {
+            return match crate::device_tokens::verified_login_token(&self.config.data_dir, token)
+                .await
+            {
                 Some(device) => {
-                    tracing::info!("[onboarding] device-token login ({device})");
-                    Ok(serde_json::Value::Null)
+                    tracing::info!(device = %device.name, "[onboarding] device-token login");
+                    Ok(serde_json::json!({ "__verified_device": device }))
                 }
                 None => {
                     tracing::warn!("[onboarding] device-token login failed");
@@ -53,10 +55,10 @@ impl RpcHandler {
             // field (it reuses the whole password auto-login path, including
             // the WebView form). Accept a valid token here so that path works.
             if let Some(device) =
-                crate::device_tokens::verify(&self.config.data_dir, password).await
+                crate::device_tokens::verified_login_token(&self.config.data_dir, password).await
             {
-                tracing::info!("[onboarding] device-token login via password field ({device})");
-                return Ok(serde_json::Value::Null);
+                tracing::info!(device = %device.name, "[onboarding] device-token login via password field");
+                return Ok(serde_json::json!({ "__verified_device": device }));
             }
             tracing::warn!("[onboarding] login failed — wrong password");
             return Err(anyhow::anyhow!("Password Incorrect"));
@@ -133,6 +135,7 @@ impl RpcHandler {
             rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut suffix);
             name = format!("companion-{}", hex::encode(suffix));
         }
+        self.session_store.revoke_device_sessions(&name).await?;
         let token = crate::device_tokens::create(&self.config.data_dir, &name).await?;
         Ok(serde_json::json!({ "name": name, "token": token }))
     }

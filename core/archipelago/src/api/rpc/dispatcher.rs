@@ -67,7 +67,7 @@ impl RpcHandler {
         })
     }
 
-    fn dispatch_authorized<'a>(
+    pub(super) fn dispatch_authorized<'a>(
         self: &'a Arc<Self>,
         method: &'a str,
         params: Option<serde_json::Value>,

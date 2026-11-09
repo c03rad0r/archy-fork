@@ -3,7 +3,6 @@ mod appgate;
 mod ark;
 mod assistant_chat;
 mod auth;
-mod reauth;
 mod backup_rpc;
 mod bitcoin;
 pub(crate) mod bitcoin_relay;
@@ -26,6 +25,7 @@ mod media_registration;
 mod onchain_purchase;
 mod playback;
 mod purchase;
+mod reauth;
 // pub(crate): 13-10's `assistant::backends::select_backend` reuses
 // `mesh::assistant::detect_ollama()` (D-04) rather than re-probing —
 // matches the existing `pub(crate) mod bitcoin_relay;`/`pub(crate) mod
@@ -569,6 +569,30 @@ impl RpcHandler {
         let rpc_req: RpcRequest =
             serde_json::from_slice(&body_bytes).context("Invalid RPC request")?;
 
+        // Serialize complete credential transitions, including dispatch and
+        // cookie minting. Revocation cannot race a login authenticated using
+        // the previous password, TOTP policy or paired-device credential.
+        let _credential_transition = if matches!(
+            rpc_req.method.as_str(),
+            "auth.login"
+                | "auth.login.totp"
+                | "auth.login.backup"
+                | "auth.login.signer.finish"
+                | "auth.logout"
+                | "auth.setup"
+                | "auth.changePassword"
+                | "auth.totp.setup.confirm"
+                | "auth.totp.disable"
+                | "auth.revokeDeviceToken"
+                | "auth.createDeviceToken"
+                | "auth.signer.remove"
+                | "auth.signer.enrol.finish"
+        ) {
+            Some(self.session_store.credential_transition().await)
+        } else {
+            None
+        };
+
         debug!("RPC method: {}", rpc_req.method);
 
         if !native_consent_origin_allowed(&rpc_req.method, &parts.headers, self.config.dev_mode) {
@@ -842,7 +866,7 @@ impl RpcHandler {
         }
 
         // Extract params; clone for post-routing use (login 2FA check needs password)
-        let params = rpc_req.params;
+        let mut params = rpc_req.params;
         let login_params: Option<serde_json::Value> = if matches!(
             rpc_req.method.as_str(),
             "auth.login" | "auth.login.signer.finish"
@@ -867,7 +891,15 @@ impl RpcHandler {
 
         // Route to handler (track latency for metrics)
         let rpc_start = std::time::Instant::now();
-        let result = if rpc_req.method == "package.credentials-authorize" {
+        // This is the only boundary allowed to ask the browser to obtain a
+        // grant and retry: no handler or one-use capability has run yet.
+        let fresh_authorization = self
+            .enforce_fresh_authorization(&rpc_req.method, &mut params, &session_token)
+            .await;
+        let fresh_authorization_refused = fresh_authorization.is_err();
+        let result = if let Err(error) = fresh_authorization {
+            Err(error)
+        } else if rpc_req.method == "package.credentials-authorize" {
             self.mint_credential_capability(&session_token, &params)
                 .await
         } else if rpc_req.method == "package.credentials" {
@@ -875,7 +907,9 @@ impl RpcHandler {
                 .consume_credential_capability(&session_token, &params)
                 .await
             {
-                Ok(()) => Self::dispatch(&self, &rpc_req.method, params, &session_token).await,
+                Ok(()) => {
+                    Self::dispatch_authorized(&self, &rpc_req.method, params, &session_token).await
+                }
                 Err(error) => Err(error),
             }
         } else if signer_login::signer_prompt_method(&rpc_req.method) {
@@ -888,7 +922,7 @@ impl RpcHandler {
             self.dispatch_signer_login(&rpc_req.method, params, &parts.headers, session, client_ip)
                 .await
         } else {
-            Self::dispatch(&self, &rpc_req.method, params, &session_token).await
+            Self::dispatch_authorized(&self, &rpc_req.method, params, &session_token).await
         };
 
         // Record RPC latency for monitoring
@@ -924,7 +958,11 @@ impl RpcHandler {
                 RpcResponse {
                     result: None,
                     error: Some(RpcError {
-                        code: -1,
+                        code: if fresh_authorization_refused {
+                            -32041
+                        } else {
+                            -1
+                        },
                         message: user_message,
                         data: None,
                     }),
@@ -1025,49 +1063,55 @@ impl RpcHandler {
                 .as_ref()
                 .and_then(|p| p.get("password"))
                 .and_then(|v| v.as_str());
-            let presented_credential = login_params
+            // Preserve the verifier's outcome. Re-reading a device token here
+            // could turn a failed/missing second read into a password login.
+            let device = rpc_resp
+                .result
                 .as_ref()
-                .and_then(|p| p.get("token"))
-                .and_then(|v| v.as_str())
-                .or(password);
-            let device = match presented_credential {
-                Some(value) => crate::device_tokens::verify(&self.config.data_dir, value).await,
-                None => None,
-            };
+                .and_then(|r| r.get("__verified_device"))
+                .map(|value| {
+                    serde_json::from_value::<crate::device_tokens::DeviceToken>(value.clone())
+                })
+                .transpose()?;
+            if device.is_some() {
+                rpc_resp.result = Some(serde_json::Value::Null);
+                *response.body_mut() = hyper::Body::from(serde_json::to_vec(rpc_resp)?);
+            }
             let is_token_login = device.is_some();
-            let totp_enabled =
-                !is_token_login && self.auth_manager.is_totp_enabled().await.unwrap_or(false);
+            let totp_enabled = !is_token_login && self.auth_manager.is_totp_enabled().await?;
             if totp_enabled {
                 let password = login_params
                     .as_ref()
                     .and_then(|p| p.get("password"))
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
-                if let Ok(Some(totp_data)) = self.auth_manager.get_totp_data().await {
-                    if let Ok(secret) = crate::totp::decrypt_secret(&totp_data, password) {
-                        let token = self
-                            .session_store
-                            .create_pending_login(secret, totp_data)
-                            .await;
-                        let csrf_token = derive_csrf_token(&token).await?;
-                        self.set_session_cookie(response, &token, secure_suffix);
-                        self.set_csrf_cookie(response, &csrf_token, secure_suffix);
-                        // The password is right, so the page may now learn
-                        // that a signer can stand in for the TOTP code.
-                        let signer = !self
-                            .auth_manager
-                            .login_signers()
-                            .await
-                            .unwrap_or_default()
-                            .is_empty();
-                        let totp_body = serde_json::json!({
-                            "result": { "requires_totp": true, "signer": signer },
-                            "error": null
-                        });
-                        *response.body_mut() =
-                            hyper::Body::from(serde_json::to_vec(&totp_body).unwrap_or_default());
-                    }
-                }
+                let totp_data = self
+                    .auth_manager
+                    .get_totp_data()
+                    .await?
+                    .context("Two-factor data unavailable")?;
+                let secret = crate::totp::decrypt_secret(&totp_data, password)?;
+                let token = self
+                    .session_store
+                    .create_pending_login(secret, totp_data)
+                    .await;
+                let csrf_token = derive_csrf_token(&token).await?;
+                self.set_session_cookie(response, &token, secure_suffix);
+                self.set_csrf_cookie(response, &csrf_token, secure_suffix);
+                // The password is right, so the page may now learn
+                // that a signer can stand in for the TOTP code.
+                let signer = !self
+                    .auth_manager
+                    .login_signers()
+                    .await
+                    .unwrap_or_default()
+                    .is_empty();
+                let totp_body = serde_json::json!({
+                    "result": { "requires_totp": true, "signer": signer },
+                    "error": null
+                });
+                *response.body_mut() =
+                    hyper::Body::from(serde_json::to_vec(&totp_body).unwrap_or_default());
             } else {
                 let token = self.session_store.create().await;
                 let csrf_token = derive_csrf_token(&token).await?;

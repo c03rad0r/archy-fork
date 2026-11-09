@@ -43,7 +43,7 @@ pub(super) fn protected(method: &str, funds: bool) -> bool {
             | "backup.upload-s3"
             | "auth.session-policy.set"
             | "auth.createDeviceToken"
-            | "package.credentials"
+            | "package.credentials-authorize"
             | "security.rotate-secrets"
             | "security.rotate-app-admin"
             | "lnd.finalize-psbt"

@@ -428,6 +428,7 @@ impl AppGate {
         client_ip: IpAddr,
         mount_prefix: &str,
     ) -> Response<Body> {
+        let _credential_transition = self.sessions.credential_transition().await;
         let password = field(form, "password").unwrap_or_default();
 
         match self.auth.verify_password(&password).await {
@@ -447,10 +448,21 @@ impl AppGate {
         // this is the only moment it can be decrypted — exactly as in the
         // JSON-RPC path. A pending session cannot pass `authorize`, so a
         // half-finished login grants nothing.
-        if self.auth.is_totp_enabled().await.unwrap_or(false) {
+        let totp_enabled = match self.auth.is_totp_enabled().await {
+            Ok(enabled) => enabled,
+            Err(_) => {
+                return login_page(
+                    app,
+                    Some("Two-factor data could not be read. Sign in from the dashboard."),
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    mount_prefix,
+                )
+            }
+        };
+        if totp_enabled {
             if let Ok(Some(totp_data)) = self.auth.get_totp_data().await {
                 if let Ok(secret) = crate::totp::decrypt_secret(&totp_data, &password) {
-                    let pending = self.sessions.create_pending(secret).await;
+                    let pending = self.sessions.create_pending_login(secret, totp_data).await;
                     let mut resp = totp_page(app, None, StatusCode::OK, mount_prefix);
                     set_session_cookie(&mut resp, &pending).await;
                     return resp;
@@ -481,6 +493,7 @@ impl AppGate {
         client_ip: IpAddr,
         mount_prefix: &str,
     ) -> Response<Body> {
+        let _credential_transition = self.sessions.credential_transition().await;
         let code = field(form, "code").unwrap_or_default();
         let Some(pending) = pending.filter(|s| !s.is_empty()) else {
             return login_page(
@@ -500,41 +513,29 @@ impl AppGate {
             );
         };
 
-        let totp_data = self.auth.get_totp_data().await.ok().flatten();
-        let used_steps = totp_data
-            .as_ref()
-            .map(|d| d.used_steps.clone())
-            .unwrap_or_default();
-
-        match crate::totp::verify_code(&secret, &code, &used_steps) {
-            Ok(Some(step)) => {
-                // Record the step so the same code cannot be replayed — the
-                // JSON-RPC path does this and skipping it here would make the
-                // gate the weaker of the two doors.
-                if let Some(mut data) = totp_data {
-                    data.used_steps.push(step);
-                    let now = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_secs() as i64)
-                        .unwrap_or(0);
-                    let cutoff = (now / 30) - 10;
-                    data.used_steps.retain(|s| *s > cutoff);
-                    let _ = self.auth.update_totp(data).await;
-                }
-                match self.sessions.upgrade_to_full(&pending).await {
-                    Some(full) => {
-                        let mut resp = redirect_to_app(mount_prefix);
-                        set_session_cookie(&mut resp, &full).await;
-                        resp
-                    }
-                    None => login_page(
-                        app,
-                        Some("Session expired."),
-                        StatusCode::UNAUTHORIZED,
-                        mount_prefix,
-                    ),
-                }
+        let expected = self.sessions.pending_login_config(&pending).await;
+        let verified = match expected {
+            Some(expected) => {
+                self.auth
+                    .consume_totp_secret(&secret, &code, &expected)
+                    .await
             }
+            None => Err(anyhow::anyhow!("Pending login configuration unavailable")),
+        };
+        match verified {
+            Ok(()) => match self.sessions.upgrade_to_full(&pending).await {
+                Some(full) => {
+                    let mut resp = redirect_to_app(mount_prefix);
+                    set_session_cookie(&mut resp, &full).await;
+                    resp
+                }
+                None => login_page(
+                    app,
+                    Some("Session expired."),
+                    StatusCode::UNAUTHORIZED,
+                    mount_prefix,
+                ),
+            },
             _ => {
                 self.limiter.record_failure(client_ip).await;
                 let mut resp = totp_page(

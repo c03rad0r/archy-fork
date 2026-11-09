@@ -388,3 +388,169 @@ async fn enabling_totp_revokes_old_browser_sessions_and_remember_credentials() {
             .is_none());
     }
 }
+
+#[tokio::test]
+async fn queued_password_login_cannot_survive_a_credential_change() {
+    let (handler, _dir) = test_rpc_handler().await;
+    handler
+        .auth_manager
+        .setup_user("Original-Password123!")
+        .await
+        .unwrap();
+    let transition = handler.session_store.credential_transition().await;
+    let queued_handler = handler.clone();
+    let (started, ready) = tokio::sync::oneshot::channel();
+    let mut login = tokio::spawn(async move {
+        let request = BrowserCookies::default().request(
+            "auth.login",
+            serde_json::json!({"password":"Original-Password123!"}),
+            true,
+        );
+        started.send(()).unwrap();
+        queued_handler.handle(request).await.unwrap()
+    });
+    ready.await.unwrap();
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(20), &mut login)
+            .await
+            .is_err()
+    );
+    handler
+        .session_store
+        .invalidate_all_except("")
+        .await
+        .unwrap();
+    handler
+        .auth_manager
+        .change_password("Original-Password123!", "Changed-Password123!", false)
+        .await
+        .unwrap();
+    drop(transition);
+    let response = login.await.unwrap();
+    assert!(!response.headers().contains_key("set-cookie"));
+    let body: serde_json::Value =
+        serde_json::from_slice(&hyper::body::to_bytes(response.into_body()).await.unwrap())
+            .unwrap();
+    assert!(body["error"].is_object(), "{body}");
+    assert_eq!(handler.session_store.active_session_count().await, 0);
+}
+
+#[tokio::test]
+async fn queued_device_login_cannot_downgrade_after_device_revocation() {
+    let (handler, dir) = test_rpc_handler().await;
+    handler
+        .auth_manager
+        .setup_user("Original-Password123!")
+        .await
+        .unwrap();
+    let device = crate::device_tokens::create(dir.path(), "test-phone")
+        .await
+        .unwrap();
+    let transition = handler.session_store.credential_transition().await;
+    let queued_handler = handler.clone();
+    let (started, ready) = tokio::sync::oneshot::channel();
+    let mut login = tokio::spawn(async move {
+        let request = BrowserCookies::default().request(
+            "auth.login",
+            serde_json::json!({"token":device}),
+            true,
+        );
+        started.send(()).unwrap();
+        queued_handler.handle(request).await.unwrap()
+    });
+    ready.await.unwrap();
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(20), &mut login)
+            .await
+            .is_err()
+    );
+    handler
+        .session_store
+        .revoke_device_sessions("test-phone")
+        .await
+        .unwrap();
+    crate::device_tokens::remove(dir.path(), "test-phone")
+        .await
+        .unwrap();
+    drop(transition);
+    let response = login.await.unwrap();
+    assert!(!response.headers().contains_key("set-cookie"));
+    let body: serde_json::Value =
+        serde_json::from_slice(&hyper::body::to_bytes(response.into_body()).await.unwrap())
+            .unwrap();
+    assert!(body["error"].is_object(), "{body}");
+    assert_eq!(handler.session_store.active_session_count().await, 0);
+}
+
+#[tokio::test]
+async fn second_auth_record_read_failure_never_downgrades_to_full_login() {
+    let (handler, dir) = test_rpc_handler().await;
+    let password = "Original-Password123!";
+    handler.auth_manager.setup_user(password).await.unwrap();
+    let params = Some(serde_json::json!({"password":password}));
+    let result = handler.handle_auth_login(params.clone()).await.unwrap();
+    std::fs::write(dir.path().join("user.json"), "{damaged-after-verification").unwrap();
+    let mut rpc_response = RpcResponse {
+        result: Some(result),
+        error: None,
+    };
+    let mut response = json_response(StatusCode::OK, b"{}");
+    assert!(handler
+        .apply_auth_cookies(
+            "auth.login",
+            &mut rpc_response,
+            &mut response,
+            &None,
+            &params,
+            &None,
+            "127.0.0.1".parse().unwrap(),
+            "; Secure",
+        )
+        .await
+        .is_err());
+    assert!(!response.headers().contains_key("set-cookie"));
+    assert_eq!(handler.session_store.active_session_count().await, 0);
+}
+
+#[tokio::test]
+async fn actual_device_login_binds_family_and_does_not_expose_verifier_snapshot() {
+    for through_password in [false, true] {
+        let (handler, dir) = test_rpc_handler().await;
+        handler
+            .auth_manager
+            .setup_user("Original-Password123!")
+            .await
+            .unwrap();
+        let token = crate::device_tokens::create(dir.path(), "fixture-phone")
+            .await
+            .unwrap();
+        let params = if through_password {
+            serde_json::json!({"password":token})
+        } else {
+            serde_json::json!({"token":token})
+        };
+        let mut browser = BrowserCookies::default();
+        let response = request(&handler, &mut browser, "auth.login", params, true).await;
+        let body: serde_json::Value =
+            serde_json::from_slice(&hyper::body::to_bytes(response.into_body()).await.unwrap())
+                .unwrap();
+        assert!(body["error"].is_null(), "{body}");
+        assert!(
+            body["result"].is_null(),
+            "internal verifier metadata must not leave the handler: {body}"
+        );
+        assert!(handler.session_store.validate(&browser.0["session"]).await);
+        // Even a token-file replacement outside the RPC mutation guard must
+        // revoke the old remembered family, rather than just its bearer token.
+        crate::device_tokens::create(dir.path(), "fixture-phone")
+            .await
+            .unwrap();
+        assert!(!handler.session_store.validate(&browser.0["session"]).await);
+        assert!(handler
+            .session_store
+            .restore_remembered_session(&browser.0["remember"])
+            .await
+            .unwrap()
+            .is_none());
+    }
+}
