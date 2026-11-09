@@ -241,3 +241,60 @@ async fn security_identity_owner_dwn_mutation_keeps_session_and_csrf_enforcement
     assert!(body["error"].is_null(), "{body}");
     assert!(dir.path().join("dwn/messages").exists());
 }
+
+#[tokio::test]
+async fn security_identity_unauthenticated_telemetry_is_bounded_at_rpc_and_store() {
+    let (handler, dir) = tests_support::test_rpc_handler().await;
+    let report = json!({"node_id":"bounded-node", "version":"fixture", "reported_at":"now"});
+    let (_, first) = call(
+        &handler,
+        "telemetry.ingest",
+        report.clone(),
+        None,
+        None,
+        None,
+    )
+    .await;
+    assert!(first["error"].is_null(), "{first}");
+    let latest = dir.path().join("telemetry-fleet/bounded-node.json");
+    let history = dir.path().join("telemetry-fleet/bounded-node-history.json");
+    let before = (
+        std::fs::read(&latest).unwrap(),
+        std::fs::read(&history).unwrap(),
+    );
+    for _ in 0..10 {
+        let (_, result) = call(
+            &handler,
+            "telemetry.ingest",
+            report.clone(),
+            None,
+            None,
+            None,
+        )
+        .await;
+        assert!(result["result"].is_null(), "{result}");
+    }
+    let (_, oversized) = call(&handler,"telemetry.ingest",json!({"node_id":"oversized", "version":"fixture", "reported_at":"now", "payload":"x".repeat(17 * 1024)}),None,None,None).await;
+    assert!(oversized["result"].is_null(), "{oversized}");
+    assert_eq!(
+        (
+            std::fs::read(&latest).unwrap(),
+            std::fs::read(&history).unwrap()
+        ),
+        before
+    );
+    assert!(!dir.path().join("telemetry-fleet/oversized.json").exists());
+    let request = Request::builder()
+        .method("POST")
+        .uri("/rpc/v1")
+        .body(hyper::Body::from(vec![
+            b' ';
+            crate::api::body_limits::RPC_LIMIT
+                + 1
+        ]))
+        .unwrap();
+    assert_eq!(
+        handler.handle(request).await.unwrap().status(),
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+}

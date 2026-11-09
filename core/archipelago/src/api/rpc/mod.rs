@@ -545,9 +545,23 @@ impl RpcHandler {
         let mut session_token = session::extract_session_cookie(&parts.headers);
         let secure_suffix = self.cookie_suffix_for_request(&parts.headers);
 
-        let body_bytes = hyper::body::to_bytes(body)
-            .await
-            .context("Failed to read body")?;
+        let bounded_body = match crate::api::body_limits::read(
+            body,
+            &parts.headers,
+            crate::api::body_limits::RPC_LIMIT,
+        )
+        .await
+        {
+            Ok(body) => body,
+            Err(status) => {
+                return Ok(self.error_response(
+                    status.as_u16() as i32,
+                    "RPC request body rejected",
+                    status,
+                ))
+            }
+        };
+        let body_bytes = &bounded_body.bytes;
 
         let rpc_req: RpcRequest =
             serde_json::from_slice(&body_bytes).context("Invalid RPC request")?;

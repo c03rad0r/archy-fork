@@ -1027,39 +1027,56 @@ impl ApiHandler {
             return self.handle_rental_control(req).await;
         }
 
+        if method == Method::POST && path == "/rpc/v1" {
+            let origin = self.app_cors_origin(req.headers());
+            let mut response = self.rpc_handler.clone().handle(req).await?;
+            if !origin.is_empty() {
+                response.headers_mut().insert(
+                    "access-control-allow-origin",
+                    hyper::header::HeaderValue::from_str(&origin)?,
+                );
+                response.headers_mut().insert(
+                    "access-control-allow-credentials",
+                    hyper::header::HeaderValue::from_static("true"),
+                );
+                response.headers_mut().insert(
+                    hyper::header::VARY,
+                    hyper::header::HeaderValue::from_static("Origin"),
+                );
+            }
+            return Ok(response);
+        }
+
         // Convert body to bytes for non-WS routes
         let headers = req.headers().clone();
         let query_string = req.uri().query().map(|s| s.to_string()).unwrap_or_default();
+        let upload =
+            method == Method::POST && matches!(path.as_str(), "/api/blob" | "/api/share-to-mesh");
+        if upload && !self.is_authenticated(&headers).await {
+            return Ok(Self::unauthorized());
+        }
+        let limit = if upload {
+            crate::blobs::MAX_BLOB_SIZE as usize
+        } else {
+            crate::api::body_limits::PEER_LIMIT
+        };
         let (parts, body) = req.into_parts();
-        let body_bytes = hyper::body::to_bytes(body)
-            .await
-            .map_err(|e| anyhow::anyhow!("Failed to read body: {}", e))?;
+        let bounded_body = match crate::api::body_limits::read(body, &headers, limit).await {
+            Ok(body) => body,
+            Err(status) => {
+                return Ok(build_response(
+                    status,
+                    "application/json",
+                    hyper::Body::from(r#"{"error":"Request body rejected"}"#),
+                ))
+            }
+        };
+        let body_bytes = bounded_body.bytes.clone();
         let req_with_bytes = Request::from_parts(parts, hyper::Body::from(body_bytes.clone()));
 
         debug!("{} {}", method, path);
 
         match (method, path.as_str()) {
-            // RPC — auth is handled inside rpc handler per-method
-            (Method::POST, "/rpc/v1") => {
-                let origin = self.app_cors_origin(&headers);
-                let mut response = self.rpc_handler.clone().handle(req_with_bytes).await?;
-                if !origin.is_empty() {
-                    response.headers_mut().insert(
-                        "access-control-allow-origin",
-                        hyper::header::HeaderValue::from_str(&origin)?,
-                    );
-                    response.headers_mut().insert(
-                        "access-control-allow-credentials",
-                        hyper::header::HeaderValue::from_static("true"),
-                    );
-                    response.headers_mut().insert(
-                        hyper::header::VARY,
-                        hyper::header::HeaderValue::from_static("Origin"),
-                    );
-                }
-                Ok(response)
-            }
-
             // AIUI model proxy — session-gated forwarder to Claude/Ollama,
             // replacing the unauthenticated claude-api-proxy.py sidecar and
             // the /aiui/api/openrouter/ open relay (13-02-PLAN.md,
