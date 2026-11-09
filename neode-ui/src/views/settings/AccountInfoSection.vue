@@ -265,6 +265,7 @@ init()
                   <p>Update the backend, dashboard and supporting runtime together, with recovery for interrupted application updates and failed startup.</p>
                   <p>Preserve wallets, app data, local private apps, existing web routing, and stopped or uninstalled app choices.</p>
                   <p>Retain the 2.0.3 login and dashboard corrections and Companion Android build 59.</p>
+                  <p>Include the updated dashboard navigation, grouped searchable settings, wallet transaction details, hardware browsing and small-screen layouts.</p>
                 </div>
               </div>
               <!-- v2.0.3-alpha -->
