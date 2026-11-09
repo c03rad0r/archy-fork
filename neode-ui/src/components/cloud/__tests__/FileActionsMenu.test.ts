@@ -1,14 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
+import { defineComponent, h, ref } from 'vue'
 import FileActionsMenu from '../FileActionsMenu.vue'
 import FileCard from '../FileCard.vue'
 import FileCardGrid from '../FileCardGrid.vue'
+import MediaLightbox from '../MediaLightbox.vue'
 const { downloadFile } = vi.hoisted(() => ({ downloadFile: vi.fn<(path: string, signal: AbortSignal) => Promise<void>>() }))
 vi.mock('@/stores/cloud', () => ({ useCloudStore: () => ({ downloadUrl: (p: string) => '/download' + p, downloadFile }) }))
 vi.mock('@/composables/useAudioPlayer', () => ({ useAudioPlayer: () => ({ playing: { value: false }, currentSrc: { value: '' } }) }))
 const wrappers: ReturnType<typeof mount>[] = []
 function render(component: any, props: any) { const w = mount(component, { props, attachTo: document.body }); wrappers.push(w); return w }
-afterEach(() => { wrappers.forEach(w => w.unmount()); wrappers.length = 0; document.body.innerHTML = ''; downloadFile.mockReset() })
+afterEach(() => { wrappers.forEach(w => w.unmount()); wrappers.length = 0; document.body.innerHTML = ''; downloadFile.mockReset(); vi.restoreAllMocks() })
 async function openMenu() { (document.querySelector('.file-actions-trigger') as HTMLButtonElement).click(); await flushPromises() }
 function action(text: string) { return Array.from(document.querySelectorAll('.file-actions-panel button')).find(e => e.textContent === text) as HTMLButtonElement }
 describe('authenticated download wiring', () => {
@@ -34,16 +36,40 @@ describe('authenticated download wiring', () => {
 
 describe('visible file actions', () => {
  for (const card of [FileCard, FileCardGrid]) {
-  it(`${card.__name} document click opens a cancellable authenticated download without navigation`, async () => {
+  it(`${card.__name} document modal explicitly starts a cancellable authenticated download without navigation`, async () => {
    let signal!: AbortSignal
    downloadFile.mockImplementation((_path, s) => { signal = s; return new Promise<void>((_resolve, reject) => s.addEventListener('abort', () => reject(new DOMException('Cancelled', 'AbortError')))) })
-   const item = { name: 'report.pdf', path: '/report.pdf', extension: 'pdf', isDir: false, size: 123, modified: '2026-10-05' }
-   const w = render(card, { item }); await w.trigger('click'); await flushPromises()
-   expect(downloadFile).toHaveBeenCalledWith('/report.pdf', expect.any(AbortSignal))
+   const item = { name: 'report.pdf', path: '/report.pdf', extension: 'pdf', type: 'file' as const, isDir: false, size: 123, modified: '2026-10-05' }
+   const fetchBlobUrl = vi.fn(async () => 'blob:unexpected-document-preview')
+   const openWindow = vi.spyOn(window, 'open').mockReturnValue(null)
+   const originalUrl = window.location.href
+   const Harness = defineComponent({ setup() {
+    const show = ref(false)
+    return () => h('div', [
+     h(card, { item, onPreview: () => { show.value = true } }),
+     show.value ? h(MediaLightbox, { items: [item], startIndex: 0, show: true, fetchBlobUrl,
+      downloadFile: (path: string, signal?: AbortSignal) => downloadFile(path, signal!), onClose: () => { show.value = false } }) : null,
+    ])
+   } })
+   const w = render(Harness, {}).findComponent(card)
+   await w.trigger('click'); await flushPromises()
+   expect(w.emitted('preview')).toEqual([['/report.pdf']])
+   expect(document.querySelector('[role="dialog"][aria-label="File viewer"]')).not.toBeNull()
+   expect(document.querySelector('.lightbox-file-name')?.textContent).toBe('report.pdf')
+   expect(fetchBlobUrl).not.toHaveBeenCalled()
+   expect(downloadFile).not.toHaveBeenCalled()
+   expect(document.querySelector('iframe, object, embed')).toBeNull()
+   ;(document.querySelector('.lightbox-file-details button') as HTMLButtonElement).click(); await flushPromises()
+   expect(downloadFile).toHaveBeenCalledExactlyOnceWith('/report.pdf', expect.any(AbortSignal))
    expect(document.querySelector('.file-actions-panel a')).toBeNull()
+   expect(signal.aborted).toBe(false)
    action('Cancel download').click(); await flushPromises()
    expect(signal.aborted).toBe(true)
-   expect(w.emitted('preview')).toBeUndefined(); expect(w.emitted('navigate')).toBeUndefined()
+   expect(action('Download')).toBeTruthy()
+   expect(document.querySelector('[role=alert]')).toBeNull()
+   expect(document.querySelector('[role="dialog"][aria-label="File viewer"]')).not.toBeNull()
+   expect(w.emitted('preview')).toEqual([['/report.pdf']]); expect(w.emitted('navigate')).toBeUndefined()
+   expect(openWindow).not.toHaveBeenCalled(); expect(window.location.href).toBe(originalUrl)
   })
   it(`${card.__name} menu never opens a file and forwards share/delete correctly`, async () => {
    const item = { name: 'photo.jpg', path: '/photo.jpg', extension: 'jpg', isDir: false, size: 123, modified: '2026-10-05' }

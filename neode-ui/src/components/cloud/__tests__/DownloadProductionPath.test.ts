@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
+import { defineComponent, h, ref } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import FileCard from '../FileCard.vue'
 import FileCardGrid from '../FileCardGrid.vue'
@@ -19,9 +20,33 @@ const button = (text: string) => Array.from(document.querySelectorAll<HTMLButton
 async function start(kind: string) {
  const pinia = createPinia(); setActivePinia(pinia)
  const store = useCloudStore()
- const w = kind === 'viewer' ? mount(MediaLightbox, { props: { items: [item('/folder/photo.jpg'), item('/other/photo.jpg')], startIndex: 0, show: true, fetchBlobUrl: async () => 'blob:preview', downloadFile: store.downloadFile }, global: { plugins: [pinia] }, attachTo: document.body }) : mount(kind.startsWith('list') ? FileCard : FileCardGrid, { props: { item: item() }, global: { plugins: [pinia] }, attachTo: document.body })
+ const card = kind.startsWith('list') ? FileCard : FileCardGrid
+ const DocumentHarness = defineComponent({ setup() {
+  const selected = ref<number | null>(null)
+  const documents = [item(), item('/other/report.pdf')]
+  return () => h('div', [
+   h(card, { item: documents[0]!, onPreview: (path: string) => { selected.value = documents.findIndex(file => file.path === path) } }),
+   selected.value !== null ? h(MediaLightbox, { items: documents, startIndex: selected.value, show: true,
+    fetchBlobUrl: store.fetchBlobUrl, downloadFile: store.downloadFile, onClose: () => { selected.value = null } }) : null,
+  ])
+ } })
+ const options = { global: { plugins: [pinia] }, attachTo: document.body }
+ const w = kind === 'viewer'
+  ? mount(MediaLightbox, { ...options, props: { items: [item('/folder/photo.jpg'), item('/other/photo.jpg')], startIndex: 0, show: true, fetchBlobUrl: async () => 'blob:preview', downloadFile: store.downloadFile } })
+  : kind.endsWith('document') ? mount(DocumentHarness, options) : mount(card, { ...options, props: { item: item() } })
  wrappers.push(w); await flushPromises()
- if (kind.endsWith('document')) { await w.trigger('click'); await flushPromises() }
+ if (kind.endsWith('document')) {
+  const cardView = w.findComponent(card)
+  await cardView.trigger('click'); await flushPromises()
+  expect(cardView.emitted('preview')).toEqual([['/folder/report.pdf']])
+  expect(cardView.emitted('navigate')).toBeUndefined()
+  expect(document.querySelector('[role="dialog"][aria-label="File viewer"]')).not.toBeNull()
+  expect(document.querySelector('.lightbox-file-name')?.textContent).toBe('report.pdf')
+  expect(document.querySelector('iframe, object, embed, a[href]')).toBeNull()
+  expect(fetchMock).not.toHaveBeenCalled()
+  expect(saved).toHaveLength(0)
+  ;(document.querySelector('.lightbox-file-details button') as HTMLButtonElement).click(); await flushPromises()
+ }
  else { (document.querySelector('.file-actions-trigger') as HTMLButtonElement).click(); await flushPromises(); button('Download').click(); await flushPromises() }
  return w
 }
@@ -40,21 +65,25 @@ describe('production download chain: mounted UI to real store/client', () => {
  for (const kind of ['list-document', 'grid-document', 'list-menu', 'grid-menu', 'viewer']) {
   it(`${kind} saves exactly the response bytes through authenticated fetch`, async () => {
    fetchMock.mockResolvedValue({ ok: true, status: 200, redirected: false, blob: async () => new Blob([bytes]) })
+   const originalUrl = window.location.href
+   const openWindow = vi.spyOn(window, 'open').mockReturnValue(null)
    await start(kind)
    expect(saved).toHaveLength(1)
    expect(await readBytes(saved[0]!.blob)).toEqual(Array.from(bytes))
    expect(saved[0]!.name).toBe(kind === 'viewer' ? 'photo.jpg' : 'report.pdf')
    expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('/api/raw/folder/'), expect.objectContaining({ redirect: 'error', signal: expect.any(AbortSignal), headers: { 'X-Auth': 'synthetic-download-token' } }))
+   expect(fetchMock).toHaveBeenCalledTimes(1)
    expect(document.querySelector('a[download]')).toBeNull()
+   expect(openWindow).not.toHaveBeenCalled(); expect(window.location.href).toBe(originalUrl)
   })
  }
- for (const kind of ['list-menu', 'grid-menu', 'viewer']) {
+ for (const kind of ['list-document', 'grid-document', 'list-menu', 'grid-menu', 'viewer']) {
   it(`${kind} replacement with the same filename cancels the real body and prevents a late save`, async () => {
    let finish!: (b: Blob) => void
    fetchMock.mockResolvedValue({ ok: true, status: 200, redirected: false, blob: () => new Promise<Blob>(r => { finish = r }) })
    const w = await start(kind)
    const signal = fetchMock.mock.calls[0]![1].signal as AbortSignal
-   if (kind === 'viewer') { (document.querySelector('[aria-label="Next file"]') as HTMLButtonElement).click(); await flushPromises() }
+   if (kind === 'viewer' || kind.endsWith('document')) { (document.querySelector('[aria-label="Next file"]') as HTMLButtonElement).click(); await flushPromises() }
    else { await w.setProps({ item: item('/other/report.pdf') }); await flushPromises() }
    expect(signal.aborted).toBe(true)
    finish(new Blob([bytes])); await flushPromises()
