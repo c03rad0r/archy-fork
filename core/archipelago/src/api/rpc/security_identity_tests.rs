@@ -198,3 +198,46 @@ async fn security_identity_create_requires_session_csrf_origin_and_role_after_se
     assert_eq!(manager.list().await.unwrap().0.len(), 1);
     assert!(!UNAUTHENTICATED_METHODS.contains(&"identity.create"));
 }
+
+#[tokio::test]
+async fn security_identity_owner_dwn_mutation_keeps_session_and_csrf_enforcement() {
+    let (handler, dir) = tests_support::test_rpc_handler().await;
+    let params = json!({"author":"owner", "data":{"private":"record"}});
+    for (token, csrf) in [(None, None), (Some("invalid"), None)] {
+        let (_, body) = call(
+            &handler,
+            "dwn.write-message",
+            params.clone(),
+            token,
+            csrf,
+            None,
+        )
+        .await;
+        assert!(body["result"].is_null(), "{body}");
+        assert!(!dir.path().join("dwn").exists());
+    }
+    let token = handler.session_store.create().await;
+    let (_, body) = call(
+        &handler,
+        "dwn.write-message",
+        params.clone(),
+        Some(&token),
+        None,
+        None,
+    )
+    .await;
+    assert!(body["result"].is_null(), "{body}");
+    assert!(!dir.path().join("dwn").exists());
+    let csrf = derive_csrf_token(&token).await.unwrap();
+    let (_, body) = call(
+        &handler,
+        "dwn.write-message",
+        params,
+        Some(&token),
+        Some(&csrf),
+        None,
+    )
+    .await;
+    assert!(body["error"].is_null(), "{body}");
+    assert!(dir.path().join("dwn/messages").exists());
+}

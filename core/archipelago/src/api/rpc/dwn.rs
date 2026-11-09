@@ -1,5 +1,4 @@
 use super::RpcHandler;
-use crate::federation;
 use crate::network::dwn_store::{DwnStore, MessageQuery, ProtocolDefinition};
 use crate::network::dwn_sync;
 use anyhow::Result;
@@ -33,40 +32,9 @@ impl RpcHandler {
         }))
     }
 
-    /// Trigger DWN sync with connected peers.
-    /// Spawns sync as a background task and returns immediately.
+    /// Legacy unauthenticated peer DWN sync is retired; preserve local records.
     pub(super) async fn handle_dwn_sync(&self) -> Result<serde_json::Value> {
-        // Check if already syncing
-        let current_state = dwn_sync::load_sync_state(&self.config.data_dir).await?;
-        if matches!(current_state.status, dwn_sync::SyncStatus::Syncing) {
-            return Ok(serde_json::json!({
-                "sync_status": "syncing",
-                "last_sync": current_state.last_sync,
-                "messages_synced": current_state.messages_synced,
-            }));
-        }
-
-        let nodes = federation::load_nodes(&self.config.data_dir).await?;
-        let onions: Vec<String> = nodes
-            .iter()
-            .filter(|n| !n.onion.is_empty() && n.trust_level != federation::TrustLevel::Untrusted)
-            .map(|n| n.onion.clone())
-            .collect();
-
-        // Spawn sync in background so we don't block the RPC response
-        let data_dir = self.config.data_dir.clone();
-        tokio::spawn(async move {
-            if let Err(e) = dwn_sync::sync_with_peers(&data_dir, &onions).await {
-                tracing::warn!(error = %e, "DWN background sync failed");
-            }
-        });
-
-        // Return immediately with "syncing" status
-        Ok(serde_json::json!({
-            "sync_status": "syncing",
-            "last_sync": current_state.last_sync,
-            "messages_synced": current_state.messages_synced,
-        }))
+        anyhow::bail!("Not supported: public DWN synchronization is disabled")
     }
 
     /// Register a DWN protocol.

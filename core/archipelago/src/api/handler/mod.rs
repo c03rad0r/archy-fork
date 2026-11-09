@@ -876,6 +876,12 @@ impl ApiHandler {
         let path = req.uri().path().to_string();
         let method = req.method().clone();
 
+        // Legacy public DWN had no message authorization. Refuse before
+        // buffering or opening the store; owner DWN RPCs remain session gated.
+        if path == "/dwn" || path.starts_with("/dwn/") {
+            return Ok(Self::dwn_disabled());
+        }
+
         // Routstr seller gateway (FIPS peers only; refused in the handler
         // unless the operator opted in).
         if let Some(operation) =
@@ -1435,12 +1441,6 @@ impl ApiHandler {
                 }
                 Self::handle_lnd_proxy(self.rpc_handler.clone(), path, &origin).await
             }
-
-            // DWN health — unauthenticated
-            (Method::GET, "/dwn/health") => Self::handle_dwn_health(&self.config).await,
-
-            // DWN message processing — peers access over Tor for sync (no session auth)
-            (Method::POST, "/dwn") => Self::handle_dwn_message(body_bytes, &self.config).await,
 
             _ => Ok(Response::builder()
                 .status(StatusCode::NOT_FOUND)
