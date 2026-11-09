@@ -38,8 +38,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use rustls_pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
 use tokio::sync::RwLock;
-use tokio_rustls::rustls::{Certificate, PrivateKey, ServerConfig};
+use tokio_rustls::rustls::ServerConfig;
 use tokio_rustls::TlsAcceptor;
 use tracing::{debug, warn};
 
@@ -169,130 +170,28 @@ async fn load_config(cert_path: &Path, key_path: &Path) -> io::Result<ServerConf
 
 /// Split out from the filesystem so it can be tested against bytes directly.
 pub(crate) fn build_config(cert_pem: &[u8], key_pem: &[u8]) -> io::Result<ServerConfig> {
-    let certs: Vec<Certificate> = rustls_pemfile::certs(&mut &cert_pem[..])?
-        .into_iter()
-        .map(Certificate)
-        .collect();
+    let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(cert_pem)
+        .collect::<Result<_, _>>()
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     if certs.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "no certificates in PEM",
         ));
     }
-
-    let key = read_key(key_pem)?;
-
-    // rustls does NOT check that the key matches the certificate — verified by
-    // test, not assumed: `with_single_cert` accepts a pair from two different
-    // keys and only fails later, mid-handshake, in someone's browser. That is
-    // precisely the silently-broken-security-control shape this module exists
-    // to avoid, so prove the pairing here and refuse to serve otherwise.
-    ensure_key_matches_cert(&certs[0], &key)?;
-
-    ServerConfig::builder()
-        .with_safe_defaults()
-        .with_no_client_auth()
-        .with_single_cert(certs, key)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
-}
-
-/// Sign a fixed message with the private key and verify it with the public key
-/// inside the certificate. They pair iff the verification succeeds.
-fn ensure_key_matches_cert(cert: &Certificate, key: &PrivateKey) -> io::Result<()> {
-    use tokio_rustls::rustls::sign;
-
-    let signing_key = sign::any_supported_type(key)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "unsupported private key type"))?;
-
-    // Any scheme the key supports will do — this proves possession, it is not
-    // negotiating anything. Offer the full set and let rustls pick.
-    const ALL_SCHEMES: &[tokio_rustls::rustls::SignatureScheme] = {
-        use tokio_rustls::rustls::SignatureScheme as S;
-        &[
-            S::ECDSA_NISTP256_SHA256,
-            S::ECDSA_NISTP384_SHA384,
-            S::ED25519,
-            S::RSA_PSS_SHA256,
-            S::RSA_PSS_SHA384,
-            S::RSA_PSS_SHA512,
-            S::RSA_PKCS1_SHA256,
-            S::RSA_PKCS1_SHA384,
-            S::RSA_PKCS1_SHA512,
-        ]
-    };
-    let signer = signing_key
-        .choose_scheme(ALL_SCHEMES)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "no usable signature scheme"))?;
-
-    const PROOF: &[u8] = b"archipelago app gate certificate pairing check";
-    let signature = signer
-        .sign(PROOF)
+    let key = PrivateKeyDer::from_pem_slice(key_pem)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-
-    let end_entity = webpki::EndEntityCert::try_from(cert.0.as_slice())
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("bad certificate: {e}")))?;
-
-    let alg: &webpki::SignatureAlgorithm = match signer.scheme() {
-        tokio_rustls::rustls::SignatureScheme::RSA_PKCS1_SHA256 => {
-            &webpki::RSA_PKCS1_2048_8192_SHA256
-        }
-        tokio_rustls::rustls::SignatureScheme::RSA_PKCS1_SHA384 => {
-            &webpki::RSA_PKCS1_2048_8192_SHA384
-        }
-        tokio_rustls::rustls::SignatureScheme::RSA_PKCS1_SHA512 => {
-            &webpki::RSA_PKCS1_2048_8192_SHA512
-        }
-        tokio_rustls::rustls::SignatureScheme::RSA_PSS_SHA256 => {
-            &webpki::RSA_PSS_2048_8192_SHA256_LEGACY_KEY
-        }
-        tokio_rustls::rustls::SignatureScheme::RSA_PSS_SHA384 => {
-            &webpki::RSA_PSS_2048_8192_SHA384_LEGACY_KEY
-        }
-        tokio_rustls::rustls::SignatureScheme::RSA_PSS_SHA512 => {
-            &webpki::RSA_PSS_2048_8192_SHA512_LEGACY_KEY
-        }
-        tokio_rustls::rustls::SignatureScheme::ECDSA_NISTP256_SHA256 => &webpki::ECDSA_P256_SHA256,
-        tokio_rustls::rustls::SignatureScheme::ECDSA_NISTP384_SHA384 => &webpki::ECDSA_P384_SHA384,
-        tokio_rustls::rustls::SignatureScheme::ED25519 => &webpki::ED25519,
-        // An unrecognised scheme must not silently skip the check.
-        other => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("cannot verify key/certificate pairing for scheme {other:?}"),
-            ))
-        }
-    };
-
-    end_entity
-        .verify_signature(alg, PROOF, &signature)
-        .map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                "private key does not match the certificate",
-            )
-        })
-}
-
-/// Accept PKCS#8 or PKCS#1. `setup-node-ca.sh` emits PKCS#8, but a key that
-/// predates it (or was generated by hand) may be PKCS#1, and refusing that
-/// would be a silent downgrade to plain HTTP on an already-working node.
-fn read_key(key_pem: &[u8]) -> io::Result<PrivateKey> {
-    if let Some(k) = rustls_pemfile::pkcs8_private_keys(&mut &key_pem[..])?
-        .into_iter()
-        .next()
-    {
-        return Ok(PrivateKey(k));
-    }
-    if let Some(k) = rustls_pemfile::rsa_private_keys(&mut &key_pem[..])?
-        .into_iter()
-        .next()
-    {
-        return Ok(PrivateKey(k));
-    }
-    Err(io::Error::new(
-        io::ErrorKind::InvalidData,
-        "no PKCS#8 or PKCS#1 private key in PEM",
+    // rustls 0.23 verifies SPKI key/certificate pairing in with_single_cert.
+    // Keep the existing mismatch regression; never regress to handshake-time
+    // discovery of a certificate that does not match the private key.
+    ServerConfig::builder_with_provider(Arc::new(
+        tokio_rustls::rustls::crypto::ring::default_provider(),
     ))
+    .with_safe_default_protocol_versions()
+    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?
+    .with_no_client_auth()
+    .with_single_cert(certs, key)
+    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
 
 #[cfg(test)]
