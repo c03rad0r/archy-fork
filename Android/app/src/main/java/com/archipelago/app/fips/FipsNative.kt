@@ -1,5 +1,6 @@
 package com.archipelago.app.fips
 
+import android.os.Build
 import org.json.JSONObject
 
 /**
@@ -8,11 +9,12 @@ import org.json.JSONObject
  *
  * All calls return JSON strings; failures come back as {"error": "…"} rather
  * than exceptions. [available] is false on ABIs the .so isn't built for
- * (anything but arm64) — every caller must gate on it so the app still runs
- * as a plain companion there.
+ * (anything but arm64), or on Android 8.0, which cannot opt out of Always-on
+ * VPN lockdown. Every caller must gate on it so the app still runs as a plain
+ * companion there. Keep this API boundary aligned with mesh_vpn_supported.
  */
 object FipsNative {
-    val available: Boolean = try {
+    val available: Boolean = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O_MR1) false else try {
         System.loadLibrary("archy_fips_core")
         true
     } catch (_: Throwable) {

@@ -78,6 +78,7 @@
              configured entirely by scanning the node's pairing QR. -->
         <service
             android:name=".fips.ArchyVpnService"
+            android:enabled="@bool/mesh_vpn_supported"
             android:exported="false"
             android:foregroundServiceType="specialUse"
             android:permission="android.permission.BIND_VPN_SERVICE">
@@ -87,6 +88,11 @@
             <intent-filter>
                 <action android:name="android.net.VpnService" />
             </intent-filter>
+            <!-- This split tunnel cannot carry ordinary Internet traffic.
+                 Android lockdown would drop traffic outside fd00::/8. -->
+            <meta-data
+                android:name="android.net.VpnService.SUPPORTS_ALWAYS_ON"
+                android:value="false" />
         </service>
     </application>
 

@@ -90,6 +90,7 @@ object FipsManager {
     }
 
     fun startService(context: Context) {
+        if (!FipsNative.available) return
         val intent = Intent(context, ArchyVpnService::class.java)
         context.startForegroundService(intent)
     }
@@ -111,6 +112,7 @@ object FipsManager {
     }
 
     fun stopService(context: Context) {
+        if (!FipsNative.available) return
         val intent = Intent(context, ArchyVpnService::class.java)
             .setAction(ArchyVpnService.ACTION_STOP)
         context.startService(intent)

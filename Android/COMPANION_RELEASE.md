@@ -73,6 +73,37 @@ Map the reason:
 > can show nothing while the conflict persists. `adb uninstall <pkg>` clears it
 > across all users.
 
+## Mesh VPN and normal Internet access
+
+The Companion mesh routes only `fd00::/8`. It must never be selected as an
+Always-on VPN with **Block connections without VPN**: Android lockdown drops
+ordinary Internet traffic outside that route. Companion build 60 declares
+`android.net.VpnService.SUPPORTS_ALWAYS_ON=false` on the VPN service, so Android
+8.1 and later refuse Always-on for this app. Normal mesh pairing and the
+Companion's automatic mesh startup remain available on those versions.
+
+Android 8.0 cannot honor that opt-out. On that version only, build 60 disables
+the mesh VPN service and mesh startup while keeping the ordinary Companion
+available. Saved pairings and identities are preserved. Mesh requires Android
+8.1 or later and the supported native ABI.
+
+For an older installation that already lost normal Internet access, open Android
+Settings → Network & Internet → VPN → Archipelago Mesh (OEM wording varies),
+turn off **Block connections without VPN** and **Always-on VPN**, then update.
+A managed device may require its administrator to remove that policy. Do not
+clear app data, uninstall the Companion, reset network settings or alter another
+VPN to recover access. Android 8.1+ rechecks Always-on support after package
+replacement; verify existing-policy recovery on the target phone rather than
+assuming all OEM implementations behave identically. Android 8.0 does not
+perform that support check: an existing Always-on/lockdown policy must be
+cleared in Settings (or by its device administrator). Disabling the mesh
+service does not itself clear an existing OS policy.
+
+Release validation includes inspecting the merged/APK service metadata and the
+API 26/27 resource boundary. Phone acceptance checks should confirm that the
+Always-on control is unavailable for the new package, normal Internet still
+works with mesh active, and saved nodes remain usable after an in-place update.
+
 ## Phone / adb safety (non-negotiable)
 
 When acting on the user's physical phone, be surgical — the user once had all
