@@ -1,7 +1,7 @@
 # HTTP/1-only websocket adapter
 
-Source: crates.io `hyper-ws-listener` 0.3.0, upstream
-https://github.com/Privoce/HyperWSListener (MIT; see LICENSE).
+Source: published crates.io `hyper-ws-listener` 0.3.0,
+https://crates.io/crates/hyper-ws-listener/0.3.0 (MIT; see LICENSE).
 
 The vendored Rust source is unchanged. Only Cargo.toml changes the Hyper
 features from `full` to `server`, `http1`, `runtime`. This adapter performs
