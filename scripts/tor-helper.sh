@@ -185,6 +185,18 @@ case "$ACTION_TYPE" in
     write_result '{"ok":true}'
     ;;
 
+  poweroff)
+    # Schedule through PID1 so normal graceful service/container stops run.
+    # The short delay leaves time for the request acknowledgement to arrive.
+    if systemctl --no-ask-password --when=+5s poweroff; then
+      write_result '{"ok":true,"shutdown_requested":true}'
+      log "System shutdown requested"
+    else
+      write_result '{"ok":false,"error":"System shutdown request failed"}'
+      exit 1
+    fi
+    ;;
+
   reboot)
     write_result '{"ok":true}'
     log "System reboot initiated"

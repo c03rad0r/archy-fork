@@ -65,6 +65,32 @@ describe('LoRa firmware board selection', () => {
     wrapper.unmount()
   })
 
+  it('restricts RAK4631 to Meshtastic and explains application-only UF2', async () => {
+    const wrapper = await open()
+    await wrapper.findAll('select')[1]!.setValue('rak4631')
+    await wrapper.find('input[type="checkbox"]').setValue(true)
+    const button = wrapper.findAll('button').find(b => b.text() === 'Copy UF2 Firmware')!
+    expect((button.element as HTMLButtonElement).disabled).toBe(true)
+    expect(wrapper.text()).toContain('Choose Meshtastic for RAK4631')
+    expect(wrapper.text()).not.toContain('erases the entire chip')
+    expect(wrapper.text()).toContain('Double-press')
+    await wrapper.findAll('select')[0]!.setValue('meshtastic')
+    await button.trigger('click')
+    expect(state.flashDevice).toHaveBeenCalledExactlyOnceWith('/dev/fixture', 'meshtastic', 'rak4631')
+    wrapper.unmount()
+  })
+
+  it('recovers a copied UF2 without claiming verified success or probing a stale port', async () => {
+    state.flashStatus.mockResolvedValue({ active: false, done: true, stage: 'awaitingreconnect', percent: 100, log_tail: [] })
+    const wrapper = await open()
+    expect(wrapper.text()).toContain('Firmware copied — reconnect and check detected firmware')
+    expect(wrapper.text()).toContain('Close — verification pending')
+    expect(wrapper.text()).not.toContain('Flash complete')
+    expect(state.probeDevice).not.toHaveBeenCalled()
+    expect(state.flashDevice).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   it('blocks duplicate submission and shows the accepted queue', async () => {
     let accept!: () => void
     state.flashDevice.mockReturnValue(new Promise<void>(resolve => { accept = resolve }))

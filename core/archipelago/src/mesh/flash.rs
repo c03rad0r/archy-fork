@@ -1,10 +1,11 @@
 // WIP mesh/transport protocol — suppress dead code warnings
 #![allow(dead_code)]
 //! Firmware flashing for LoRa mesh radios — Heltec V3/V4 in v1, across all
-//! three firmware families the mesh module already knows how to detect (see
+//! three firmware families, plus application-only Meshtastic UF2 for RAK4631.
+//! The mesh module detects firmware via serial protocols (see
 //! `mesh::types::DeviceType`). Firmware is always fetched from upstream at
-//! flash time (never bundled/pinned in the repo), and every flash defaults
-//! to a full chip erase before write.
+//! flash time (never bundled/pinned in the repo). Heltec full-chip flashes
+//! erase before writing; RAK4631 UF2 preserves bootloader/settings regions.
 //!
 //! MeshCore and Meshtastic are flashed the same way: download a released
 //! image, verify it, then run `write_flash --erase-all 0x0 <image>` with
@@ -29,14 +30,14 @@ use tokio::process::Command;
 use tokio::sync::{Mutex, Notify, RwLock};
 use tracing::{info, warn};
 
-/// Boards supported for v1. Both are ESP32-S3 (a single `--chip esp32s3`
-/// esptool target covers both), but ship different USB identities and
-/// different per-board firmware assets upstream.
+/// Heltec models use ESP32-S3; RAK4631 uses nRF52840 application UF2.
+/// Each requires its exact per-board upstream firmware asset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum FlashBoard {
     HeltecV3,
     HeltecV4,
+    Rak4631,
 }
 
 impl FlashBoard {
@@ -46,6 +47,7 @@ impl FlashBoard {
         match self {
             Self::HeltecV3 => "heltec-v3",
             Self::HeltecV4 => "heltec-v4",
+            Self::Rak4631 => "rak4631",
         }
     }
 }
@@ -67,6 +69,7 @@ pub enum FlashStage {
     Writing,
     Autoinstalling,
     Verifying,
+    AwaitingReconnect,
     Done,
     Failed,
 }
@@ -445,6 +448,10 @@ pub async fn start_flash_job(
     board: FlashBoard,
     family: DeviceType,
 ) -> Result<()> {
+    anyhow::ensure!(
+        board != FlashBoard::Rak4631 || family == DeviceType::Meshtastic,
+        "RAK4631 currently supports Meshtastic UF2 only"
+    );
     // Capture the selected device before queueing; tools are checked in the
     // background before stopping a working radio (never a blocking RPC).
     let identity = RadioIdentity::capture(&path).await?;
@@ -460,7 +467,20 @@ pub async fn start_flash_job(
                 _ = bg_job.cancellation.notified() => anyhow::bail!("Cancelled by user"),
             };
             identity.check(&path).await?;
-            if matches!(family, DeviceType::Meshtastic | DeviceType::Meshcore) {
+            if board == FlashBoard::Rak4631 {
+                let mut command = radio_tool_command(Path::new("/usr/local/bin/archy-esptool"))?;
+                command.arg("--archy-uf2-self-test");
+                let output = bounded_tool_output(command).await.context(
+                    "RAK4631 flasher is missing; install the complete update before retrying",
+                )?;
+                let support: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+                anyhow::ensure!(
+                    support["contract"] == 1
+                        && support["board"] == "rak4631"
+                        && support["format"] == "uf2",
+                    "Packaged flasher lacks RAK4631 support"
+                );
+            } else if matches!(family, DeviceType::Meshtastic | DeviceType::Meshcore) {
                 preflight_esptool().await?;
             } else {
                 preflight_rnodeconf().await?;
@@ -599,9 +619,20 @@ pub async fn start_flash_job(
             }
         };
         let result = match result {
+            // An application-only UF2 preserves settings. Only full-chip
+            // operations invalidate the saved settings generation.
+            Ok(()) if board == FlashBoard::Rak4631 => Ok(()),
             Ok(()) => invalidate_radio_settings_marker(&data_dir).await,
             error => error,
         };
+        if result.is_ok() && board == FlashBoard::Rak4631 {
+            bg_job.push_log("Firmware copied. Reconnect the RAK4631 and inspect its detected firmware before configuring it; device verification is still pending.").await;
+            let mut status = bg_job.status.write().await;
+            status.stage = FlashStage::AwaitingReconnect;
+            status.percent = Some(100);
+            status.done = true; // writer exited; never report verified success
+            return;
+        }
         let succeeded = result.is_ok();
 
         match &result {
@@ -712,6 +743,32 @@ async fn run_flash(
         )
         .await;
     }
+    if board == FlashBoard::Rak4631 {
+        anyhow::ensure!(
+            family == DeviceType::Meshtastic,
+            "Unsupported RAK4631 firmware family"
+        );
+        let image = prepared_image.context("Prepared UF2 image missing")?;
+        let nonce = uuid::Uuid::new_v4().simple().to_string();
+        job.set_stage(FlashStage::Writing).await;
+        // This fixed packaged helper is required: a system esptool has no
+        // UF2 support and must never receive this nRF52840 image.
+        let output = Command::new("/usr/local/bin/archy-esptool")
+            .arg("--archy-uf2")
+            .arg(path)
+            .arg(image)
+            .arg(&nonce)
+            .stdin(Stdio::null())
+            .kill_on_drop(true)
+            .output()
+            .await?;
+        anyhow::ensure!(
+            output.status.success(),
+            "RAK4631 UF2 copy failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return validate_uf2_receipt(&output.stdout, &nonce, image).await;
+    }
     match family {
         DeviceType::Meshtastic | DeviceType::Meshcore => {
             let image = prepared_image.context("Firmware was not prepared before serial access")?;
@@ -773,6 +830,7 @@ async fn run_owned_flash(
     let board_name = match board {
         FlashBoard::HeltecV3 => "heltecv3",
         FlashBoard::HeltecV4 => "heltecv4",
+        FlashBoard::Rak4631 => "rak4631",
     };
     anyhow::ensure!(
         info.board == board_name,
@@ -822,6 +880,21 @@ async fn run_owned_flash(
                 .await?;
         }
         job.set_stage(FlashStage::Writing).await;
+        if board == FlashBoard::Rak4631 {
+            anyhow::ensure!(
+                family == DeviceType::Meshtastic,
+                "Unsupported RAK4631 firmware family"
+            );
+            let output = owned_tool(&session, args("write"), job, None).await?;
+            // Native USB leaves bootloader mode after this copy. Do not reuse
+            // its TTY appointment or pretend it verified the running firmware.
+            return validate_uf2_receipt(
+                output.as_bytes(),
+                &nonce,
+                image.context("Prepared UF2 missing")?,
+            )
+            .await;
+        }
         match owned_tool(&session, args("write"), job, None).await {
             Ok(_) => {}
             Err(first) if retryable_flash_error(&first) => {
@@ -884,23 +957,39 @@ async fn fetch_meshtastic_image(
         .await
         .context("Parsing Meshtastic release JSON")?;
 
-    // Meshtastic bundles all esp32s3 boards' images inside one per-platform
+    let prefix = if board == FlashBoard::Rak4631 {
+        "firmware-nrf52840-"
+    } else {
+        "firmware-esp32s3-"
+    };
+    // Meshtastic bundles each platform's images inside one per-platform
     // zip rather than shipping per-board top-level assets — both Heltec V3
     // and V4 are esp32s3, so this is the right zip for both (confirmed live
     // against v2.7.26.54e0d8d).
     let zip_asset = release
         .assets
         .iter()
-        .find(|a| a.name.starts_with("firmware-esp32s3-") && a.name.ends_with(".zip"))
-        .ok_or_else(|| anyhow::anyhow!("No esp32s3 firmware zip in latest Meshtastic release"))?;
+        .find(|a| a.name.starts_with(prefix) && a.name.ends_with(".zip"))
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "No firmware zip for the selected platform in latest Meshtastic release"
+            )
+        })?;
 
     let version = zip_asset
         .name
-        .strip_prefix("firmware-esp32s3-")
+        .strip_prefix(prefix)
         .and_then(|s| s.strip_suffix(".zip"))
         .ok_or_else(|| anyhow::anyhow!("Unexpected Meshtastic asset name: {}", zip_asset.name))?
         .to_string();
 
+    anyhow::ensure!(
+        !version.is_empty()
+            && version
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b)),
+        "Invalid upstream firmware version"
+    );
     let zip_path = cache.join(&zip_asset.name);
     if tokio::fs::metadata(&zip_path).await.is_err() {
         download_to_file(client, &zip_asset.browser_download_url, &zip_path, job).await?;
@@ -914,12 +1003,16 @@ async fn fetch_meshtastic_image(
     // erased chip — confirmed by inspecting the real zip's contents, as
     // opposed to the plain "*.bin" OTA-update image which assumes an
     // existing bootloader/partition table already on the chip.
-    let entry_name = format!("firmware-{}-{}.factory.bin", board.meshtastic_id(), version);
+    verify_release_asset(&zip_path, zip_asset, 256 * 1024 * 1024).await?;
+    let suffix = if board == FlashBoard::Rak4631 {
+        "uf2"
+    } else {
+        "factory.bin"
+    };
+    let entry_name = format!("firmware-{}-{}.{}", board.meshtastic_id(), version, suffix);
     let out_path = cache.join(&entry_name);
-    if tokio::fs::metadata(&out_path).await.is_ok() {
-        return Ok(out_path);
-    }
-
+    // Re-extract from the verified archive; an old/corrupt cache file is not
+    // proof that it came from this release.
     job.push_log(format!("Extracting {entry_name} from {}", zip_asset.name))
         .await;
     let zip_path_owned = zip_path.clone();
@@ -932,9 +1025,24 @@ async fn fetch_meshtastic_image(
         let mut entry = archive
             .by_name(&entry_name_owned)
             .with_context(|| format!("{entry_name_owned} not found in firmware zip"))?;
-        let mut out =
-            std::fs::File::create(&out_path_owned).context("Creating extracted firmware file")?;
-        std::io::copy(&mut entry, &mut out).context("Extracting firmware image")?;
+        let maximum = if board == FlashBoard::Rak4631 {
+            2 * 1024 * 1024
+        } else {
+            16 * 1024 * 1024
+        };
+        anyhow::ensure!(
+            (1..=maximum).contains(&entry.size()),
+            "Firmware member exceeds size bound"
+        );
+        use std::io::Read;
+        let mut out = tempfile::NamedTempFile::new_in(
+            out_path_owned.parent().context("Cache parent missing")?,
+        )?;
+        let copied = std::io::copy(&mut (&mut entry).take(maximum + 1), &mut out)?;
+        anyhow::ensure!(copied <= maximum, "Firmware extraction exceeds size bound");
+        out.as_file().sync_all()?;
+        out.persist(&out_path_owned)
+            .context("Publishing extracted firmware image")?;
         Ok(())
     })
     .await
@@ -969,6 +1077,7 @@ async fn fetch_meshcore_image(
     let needle = match board {
         FlashBoard::HeltecV3 => "heltec_v3_companion_radio_usb",
         FlashBoard::HeltecV4 => "heltec_v4_companion_radio_usb",
+        FlashBoard::Rak4631 => anyhow::bail!("MeshCore flashing is not supported for RAK4631"),
     };
     let asset = release
         .assets
@@ -1011,13 +1120,17 @@ async fn fetch_meshcore_image(
 }
 
 async fn verify_meshcore_asset(path: &Path, asset: &GithubAsset) -> Result<()> {
+    verify_release_asset(path, asset, 16 * 1024 * 1024).await
+}
+
+async fn verify_release_asset(path: &Path, asset: &GithubAsset, maximum: u64) -> Result<()> {
     use sha2::{Digest, Sha256};
     let size = asset
         .size
-        .context("MeshCore release did not provide firmware size")?;
+        .context("Release did not provide firmware size")?;
     anyhow::ensure!(
-        (1..=16 * 1024 * 1024).contains(&size),
-        "Invalid MeshCore firmware size"
+        (1..=maximum).contains(&size),
+        "Invalid release firmware size"
     );
     anyhow::ensure!(
         tokio::fs::metadata(path).await?.len() == size,
@@ -1026,16 +1139,50 @@ async fn verify_meshcore_asset(path: &Path, asset: &GithubAsset) -> Result<()> {
     let expected = asset
         .digest
         .as_deref()
-        .and_then(|value| value.strip_prefix("sha256:"))
-        .context("MeshCore release did not provide a SHA-256 checksum")?;
+        .and_then(|s| s.strip_prefix("sha256:"))
+        .context("Release did not provide a SHA-256 checksum")?;
     anyhow::ensure!(
-        expected.len() == 64 && expected.bytes().all(|byte| byte.is_ascii_hexdigit()),
-        "Invalid MeshCore release checksum"
+        expected.len() == 64 && expected.bytes().all(|b| b.is_ascii_hexdigit()),
+        "Invalid release checksum"
     );
-    let actual = hex::encode(Sha256::digest(tokio::fs::read(path).await?));
+    let mut file = tokio::fs::File::open(path).await?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 65536];
+    let mut total = 0u64;
+    loop {
+        let n = file.read(&mut buffer).await?;
+        if n == 0 {
+            break;
+        }
+        total += n as u64;
+        anyhow::ensure!(total <= size, "Firmware changed while checking checksum");
+        hasher.update(&buffer[..n]);
+    }
     anyhow::ensure!(
-        actual.eq_ignore_ascii_case(expected),
+        total == size && hex::encode(hasher.finalize()).eq_ignore_ascii_case(expected),
         "Firmware checksum mismatch; radio was not written"
+    );
+    Ok(())
+}
+
+async fn validate_uf2_receipt(bytes: &[u8], nonce: &str, image: &Path) -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let output = std::str::from_utf8(bytes)?;
+    let line = output
+        .lines()
+        .rev()
+        .find(|line| line.starts_with('{'))
+        .context("Missing UF2 copy receipt")?;
+    let receipt: serde_json::Value = serde_json::from_str(line)?;
+    let image = tokio::fs::read(image).await?;
+    anyhow::ensure!(
+        receipt["contract"] == 1
+            && receipt["board"] == "rak4631"
+            && receipt["nonce"] == nonce
+            && receipt["state"] == "written-awaiting-device-verification"
+            && receipt["sha256"] == hex::encode(Sha256::digest(&image))
+            && receipt["size"].as_u64() == Some(image.len() as u64),
+        "UF2 receipt does not match this firmware job"
     );
     Ok(())
 }
@@ -1087,6 +1234,10 @@ async fn download_to_file(
             .await
             .context("Writing firmware download")?;
         downloaded += chunk.len() as u64;
+        anyhow::ensure!(
+            downloaded <= 256 * 1024 * 1024,
+            "Firmware download exceeds size bound"
+        );
         if let Some(total) = total {
             if total > 0 {
                 job.set_percent(((downloaded.saturating_mul(100)) / total) as u8)
@@ -1324,10 +1475,11 @@ fn which_on_path(name: &str) -> bool {
 /// for every board that needs (re)provisioning — verified by driving it
 /// through an unprovisioned real V4 end-to-end (erase → flash → EEPROM
 /// bootstrap → "Device signature validated" on the next probe).
-fn rnodeconf_device_menu_number(board: FlashBoard) -> &'static str {
+fn rnodeconf_device_menu_number(board: FlashBoard) -> Result<&'static str> {
     match board {
-        FlashBoard::HeltecV3 => "8",
-        FlashBoard::HeltecV4 => "9",
+        FlashBoard::HeltecV3 => Ok("8"),
+        FlashBoard::HeltecV4 => Ok("9"),
+        FlashBoard::Rak4631 => anyhow::bail!("RNode flashing is not supported for RAK4631"),
     }
 }
 
@@ -1364,7 +1516,7 @@ async fn rnodeconf_autoinstall(
     cmd.args(["--archy-install", path]).env("TERM", "dumb");
     let stdin = format!(
         "{}\n\n{}\ny\n",
-        rnodeconf_device_menu_number(board),
+        rnodeconf_device_menu_number(board)?,
         rnodeconf_band_menu_number(lora_region)
     );
     run_streamed(cmd, Some(stdin.into_bytes()), job)
@@ -1377,6 +1529,7 @@ async fn rnodeconf_autoinstall(
     let board = match board {
         FlashBoard::HeltecV3 => "heltecv3",
         FlashBoard::HeltecV4 => "heltecv4",
+        FlashBoard::Rak4631 => "rak4631",
     };
     let mut cmd = radio_tool_command(Path::new(&bin))?;
     cmd.args(["--archy-verify", path, board, &nonce]);
@@ -1716,6 +1869,71 @@ mod flashing_regression_tests {
         assert!(invalidate_radio_settings_marker(dir.path()).await.is_err());
     }
     use std::os::unix::fs::PermissionsExt;
+
+    #[tokio::test]
+    async fn uf2_copy_receipt_requires_fresh_nonce_board_and_exact_image() {
+        use sha2::{Digest, Sha256};
+        let directory = tempfile::tempdir().unwrap();
+        let image = directory.path().join("application.uf2");
+        tokio::fs::write(&image, b"fixture image").await.unwrap();
+        let nonce = "12".repeat(16);
+        let receipt = serde_json::json!({"contract": 1, "board": "rak4631", "nonce": nonce,
+            "state": "written-awaiting-device-verification", "sha256": hex::encode(Sha256::digest(b"fixture image")), "size": 13});
+        validate_uf2_receipt(receipt.to_string().as_bytes(), &nonce, &image)
+            .await
+            .unwrap();
+        for (key, value) in [
+            ("nonce", serde_json::json!("stale")),
+            ("board", serde_json::json!("heltecv4")),
+            ("state", serde_json::json!("verified")),
+            ("sha256", serde_json::json!("ab".repeat(32))),
+            ("size", serde_json::json!(0)),
+            ("contract", serde_json::json!(2)),
+        ] {
+            let mut wrong = receipt.clone();
+            wrong[key] = value;
+            assert!(
+                validate_uf2_receipt(wrong.to_string().as_bytes(), &nonce, &image)
+                    .await
+                    .is_err(),
+                "{key}"
+            );
+        }
+        assert!(validate_uf2_receipt(b"Copy complete", &nonce, &image)
+            .await
+            .is_err());
+        tokio::fs::write(&image, b"replacement").await.unwrap();
+        assert!(
+            validate_uf2_receipt(receipt.to_string().as_bytes(), &nonce, &image)
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn rak4631_rejects_esp32_and_rnode_before_device_access() {
+        let handle = new_job_handle();
+        let service = Arc::new(RwLock::new(None));
+        for family in [
+            DeviceType::Meshcore,
+            DeviceType::Reticulum,
+            DeviceType::Unknown,
+        ] {
+            let error = start_flash_job(
+                &handle,
+                &service,
+                PathBuf::from("/unused"),
+                "/dev/nonexistent".into(),
+                FlashBoard::Rak4631,
+                family,
+            )
+            .await
+            .unwrap_err();
+            assert!(error.to_string().contains("Meshtastic UF2 only"));
+            assert!(handle.read().await.is_none());
+        }
+        assert!(rnodeconf_device_menu_number(FlashBoard::Rak4631).is_err());
+    }
 
     #[tokio::test]
     async fn meshcore_cache_requires_release_size_and_checksum() {

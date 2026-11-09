@@ -4,28 +4,15 @@ use crate::opkg::PkgManager;
 use crate::tollgate::TollGateConfig;
 use crate::Router;
 
-/// Install NoDogSplash and immediately stop it, before configuring anything.
-///
-/// The OpenWrt package's postinst auto-enables and starts nodogsplash on
-/// install using its stock default config — critically, `gatewayinterface`
-/// defaults to `br-lan`. On a fresh install that window is real: NoDogSplash
-/// only manages IPv4 iptables, so anything plugged into `br-lan` (e.g. an
-/// admin's own management box) silently loses IPv4 connectivity (DHCP still
-/// listens, but the gate blocks the client until ndsctl authorizes its MAC)
-/// until we get a chance to repoint it — a full network re-scan can take
-/// long enough for that to matter. Stopping it right after install, before
-/// `configure()` ever runs, closes that window as early as possible.
-///
-/// `tollgate-wrt` delegates all MAC authorization and gate open/close to
-/// NoDogSplash via `ndsctl` — it has no firewall/netfilter code of its own
-/// (confirmed: its binary has no `nft`/`ipset`/`iptables` calls at all).
-/// Upstream's package therefore hard-depends on `+nodogsplash`, but neither
-/// of our install paths (see `tollgate::install`) pull it in automatically.
+/// Preseed disabled instances BEFORE installation: stopping a stock br-lan
+/// instance after postinst runs is already too late to preserve SSH access.
+/// This must also precede installing TollGate, which can pull NDS as a dependency.
 pub fn install_and_stop(router: &Router, pkg_mgr: PkgManager) -> Result<()> {
+    router.run_ok(include_str!("nds-prepare.sh"))?;
     router
         .install_package(pkg_mgr, "nodogsplash")
         .context("install nodogsplash — required by tollgate-wrt for client gating")?;
-    router.run_ok("/etc/init.d/nodogsplash stop || true")?;
+    stop(router)?;
     Ok(())
 }
 
@@ -79,17 +66,15 @@ pub fn install_captive_portal_symlink(router: &Router) -> Result<()> {
 pub fn configure(router: &Router, cfg: &TollGateConfig) -> Result<()> {
     router.run_ok("touch /etc/config/nodogsplash")?;
 
-    // The nodogsplash package's own uci-defaults populate an anonymous
-    // `@nodogsplash[0]` section on first install, pointed at `br-lan` (its
-    // stock default — see `install_and_stop`). NoDogSplash supports multiple
-    // simultaneous gateway instances, one per config section, so leaving this
-    // in place alongside our own `nodogsplash.main` doesn't get overridden by
-    // it — it starts a *second* instance gating br-lan for real. Delete it;
-    // `main` is the only instance this project manages.
-    let _ = router.uci_delete("nodogsplash.@nodogsplash[0]");
+    // Other sections were disabled and backed up before install. Rebuild only
+    // our own section so an old `config` override cannot inject a second bridge.
+    router.uci_delete("nodogsplash.main")?;
 
     router.uci_set("nodogsplash.main", "nodogsplash")?;
-    router.uci_set("nodogsplash.main.enabled", "1")?;
+    router.uci_set(
+        "nodogsplash.main.enabled",
+        if cfg.enabled { "1" } else { "0" },
+    )?;
     router.uci_set("nodogsplash.main.gatewayinterface", "br-tollgate")?;
     router.uci_set(
         "nodogsplash.main.gatewayname",
@@ -136,7 +121,11 @@ pub fn configure(router: &Router, cfg: &TollGateConfig) -> Result<()> {
 
 /// (Re)start the nodogsplash service so config changes and gate state take effect.
 pub fn restart(router: &Router) -> Result<()> {
-    router.run_ok("/etc/init.d/nodogsplash enable")?;
-    router.run_ok("/etc/init.d/nodogsplash restart || /etc/init.d/nodogsplash start")?;
+    router.run_ok(include_str!("nds-restart.sh"))?;
+    Ok(())
+}
+
+pub fn stop(router: &Router) -> Result<()> {
+    router.run_ok("/etc/init.d/nodogsplash stop && /etc/init.d/nodogsplash disable")?;
     Ok(())
 }

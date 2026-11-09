@@ -14,6 +14,16 @@ def self_test():
 
 
 if __name__ == '__main__':
+    if sys.argv[1:] == ['--archy-uf2-self-test']:
+        import json
+        import radio_uf2
+        radio_uf2.validate_board_info(b'Board-ID: WisBlock-RAK4631-Board\nSoftDevice: S140 6.1.1\n')
+        print(json.dumps({'contract': 1, 'board': 'rak4631', 'format': 'uf2'}))
+        sys.exit(0)
+    if sys.argv[1:2] in (['--archy-uf2-owned'], ['--archy-uf2']):
+        from radio_uf2 import main
+        main(sys.argv[1:])
+        sys.exit(0)
     if sys.argv[1:2] == ['--archy-owned']:
         from archy_owned_serial import install
         install(sys.argv[2])

@@ -54,12 +54,8 @@ impl WifiProfile {
             "Invalid Wi-Fi SSID (1–32 bytes required)"
         );
         ensure!(
-            self.password.is_empty()
-                || ((8..=63).contains(&self.password.len())
-                    && self.password.bytes().all(|b| (32..=126).contains(&b)))
-                || (self.password.len() == 64
-                    && self.password.bytes().all(|b| b.is_ascii_hexdigit())),
-            "Invalid WPA-PSK credential"
+            self.password.len() <= 1024 && self.password.bytes().all(|b| b >= 32 && b != 127),
+            "Wi-Fi password must be at most 1024 bytes with no control characters"
         );
         Ok(())
     }
@@ -578,7 +574,12 @@ mod tests {
     fn network_settings_wifi_wire_is_strict() {
         assert!(WifiProfile::new("", "").is_err());
         assert!(WifiProfile::new(&"é".repeat(17), "").is_err());
-        assert!(WifiProfile::new("ssid", "short").is_err());
+        // WPA3/SAE has no WPA2 passphrase-length restriction. The owner checks
+        // the selected network's security before any mutation.
+        assert!(WifiProfile::new("ssid", "short").is_ok());
+        assert!(WifiProfile::new("ssid", &"long password ".repeat(10)).is_ok());
+        assert!(WifiProfile::new("ssid", &"a".repeat(1025)).is_err());
+        assert!(WifiProfile::new("ssid", "line\nbreak").is_err());
         assert!(WifiProfile::new("ssid", &"a".repeat(64)).is_ok());
         assert!(WifiProfile::new("ssid", "").is_ok());
         assert!(serde_json::from_str::<Mutation>(

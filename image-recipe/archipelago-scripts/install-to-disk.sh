@@ -205,8 +205,9 @@ chroot /mnt/archipelago useradd -m -s /bin/bash archipelago || echo "User may al
 chroot /mnt/archipelago usermod -aG sudo archipelago || true
 chroot /mnt/archipelago usermod -aG podman archipelago 2>/dev/null || true
 
-# Set password using chpasswd
-echo "archipelago:archipelago" | chroot /mnt/archipelago chpasswd
+# Password login stays locked until the owner chooses a password during setup.
+chroot /mnt/archipelago passwd --lock archipelago
+chroot /mnt/archipelago passwd --lock root
 
 echo "⚙️  Enabling services..."
 chroot /mnt/archipelago systemctl enable NetworkManager || true

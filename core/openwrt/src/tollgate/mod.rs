@@ -13,9 +13,8 @@ use tracing::info;
 use crate::{opkg::PkgManager, Router};
 
 /// Full TollGate provisioning sequence:
-/// 1. Install tollgate-module-basic-go
-/// 2. Install NoDogSplash and immediately stop it (its postinst auto-starts
-///    it against `br-lan` by default — see `nodogsplash::install_and_stop`)
+/// 1. Preseed disabled NoDogSplash configuration, then install it.
+/// 2. Install tollgate-module-basic-go with its gating dependency held stopped.
 /// 3. Write TollGate config: UCI (status/detection only) + the JSON file the
 ///    daemon actually reads
 /// 4. Create the pay-as-you-go WiFi SSID and its dedicated bridge/network
@@ -26,27 +25,19 @@ pub async fn provision(router: &Router, config: &TollGateConfig) -> Result<()> {
     info!("[{}] Starting TollGate provisioning", router.host);
 
     let pkg_mgr = router.opkg_check()?;
+    if pkg_mgr == PkgManager::Opkg {
+        router.opkg_update()?;
+    }
+    nodogsplash::install_and_stop(router, pkg_mgr)
+        .context("safely install nodogsplash before TollGate or its dependencies can start it")?;
     match pkg_mgr {
         PkgManager::Opkg => {
-            router.opkg_update()?;
             install_tollgate(router)?;
         }
         PkgManager::ApkNative => {
             install::install_tollgate_apk_native(router)?;
         }
     }
-
-    // NoDogSplash is a hard runtime dependency of tollgate-wrt (upstream's
-    // package declares `+nodogsplash`), but neither install path above pulls
-    // it in: the opkg fast path only resolves deps against a real feed, and
-    // the raw .ipk-extraction fallback (used whenever the package isn't in a
-    // feed, and always on ApkNative) skips dependency resolution entirely.
-    // Without it, tollgate-wrt runs and accepts payments but never actually
-    // blocks unpaid clients. Install + stop happens before anything else so
-    // its auto-started default config (gating br-lan) is live for as little
-    // time as possible.
-    nodogsplash::install_and_stop(router, pkg_mgr)
-        .context("install nodogsplash — tollgate-wrt cannot gate clients without it")?;
 
     // Wire NoDogSplash's webroot to TollGate's actual payment portal instead
     // of the generic stock splash page it ships with. Confirmed live: without
@@ -76,7 +67,11 @@ pub async fn provision(router: &Router, config: &TollGateConfig) -> Result<()> {
         .context("configure nodogsplash — tollgate-wrt cannot gate clients without it")?;
 
     restart_services(router, config.enabled)?;
-    nodogsplash::restart(router)?;
+    if config.enabled {
+        nodogsplash::restart(router)?;
+    } else {
+        nodogsplash::stop(router)?;
+    }
 
     info!("[{}] TollGate provisioning complete", router.host);
     Ok(())

@@ -36,6 +36,7 @@ import c01_network_client
 import c01_network_owner
 import c01_d09
 import c01_power
+import default_login_migration
 
 # This separate role has its own fixed cgroup budget; HostOwner's limits and
 # two-second operation contract are not repurposed for NM activation.
@@ -1060,6 +1061,7 @@ def clock_refresh(owner,prepared,qualification,application,authority,app_peer,au
 
 def main():
     require(os.getresuid() == (0, 0, 0) and os.getresgid() == (0, 0, 0), 'supervisor requires root')
+    default_login_migration.run()
     require(LIBC.prctl(4, 0, 0, 0, 0) == 0 and LIBC.prctl(38, 1, 0, 0, 0) == 0,
             'supervisor kernel protection unavailable')
     close_except(set())

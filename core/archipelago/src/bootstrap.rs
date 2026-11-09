@@ -371,6 +371,15 @@ async fn run_npm_bridge_bootstrap() -> Result<()> {
 /// Entry point called from main startup. Never returns an error to the caller —
 /// failing to bootstrap host artifacts must not prevent the backend from serving.
 pub async fn ensure_doctor_installed() {
+    if !crate::host_access::installed()
+        && Path::new("/opt/archipelago/rootfs-identity-stripped").is_file()
+    {
+        match host_sudo(&["/usr/local/bin/archipelago", "migrate-login-v1"]).await {
+            Ok(status) if status.success() => debug!("Legacy image password migration checked"),
+            Ok(status) => warn!("Legacy image password migration failed: {status}"),
+            Err(error) => warn!("Legacy image password migration needs attention: {error:#}"),
+        }
+    }
     match run_service_override_repair().await {
         Ok(true) => info!("Removed stale Archipelago dev-mode service override"),
         Ok(false) => debug!("No stale Archipelago dev-mode service override found"),

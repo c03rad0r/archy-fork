@@ -247,14 +247,19 @@ impl RpcHandler {
         self.auth_manager.setup_user(password).await?;
         tracing::info!("[onboarding] user setup complete");
 
-        // The install-time password must also become the OS login for the
-        // archipelago user — otherwise the console/SSH keeps the image default
-        // ("archipelago") after the user has picked a real password (#97).
-        // Best-effort: a failure here must not break onboarding.
-        match crate::auth::change_ssh_password(password).await {
-            Ok(()) => tracing::info!("[onboarding] system login password synced"),
-            Err(e) => tracing::warn!("[onboarding] system login password sync failed: {e}"),
-        }
+        // Fresh images keep password login locked until this owner choice.
+        // Preserve dashboard access if the host update fails, but report the
+        // failure so the owner can retry from password settings.
+        let ssh_updated = match crate::auth::change_ssh_password(password).await {
+            Ok(()) => {
+                tracing::info!("[onboarding] system login password synced");
+                true
+            }
+            Err(e) => {
+                tracing::warn!("[onboarding] system login password sync failed: {e}");
+                false
+            }
+        };
 
         // Persist the pending onboarding seed as the encrypted backup now that
         // a passphrase (the login password) finally exists — otherwise "Reveal
@@ -268,7 +273,7 @@ impl RpcHandler {
             Err(e) => tracing::warn!("[onboarding] encrypted seed backup failed: {e:#}"),
         }
 
-        Ok(serde_json::json!(true))
+        Ok(serde_json::json!({ "success": true, "ssh_updated": ssh_updated }))
     }
 
     /// Mark onboarding complete.

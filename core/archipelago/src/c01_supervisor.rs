@@ -8,6 +8,10 @@ use std::path::{Path, PathBuf};
 
 const MODULES: &[(&str, &str)] = &[
     (
+        "default_login_migration",
+        include_str!("../../../scripts/default_login_migration.py"),
+    ),
+    (
         "c01_network_settings_nm",
         include_str!("../../../scripts/c01_network_settings_nm.py"),
     ),
@@ -93,6 +97,7 @@ const MODULES: &[(&str, &str)] = &[
     ),
     ("c01_tor", include_str!("../../../scripts/c01_tor.py")),
     ("c01_radio", include_str!("../../../scripts/c01_radio.py")),
+    ("radio_uf2", include_str!("../../../scripts/radio_uf2.py")),
     (
         "c01_radio_owner",
         include_str!("../../../scripts/c01_radio_owner.py"),
@@ -174,6 +179,10 @@ fn protected_tree(path: &Path) -> Result<()> {
 
 pub(crate) fn run() -> Result<()> {
     run_role(false, false, None)
+}
+
+pub(crate) fn migrate_default_login() -> Result<()> {
+    run_role(false, false, Some("migrate-login"))
 }
 
 pub(crate) fn run_radio() -> Result<()> {
@@ -302,7 +311,9 @@ fn run_role(network_settings: bool, observe_nts: bool, power: Option<&str>) -> R
                 serde_json::to_string(name)?, serde_json::to_string(text)?));
         }
         if let Some(operation) = power {
-            if operation == "radio-owner" {
+            if operation == "migrate-login" {
+                source.push_str("sys.modules['default_login_migration'].run()\n");
+            } else if operation == "radio-owner" {
                 source.push_str("sys.modules['c01_radio_owner'].main()\n");
             } else if operation == "radio-retire" {
                 source.push_str("sys.modules['c01_radio_owner'].retire_main()\n");

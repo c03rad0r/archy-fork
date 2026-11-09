@@ -29,6 +29,8 @@ const MAX_SECRET: usize = 8192;
 const WAIT: Duration = Duration::from_secs(2);
 #[path = "host_capabilities.rs"]
 pub(crate) mod capabilities;
+#[path = "host_login.rs"]
+pub(crate) mod login;
 #[path = "host_rootless.rs"]
 pub(crate) mod rootless;
 static CLIENT: OnceLock<Mutex<Client>> = OnceLock::new();
@@ -51,6 +53,7 @@ struct Request {
 }
 #[derive(Clone, Serialize, Deserialize)]
 enum Operation {
+    SetLoginPassword(login::PasswordHash),
     FipsWg(crate::fips::config::protected_owner::Operation),
     LndConfig(lnd_config::Operation),
     ReadLndAdminMacaroon,
@@ -187,6 +190,11 @@ pub(crate) async fn read_lnd_onion_address() -> Result<Vec<u8>> {
 
 pub(crate) async fn execute(operation: capabilities::Operation) -> Result<Vec<u8>> {
     read_typed(Operation::Host(operation)).await
+}
+
+pub(crate) async fn set_login_password(hash: login::PasswordHash) -> Result<()> {
+    read_typed(Operation::SetLoginPassword(hash)).await?;
+    Ok(())
 }
 
 pub(crate) async fn read_tor_hostname(service: capabilities::OnionService) -> Result<Vec<u8>> {
@@ -607,6 +615,9 @@ impl HostOwner {
         // Mutation failures are uncertain, never a retryable missing credential.
         // Keep the connection frozen and retire the owner on any such failure.
         let result = match request.operation {
+            Operation::SetLoginPassword(hash) => {
+                Reply::Bytes(SecretBytes(capabilities::set_login_password(&hash, end)?))
+            }
             Operation::FipsWg(operation) => {
                 let root = File::open("/")?;
                 let result = crate::fips::config::protected_owner::execute(
@@ -672,7 +683,10 @@ fn read_operation(data: &File, operation: Operation, end: Duration) -> Result<Se
         Operation::ReadLndTlsCertificate => (&["lnd"], "tls.cert"),
         Operation::ReadLndOnionAddress => (&["tor-hostnames"], "lnd"),
         Operation::ReadTorHostname(service) => (&["tor-hostnames"], service.filename()),
-        Operation::Host(_) | Operation::LndConfig(_) | Operation::FipsWg(_) => {
+        Operation::Host(_)
+        | Operation::LndConfig(_)
+        | Operation::FipsWg(_)
+        | Operation::SetLoginPassword(_) => {
             anyhow::bail!("not a credential read")
         }
     };

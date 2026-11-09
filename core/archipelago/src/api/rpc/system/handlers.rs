@@ -907,6 +907,47 @@ impl RpcHandler {
         Ok(serde_json::json!({ "rebooting": true }))
     }
 
+    /// Authenticated shutdown, with explicit confirmation and password recheck.
+    /// The response acknowledges the request, never claims the host is off.
+    pub(in crate::api::rpc) async fn handle_system_shutdown(
+        &self,
+        params: Option<serde_json::Value>,
+    ) -> Result<serde_json::Value> {
+        let params = params.context("Missing shutdown confirmation")?;
+        anyhow::ensure!(
+            params.get("confirm").and_then(|v| v.as_bool()) == Some(true),
+            "Requires explicit shutdown confirmation"
+        );
+        let password = params
+            .get("password")
+            .and_then(|v| v.as_str())
+            .filter(|p| !p.is_empty())
+            .context("Missing password — re-authentication required")?;
+        anyhow::ensure!(
+            self.auth_manager.verify_password(password).await?,
+            "Password incorrect"
+        );
+
+        if crate::host_access::installed() {
+            crate::host_access::execute(
+                crate::host_access::capabilities::Operation::SystemPoweroff,
+            )
+            .await?;
+        } else {
+            // Old installations use the existing root-owned path helper. Do
+            // not acknowledge an action that an older helper cannot process.
+            anyhow::ensure!(
+                tokio::fs::read("/opt/archipelago/scripts/tor-helper.sh").await?
+                    == include_bytes!("../../../../../../scripts/tor-helper.sh"),
+                "Not supported: shutdown helper needs updating"
+            );
+            let action_dir = self.config.data_dir.join("tor-config");
+            tokio::task::spawn_blocking(move || queue_shutdown_request(&action_dir)).await??;
+        }
+        info!("System shutdown requested by authenticated user");
+        Ok(serde_json::json!({"shutdown_requested": true}))
+    }
+
     pub(in crate::api::rpc) async fn handle_system_factory_reset(
         &self,
         params: Option<serde_json::Value>,
@@ -1571,6 +1612,69 @@ impl RpcHandler {
 
         info!(?preset, ?graphics, "Kiosk display settings applied");
         Ok(serde_json::json!({ "preset": preset, "graphics": graphics, "applied": true }))
+    }
+}
+
+fn queue_shutdown_request(action_dir: &Path) -> Result<()> {
+    use std::io::Write;
+    let mut staged = tempfile::NamedTempFile::new_in(action_dir)?;
+    staged.write_all(b"{\"action\":\"poweroff\"}\n")?;
+    staged.as_file().sync_all()?;
+    // Publish a complete document without replacing another pending admin
+    // action or letting the path watcher observe partially written JSON.
+    staged
+        .persist_noclobber(action_dir.join("tor-action"))
+        .map_err(|_| {
+            anyhow::anyhow!("An administrative action is pending; retry when it finishes")
+        })?;
+    std::fs::File::open(action_dir)?.sync_all()?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod shutdown_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn shutdown_requires_confirmation_and_password_before_any_host_action() {
+        let (handler, directory) = crate::api::rpc::tests_support::test_rpc_handler().await;
+        handler
+            .auth_manager
+            .setup_user("owner-password")
+            .await
+            .unwrap();
+        for params in [
+            None,
+            Some(serde_json::json!({"password":"owner-password"})),
+            Some(serde_json::json!({"confirm":false,"password":"owner-password"})),
+            Some(serde_json::json!({"confirm":true})),
+            Some(serde_json::json!({"confirm":true,"password":""})),
+            Some(serde_json::json!({"confirm":true,"password":"wrong"})),
+        ] {
+            assert!(handler.handle_system_shutdown(params).await.is_err());
+        }
+        assert!(!directory.path().join("tor-config/tor-action").exists());
+        assert!(!crate::api::rpc::middleware::UNAUTHENTICATED_METHODS.contains(&"system.shutdown"));
+    }
+
+    #[test]
+    fn shutdown_queue_never_overwrites_pending_actions() {
+        let directory = tempfile::tempdir().unwrap();
+        let action = directory.path().join("tor-action");
+        std::fs::write(&action, b"{\"action\":\"sync-hostnames\"}").unwrap();
+        assert!(queue_shutdown_request(directory.path()).is_err());
+        assert_eq!(
+            std::fs::read(&action).unwrap(),
+            b"{\"action\":\"sync-hostnames\"}"
+        );
+        std::fs::remove_file(&action).unwrap();
+        queue_shutdown_request(directory.path()).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&std::fs::read(&action).unwrap()).unwrap(),
+            serde_json::json!({"action":"poweroff"})
+        );
+        assert!(queue_shutdown_request(directory.path()).is_err());
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
     }
 }
 

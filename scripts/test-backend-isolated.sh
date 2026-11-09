@@ -89,6 +89,11 @@ fi
 # would overlay these with private directories on the potentially full host /tmp.
 test_filesystems='/run:rw /var/lib/archipelago:rw /var/lib/containers:rw /root:rw /var/lib/tor:rw,size=64m /tmp:rw,size=2G,mode=1777 /var/tmp:rw,size=256M,mode=1777'
 startup_environment=()
+if [[ ${ARCHY_TEST_LOGIN_PASSWORD:-0} == 1 ]]; then
+  # Password owner qualification gets empty account files, never host shadow.
+  test_filesystems+=' /etc:rw,size=16M,mode=755'
+  startup_environment+=(--setenv=ARCHY_TEST_LOGIN_PASSWORD=1)
+fi
 if [[ ${ARCHY_TEST_C01_STARTUP:-0} == 1 ]]; then
   [[ -n ${ARCHY_TEST_C01_BINARY:-} && -x $ARCHY_TEST_C01_BINARY ]] || {
     echo 'C01 startup qualification requires a freshly compiled non-test binary' >&2; exit 2;
