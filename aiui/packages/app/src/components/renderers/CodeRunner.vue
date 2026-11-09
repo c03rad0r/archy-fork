@@ -46,6 +46,7 @@
       <p class="text-xs text-white/20 uppercase tracking-wider mb-1">Console</p>
       <div
         v-for="(entry, i) in consoleOutput"
+        data-testid="code-runner-console"
         :key="i"
         class="text-xs font-mono leading-relaxed"
         :class="entry.type === 'error' ? 'text-red-400/80' : 'text-white/60'"
@@ -58,7 +59,7 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
-import { archyBridge } from '@/services/archyBridge'
+import { archyBridge } from '@aiui/app/services/archyBridge'
 
 const props = defineProps<{
   code: string
@@ -70,7 +71,7 @@ interface ConsoleEntry {
   text: string
 }
 
-const embedded = window.parent !== window
+const embedded = archyBridge.isInArchy()
 const preparingWebsite = ref(false)
 const websiteError = ref('')
 async function prepareWebsite() {
@@ -94,7 +95,8 @@ function buildSrcdoc(lang: string, code: string): string {
   // Build script tags via concatenation to avoid parser issues
   const sOpen = String.fromCharCode(60) + 'script>'
   const sClose = String.fromCharCode(60) + '/script>'
-  const capture = sOpen
+  const policy = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">`
+  const capture = policy + sOpen
     + 'const _post=(t,a)=>parent.postMessage({type:"code-runner-console",level:t,text:a.map(x=>typeof x==="object"?JSON.stringify(x):String(x)).join(" ")},"*");'
     + 'console.log=(...a)=>_post("log",a);'
     + 'console.error=(...a)=>_post("error",a);'
@@ -108,7 +110,7 @@ function buildSrcdoc(lang: string, code: string): string {
     return '<!DOCTYPE html><html><head>' + capture + '</head><body>' + sOpen + code + sClose + '</body></html>'
   }
   if (lang === 'css') {
-    return '<!DOCTYPE html><html><head><style>' + code + '</style></head><body style="background:#0a0a0a"><div style="padding:16px;color:#e0e0e0;font-family:system-ui">CSS Preview</div></body></html>'
+    return '<!DOCTYPE html><html><head>' + policy + '<style>' + code + '</style></head><body style="background:#0a0a0a"><div style="padding:16px;color:#e0e0e0;font-family:system-ui">CSS Preview</div></body></html>'
   }
   return ''
 }
@@ -127,10 +129,11 @@ function clearOutput() {
 }
 
 function handleMessage(e: MessageEvent) {
-  if (e.data?.type === 'code-runner-console') {
+  if (e.source !== iframeRef.value?.contentWindow || e.origin !== 'null') return
+  if (e.data?.type === 'code-runner-console' && typeof e.data.text === 'string' && consoleOutput.value.length < 200) {
     consoleOutput.value.push({
       type: e.data.level === 'error' ? 'error' : 'log',
-      text: e.data.text,
+      text: e.data.text.slice(0, 8000),
     })
   }
 }

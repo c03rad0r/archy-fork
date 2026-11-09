@@ -6,7 +6,7 @@ export const filmRenderer: RendererDefinition = {
   name: 'Film Renderer',
   contentType: 'film',
   surfaces: ['chat-preview', 'panel-preview', 'panel-play'],
-  chatPreview: defineAsyncComponent(() => import('@/components/content/FilmGrid.vue')),
-  panelPreview: defineAsyncComponent(() => import('@/components/content/FilmGrid.vue')),
-  panelPlay: defineAsyncComponent(() => import('@/components/content/FilmDetail.vue')),
+  chatPreview: defineAsyncComponent(() => import('@aiui/app/components/content/FilmGrid.vue')),
+  panelPreview: defineAsyncComponent(() => import('@aiui/app/components/content/FilmGrid.vue')),
+  panelPlay: defineAsyncComponent(() => import('@aiui/app/components/content/FilmDetail.vue')),
 }

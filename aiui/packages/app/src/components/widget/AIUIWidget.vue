@@ -16,7 +16,7 @@
 
 <script setup lang="ts">
 import { ref, computed } from 'vue'
-import { useTheme } from '@/composables/useTheme'
+import { useTheme } from '@aiui/app/composables/useTheme'
 import WidgetFab from './WidgetFab.vue'
 import WidgetModal from './WidgetModal.vue'
 

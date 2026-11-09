@@ -1,5 +1,5 @@
 import { ref } from 'vue'
-import { storeApiKey, getApiKey, deleteApiKey } from '@/utils/key-vault'
+import { storeApiKey, getApiKey, deleteApiKey } from '@aiui/app/utils/key-vault'
 
 const VAULT_PROVIDER = 'nwc'
 

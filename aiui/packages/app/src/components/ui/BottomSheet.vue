@@ -1,5 +1,5 @@
 <template>
-  <Teleport to="body">
+  <Teleport defer :to="uiTeleportTarget()">
     <Transition name="sheet">
       <div v-if="isOpen" class="fixed inset-0 z-50" @click.self="close">
         <!-- Backdrop -->
@@ -30,6 +30,8 @@
 </template>
 
 <script setup lang="ts">
+import { uiTeleportTarget } from '@aiui/app/runtime'
+
 import { ref, watch } from 'vue'
 
 const props = withDefaults(defineProps<{

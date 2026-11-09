@@ -6,6 +6,7 @@ export default defineConfig({
   plugins: [vue()],
   resolve: {
     alias: {
+      '@aiui/app': resolve(__dirname, 'src'),
       '@': resolve(__dirname, 'src'),
       '@aiui/core': resolve(__dirname, '../core/src'),
     },

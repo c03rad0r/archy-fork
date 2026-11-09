@@ -1,5 +1,5 @@
 <template>
-  <Teleport to="body">
+  <Teleport defer :to="uiTeleportTarget()">
     <Transition name="widget">
       <div
         v-if="isOpen"
@@ -26,9 +26,11 @@
 </template>
 
 <script setup lang="ts">
+import { uiTeleportTarget } from '@aiui/app/runtime'
+
 import { computed } from 'vue'
-import { useTheme } from '@/composables/useTheme'
-import ChatWindow from '@/components/chat/ChatWindow.vue'
+import { useTheme } from '@aiui/app/composables/useTheme'
+import ChatWindow from '@aiui/app/components/chat/ChatWindow.vue'
 
 const props = withDefaults(
   defineProps<{

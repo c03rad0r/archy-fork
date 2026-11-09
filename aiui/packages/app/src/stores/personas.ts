@@ -36,7 +36,7 @@ function saveToStorage(personas: Persona[]) {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(personas))
 }
 
-export const usePersonaStore = defineStore('personas', () => {
+export const usePersonaStore = defineStore('aiui:personas', () => {
   const personas = ref<Persona[]>(loadFromStorage())
 
   const defaultPersona = computed(() => personas.value.find(p => p.isDefault) ?? null)

@@ -2,9 +2,9 @@
  * MCP (Model Context Protocol) server plugin.
  * Exposes AIUI capabilities as MCP tools that Claude can call via tool_use.
  */
-import { mockFilms } from '@/mocks/films'
-import { mockSongs } from '@/mocks/songs'
-import { mockPodcasts } from '@/mocks/podcasts'
+import { mockFilms } from '@aiui/app/mocks/films'
+import { mockSongs } from '@aiui/app/mocks/songs'
+import { mockPodcasts } from '@aiui/app/mocks/podcasts'
 
 // Demo-site content pack (operator decision 2026-08-07): demo/dev only.
 const demoFilms = (import.meta.env.DEV || import.meta.env.VITE_DEMO_CONTENT === 'true') ? mockFilms : []

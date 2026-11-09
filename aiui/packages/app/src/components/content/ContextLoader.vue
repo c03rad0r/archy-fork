@@ -73,7 +73,7 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
-import { useTheme } from '@/composables/useTheme'
+import { useTheme } from '@aiui/app/composables/useTheme'
 import LoadingContentGrid from './LoadingContentGrid.vue'
 
 const props = withDefaults(

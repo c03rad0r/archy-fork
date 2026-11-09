@@ -64,7 +64,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import type { ImageItem } from '@aiui/core/types/content'
-import { useTheme } from '@/composables/useTheme'
+import { useTheme } from '@aiui/app/composables/useTheme'
 
 withDefaults(defineProps<{
   images: ImageItem[]

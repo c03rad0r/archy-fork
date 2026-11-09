@@ -75,8 +75,8 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
-import { useTheme } from '@/composables/useTheme'
-import { useCodeContext } from '@/composables/useCodeContext'
+import { useTheme } from '@aiui/app/composables/useTheme'
+import { useCodeContext } from '@aiui/app/composables/useCodeContext'
 
 defineEmits<{
   back: []

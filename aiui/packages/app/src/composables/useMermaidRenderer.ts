@@ -21,6 +21,9 @@ function initMermaid() {
   if (mermaidInitialized || !mermaidModule) return
   mermaidModule.default.initialize({
     startOnLoad: false,
+    securityLevel: 'strict',
+    flowchart: { htmlLabels: false },
+    suppressErrorRendering: true,
     theme: 'dark',
     themeVariables: {
       primaryColor: '#F7931A',

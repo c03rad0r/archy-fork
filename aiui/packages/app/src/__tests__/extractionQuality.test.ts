@@ -16,13 +16,13 @@ import {
   extractAllImages,
   extractCodeBlocks,
   extractApps,
-} from '@/composables/contentExtraction'
+} from '@aiui/app/composables/contentExtraction'
 import {
   extractMagazineSections,
   extractMarkdownLinks,
   extractBoldDomainLinks,
   extractBareDomainLinks,
-} from '@/composables/contentExtraction'
+} from '@aiui/app/composables/contentExtraction'
 import {
   isBookQuery, isBookLikeResponse,
   isTVQuery, isPlaceQuery, isPlaceLikeResponse,
@@ -31,7 +31,7 @@ import {
   isNostrQuery, isNostrLikeResponse,
   isAppLikeResponse, isImageQuery,
   filterTabsByContext, preferredFirstTab,
-} from '@/composables/contentFiltering'
+} from '@aiui/app/composables/contentFiltering'
 
 // ─── Helper: simulate full pipeline ─────────────────────────────
 

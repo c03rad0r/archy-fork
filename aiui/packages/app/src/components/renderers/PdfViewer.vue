@@ -76,6 +76,7 @@
 
 <script setup lang="ts">
 import { ref, watch, onMounted, onBeforeUnmount, shallowRef } from 'vue'
+import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 
 const props = defineProps<{
   url: string
@@ -95,6 +96,8 @@ const error = ref('')
 // Lazy-load pdfjs-dist
 type PDFDocumentProxy = import('pdfjs-dist').PDFDocumentProxy
 const pdfDoc = shallowRef<PDFDocumentProxy | null>(null)
+let loadingTask: import('pdfjs-dist').PDFDocumentLoadingTask | null = null
+let disposed = false
 
 async function loadPdf() {
   loading.value = true
@@ -102,12 +105,11 @@ async function loadPdf() {
   try {
     const pdfjsLib = await import('pdfjs-dist')
     // Set worker source
-    pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
-      'pdfjs-dist/build/pdf.worker.min.mjs',
-      import.meta.url
-    ).toString()
-
-    const doc = await pdfjsLib.getDocument(props.url).promise
+    pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl
+    if (disposed) return
+    loadingTask = pdfjsLib.getDocument({ url: props.url })
+    const doc = await loadingTask.promise
+    if (disposed) return
     pdfDoc.value = doc
     totalPages.value = doc.numPages
     currentPage.value = 1
@@ -169,6 +171,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', handleKeyDown)
-  pdfDoc.value?.destroy()
+  disposed = true
+  void loadingTask?.destroy()
 })
 </script>

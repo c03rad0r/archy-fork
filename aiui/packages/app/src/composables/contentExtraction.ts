@@ -1,9 +1,9 @@
 import type { Film, Song, Podcast, Book, TVSeries, ImageItem, Place } from '@aiui/core/types/content'
 import type { WebSearchResult } from '@aiui/core/types/message'
 import type { MagazineSection } from './contentFiltering'
-import { mockFilms } from '@/mocks/films'
-import { mockSongs } from '@/mocks/songs'
-import { mockPodcasts } from '@/mocks/podcasts'
+import { mockFilms } from '@aiui/app/mocks/films'
+import { mockSongs } from '@aiui/app/mocks/songs'
+import { mockPodcasts } from '@aiui/app/mocks/podcasts'
 
 // Demo-site content pack (operator decision 2026-08-07): [[film:ID]]-style
 // library references resolve against the mock libraries in demo/dev builds
@@ -1336,10 +1336,10 @@ export function extractBareDomainLinks(text: string): WebSearchResult[] {
 
 // ─── App extraction ──────────────────────────────────────────────
 
-import { APP_DATABASE, type AppEntry } from '@/data/apps'
+import { APP_DATABASE, type AppEntry } from '@aiui/app/data/apps'
 import { isAppQuery, isAppLikeResponse, isNostrQuery } from './contentFiltering'
 
-export { type AppEntry } from '@/data/apps'
+export { type AppEntry } from '@aiui/app/data/apps'
 
 /** Extract apps from [[app_ext:...]] tags first, then fall back to keyword matching */
 export function extractApps(text: string, userQuery: string): AppEntry[] {

@@ -1,5 +1,5 @@
 <template>
-  <Teleport to="body">
+  <Teleport defer :to="uiTeleportTarget()">
     <div
       v-if="visible"
       class="fixed inset-0 z-50 flex items-center justify-center p-4"
@@ -78,7 +78,7 @@
         </div>
 
         <p class="text-xs text-white/25 text-center">
-          Data never leaves your device · AES-256-GCM
+          Protects saved chats and keys in this browser · AES-256-GCM
         </p>
       </div>
     </div>
@@ -86,6 +86,8 @@
 </template>
 
 <script setup lang="ts">
+import { uiTeleportTarget } from '@aiui/app/runtime'
+
 import { ref, computed, watch, nextTick } from 'vue'
 
 const props = defineProps<{

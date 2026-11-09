@@ -2,16 +2,16 @@ import { ref } from 'vue'
 import type { Film, Song, Podcast, Book, TVSeries, ImageItem, Place } from '@aiui/core/types/content'
 import type { RecipeData } from './contentExtraction'
 import type { WebSearchResult } from '@aiui/core/types/message'
-import { mockFilms } from '@/mocks/films'
-import { mockSongs } from '@/mocks/songs'
-import { mockPodcasts } from '@/mocks/podcasts'
+import { mockFilms } from '@aiui/app/mocks/films'
+import { mockSongs } from '@aiui/app/mocks/songs'
+import { mockPodcasts } from '@aiui/app/mocks/podcasts'
 
 // Demo-site content pack (operator decision 2026-08-07): the library views
 // fill from mocks in demo/dev builds only; production folds these to empty.
 const demoFilms: Film[] = (import.meta.env.DEV || import.meta.env.VITE_DEMO_CONTENT === 'true') ? mockFilms : []
 const demoSongs: Song[] = (import.meta.env.DEV || import.meta.env.VITE_DEMO_CONTENT === 'true') ? mockSongs : []
 const demoPodcasts: Podcast[] = (import.meta.env.DEV || import.meta.env.VITE_DEMO_CONTENT === 'true') ? mockPodcasts : []
-import { fetchRssFromUrls } from '@/composables/useRssFetch'
+import { fetchRssFromUrls } from '@aiui/app/composables/useRssFetch'
 import {
   extractAllFilms, extractAllSongs, extractAllPodcasts, extractAllBooks,
   extractAllTVSeries, extractAllImages, extractAllPlaces,
@@ -590,6 +590,19 @@ export function useContentPanel() {
     clearAllSelections()
   }
 
+  /** Destroying the native shell ends its node-data session. */
+  function resetSession() {
+    closePanel()
+    for (const bucket of [panelFilms, panelBooks, panelTVSeries, panelImages, panelPlaces, panelSongs, panelPodcasts, panelWebResults, panelRssArticles, panelWebsites, panelRecipes, panelApps, panelCodeBlocks, panelMagazineSections]) bucket.value = []
+    panelTitle.value = ''
+    panelQuery.value = ''
+    panelResponseText.value = ''
+    panelMagazineHeroImage.value = null
+    archyContentActive.value = false
+    archyContentLoading.value = false
+    archySupplied.value = { film: false, song: false, podcast: false, image: false }
+  }
+
   function closePanel() {
     panelOpen.value = false
     clearAllSelections()
@@ -722,6 +735,7 @@ export function useContentPanel() {
     closeMapView,
     enterDesignSystemMode,
     closePanel,
+    resetSession,
     showAllFilms,
     showAllSongs,
     showAllPodcasts,

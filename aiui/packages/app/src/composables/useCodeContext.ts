@@ -1,5 +1,5 @@
 import { ref, computed, shallowRef, readonly } from 'vue'
-import { apiFetch } from '@/utils/api-fetch'
+import { apiFetch } from '@aiui/app/utils/api-fetch'
 
 export interface ProjectInfo {
   name: string

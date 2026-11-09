@@ -43,8 +43,8 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue'
 import type { ImageItem } from '@aiui/core/types/content'
-import { useTheme } from '@/composables/useTheme'
-import { generateImageFallback } from '@/composables/useImageFallback'
+import { useTheme } from '@aiui/app/composables/useTheme'
+import { generateImageFallback } from '@aiui/app/composables/useImageFallback'
 
 const props = defineProps<{ image: ImageItem }>()
 defineEmits<{ select: [image: ImageItem] }>()

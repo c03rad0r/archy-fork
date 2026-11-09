@@ -98,9 +98,9 @@
 
 <script setup lang="ts">
 import { ref, computed } from 'vue'
-import type { RecipeData } from '@/composables/contentExtraction'
-import { useTheme } from '@/composables/useTheme'
-import { generateRecipeFallback } from '@/composables/useImageFallback'
+import type { RecipeData } from '@aiui/app/composables/contentExtraction'
+import { useTheme } from '@aiui/app/composables/useTheme'
+import { generateRecipeFallback } from '@aiui/app/composables/useImageFallback'
 
 const props = withDefaults(defineProps<{
   recipes: RecipeData[]

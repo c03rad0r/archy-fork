@@ -77,7 +77,7 @@
     </main>
 
     <!-- Mobile file preview overlay -->
-    <Teleport to="body">
+    <Teleport defer :to="uiTeleportTarget()">
       <div
         v-if="previewFile && isMobile"
         class="fixed inset-0 z-50 bg-[#0a0a0a] overflow-y-auto"
@@ -89,10 +89,12 @@
 </template>
 
 <script setup lang="ts">
+import { uiTeleportTarget } from '@aiui/app/runtime'
+
 import { ref, computed, onMounted, onUnmounted } from 'vue'
-import FileTree from '@/components/browse/FileTree.vue'
-import FilePreview from '@/components/browse/FilePreview.vue'
-import { apiFetch } from '@/utils/api-fetch'
+import FileTree from '@aiui/app/components/browse/FileTree.vue'
+import FilePreview from '@aiui/app/components/browse/FilePreview.vue'
+import { apiFetch } from '@aiui/app/utils/api-fetch'
 
 interface FileEntry {
   name: string

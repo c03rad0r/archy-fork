@@ -66,7 +66,7 @@
 
         <!-- Source link -->
         <a v-if="section.url"
-           :href="section.url"
+           :href="safeLinkUrl(section.url)"
            target="_blank"
            rel="noopener noreferrer"
            class="inline-flex items-center gap-2 mt-6 min-h-[44px] text-xs transition-colors"
@@ -123,9 +123,10 @@
 </template>
 
 <script setup lang="ts">
+import { safeLinkUrl } from '@aiui/app/utils/html'
 import { computed } from 'vue'
-import type { MagazineSection } from '@/composables/useContentPanel'
-import { useTheme } from '@/composables/useTheme'
+import type { MagazineSection } from '@aiui/app/composables/useContentPanel'
+import { useTheme } from '@aiui/app/composables/useTheme'
 
 const props = defineProps<{
   section: MagazineSection

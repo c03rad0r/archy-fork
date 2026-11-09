@@ -19,7 +19,7 @@
         {{ copied ? 'Copied!' : 'Copy Offer' }}
       </button>
       <a
-        :href="'lightning:' + offer"
+        :href="safeLinkUrl('lightning:' + offer)"
         class="flex-1 py-2 rounded-lg text-xs text-center bg-accent/15 text-accent/80 hover:bg-accent/25 transition-colors"
       >
         Pay with wallet
@@ -29,6 +29,7 @@
 </template>
 
 <script setup lang="ts">
+import { safeLinkUrl } from '@aiui/app/utils/html'
 import { ref, onMounted } from 'vue'
 
 const props = defineProps<{

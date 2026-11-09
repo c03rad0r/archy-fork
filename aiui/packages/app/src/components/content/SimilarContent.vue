@@ -21,8 +21,8 @@
 
 <script setup lang="ts">
 import { onMounted } from 'vue'
-import { useSimilarContent } from '@/composables/useSimilarContent'
-import type { FavoriteType } from '@/stores/favorites'
+import { useSimilarContent } from '@aiui/app/composables/useSimilarContent'
+import type { FavoriteType } from '@aiui/app/stores/favorites'
 
 const props = defineProps<{
   itemId: string

@@ -87,7 +87,7 @@
 
 <script setup lang="ts">
 import { ref } from 'vue'
-import { useMemoryStore, type MemoryItem } from '@/stores/memory'
+import { useMemoryStore, type MemoryItem } from '@aiui/app/stores/memory'
 
 const memoryStore = useMemoryStore()
 

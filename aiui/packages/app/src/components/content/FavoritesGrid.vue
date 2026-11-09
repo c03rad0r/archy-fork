@@ -104,8 +104,8 @@
 
 <script setup lang="ts">
 import { ref, computed } from 'vue'
-import { useTheme } from '@/composables/useTheme'
-import { useFavoritesStore, type FavoriteType } from '@/stores/favorites'
+import { useTheme } from '@aiui/app/composables/useTheme'
+import { useFavoritesStore, type FavoriteType } from '@aiui/app/stores/favorites'
 
 const { isDark } = useTheme()
 const store = useFavoritesStore()

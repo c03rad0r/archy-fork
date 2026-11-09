@@ -394,8 +394,8 @@
 
 <script setup lang="ts">
 import { ref, computed } from 'vue'
-import { useTheme } from '@/composables/useTheme'
-import type { DesignSystemItem } from '@/composables/useContentPanel'
+import { useTheme } from '@aiui/app/composables/useTheme'
+import type { DesignSystemItem } from '@aiui/app/composables/useContentPanel'
 
 const props = defineProps<{ item: DesignSystemItem }>()
 defineEmits<{ back: [] }>()

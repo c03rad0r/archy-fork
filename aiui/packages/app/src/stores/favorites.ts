@@ -27,7 +27,7 @@ function openDB(): Promise<IDBDatabase> {
         store.createIndex('savedAt', 'savedAt', { unique: false })
       }
     }
-    req.onsuccess = () => resolve(req.result)
+    req.onsuccess = () => { req.result.onversionchange = () => req.result.close(); resolve(req.result) }
     req.onerror = () => reject(req.error)
   })
 }
@@ -65,7 +65,7 @@ async function idbDelete(id: string): Promise<void> {
   })
 }
 
-export const useFavoritesStore = defineStore('favorites', () => {
+export const useFavoritesStore = defineStore('aiui:favorites', () => {
   const items = ref<FavoriteItem[]>([])
   const loaded = ref(false)
 

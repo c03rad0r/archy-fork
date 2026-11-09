@@ -1,5 +1,5 @@
 import { ref } from 'vue'
-import type { FavoriteType } from '@/stores/favorites'
+import type { FavoriteType } from '@aiui/app/stores/favorites'
 
 const STORAGE_KEY = 'aiui-content-collections'
 

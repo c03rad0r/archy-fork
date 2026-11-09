@@ -16,7 +16,7 @@
         <p class="guide-intro">
           AIUI is your AI assistant running directly on your Archipelago node. It can see your installed apps,
           read your files, check Bitcoin and Lightning status, and help you manage everything — all privately,
-          with no data leaving your node.
+          with the access you permit. Cloud AI providers receive your messages and authorized context.
         </p>
       </section>
 
@@ -220,8 +220,8 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { useChatStore } from '@/stores/chat'
-import { DEMO_CONTENT_ENABLED } from '@/utils/demoContent'
+import { useChatStore } from '@aiui/app/stores/chat'
+import { DEMO_CONTENT_ENABLED } from '@aiui/app/utils/demoContent'
 
 const router = useRouter()
 const chatStore = useChatStore()

@@ -94,8 +94,8 @@
 
 <script setup lang="ts">
 import { ref } from 'vue'
-import { useTheme } from '@/composables/useTheme'
-import { useNostrIdentity } from '@/composables/useNostrIdentity'
+import { useTheme } from '@aiui/app/composables/useTheme'
+import { useNostrIdentity } from '@aiui/app/composables/useNostrIdentity'
 
 const { isDark } = useTheme()
 const {

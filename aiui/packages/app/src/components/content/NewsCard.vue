@@ -46,9 +46,9 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue'
 import type { WebSearchResult } from '@aiui/core/types/message'
-import { useTheme } from '@/composables/useTheme'
-import { isSafeUrl, formatDomain } from '@/utils/html'
-import { generateNewsFallback } from '@/composables/useImageFallback'
+import { useTheme } from '@aiui/app/composables/useTheme'
+import { isSafeUrl, formatDomain } from '@aiui/app/utils/html'
+import { generateNewsFallback } from '@aiui/app/composables/useImageFallback'
 
 const props = defineProps<{ article: WebSearchResult }>()
 defineEmits<{ 'select-article': [article: WebSearchResult] }>()

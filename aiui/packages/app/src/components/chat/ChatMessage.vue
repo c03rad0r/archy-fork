@@ -386,39 +386,40 @@
 </template>
 
 <script setup lang="ts">
+import { sanitizeRichHtml } from '@aiui/app/utils/html'
 import { computed, ref, nextTick, watch } from 'vue'
 import MarkdownIt from 'markdown-it'
-import { hasMath, renderMathInHtml } from '@/composables/useMathRenderer'
-import { hasMermaid, renderMermaidBlocks } from '@/composables/useMermaidRenderer'
-import ContextMenu from '@/components/ui/ContextMenu.vue'
-import ContextMenuItem from '@/components/ui/ContextMenuItem.vue'
+import { hasMath, renderMathInHtml } from '@aiui/app/composables/useMathRenderer'
+import { hasMermaid, renderMermaidBlocks } from '@aiui/app/composables/useMermaidRenderer'
+import ContextMenu from '@aiui/app/components/ui/ContextMenu.vue'
+import ContextMenuItem from '@aiui/app/components/ui/ContextMenuItem.vue'
 import type { Message, WebSearchResult } from '@aiui/core/types/message'
 import type { Film, Song, Podcast, Book, TVSeries, ImageItem, Place } from '@aiui/core/types/content'
-import { useContentPanel, type MagazineSection } from '@/composables/useContentPanel'
-import { useCodeContext } from '@/composables/useCodeContext'
-import FilmCard from '@/components/content/FilmCard.vue'
-import BookCard from '@/components/content/BookCard.vue'
-import TVSeriesCard from '@/components/content/TVSeriesCard.vue'
-import SongCard from '@/components/content/SongCard.vue'
-import PodcastCard from '@/components/content/PodcastCard.vue'
-import PlaceCard from '@/components/content/PlaceCard.vue'
-import NewsCard from '@/components/content/NewsCard.vue'
-import NostrEmbed from '@/components/chat/NostrEmbed.vue'
-import CashuToken from '@/components/chat/CashuToken.vue'
-import { extractCashuTokens } from '@/utils/cashu'
-import { extractRecipes, extractEvents } from '@/composables/contentExtraction'
-import RecipeCard from '@/components/renderers/RecipeCard.vue'
-import EventCard from '@/components/renderers/EventCard.vue'
-import InteractiveTable from '@/components/renderers/InteractiveTable.vue'
-import TimelineRenderer from '@/components/renderers/TimelineRenderer.vue'
-import CodeRunner from '@/components/renderers/CodeRunner.vue'
-import BitcoinAddressCard from '@/components/renderers/BitcoinAddressCard.vue'
-import Bolt11InvoiceCard from '@/components/renderers/Bolt11InvoiceCard.vue'
-import Bolt12OfferCard from '@/components/renderers/Bolt12OfferCard.vue'
-import MempoolTxCard from '@/components/renderers/MempoolTxCard.vue'
-import { detectBitcoinAddresses, detectBolt11Invoices, detectBolt12Offers, detectTxIds } from '@/composables/useBitcoinDetector'
-import { extractTables } from '@/composables/useTableExtractor'
-import { extractRunnableCodeBlocks } from '@/composables/useCodeBlockExtractor'
+import { useContentPanel, type MagazineSection } from '@aiui/app/composables/useContentPanel'
+import { useCodeContext } from '@aiui/app/composables/useCodeContext'
+import FilmCard from '@aiui/app/components/content/FilmCard.vue'
+import BookCard from '@aiui/app/components/content/BookCard.vue'
+import TVSeriesCard from '@aiui/app/components/content/TVSeriesCard.vue'
+import SongCard from '@aiui/app/components/content/SongCard.vue'
+import PodcastCard from '@aiui/app/components/content/PodcastCard.vue'
+import PlaceCard from '@aiui/app/components/content/PlaceCard.vue'
+import NewsCard from '@aiui/app/components/content/NewsCard.vue'
+import NostrEmbed from '@aiui/app/components/chat/NostrEmbed.vue'
+import CashuToken from '@aiui/app/components/chat/CashuToken.vue'
+import { extractCashuTokens } from '@aiui/app/utils/cashu'
+import { extractRecipes, extractEvents } from '@aiui/app/composables/contentExtraction'
+import RecipeCard from '@aiui/app/components/renderers/RecipeCard.vue'
+import EventCard from '@aiui/app/components/renderers/EventCard.vue'
+import InteractiveTable from '@aiui/app/components/renderers/InteractiveTable.vue'
+import TimelineRenderer from '@aiui/app/components/renderers/TimelineRenderer.vue'
+import CodeRunner from '@aiui/app/components/renderers/CodeRunner.vue'
+import BitcoinAddressCard from '@aiui/app/components/renderers/BitcoinAddressCard.vue'
+import Bolt11InvoiceCard from '@aiui/app/components/renderers/Bolt11InvoiceCard.vue'
+import Bolt12OfferCard from '@aiui/app/components/renderers/Bolt12OfferCard.vue'
+import MempoolTxCard from '@aiui/app/components/renderers/MempoolTxCard.vue'
+import { detectBitcoinAddresses, detectBolt11Invoices, detectBolt12Offers, detectTxIds } from '@aiui/app/composables/useBitcoinDetector'
+import { extractTables } from '@aiui/app/composables/useTableExtractor'
+import { extractRunnableCodeBlocks } from '@aiui/app/composables/useCodeBlockExtractor'
 
 const props = withDefaults(
   defineProps<{
@@ -604,14 +605,14 @@ const renderedMarkdown = ref('')
 // Render math/mermaid after markdown, batch on content change
 watch(baseMarkdown, async (html) => {
   let result = html
-  renderedMarkdown.value = html // Show immediately
+  renderedMarkdown.value = sanitizeRichHtml(html) // Show immediately
   if (hasMath(displayText.value)) {
     result = await renderMathInHtml(result)
   }
   if (hasMermaid(displayText.value)) {
     result = await renderMermaidBlocks(result)
   }
-  renderedMarkdown.value = result
+  renderedMarkdown.value = sanitizeRichHtml(result)
 }, { immediate: true })
 
 const formattedTime = computed(() => {

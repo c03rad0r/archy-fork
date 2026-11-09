@@ -1,6 +1,6 @@
 import type { AIAdapter, ChatOptions } from './types'
-import { getApiKey } from '@/utils/key-vault'
-import { apiFetch } from '@/utils/api-fetch'
+import { getApiKey } from '@aiui/app/utils/key-vault'
+import { apiFetch } from '@aiui/app/utils/api-fetch'
 
 const OPENROUTER_PATH = '/api/openrouter'
 

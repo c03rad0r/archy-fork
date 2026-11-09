@@ -1,8 +1,9 @@
+import { isEmbeddedUI, isNativeUI } from '@aiui/app/runtime'
 import { defineStore } from 'pinia'
 import { ref, computed, watch } from 'vue'
 import type { Message, Conversation, WebSearchResult } from '@aiui/core/types/message'
-import { apiFetch } from '@/utils/api-fetch'
-import { DEMO_CONTENT_ENABLED } from '@/utils/demoContent'
+import { apiFetch } from '@aiui/app/utils/api-fetch'
+import { DEMO_CONTENT_ENABLED } from '@aiui/app/utils/demoContent'
 
 function generateId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -19,9 +20,9 @@ import {
   loadAllConversations as idbLoadAll,
   deleteConversation as idbDelete,
   isIDBAvailable,
-} from '@/utils/idb-storage'
+} from '@aiui/app/utils/idb-storage'
 
-const isDev = import.meta.env.DEV
+const isDev = import.meta.env.DEV && !isNativeUI()
 const useIDB = isIDBAvailable()
 
 // ─── Dev-chats server middleware (file-based fallback) ────────
@@ -97,7 +98,7 @@ function immediateIDBSave(conv: Conversation) {
 }
 
 /** Flush all pending debounced saves — called on page unload. */
-function flushPendingSaves() {
+export function flushPendingSaves() {
   for (const [id, timer] of idbSaveTimers) {
     clearTimeout(timer)
     idbSaveTimers.delete(id)
@@ -120,7 +121,7 @@ if (typeof window !== 'undefined') {
 
 // ─── Store definition ─────────────────────────────────────────
 
-export const useChatStore = defineStore('chat', () => {
+export const useChatStore = defineStore('aiui:chat', () => {
   const conversations = ref<Map<string, Conversation>>(new Map())
   const activeConversationId = ref<string | null>(null)
   const isStreaming = ref(false)
@@ -138,7 +139,7 @@ export const useChatStore = defineStore('chat', () => {
   // localStorage, so it can never change the standalone (non-embedded) app's
   // own persisted default. A user who manually collapses while embedded still
   // gets that choice persisted for next time, same as before this change.
-  const _startExpanded = new URLSearchParams(window.location.search).has('chatExpanded')
+  const _startExpanded = isEmbeddedUI() || new URLSearchParams(window.location.search).has('chatExpanded')
   const chatCollapsed = ref(_startExpanded ? false : localStorage.getItem('aiui-chat-collapsed') !== 'false')
   const showHistory = ref(false)
 
@@ -411,7 +412,7 @@ export const useChatStore = defineStore('chat', () => {
   async function loadSeedChats(): Promise<number> {
     if (!DEMO_CONTENT_ENABLED) return 0
     try {
-      const { seedPromptsToConversation } = await import('@/__tests__/fixtures/seedPrompts')
+      const { seedPromptsToConversation } = await import('@aiui/app/__tests__/fixtures/seedPrompts')
       const conv = seedPromptsToConversation() as Conversation
 
       if (conversations.value.has(conv.id)) {
@@ -436,7 +437,7 @@ export const useChatStore = defineStore('chat', () => {
   async function loadNodeDemoChat(): Promise<number> {
     if (!DEMO_CONTENT_ENABLED) return 0
     try {
-      const { nodeDemoToConversation } = await import('@/__tests__/fixtures/nodeDemoPrompts')
+      const { nodeDemoToConversation } = await import('@aiui/app/__tests__/fixtures/nodeDemoPrompts')
       const conv = nodeDemoToConversation() as Conversation
 
       if (conversations.value.has(conv.id)) {
@@ -458,7 +459,7 @@ export const useChatStore = defineStore('chat', () => {
   /** Load guide conversation (auto-loaded on first visit) */
   async function loadGuide(): Promise<void> {
     try {
-      const { guideToConversation } = await import('@/__tests__/fixtures/guideConversation')
+      const { guideToConversation } = await import('@aiui/app/__tests__/fixtures/guideConversation')
       const conv = guideToConversation() as Conversation
 
       if (conversations.value.has(conv.id)) {
@@ -493,7 +494,7 @@ export const useChatStore = defineStore('chat', () => {
       return
     }
     try {
-      const { guideToConversation } = await import('@/__tests__/fixtures/guideConversation')
+      const { guideToConversation } = await import('@aiui/app/__tests__/fixtures/guideConversation')
       const guide = guideToConversation() as Conversation
       const merged = new Map(conversations.value)
       if (!merged.has(guide.id)) {
@@ -501,7 +502,7 @@ export const useChatStore = defineStore('chat', () => {
         immediateIDBSave(guide)
       }
       if (wantDemo && !merged.has('node-demo')) {
-        const { nodeDemoToConversation } = await import('@/__tests__/fixtures/nodeDemoPrompts')
+        const { nodeDemoToConversation } = await import('@aiui/app/__tests__/fixtures/nodeDemoPrompts')
         const demo = nodeDemoToConversation() as Conversation
         merged.set(demo.id, demo)
         immediateIDBSave(demo)

@@ -61,9 +61,10 @@
 </template>
 
 <script setup lang="ts">
+import { sanitizeRichHtml } from '@aiui/app/utils/html'
 import { ref, computed } from 'vue'
 import MarkdownIt from 'markdown-it'
-import { useComparisonMode } from '@/composables/useComparisonMode'
+import { useComparisonMode } from '@aiui/app/composables/useComparisonMode'
 
 const { model1, model2, response1, response2, isStreaming1, isStreaming2, error1, error2 } = useComparisonMode()
 
@@ -74,6 +75,6 @@ const model1Label = computed(() => `${model1.value.provider}/${model1.value.mode
 const model2Label = computed(() => `${model2.value.provider}/${model2.value.model}`.split('/').pop() ?? 'Model 2')
 
 const md = new MarkdownIt({ html: false, linkify: true, breaks: true })
-const rendered1 = computed(() => md.render(response1.value))
-const rendered2 = computed(() => md.render(response2.value))
+const rendered1 = computed(() => sanitizeRichHtml(md.render(response1.value)))
+const rendered2 = computed(() => sanitizeRichHtml(md.render(response2.value)))
 </script>

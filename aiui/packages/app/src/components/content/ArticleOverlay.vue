@@ -1,5 +1,5 @@
 <template>
-  <Teleport to="body">
+  <Teleport defer :to="uiTeleportTarget()">
     <Transition name="app-launcher">
       <div
         v-if="store.isOpen"
@@ -43,7 +43,7 @@
             </span>
             <a
               v-if="store.url"
-              :href="store.url"
+              :href="safeLinkUrl(isSafeUrl(store.url) ? store.url : undefined)"
               target="_blank"
               rel="noopener noreferrer"
               class="flex items-center justify-center w-9 h-9 rounded-lg transition-colors shrink-0"
@@ -88,7 +88,7 @@
                 <div v-html="sanitizedContent" />
               </article>
               <a
-                :href="store.url ?? undefined"
+                :href="safeLinkUrl(store.url ?? undefined)"
                 target="_blank"
                 rel="noopener noreferrer"
                 class="inline-flex items-center gap-1.5 mt-4 text-sm"
@@ -101,7 +101,9 @@
               </a>
             </div>
             <iframe
-              v-else-if="store.url"
+        sandbox="allow-scripts"
+        referrerpolicy="no-referrer"
+              v-else-if="isSafeUrl(store.url)"
               ref="iframeRef"
               :key="iframeRefreshKey"
               :src="store.url"
@@ -118,10 +120,13 @@
 </template>
 
 <script setup lang="ts">
+import { safeLinkUrl } from '@aiui/app/utils/html'
+import { uiTeleportTarget } from '@aiui/app/runtime'
+
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
-import { useArticleOverlayStore } from '@/stores/articleOverlay'
-import { useTheme } from '@/composables/useTheme'
-import { isSafeImgSrc, sanitizeHtml, escapeHtml } from '@/utils/html'
+import { useArticleOverlayStore } from '@aiui/app/stores/articleOverlay'
+import { useTheme } from '@aiui/app/composables/useTheme'
+import { isSafeUrl, isSafeImgSrc, sanitizeHtml, escapeHtml } from '@aiui/app/utils/html'
 
 const store = useArticleOverlayStore()
 const { isDark } = useTheme()

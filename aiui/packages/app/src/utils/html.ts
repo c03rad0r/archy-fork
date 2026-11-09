@@ -9,7 +9,7 @@ export function isSafeImgSrc(src: string): boolean {
 }
 
 /** Type-guard variant: check if value is a defined, safe http(s) URL */
-export function isSafeUrl(u: string | undefined): u is string {
+export function isSafeUrl(u: string | null | undefined): u is string {
   return !!u && typeof u === 'string' && /^https?:\/\//i.test(u.trim())
 }
 
@@ -37,4 +37,24 @@ export function formatDomain(url: string): string {
   } catch {
     return url
   }
+}
+
+/** Rich text may contain math and static SVG, but never active HTML or URLs. */
+export function sanitizeRichHtml(html: string): string {
+  return DOMPurify.sanitize(html, {
+    USE_PROFILES: { html: true, svg: true, mathMl: true },
+    FORBID_TAGS: ['style', 'script', 'iframe', 'object', 'embed', 'form', 'input', 'button', 'textarea', 'select', 'foreignObject'],
+    FORBID_ATTR: ['style', 'srcdoc', 'formaction', 'target'],
+    SANITIZE_DOM: true, // Preserve safe SVG marker/heading IDs and their references.
+  })
+}
+
+/** Vue escapes attribute syntax but does not reject executable URL schemes. */
+export function safeLinkUrl(value: unknown): string | undefined {
+  if (typeof value !== 'string' || !value.trim()) return undefined
+  try {
+    const url = new URL(value, window.location.origin)
+    return ['http:', 'https:', 'lightning:', 'bitcoin:', 'nostr:', 'fedi:', 'web+cashu:', 'mailto:', 'tel:'].includes(url.protocol)
+      ? value.trim() : undefined
+  } catch { return undefined }
 }

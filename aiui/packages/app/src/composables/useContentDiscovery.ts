@@ -1,5 +1,5 @@
 import { ref, computed } from 'vue'
-import { useFavoritesStore, type FavoriteItem, type FavoriteType } from '@/stores/favorites'
+import { useFavoritesStore, type FavoriteItem, type FavoriteType } from '@aiui/app/stores/favorites'
 
 // M13.1 — "For You" feed
 export function useForYouFeed() {

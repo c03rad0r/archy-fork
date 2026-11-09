@@ -1,8 +1,9 @@
+import { uiRoot } from '@aiui/app/runtime'
 import { ref, computed, watch } from 'vue'
 import { defineStore } from 'pinia'
-import type { ContentTab } from '@/composables/contentFiltering'
-import { storeApiKey, getApiKey, deleteApiKey } from '@/utils/key-vault'
-import { hasSessionKey } from '@/utils/crypto'
+import type { ContentTab } from '@aiui/app/composables/contentFiltering'
+import { storeApiKey, getApiKey, deleteApiKey } from '@aiui/app/utils/key-vault'
+import { hasSessionKey } from '@aiui/app/utils/crypto'
 
 const STORAGE_KEY = 'aiui-settings'
 
@@ -55,10 +56,9 @@ const DEFAULT_SETTINGS: AppSettings = {
   useOwnApiKey: false,
 }
 
-/** Captured by the one-time plaintext migration inside `loadSettings`. */
-let legacyClaudeKey = ''
-
-export const useSettingsStore = defineStore('settings', () => {
+export const useSettingsStore = defineStore('aiui:settings', () => {
+  // Transfer legacy plaintext only into this store lifetime.
+  let legacyClaudeKey = ''
   const settings = ref<AppSettings>(loadSettings())
 
   // The Claude API key — memory-only. Persisted ENCRYPTED in the key-vault
@@ -127,7 +127,7 @@ export const useSettingsStore = defineStore('settings', () => {
 
   // Apply CSS variables when settings change
   function applyCssVars() {
-    const root = document.documentElement
+    const root = uiRoot()
 
     // Accent colour
     root.style.setProperty('--color-accent', settings.value.accentColor)

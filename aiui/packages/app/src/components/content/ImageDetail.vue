@@ -56,7 +56,7 @@
 
       <div class="pt-2">
         <a
-          :href="image.url"
+          :href="safeLinkUrl(image.url)"
           target="_blank"
           rel="noopener"
           class="inline-flex items-center gap-2 px-4 min-h-[44px] rounded-xl text-xs font-medium transition-colors"
@@ -75,9 +75,10 @@
 </template>
 
 <script setup lang="ts">
+import { safeLinkUrl } from '@aiui/app/utils/html'
 import { ref } from 'vue'
 import type { ImageItem } from '@aiui/core/types/content'
-import { useTheme } from '@/composables/useTheme'
+import { useTheme } from '@aiui/app/composables/useTheme'
 
 defineProps<{ image: ImageItem }>()
 defineEmits<{ back: [] }>()

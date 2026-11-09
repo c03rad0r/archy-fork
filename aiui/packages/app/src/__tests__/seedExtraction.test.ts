@@ -24,7 +24,7 @@ import {
   stripContentTags,
   stripRecipeTags,
   stripEventTags,
-} from '@/composables/contentExtraction'
+} from '@aiui/app/composables/contentExtraction'
 
 // ─── Extraction count validation ─────────────────────────────
 

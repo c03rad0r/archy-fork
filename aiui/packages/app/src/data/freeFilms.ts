@@ -1,9 +1,10 @@
+import { assetBase } from '@aiui/app/runtime'
 // Free documentary films from InDeeHub prototype
 // Combined catalog: InDeeHub originals + TopDocumentaryFilms (YouTube)
 
 import type { Film, FilmSource } from '@aiui/core/types/content'
 
-const B = import.meta.env.BASE_URL + 'assets/img/films'
+const B = assetBase() + 'assets/img/films'
 const YT_THUMB = 'https://img.youtube.com/vi'
 
 function yt(embedUrl: string): FilmSource {

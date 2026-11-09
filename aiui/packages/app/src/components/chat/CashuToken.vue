@@ -74,8 +74,8 @@
 
 <script setup lang="ts">
 import { ref, computed } from 'vue'
-import { useTheme } from '@/composables/useTheme'
-import { parseCashuToken, formatMintUrl, formatCashuAmount } from '@/utils/cashu'
+import { useTheme } from '@aiui/app/composables/useTheme'
+import { parseCashuToken, formatMintUrl, formatCashuAmount } from '@aiui/app/utils/cashu'
 
 const { isDark } = useTheme()
 

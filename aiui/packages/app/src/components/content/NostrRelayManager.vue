@@ -113,8 +113,8 @@
 
 <script setup lang="ts">
 import { ref, reactive } from 'vue'
-import { useNostr } from '@/composables/useNostr'
-import { useNostrIdentity } from '@/composables/useNostrIdentity'
+import { useNostr } from '@aiui/app/composables/useNostr'
+import { useNostrIdentity } from '@aiui/app/composables/useNostrIdentity'
 
 const { relayStates, addRelay, removeRelay, toggleRelayRead, toggleRelayWrite, testRelay, importNIP65Relays, fetchNote } = useNostr()
 const { isLoggedIn, pubkey } = useNostrIdentity()

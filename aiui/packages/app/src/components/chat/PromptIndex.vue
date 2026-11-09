@@ -39,7 +39,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import type { Message } from '@aiui/core/types/message'
-import { useContentPanel } from '@/composables/useContentPanel'
+import { useContentPanel } from '@aiui/app/composables/useContentPanel'
 
 interface PromptPair {
   userMsg: Message

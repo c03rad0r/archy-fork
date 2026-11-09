@@ -114,6 +114,7 @@
 </template>
 
 <script setup lang="ts">
+import { sanitizeRichHtml, escapeHtml } from '@aiui/app/utils/html'
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import MarkdownIt from 'markdown-it'
 
@@ -165,7 +166,7 @@ md.renderer.rules.link_open = function (tokens, idx, options, env, self) {
   return defaultLinkOpen(tokens, idx, options, env, self)
 }
 
-const renderedHtml = computed(() => md.render(props.content))
+const renderedHtml = computed(() => sanitizeRichHtml(md.render(props.content)))
 
 // Extract headings for TOC
 interface Heading {
@@ -237,8 +238,9 @@ function scrollToHeading(id: string) {
 function printArticle() {
   const printWindow = window.open('', '_blank')
   if (!printWindow) return
+  printWindow.opener = null
   printWindow.document.write(`<!DOCTYPE html>
-<html><head><title>${props.title || 'Article'}</title>
+<html><head><title>${escapeHtml(props.title || 'Article')}</title>
 <style>
   body { font-family: Georgia, serif; max-width: 700px; margin: 2em auto; padding: 0 1em; line-height: 1.7; color: #222; }
   h1 { font-size: 1.8em; margin-bottom: 0.5em; }
@@ -250,7 +252,7 @@ function printArticle() {
   img { max-width: 100%; }
   a { color: #0066cc; }
 </style></head><body>
-${props.title ? `<h1>${props.title}</h1>` : ''}
+${props.title ? `<h1>${escapeHtml(props.title)}</h1>` : ''}
 ${renderedHtml.value}
 </body></html>`)
   printWindow.document.close()

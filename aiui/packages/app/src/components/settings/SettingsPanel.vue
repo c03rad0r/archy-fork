@@ -357,9 +357,10 @@
 </template>
 
 <script setup lang="ts">
+import { wipeAIUIData } from '@aiui/app/utils/wipe-data'
 import { ref, computed, onMounted } from 'vue'
-import { useSettingsStore } from '@/stores/settings'
-import type { ContentTab } from '@/composables/contentFiltering'
+import { useSettingsStore } from '@aiui/app/stores/settings'
+import type { ContentTab } from '@aiui/app/composables/contentFiltering'
 
 defineEmits<{ close: [] }>()
 
@@ -556,41 +557,7 @@ const confirmWipe = ref(false)
 const wipeApiKeys = ref(false)
 
 async function wipeData() {
-  // Clear localStorage (except API keys if unchecked)
-  const keysToKeep: string[] = []
-  if (!wipeApiKeys.value) {
-    for (let i = 0; i < localStorage.length; i++) {
-      const key = localStorage.key(i)
-      if (key?.includes('api-key') || key?.includes('vault')) {
-        keysToKeep.push(key)
-      }
-    }
-  }
-
-  const preserved = new Map<string, string>()
-  for (const key of keysToKeep) {
-    preserved.set(key, localStorage.getItem(key) ?? '')
-  }
-
-  localStorage.clear()
-
-  for (const [key, value] of preserved) {
-    localStorage.setItem(key, value)
-  }
-
-  // Clear IDB
-  const dbs = await indexedDB.databases()
-  for (const db of dbs) {
-    if (db.name) indexedDB.deleteDatabase(db.name)
-  }
-
-  // Clear SW cache
-  if ('caches' in window) {
-    const names = await caches.keys()
-    for (const name of names) {
-      await caches.delete(name)
-    }
-  }
+  await wipeAIUIData(wipeApiKeys.value)
 
   window.location.reload()
 }

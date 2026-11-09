@@ -69,7 +69,7 @@ export function extractVariables(content: string): string[] {
   return [...new Set(matches.map(m => m.slice(2, -2).trim()))]
 }
 
-export const usePromptTemplateStore = defineStore('promptTemplates', () => {
+export const usePromptTemplateStore = defineStore('aiui:promptTemplates', () => {
   const templates = ref<PromptTemplate[]>(loadFromStorage())
 
   const sortedTemplates = computed(() =>

@@ -93,9 +93,9 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue'
 import type { WebSearchResult } from '@aiui/core/types/message'
-import { useTheme } from '@/composables/useTheme'
-import { useContentPanel } from '@/composables/useContentPanel'
-import { generateNewsFallback, generateWebsiteFallback } from '@/composables/useImageFallback'
+import { useTheme } from '@aiui/app/composables/useTheme'
+import { useContentPanel } from '@aiui/app/composables/useContentPanel'
+import { generateNewsFallback, generateWebsiteFallback } from '@aiui/app/composables/useImageFallback'
 
 const props = withDefaults(defineProps<{
   articles: WebSearchResult[]

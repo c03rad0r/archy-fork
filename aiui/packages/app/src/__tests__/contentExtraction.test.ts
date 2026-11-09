@@ -22,7 +22,7 @@ import {
   extractFilmIds,
   extractSongIds,
   extractPodcastIds,
-} from '@/composables/contentExtraction'
+} from '@aiui/app/composables/contentExtraction'
 
 // ─── Films ────────────────────────────────────────────────────────
 

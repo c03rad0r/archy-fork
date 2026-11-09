@@ -158,8 +158,8 @@
 
 <script setup lang="ts">
 import { ref, computed, nextTick, onMounted } from 'vue'
-import { useTheme } from '@/composables/useTheme'
-import { useCodeContext, type ProjectInfo } from '@/composables/useCodeContext'
+import { useTheme } from '@aiui/app/composables/useTheme'
+import { useCodeContext, type ProjectInfo } from '@aiui/app/composables/useCodeContext'
 import FileTreeNode from './FileTreeNode.vue'
 
 defineProps<{

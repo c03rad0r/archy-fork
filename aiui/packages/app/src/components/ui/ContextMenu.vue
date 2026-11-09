@@ -1,5 +1,5 @@
 <template>
-  <Teleport to="body">
+  <Teleport defer :to="uiTeleportTarget()">
     <div
       v-if="isOpen"
       class="fixed inset-0 z-[9998]"
@@ -22,6 +22,8 @@
 </template>
 
 <script setup lang="ts">
+import { uiTeleportTarget } from '@aiui/app/runtime'
+
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 
 const isOpen = ref(false)

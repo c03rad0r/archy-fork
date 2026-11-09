@@ -132,6 +132,8 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | null> {
  * sanitizes it (strips sensitive fields), and responds.
  */
 export class ContextBroker {
+  private nativeReply: ((message: ArchyResponse) => void) | null = null
+  private active = false
   private iframe: Ref<HTMLIFrameElement | null>
   private allowedOrigin: string
   private listener: ((e: MessageEvent) => void) | null = null
@@ -183,20 +185,35 @@ export class ContextBroker {
     }
   }
 
+  static native(reply: (message: ArchyResponse) => void) {
+    const broker = new ContextBroker({ value: null } as Ref<HTMLIFrameElement | null>, window.location.origin)
+    broker.nativeReply = reply
+    return broker
+  }
+
+  /** Called only by the reviewed native UI, never by window messages. */
+  receiveNative(message: AIUIRequest) {
+    if (this.nativeReply && this.active) this.handleRequest(message)
+  }
+
   start() {
+    if (this.active) return
+    this.active = true
     // Grants live on the NODE, not in this browser. localStorage is per-origin
     // and a node answers on several addresses (LAN, Tailscale, <host>.local),
     // so a perfectly granted permission can read as denied at a second origin.
     // Reconcile ONCE here rather than inside each permission gate: the gates
     // are on the hot path, and an await there would add an RPC to every
     // content and context request.
-    void useAIPermissionsStore().hydrate()
+    void useAIPermissionsStore().hydrate().then(() => { if (this.active) this.sendPermissionsUpdate() })
 
+    if (this.nativeReply) return
     this.listener = (e: MessageEvent) => this.handleMessage(e)
     window.addEventListener('message', this.listener)
   }
 
   stop() {
+    this.active = false
     if (this.listener) {
       window.removeEventListener('message', this.listener)
       this.listener = null
@@ -224,21 +241,22 @@ export class ContextBroker {
   }
 
   private handleMessage(event: MessageEvent) {
-    if (event.origin !== this.allowedOrigin) return
+    if (event.origin !== this.allowedOrigin || event.source !== this.iframe.value?.contentWindow) return
+    this.handleRequest(event.data as AIUIRequest)
+  }
 
-    const msg = event.data as AIUIRequest
+  private handleRequest(msg: AIUIRequest) {
     if (!msg || typeof msg.type !== 'string') return
 
     switch (msg.type) {
       case 'ready':
-        this.sendPermissionsUpdate()
+        if (useAIPermissionsStore().hydrated) this.sendPermissionsUpdate()
         this.sendTheme()
         break
       case 'context:request':
         this.handleContextRequest(msg.id, msg.category, msg.query)
         break
       case 'action:request':
-        if (msg.action === 'prepare-website' && event.source !== this.iframe.value?.contentWindow) return
         this.handleActionRequest(msg.id, msg.action, msg.params)
         break
       case 'theme:request':
@@ -1155,6 +1173,7 @@ export class ContextBroker {
   }
 
   private postToIframe(msg: ArchyResponse) {
+    if (this.nativeReply) { this.nativeReply(msg); return }
     if (!this.iframe.value?.contentWindow) return
     this.iframe.value.contentWindow.postMessage(msg, this.allowedOrigin)
   }

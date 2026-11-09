@@ -38,7 +38,7 @@
 </template>
 
 <script setup lang="ts">
-import type { EventData } from '@/composables/contentExtraction'
+import type { EventData } from '@aiui/app/composables/contentExtraction'
 
 defineProps<{
   events: EventData[]

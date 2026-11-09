@@ -155,5 +155,5 @@ import { AIUIProvider } from '@aiui/widget/react'
 
 <script setup lang="ts">
 import { RouterLink } from 'vue-router'
-import AIUIWidget from '@/components/widget/AIUIWidget.vue'
+import AIUIWidget from '@aiui/app/components/widget/AIUIWidget.vue'
 </script>

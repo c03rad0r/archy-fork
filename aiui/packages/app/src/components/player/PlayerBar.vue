@@ -192,8 +192,8 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted, watch, nextTick } from 'vue'
-import { usePlayer } from '@/composables/usePlayer'
-import { fetchMusicCover } from '@/composables/useImageFallback'
+import { usePlayer } from '@aiui/app/composables/usePlayer'
+import { fetchMusicCover } from '@aiui/app/composables/useImageFallback'
 
 const props = withDefaults(defineProps<{
   variant?: 'fixed' | 'inline'

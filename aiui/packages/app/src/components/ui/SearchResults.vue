@@ -60,8 +60,8 @@
 
 <script setup lang="ts">
 import { ref, computed } from 'vue'
-import { useTheme } from '@/composables/useTheme'
-import type { SearchResult } from '@/composables/useFederatedSearch'
+import { useTheme } from '@aiui/app/composables/useTheme'
+import type { SearchResult } from '@aiui/app/composables/useFederatedSearch'
 
 const props = defineProps<{
   results: SearchResult[]

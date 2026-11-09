@@ -377,21 +377,23 @@
 </template>
 
 <script setup lang="ts">
+import { assetBase, isEmbeddedUI } from '@aiui/app/runtime'
+
 import { computed, ref, onMounted, onUnmounted, watch } from 'vue'
-import { useChatStore } from '@/stores/chat'
-import { useTheme } from '@/composables/useTheme'
-import { useAI } from '@/composables/useAI'
-import { useContentPanel, type ContentTab } from '@/composables/useContentPanel'
-import { useVisualViewport } from '@/composables/useVisualViewport'
-import ChatWindow from '@/components/chat/ChatWindow.vue'
-import ContentGridView from '@/components/content/ContentGridView.vue'
-import DetailView from '@/components/content/DetailView.vue'
-import CloseButton from '@/components/content/CloseButton.vue'
-import ContextLoader from '@/components/content/ContextLoader.vue'
-import ErrorBoundary from '@/components/ui/ErrorBoundary.vue'
-import PlayerBar from '@/components/player/PlayerBar.vue'
-import { usePlayer } from '@/composables/usePlayer'
-import { useCodeContext } from '@/composables/useCodeContext'
+import { useChatStore } from '@aiui/app/stores/chat'
+import { useTheme } from '@aiui/app/composables/useTheme'
+import { useAI } from '@aiui/app/composables/useAI'
+import { useContentPanel, type ContentTab } from '@aiui/app/composables/useContentPanel'
+import { useVisualViewport } from '@aiui/app/composables/useVisualViewport'
+import ChatWindow from '@aiui/app/components/chat/ChatWindow.vue'
+import ContentGridView from '@aiui/app/components/content/ContentGridView.vue'
+import DetailView from '@aiui/app/components/content/DetailView.vue'
+import CloseButton from '@aiui/app/components/content/CloseButton.vue'
+import ContextLoader from '@aiui/app/components/content/ContextLoader.vue'
+import ErrorBoundary from '@aiui/app/components/ui/ErrorBoundary.vue'
+import PlayerBar from '@aiui/app/components/player/PlayerBar.vue'
+import { usePlayer } from '@aiui/app/composables/usePlayer'
+import { useCodeContext } from '@aiui/app/composables/useCodeContext'
 
 const { hasTrack: playerActive } = usePlayer()
 const chatStore = useChatStore()
@@ -399,12 +401,12 @@ const { activeFile: codeActiveFile, isCodeMode, exitCodeMode, clearActiveFile: c
 const { isDark } = useTheme()
 
 // Detect if running inside Archy's iframe — transparent bg, hide player bar
-const isEmbedded = !!(window as unknown as Record<string, unknown>).__AIUI_EMBEDDED__
+const isEmbedded = isEmbeddedUI()
 
 // Background image URL — use BASE_URL for correct path in all deployments
 // 2912×1632 jpg was 1052K — visible as a slow paint over Tailscale/Tor.
 // The webp (1920w, q82) is 478K with no visible difference behind glass.
-const bgImageUrl = `${import.meta.env.BASE_URL}assets/img/bg-intro-3.webp`
+const bgImageUrl = `${assetBase()}assets/img/bg-intro-3.webp`
 
 useAI()
 
@@ -488,7 +490,7 @@ function onKeydown(e: KeyboardEvent) {
 // over. It only runs once, at mount, so it never interferes with the
 // hasDetailOpen/panelOpen watchers below responding to real user taps after
 // the initial paint.
-const startOnMobileChat = new URLSearchParams(window.location.search).has('mobileChat')
+const startOnMobileChat = isEmbedded || new URLSearchParams(window.location.search).has('mobileChat')
 
 onMounted(() => {
   window.addEventListener('resize', onResize)

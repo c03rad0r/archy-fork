@@ -174,8 +174,8 @@
 <script setup lang="ts">
 import { ref, computed, nextTick, watch, onMounted, onBeforeUnmount } from 'vue'
 import { archyBridge } from '../../services/archyBridge'
-import { useFederatedSearch, type SearchResult } from '@/composables/useFederatedSearch'
-import SearchResults from '@/components/ui/SearchResults.vue'
+import { useFederatedSearch, type SearchResult } from '@aiui/app/composables/useFederatedSearch'
+import SearchResults from '@aiui/app/components/ui/SearchResults.vue'
 import PromptPalette from './PromptPalette.vue'
 import type { ImageAttachment } from '@aiui/core/types/message'
 

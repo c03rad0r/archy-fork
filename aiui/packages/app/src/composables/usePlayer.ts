@@ -1,8 +1,9 @@
+import { assetBase } from '@aiui/app/runtime'
 import { ref, shallowRef, computed, watch } from 'vue'
 import type { Song } from '@aiui/core/types/content'
 import Plyr from 'plyr'
 import 'plyr/dist/plyr.css'
-import { apiFetch } from '@/utils/api-fetch'
+import { apiFetch } from '@aiui/app/utils/api-fetch'
 
 interface MusicSearchResult {
   source: 'wavlake' | 'node'
@@ -124,7 +125,7 @@ export function usePlayer() {
       const params = new URLSearchParams({ q: query })
       if (title) params.set('title', title)
       if (artist) params.set('artist', artist)
-      const base = import.meta.env.BASE_URL || '/'
+      const base = assetBase() || '/'
       const res = await apiFetch(`${base}api/music/search?${params}`, {
         signal: controller.signal,
       })

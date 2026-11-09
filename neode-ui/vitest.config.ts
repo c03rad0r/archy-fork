@@ -5,7 +5,10 @@ import path from 'path'
 export default defineConfig({
   plugins: [vue()],
   resolve: {
+    dedupe: ['vue', 'pinia', 'vue-router', 'dompurify'],
     alias: {
+      '@aiui/app': path.resolve(__dirname, '../aiui/packages/app/src'),
+      '@aiui/core': path.resolve(__dirname, '../aiui/packages/core/src'),
       '@': path.resolve(__dirname, './src')
     }
   },

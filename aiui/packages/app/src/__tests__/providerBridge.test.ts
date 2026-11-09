@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { archyBridge } from '@/services/archyBridge'
+import { archyBridge } from '@aiui/app/services/archyBridge'
 const originalParent = window.parent
 const origin = 'https://node.example'
 afterEach(() => { archyBridge.destroy(); Object.defineProperty(window, 'parent', { value: originalParent, configurable: true }); vi.restoreAllMocks() })

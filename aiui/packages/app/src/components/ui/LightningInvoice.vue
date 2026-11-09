@@ -74,8 +74,8 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted } from 'vue'
-import { useTheme } from '@/composables/useTheme'
-import { parseBolt11, createLightningUri, formatSats } from '@/utils/lightning'
+import { useTheme } from '@aiui/app/composables/useTheme'
+import { parseBolt11, createLightningUri, formatSats } from '@aiui/app/utils/lightning'
 
 const { isDark } = useTheme()
 

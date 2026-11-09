@@ -1,3 +1,4 @@
+import { assetBase } from '@aiui/app/runtime'
 import type {
   AIProviderAdapter,
   AIModel,
@@ -7,7 +8,7 @@ import type {
   PluginContext,
 } from '@aiui/core'
 
-const BASE = import.meta.env.BASE_URL || '/'
+const BASE = assetBase() || '/'
 const CLAUDE_PATH = `${BASE}api/claude/v1/messages`
 
 async function* streamChat(

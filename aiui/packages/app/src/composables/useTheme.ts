@@ -1,3 +1,4 @@
+import { uiRoot } from '@aiui/app/runtime'
 import { ref, computed } from 'vue'
 
 type ThemeName = 'dark' | 'light'
@@ -10,8 +11,8 @@ export function useTheme() {
   const setTheme = (theme: ThemeName) => {
     currentTheme.value = theme
     localStorage.setItem('aiui-theme', theme)
-    document.documentElement.classList.toggle('dark', theme === 'dark')
-    document.documentElement.classList.toggle('light', theme === 'light')
+    uiRoot().classList.toggle('dark', theme === 'dark')
+    uiRoot().classList.toggle('light', theme === 'light')
   }
 
   const toggleTheme = () => {

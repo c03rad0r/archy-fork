@@ -1,5 +1,5 @@
 import type { WebSearchResult } from '@aiui/core/types/message'
-import { apiFetch } from '@/utils/api-fetch'
+import { apiFetch } from '@aiui/app/utils/api-fetch'
 
 export async function fetchRssFromUrls(urls: string[]): Promise<WebSearchResult[]> {
   const safe = urls.filter((u) => typeof u === 'string' && /^https?:\/\//i.test(u.trim())).slice(0, 8)
