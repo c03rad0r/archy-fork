@@ -237,141 +237,19 @@
       </div>
     </div>
 
-    <!-- Video player modal -->
-    <Teleport to="body">
-      <Transition name="fade">
-        <div
-          v-if="videoPlayerUrl && videoPlayerItem"
-          class="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm"
-          @click.self="closeVideoPlayer"
-        >
-          <div class="relative w-full max-w-4xl mx-4">
-            <!-- Close button -->
-            <button
-              class="absolute -top-10 right-0 text-white/60 hover:text-white transition-colors"
-              @click="closeVideoPlayer"
-            >
-              <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
-              </svg>
-            </button>
-            <!-- Picture-in-picture -->
-            <button
-              v-if="pipSupported"
-              class="absolute -top-10 right-10 text-white/60 hover:text-white transition-colors"
-              title="Picture-in-picture"
-              @click="togglePip(peerVideoRef)"
-            >
-              <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <rect x="3" y="5" width="18" height="14" rx="2" stroke-width="2" />
-                <rect x="12" y="12" width="7" height="5" rx="1" stroke-width="2" />
-              </svg>
-            </button>
-            <!-- Video element -->
-            <div class="relative">
-              <video
-                ref="peerVideoRef"
-                :src="videoPlayerUrl"
-                class="w-full rounded-xl bg-black"
-                controls
-                autoplay
-                @playing="videoLoading = false"
-                @canplay="videoLoading = false"
-                @error="videoLoading = false; videoError = true"
-              />
-              <!-- Loader while the stream connects over mesh/Tor -->
-              <div v-if="videoLoading && !videoError" class="absolute inset-0 flex flex-col items-center justify-center gap-3 rounded-xl bg-black/60 pointer-events-none">
-                <svg class="w-8 h-8 animate-spin text-white/80" fill="none" viewBox="0 0 24 24">
-                  <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
-                  <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.4 0 0 5.4 0 12h4z" />
-                </svg>
-                <span class="text-sm text-white/70">Connecting to peer…</span>
-              </div>
-              <!-- Error state -->
-              <div v-if="videoError" class="absolute inset-0 flex flex-col items-center justify-center gap-2 rounded-xl bg-black/70 text-center px-4">
-                <p class="text-sm text-white/80">Couldn't play this video</p>
-                <p class="text-xs text-white/50">The peer may be offline, or this preview can't be played. Try downloading it instead.</p>
-              </div>
-            </div>
-            <!-- Info bar -->
-            <div class="mt-3 flex items-center justify-between">
-              <div>
-                <p class="text-sm font-medium text-white">{{ videoPlayerItem.filename.split('/').pop() }}</p>
-                <p class="text-xs text-white/40">{{ formatSize(videoPlayerItem.size_bytes) }}</p>
-              </div>
-              <div v-if="videoPlayerPaid" class="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-orange-500/15">
-                <svg class="w-3.5 h-3.5 text-orange-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
-                </svg>
-                <span class="text-xs text-orange-400">10% preview - Buy to unlock full</span>
-              </div>
-            </div>
-          </div>
-        </div>
-      </Transition>
-    </Teleport>
-
-    <!-- Owned-content viewer — full file from the local cache (no re-payment) -->
-    <Teleport to="body">
-      <Transition name="fade">
-        <div
-          v-if="viewerUrl && viewerItem"
-          class="fixed inset-0 z-50 flex items-center justify-center bg-black/90 backdrop-blur-sm p-4"
-          @click.self="closeViewer"
-        >
-          <div class="relative w-full max-w-4xl mx-4">
-            <button
-              class="absolute -top-10 right-0 text-white/60 hover:text-white transition-colors"
-              @click="closeViewer"
-            >
-              <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
-              </svg>
-            </button>
-            <img
-              v-if="viewerMime.startsWith('image/')"
-              :src="viewerUrl"
-              :alt="viewerItem.filename"
-              class="w-full max-h-[80vh] object-contain rounded-xl bg-black"
-            />
-            <video
-              v-else-if="viewerMime.startsWith('video/')"
-              :src="viewerUrl"
-              class="w-full max-h-[80vh] rounded-xl bg-black"
-              controls
-              autoplay
-              playsinline
-            />
-            <audio
-              v-else-if="viewerMime.startsWith('audio/')"
-              :src="viewerUrl"
-              class="w-full"
-              controls
-              autoplay
-            />
-            <div v-else class="glass-card p-8 rounded-xl text-center">
-              <p class="text-sm text-white/70">This file type can't be previewed. Use Save to download it.</p>
-            </div>
-            <div class="mt-3 flex items-center justify-between gap-3">
-              <div class="min-w-0">
-                <p class="text-sm font-medium text-white truncate">{{ viewerItem.filename.split('/').pop() }}</p>
-                <p v-if="isOwned(viewerItem)" class="text-xs text-green-400">Owned · unlocked</p>
-                <p v-else class="text-xs text-white/50">Free · shared by peer</p>
-              </div>
-              <button
-                class="glass-button px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 shrink-0"
-                @click="saveViewerItem(viewerItem)"
-              >
-                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
-                </svg>
-                <span>Save</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      </Transition>
-    </Teleport>
+    <!-- Peer previews and owned cache files use the same accessible Companion viewer. -->
+    <MediaLightbox v-if="videoPlayerUrl && videoPlayerItem" :key="videoPlayerUrl"
+      :items="[viewerFile(videoPlayerItem)]" :start-index="0" :show="true"
+      :fetch-blob-url="resolveVideoUrl" :stream-url="resolveVideoUrl" :revoke-blob-urls="false"
+      :caption="videoPlayerPaid ? '10% preview · Buy to unlock full' : 'Free · shared by peer'"
+      @close="closeVideoPlayer" />
+    <MediaLightbox v-if="viewerUrl && viewerItem" :key="viewerUrl"
+      :items="[viewerFile(viewerItem, viewerMime)]" :start-index="0" :show="true"
+      :fetch-blob-url="resolveViewerUrl" :stream-url="resolveViewerUrl"
+      :caption="isOwned(viewerItem) ? 'Owned · unlocked' : 'Free · shared by peer'"
+      @close="closeViewer">
+      <template #actions><button @click="saveViewerItem(viewerItem)">Download</button></template>
+    </MediaLightbox>
 
     <!-- Payment method picker / Lightning invoice QR (#46) -->
     <Teleport to="body">
@@ -628,7 +506,8 @@ import QRCode from 'qrcode'
 import { rpcClient } from '@/api/rpc-client'
 import { useResourcesStore } from '@/stores/resources'
 import { useAudioPlayer } from '@/composables/useAudioPlayer'
-import { pipSupported, togglePip } from '@/utils/pip'
+import MediaLightbox from '@/components/cloud/MediaLightbox.vue'
+import type { FileBrowserItem } from '@/api/filebrowser-client'
 import BackButton from '@/components/BackButton.vue'
 
 const props = defineProps<{
@@ -727,17 +606,18 @@ function base64ToBlob(base64: string, mime: string): Blob {
   return new Blob([Uint8Array.from(atob(base64), c => c.charCodeAt(0))], { type: mime })
 }
 
-// In-app viewer (lightbox) for owned content AND free images. Owned content is
+// Shared file viewer for owned content and free files. Owned content is
 // loaded through local cached streaming; free images point straight at
 // the Range-capable streaming proxy (no base64 round-trip).
 const viewerItem = ref<CatalogItem | null>(null)
 const viewerUrl = ref<string | null>(null)
 const viewerMime = ref<string>('')
-/** Revoke the current viewer URL only when it's a blob: URL — free items use a
- *  plain /api/peer-content URL that must not be passed to revokeObjectURL. */
-function releaseViewerUrl() {
-  if (viewerUrl.value?.startsWith('blob:')) URL.revokeObjectURL(viewerUrl.value)
+function viewerFile(item: CatalogItem, mime = item.mime_type): FileBrowserItem {
+  const name = item.filename.split('/').pop() || item.filename
+  return { name, path: item.id, size: item.size_bytes, modified: '', isDir: false, type: mime, extension: name.split('.').pop() || '' }
 }
+async function resolveViewerUrl() { if (!viewerUrl.value) throw new Error('File closed'); return viewerUrl.value }
+async function resolveVideoUrl() { if (!videoPlayerUrl.value) throw new Error('Video closed'); return videoPlayerUrl.value }
 async function viewOwned(item: CatalogItem) {
   const onion = props.peerId || currentPeer.value?.onion
   if (!onion) return
@@ -759,7 +639,6 @@ async function viewOwned(item: CatalogItem) {
       audioPlayer.play(url, item.filename.split('/').pop() || item.filename)
       return
     }
-    releaseViewerUrl()
     viewerUrl.value = url
     viewerMime.value = mime
     viewerItem.value = item
@@ -770,7 +649,8 @@ async function viewOwned(item: CatalogItem) {
   }
 }
 function closeViewer() {
-  releaseViewerUrl()
+  // Media URL ownership transfers to MediaLightbox/PiP. Documents are never fetched by it.
+  if (!/^(image|video|audio)\//.test(viewerMime.value) && viewerUrl.value?.startsWith('blob:')) URL.revokeObjectURL(viewerUrl.value)
   viewerUrl.value = null
   viewerItem.value = null
   viewerMime.value = ''
@@ -782,7 +662,7 @@ function closeViewer() {
  * - paid + playable → 10% preview (existing behaviour)
  * - paid + non-playable (blurred images etc.) → pay modal — the full content
  *   is never fetched or revealed before purchase
- * - free image → full-screen lightbox streaming from the Range proxy
+ * - free files → shared modal; images stream from the Range proxy
  * - free audio/video → bottom-bar player / video modal (via playMedia)
  */
 function openItem(item: CatalogItem) {
@@ -799,15 +679,13 @@ function openItem(item: CatalogItem) {
     void playMedia(item)
     return
   }
-  if (item.mime_type.startsWith('image/')) {
-    const onion = props.peerId || currentPeer.value?.onion
-    if (!onion) return
-    releaseViewerUrl()
-    viewerUrl.value = `/api/peer-content/${encodeURIComponent(onion)}/${encodeURIComponent(item.id)}`
-    viewerMime.value = item.mime_type
-    viewerItem.value = item
-  }
+  const onion = props.peerId || currentPeer.value?.onion
+  if (!onion) return
+  viewerUrl.value = `/api/peer-content/${encodeURIComponent(onion)}/${encodeURIComponent(item.id)}`
+  viewerMime.value = item.mime_type
+  viewerItem.value = item
 }
+
 
 /** Viewer footer Save: owned content saves from the purchase cache; free
  *  content streams from the Range proxy. */
@@ -1029,14 +907,9 @@ let onchainPollTimer: ReturnType<typeof setTimeout> | null = null
 let invoicePollTimer: ReturnType<typeof setTimeout> | null = null
 
 // Video player modal state
-const peerVideoRef = ref<HTMLVideoElement | null>(null)
 const videoPlayerItem = ref<CatalogItem | null>(null)
 const videoPlayerUrl = ref<string | null>(null)
 const videoPlayerPaid = ref(false)
-// Streaming a peer's file connects over mesh/Tor before the first frame, so
-// show a loader until the element can actually play (or errors).
-const videoLoading = ref(false)
-const videoError = ref(false)
 
 const peerDisplayName = computed(() => {
   if (currentPeer.value?.name) return currentPeer.value.name
@@ -1090,7 +963,7 @@ function loadCatalog(): Promise<void> {
 // The fan-out is capped (3 concurrent) and aborts on unmount — it used to
 // fire one 30s RPC per media item all at once, unbounded.
 const previewAborter = new AbortController()
-onUnmounted(() => { previewAborter.abort(); closePayModal() })
+onUnmounted(() => { previewAborter.abort(); closePayModal(); closeViewer() })
 const previewQueued = new Set<string>()
 let previewQueue: CatalogItem[] = []
 let previewWorkers = 0
@@ -1576,7 +1449,6 @@ function openPurchased(item: CatalogItem, base64Data: string | undefined, mimeTy
       item.filename.split('/').pop() || item.filename,
     )
   } else {
-    releaseViewerUrl()
     viewerUrl.value = url
     viewerMime.value = mime
     viewerItem.value = item
@@ -1955,18 +1827,7 @@ function closeVideoPlayer() {
   videoPlayerItem.value = null
   videoPlayerUrl.value = null
   videoPlayerPaid.value = false
-  videoLoading.value = false
-  videoError.value = false
 }
-
-// Show the loader the moment a video opens; the element's playing/canplay/error
-// events clear it.
-watch(videoPlayerUrl, (url) => {
-  if (url) {
-    videoLoading.value = true
-    videoError.value = false
-  }
-})
 
 /**
  * Probe the streaming proxy with a 1-byte Range request so we can report the

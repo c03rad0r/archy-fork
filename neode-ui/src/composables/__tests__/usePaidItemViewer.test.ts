@@ -129,16 +129,18 @@ describe('usePaidItemViewer — UIFIX-04 (lightbox routing) + UIFIX-06 (loading/
     expect(windowOpenSpy).not.toHaveBeenCalled()
   })
 
-  it('falls back to the browser tab for a mime with no in-app viewer', async () => {
+  it('keeps documents in the modal with download and closes without another purchase', async () => {
     mockedRpc.call.mockResolvedValue({ data_base64: 'ZmFrZQ==', mime_type: 'application/pdf' })
     const viewer = usePaidItemViewer()
 
     await viewer.open(DOC_ITEM)
 
-    expect(windowOpenSpy).toHaveBeenCalledWith('blob:mock-url', '_blank', 'noopener')
-    expect(viewer.lightboxIndex.value).toBeNull()
-    // Existing revoke timer for the browser-tab path is untouched.
-    vi.advanceTimersByTime(60000)
+    expect(windowOpenSpy).not.toHaveBeenCalled()
+    expect(viewer.lightboxIndex.value).toBe(0)
+    expect(viewer.downloadUrl(viewer.lightboxItems.value[0]!.path)).toBe('blob:mock-url')
+    expect(mockedRpc.call).toHaveBeenCalledTimes(1)
+    expect(mockedRpc.call).toHaveBeenCalledWith(expect.objectContaining({ method: 'content.owned-get', params: expect.objectContaining({ cache_only: true }) }))
+    viewer.closeLightbox()
     expect(revokeObjectURLSpy).toHaveBeenCalledWith('blob:mock-url')
   })
 

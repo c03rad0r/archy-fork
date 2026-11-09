@@ -52,7 +52,7 @@
       </div>
     </div>
 
-      <FileActionsMenu ref="actions" :key="item.path" class="cloud-card-menu" :name="item.name"
+      <FileActionsMenu :key="item.path" class="cloud-card-menu" :name="item.name"
         :download="item.isDir ? undefined : signal => cloudStore.downloadFile(item.path, signal)"
         can-share :can-delete="!item.isDir"
         @share="emit('share', item.path, item.name, item.isDir)" @delete="emit('delete', item.path)" />
@@ -80,11 +80,10 @@ const emit = defineEmits<{
 
 const cloudStore = useCloudStore()
 const imgFailed = ref(false)
-const actions = ref<InstanceType<typeof FileActionsMenu> | null>(null)
 
 const ext = computed(() => props.item.extension)
 const isDir = computed(() => props.item.isDir)
-const { isImage, isVideo, isAudio, iconPaths, iconColor, badgeLabel, badgeClass } = useFileType(ext, isDir)
+const { isImage, isAudio, iconPaths, iconColor, badgeLabel, badgeClass } = useFileType(ext, isDir)
 
 const thumbnailUrl = computed(() => {
   if (!isImage.value || imgFailed.value) return null
@@ -97,11 +96,8 @@ function handleClick() {
   } else if (isAudio.value) {
     // Music goes to the global bottom-bar player, not the lightbox.
     emit('play', props.item.path, props.item.name)
-  } else if (isImage.value || isVideo.value) {
-    emit('preview', props.item.path)
   } else {
-    // Non-media files open by downloading — a click should always act on the file.
-    void actions.value?.requestDownload()
+    emit('preview', props.item.path)
   }
 }
 </script>

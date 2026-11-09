@@ -16,6 +16,7 @@ import { ref, readonly } from 'vue'
 const active = ref(false)
 const element = ref<HTMLVideoElement | null>(null)
 
+let releaseResource: (() => void) | undefined
 let host: HTMLDivElement | null = null
 let leaveHandler: (() => void) | null = null
 
@@ -48,15 +49,18 @@ function release(): void {
     video.load()
     if (video.parentNode) video.parentNode.removeChild(video)
   }
+  releaseResource?.()
+  releaseResource = undefined
   leaveHandler = null
   element.value = null
   active.value = false
 }
 
-function adopt(video: HTMLVideoElement): void {
+function adopt(video: HTMLVideoElement, onRelease?: () => void): void {
   if (active.value && element.value && element.value !== video) {
     release()
   }
+  releaseResource = onRelease
   const hostEl = ensureHost()
   hostEl.appendChild(video)
   element.value = video

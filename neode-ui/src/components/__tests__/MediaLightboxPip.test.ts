@@ -1,9 +1,12 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
+vi.mock('@/composables/useViewerHistory', () => ({ useViewerHistory: () => ({ acquire: vi.fn(), release: () => Promise.resolve() }) }))
 import MediaLightbox from '../cloud/MediaLightbox.vue'
 import { usePipSession } from '../../composables/usePipSession'
 import { togglePip } from '../../utils/pip'
 import type { FileBrowserItem } from '../../api/filebrowser-client'
+
+const mounted: ReturnType<typeof mount>[] = []
 
 // jsdom has no picture-in-picture implementation — stub the pieces the
 // component and the session touch so `enterpictureinpicture` /
@@ -35,6 +38,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  for (const wrapper of mounted.splice(0)) if (wrapper.exists()) wrapper.unmount()
   usePipSession().release()
   document.body.innerHTML = ''
 })
@@ -71,6 +75,7 @@ async function mountLightbox() {
     },
     attachTo: document.body,
   })
+  mounted.push(wrapper)
   await flushPromises()
   return wrapper
 }
@@ -112,6 +117,22 @@ describe('MediaLightbox picture-in-picture handoff', () => {
     expect(document.body.contains(video)).toBe(true)
   })
 
+  it('keeps an owned blob alive until the PiP session releases it', async () => {
+    URL.revokeObjectURL = vi.fn()
+    const wrapper = await mountLightbox()
+    findVideo().dispatchEvent(new Event('enterpictureinpicture'))
+    wrapper.unmount()
+    expect(URL.revokeObjectURL).not.toHaveBeenCalledWith('blob:stream')
+    usePipSession().release()
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:stream')
+  })
+  it('does not revoke a peer preview URL borrowed from its cache', async () => {
+    URL.revokeObjectURL = vi.fn()
+    const wrapper = await mountLightbox()
+    await wrapper.setProps({ revokeBlobUrls: false })
+    wrapper.unmount()
+    expect(URL.revokeObjectURL).not.toHaveBeenCalled()
+  })
   it('applies the handoff class on the PiP path', async () => {
     await mountLightbox()
     const video = findVideo()
@@ -125,7 +146,7 @@ describe('MediaLightbox picture-in-picture handoff', () => {
   it('applies no handoff class on a button-driven close', async () => {
     const wrapper = await mountLightbox()
     const closeButton = document.body.querySelector(
-      '.lightbox-topbar .lightbox-btn:last-child'
+      '[aria-label="Close viewer"]'
     ) as HTMLButtonElement
     closeButton.click()
     await flushPromises()

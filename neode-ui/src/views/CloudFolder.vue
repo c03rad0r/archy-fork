@@ -335,13 +335,7 @@ function handlePreview(path: string) {
       return
     }
   }
-  // MediaLightbox internally filters items to media only, so startIndex
-  // must be the index within that filtered list
-  const mediaItems = items.filter(item => {
-    const ext = item.name.includes('.') ? item.name.split('.').pop()!.toLowerCase() : ''
-    const cat = getFileCategory(ext, item.isDir)
-    return cat === 'image' || cat === 'video' || cat === 'audio'
-  })
+  const mediaItems = items.filter(item => !item.isDir)
   const idx = mediaItems.findIndex(item => item.path === path)
   lightboxIndex.value = idx >= 0 ? idx : 0
 }

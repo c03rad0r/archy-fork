@@ -433,6 +433,7 @@
       :show="paidItemViewer.lightboxIndex.value !== null"
       :fetch-blob-url="paidItemViewer.resolveBlobUrl"
       :stream-url="paidItemViewer.resolveBlobUrl"
+      :download-url="paidItemViewer.downloadUrl"
       @close="paidItemViewer.closeLightbox()"
     />
   </div>
@@ -751,12 +752,7 @@ function handlePreview(path: string, context: FileBrowserItem[]) {
       return
     }
   }
-  // MediaLightbox filters to media internally; index within that filtered list.
-  const mediaItems = context.filter(item => {
-    const ext = item.name.includes('.') ? item.name.split('.').pop()!.toLowerCase() : ''
-    const cat = getFileCategory(ext, item.isDir)
-    return cat === 'image' || cat === 'video' || cat === 'audio'
-  })
+  const mediaItems = context.filter(item => !item.isDir)
   const idx = mediaItems.findIndex(item => item.path === path)
   lightboxItems.value = context
   lightboxIndex.value = idx >= 0 ? idx : 0

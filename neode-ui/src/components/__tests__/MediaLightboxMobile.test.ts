@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
+vi.mock('@/composables/useViewerHistory', () => ({ useViewerHistory: () => ({ acquire: vi.fn(), release: () => Promise.resolve() }) }))
 import MediaLightbox from '../cloud/MediaLightbox.vue'
 import type { FileBrowserItem } from '../../api/filebrowser-client'
 const items = ['first.jpg', 'second.jpg', 'clip.mp4'].map(name => ({ name, path: '/' + name, isDir: false }) as FileBrowserItem)
@@ -12,6 +13,22 @@ const button = (name: string) => document.querySelector(`[aria-label="${name}"]`
 beforeEach(() => { URL.revokeObjectURL = vi.fn() })
 afterEach(() => { mounted.forEach(w => w.unmount()); mounted.length = 0; document.body.innerHTML = ''; vi.restoreAllMocks() })
 describe('mobile media viewer', () => {
+  it('opens the selected document without fetching, framing, or executing its contents', async () => {
+    const fetchBlobUrl = vi.fn()
+    const downloadFile = vi.fn(async () => {})
+    const documentItem = { name: 'invoice.html', path: '/invoice.html', isDir: false, type: 'text/html' } as FileBrowserItem
+    await viewer({ items: [items[0]!, documentItem], startIndex: 1, fetchBlobUrl, downloadFile })
+    expect(document.querySelector('.lightbox-file-name')?.textContent).toBe('invoice.html')
+    expect(document.querySelector('iframe, object, embed')).toBeNull()
+    expect(fetchBlobUrl).not.toHaveBeenCalled()
+    ;(document.querySelector('.lightbox-file-details button') as HTMLButtonElement).click()
+    await flushPromises()
+    expect(downloadFile).toHaveBeenCalledWith('/invoice.html', expect.any(AbortSignal))
+  })
+  it('uses a catalog MIME when a peer media filename has no extension', async () => {
+    await viewer({ items: [{ ...items[0], name: 'Movie', type: 'video/mp4' }], streamUrl: async () => '/api/peer-content/peer/movie' })
+    expect(document.querySelector('video')?.getAttribute('src')).toBe('/api/peer-content/peer/movie')
+  })
   it('requests fullscreen on the whole viewer for photos and exits it', async () => {
     await viewer()
     const backdrop = document.querySelector('.lightbox-backdrop') as HTMLElement
@@ -74,6 +91,22 @@ describe('mobile media viewer', () => {
     button('Next file').click(); await flushPromises()
     expect(signal.aborted).toBe(true)
     expect(button('Actions for second.jpg')).toBeTruthy()
+  })
+  it('stops a streamed video when the modal unmounts', async () => {
+    const w = await viewer({ startIndex: 2, streamUrl: async () => '/api/peer-content/peer/movie' })
+    const video = document.querySelector('video')!
+    const pause = vi.spyOn(video, 'pause')
+    w.unmount(); mounted.splice(mounted.indexOf(w), 1)
+    expect(pause).toHaveBeenCalled()
+    expect(video.getAttribute('src')).toBeNull()
+  })
+  it('stops playback when a persistent viewer is hidden without unmounting', async () => {
+    const w = await viewer({ startIndex: 2 })
+    const video = document.querySelector('video')!
+    const pause = vi.spyOn(video, 'pause')
+    await w.setProps({ show: false })
+    expect(pause).toHaveBeenCalled()
+    expect(video.getAttribute('src')).toBeNull()
   })
   it('restores focus and page scrolling after closing', async () => {
     const origin = document.createElement('button'); document.body.append(origin); origin.focus()

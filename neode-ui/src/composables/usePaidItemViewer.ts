@@ -1,4 +1,4 @@
-import { ref } from 'vue'
+import { ref, getCurrentScope, onScopeDispose } from 'vue'
 import { rpcClient } from '@/api/rpc-client'
 import type { FileBrowserItem } from '@/api/filebrowser-client'
 import { useAudioPlayer } from './useAudioPlayer'
@@ -31,8 +31,7 @@ export function paidItemKey(it: OwnedItemLike): string {
  *   URL on unmount — this composable must never schedule a competing revoke
  *   for a URL it has handed to the lightbox.
  * - audio → today's global bottom-bar player, unchanged.
- * - anything else (no in-app viewer) → today's browser-tab fallback,
- *   unchanged, including its own revoke timer.
+ * - other files → modal details with an explicit download, never an active-content tab.
  */
 export function usePaidItemViewer() {
   const audioPlayer = useAudioPlayer()
@@ -45,6 +44,7 @@ export function usePaidItemViewer() {
   // Synthetic-path -> authenticated cache URL (or legacy blob URL). Populated only for items
   // routed to the lightbox; resolveBlobUrl reads from here and never fetches.
   const urlByPath = new Map<string, string>()
+  const claimedUrls = new Set<string>()
   // One in-flight fetch per item key — a second open() for the same key
   // while the first is pending returns the same promise instead of issuing
   // a second RPC (UIFIX-04 concurrency edge / T-01-65).
@@ -53,6 +53,7 @@ export function usePaidItemViewer() {
   async function resolveBlobUrl(path: string): Promise<string> {
     const url = urlByPath.get(path)
     if (!url) throw new Error('Not resolved')
+    claimedUrls.add(url)
     return url
   }
 
@@ -83,27 +84,21 @@ export function usePaidItemViewer() {
           return
         }
 
-        if (mime.startsWith('image/') || mime.startsWith('video/')) {
-          const basename = it.filename.split('/').pop() || it.filename
-          const path = `paid://${key}`
-          urlByPath.set(path, url)
-          const synthetic: FileBrowserItem = {
-            name: basename,
-            path,
-            size: it.size_bytes,
-            modified: '',
-            isDir: false,
-            type: mime,
-            extension: basename.includes('.') ? basename.split('.').pop()!.toLowerCase() : '',
-          }
-          lightboxItems.value = [synthetic]
-          lightboxIndex.value = 0
-          return
+        const basename = it.filename.split('/').pop() || it.filename
+        const path = `paid://${key}`
+        urlByPath.set(path, url)
+        const synthetic: FileBrowserItem = {
+          name: basename,
+          path,
+          size: it.size_bytes,
+          modified: '',
+          isDir: false,
+          type: mime,
+          extension: basename.includes('.') ? basename.split('.').pop()!.toLowerCase() : '',
         }
-
-        // No in-app viewer (documents, etc.) — keep today's behaviour.
-        window.open(url, '_blank', 'noopener')
-        if (url.startsWith("blob:")) setTimeout(() => URL.revokeObjectURL(url), 60000)
+        lightboxItems.value = [synthetic]
+        lightboxIndex.value = 0
+        return
       } catch {
         error.value = "Couldn't open this file — it may be unavailable right now."
       } finally {
@@ -124,7 +119,12 @@ export function usePaidItemViewer() {
 
   function closeLightbox() {
     lightboxIndex.value = null
+    for (const url of urlByPath.values()) if (!claimedUrls.has(url) && url.startsWith('blob:')) URL.revokeObjectURL(url)
+    urlByPath.clear()
+    claimedUrls.clear()
   }
+
+  if (getCurrentScope()) onScopeDispose(closeLightbox)
 
   return {
     opening,
@@ -132,6 +132,7 @@ export function usePaidItemViewer() {
     lightboxItems,
     lightboxIndex,
     resolveBlobUrl,
+    downloadUrl: (path: string) => urlByPath.get(path) || '',
     open,
     closeLightbox,
   }
