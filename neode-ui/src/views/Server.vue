@@ -1,10 +1,10 @@
 <template>
-  <div class="pb-6">
+  <div class="relative pb-6">
 
     <!-- Subtle background-refresh indicator (D-05): renders nothing unless
          any of the seven cached load groups is revalidating. Additive-only —
          no existing element/selector is touched. -->
-    <div class="flex justify-end">
+    <div class="absolute top-0 right-0">
       <RefreshIndicator :state="serverRefreshIndicatorState" label="Refreshing server status" />
     </div>
 

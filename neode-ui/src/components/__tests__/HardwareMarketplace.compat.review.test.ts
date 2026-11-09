@@ -76,7 +76,7 @@ describe('hardware discovery fresh-search truthfulness', () => {
     call.mockReturnValueOnce(new Promise(done => { resolve = done }))
     await open()
     expect(wrapper.findAll('article')).toHaveLength(0)
-    expect(wrapper.text()).toContain('Loading router listings')
+    expect(wrapper.text()).toContain('Searching relays for products')
     resolve({ relays: [] }); await flushPromises()
     expect(wrapper.findAll('article')).toHaveLength(0)
     expect(wrapper.text()).toContain('No Archipelago Nostr relays are configured')

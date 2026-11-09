@@ -324,13 +324,14 @@ onMounted(refresh)
 
 <template>
   <main class="publishing-guide w-full min-w-0 pb-6">
-    <BackButton label="Back to Setup" desktop-margin="mb-6" @click="router.push({ path: '/dashboard', query: { tab: 'setup' } })" />
+    <BackButton label="Back to Goals" desktop-margin="mb-6" @click="router.push({ path: '/dashboard/apps', query: { tab: 'goals' } })" />
     <div class="flex flex-wrap items-start justify-between gap-4 mb-8">
       <div><h1 class="text-3xl font-bold text-white mb-2 drop-shadow-[0_2px_8px_rgba(0,0,0,0.6)]">{{ websiteMode ? 'Publish a website' : 'Allow external connections' }}</h1>
         <p class="text-white/70">{{ websiteMode ? 'Create a website on your node and choose where people can find it.' : 'Choose how people will connect to selected services on your node.' }}</p></div>
       <button class="glass-button glass-button-sm rounded-lg px-5 py-2 text-sm font-medium" :disabled="busy" @click="refresh">Reload</button>
     </div>
     <p v-if="error" role="alert" class="rounded-xl p-4 mb-4 bg-red-500/10 text-red-200">{{ error }}</p>
+    <p v-if="status?.notice" role="status" class="text-sm text-white/60 mb-4">{{ status.notice }}</p>
     <p v-if="message" role="status" class="rounded-xl p-4 mb-4 bg-green-500/10 text-green-200">{{ message }}</p>
     <p v-if="busy" role="status" class="text-white/60 mb-4">Working…</p>
     <div v-if="websiteMode" class="flex flex-wrap items-center gap-2 text-xs text-white/65 mb-6">

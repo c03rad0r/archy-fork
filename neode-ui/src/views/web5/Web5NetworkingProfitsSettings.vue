@@ -3,7 +3,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { rpcClient } from '@/api/rpc-client'
 import ToggleSwitch from '@/components/ToggleSwitch.vue'
-import BackButton from '@/components/BackButton.vue'
+import DetailNavigation from '@/components/DetailNavigation.vue'
 import LineChart from '@/components/LineChart.vue'
 import type { ChartDataset } from '@/components/LineChart.vue'
 
@@ -214,6 +214,9 @@ interface SessionsSummary {
 const profits = ref<ProfitsSummary | null>(null)
 const sessionsSummary = ref<SessionsSummary | null>(null)
 const dashboardLoading = ref(true)
+const noEarnings = computed(() => profits.value !== null && profits.value.total_sats === 0
+  && (profits.value.recent?.length ?? 0) === 0 && sessionsSummary.value !== null
+  && sessionsSummary.value.total_active === 0 && sessionsSummary.value.total_revenue_sats === 0)
 
 async function loadDashboard() {
   dashboardLoading.value = true
@@ -309,33 +312,53 @@ onUnmounted(() => {
 
 <template>
   <div class="pb-6">
-    <BackButton label="Back to Web5" @click="router.push('/dashboard/web5')" />
+
+    <DetailNavigation label="Back to Web5" @back="router.push('/dashboard/web5')">
+    <div class="mode-switcher detail-page-tabs mb-6" role="tablist" aria-label="Networking profits">
+      <button
+        @click="tab = 'dashboard'"
+        class="mode-switcher-btn" role="tab"
+        :class="{ 'mode-switcher-btn-active': tab === 'dashboard' }"
+        :aria-selected="tab === 'dashboard'"
+      >
+        Dashboard
+      </button>
+      <button
+        @click="tab = 'configure'"
+        class="mode-switcher-btn" role="tab"
+        :class="{ 'mode-switcher-btn-active': tab === 'configure' }"
+        :aria-selected="tab === 'configure'"
+      >
+        Configure
+      </button>
+    </div>
+
+    </DetailNavigation>
 
     <div class="mb-4">
       <h1 class="text-3xl font-bold text-white">Networking Profits</h1>
     </div>
 
     <!-- Tabs: Dashboard | Configure -->
-    <div class="flex gap-1 mb-6 border-b border-white/10">
-      <button
-        @click="tab = 'dashboard'"
-        class="px-4 py-2 text-sm font-medium rounded-t-lg transition-colors"
-        :class="tab === 'dashboard' ? 'bg-white/10 text-white' : 'text-white/60 hover:text-white/80 hover:bg-white/5'"
-      >
-        Dashboard
-      </button>
-      <button
-        @click="tab = 'configure'"
-        class="px-4 py-2 text-sm font-medium rounded-t-lg transition-colors"
-        :class="tab === 'configure' ? 'bg-white/10 text-white' : 'text-white/60 hover:text-white/80 hover:bg-white/5'"
-      >
-        Configure
-      </button>
-    </div>
 
     <!-- ============ DASHBOARD ============ -->
     <div v-show="tab === 'dashboard'">
       <div v-if="dashboardLoading" class="glass-card p-6 text-white/60 text-sm">Loading earnings…</div>
+      <div v-else-if="!profits" class="glass-card p-6 text-white/70" role="alert">
+        Earnings are unavailable right now.
+        <button class="glass-button ml-3 px-4 py-2 rounded-lg" @click="loadDashboard">Try again</button>
+      </div>
+      <section v-else-if="noEarnings" class="glass-card p-6 sm:p-10" aria-label="Start earning">
+        <h2 class="text-xl font-semibold text-white mb-3">Put your node to work</h2>
+        <p class="text-white/70 max-w-2xl mb-4">You haven’t earned any sats yet. Choose which services your node offers and set a price for other peers to use them.</p>
+        <ul class="text-sm text-white/70 space-y-2 mb-6 list-disc pl-5">
+          <li>Charge for supported network services, such as streaming and content access.</li>
+          <li>Offer paid WiFi when a compatible TollGate gateway is connected.</li>
+          <li>Track your earnings and paid sessions here as people use your services.</li>
+        </ul>
+        <p class="text-sm text-white/50 mb-5">Sharing stays free until you enable and save a paid service.</p>
+        <button class="glass-button glass-button-warning px-5 py-3 rounded-lg text-sm font-medium" @click="tab = 'configure'">Configure services</button>
+      </section>
       <template v-else>
         <!-- Stat tiles -->
         <div class="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">

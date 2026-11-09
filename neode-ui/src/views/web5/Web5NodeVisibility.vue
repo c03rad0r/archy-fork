@@ -1,22 +1,17 @@
 <template>
   <!-- Node Visibility -->
-  <div data-controller-container tabindex="0" :class="{ 'card-stagger': showStagger }" class="glass-card p-6 flex flex-col" style="--stagger-index: 3">
+  <div data-controller-container tabindex="0" :class="{ 'card-stagger': showStagger }" class="glass-card web5-peer-card p-6 flex flex-col" style="--stagger-index: 3">
     <div class="mb-4 shrink-0">
-      <div class="flex items-center sm:items-start gap-4">
-        <div class="flex-shrink-0 w-12 h-12 rounded-lg bg-white/10 flex items-center justify-center">
-          <svg class="w-6 h-6 text-white/80" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
-          </svg>
-        </div>
-        <div class="flex-1 min-w-0">
-          <h2 class="text-xl font-semibold text-white sm:mb-2">{{ t('web5.nodeVisibility') }}</h2>
-          <!-- Desktop: description beside the icon, as before -->
-          <p class="hidden sm:block text-white/70 text-sm">
-            Make your node publicly discoverable. When enabled, anyone on the Nostr
-            network can find your node and request a connection — requests always
-            wait for your approval and join as a Peer, never trusted.
-          </p>
+      <div class="flex items-center gap-4">
+        <Web5CardIcon kind="visibility" />
+        <div class="flex-1 min-w-0 flex items-center justify-between gap-3">
+          <h2 class="web5-card-title">{{ t('web5.nodeVisibility') }}</h2>
+          <details class="relative shrink-0">
+            <summary aria-label="About public discoverability" class="inline-flex cursor-pointer list-none items-center justify-center w-6 h-6 rounded-full border border-white/30 text-white/70 text-sm">?</summary>
+            <p class="absolute top-8 right-0 z-30 w-64 max-w-[70vw] rounded-lg bg-neutral-950 p-3 text-white/80 text-sm shadow-xl border border-white/15">
+              Make your node publicly discoverable. When enabled, anyone on the Nostr network can find your node and request a connection — requests always wait for your approval and join as a Peer, never trusted.
+            </p>
+          </details>
         </div>
         <div v-if="visibilityLoading" class="shrink-0">
           <svg class="animate-spin h-5 w-5 text-white/40" fill="none" viewBox="0 0 24 24">
@@ -25,12 +20,6 @@
           </svg>
         </div>
       </div>
-      <!-- Mobile: description stacked under the icon + title -->
-      <p class="sm:hidden mt-3 text-white/70 text-sm">
-        Make your node publicly discoverable. When enabled, anyone on the Nostr
-        network can find your node and request a connection — requests always
-        wait for your approval and join as a Peer, never trusted.
-      </p>
     </div>
 
     <!-- Enable switch -->
@@ -69,7 +58,7 @@
     </div>
 
     <!-- Discoverable nodes -->
-    <div v-if="discoverEnabled" class="mt-4 flex-1 min-h-0">
+    <div v-if="discoverEnabled" class="mt-4 flex-1 min-h-0 flex flex-col">
       <p class="text-sm font-medium text-white mb-2">Discoverable nodes</p>
       <div v-if="discovering && discoveredNodes.length === 0" class="py-4 text-center text-white/45 text-xs">
         Searching relays…
@@ -79,7 +68,7 @@
       </div>
       <!-- min 14rem, otherwise scale with the viewport so a long discovery
            list uses the screen instead of cramming into a fixed 224px box -->
-      <div v-else class="space-y-2 max-h-[max(14rem,45vh)] overflow-y-auto pr-1">
+      <div v-else class="space-y-2 max-h-[max(14rem,45vh)] xl:max-h-none xl:flex-1 xl:min-h-0 overflow-y-auto pr-1">
         <div
           v-for="node in discoveredNodes"
           :key="node.nostr_pubkey"
@@ -149,6 +138,7 @@
 </template>
 
 <script setup lang="ts">
+import Web5CardIcon from './Web5CardIcon.vue'
 import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { rpcClient } from '@/api/rpc-client'

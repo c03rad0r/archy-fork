@@ -2,12 +2,25 @@
   <!-- Map view: no pb-6 — the .dashboard-scroll-panel:has(.node-map-stage)
        rules turn this view into a column that hands remaining height to the
        map, so bottom padding would just re-create the dead margin. -->
-  <div :class="mapActive ? undefined : 'pb-6'">
-    <FederationHeader
-      :self-did="selfDid"
-      :server-name="appStore.serverName"
-      @rotate="showRotateModal = true"
-    />
+  <div :class="{ 'pb-6': !mapActive, 'federation-connected': activeView === 'connected' }">
+    <DetailNavigation :label="returnDestination.label" @back="router.push(returnDestination.to)">
+    <div role="tablist" aria-label="Node connections" class="mode-switcher detail-page-tabs mb-6 max-w-full overflow-x-auto whitespace-nowrap">
+      <button
+        v-for="tab in viewTabs"
+        :key="tab.id"
+        class="mode-switcher-btn"
+        role="tab"
+        :aria-selected="activeView === tab.id"
+        :class="{ 'mode-switcher-btn-active': activeView === tab.id }"
+        @click="setView(tab.id)"
+      >
+        {{ tab.label }}<span v-if="tab.id === 'requests' && requestCount" class="ml-1 text-xs">({{ requestCount }})</span>
+      </button>
+    </div>
+      <NodeIdentityToolbar :self-did="selfDid" :server-name="appStore.serverName" @rotate="showRotateModal = true" />
+    </DetailNavigation>
+
+    <FederationHeader />
 
     <RotateDidModal
       :visible="showRotateModal"
@@ -21,19 +34,6 @@
     <!-- View Tabs (same style as Home Dashboard/Setup tabs; full-width on mobile) -->
     <!-- md:self-start: in map view the root is a flex column, and stretch
          alignment would otherwise pull the pill full-width on desktop -->
-    <div role="tablist" aria-label="Node connections" class="mode-switcher mb-6 max-w-full overflow-x-auto whitespace-nowrap md:self-start">
-      <button
-        v-for="tab in viewTabs"
-        :key="tab.id"
-        class="mode-switcher-btn"
-        role="tab"
-        :aria-selected="activeView === tab.id"
-        :class="{ 'mode-switcher-btn-active': activeView === tab.id }"
-        @click="setView(tab.id)"
-      >
-        {{ tab.label }}<span v-if="tab.id === 'requests' && requestCount" class="ml-1 text-xs">({{ requestCount }})</span>
-      </button>
-    </div>
 
     <p v-if="discoveryError" role="alert" class="mb-4 text-sm text-red-400">{{ discoveryError }}</p>
 
@@ -200,6 +200,7 @@
     />
 
     <NodeList
+      class="connected-node-list"
       v-show="activeView === 'connected'"
       :nodes="nodes"
       :loading="loading"
@@ -222,6 +223,8 @@
       :deploying="deploying"
       :deploy-result="deployResult"
       :action-error="nodeActionError"
+      :removing="removingNode"
+      :removed="nodeRemoved"
       @close="closeNode"
       @change-trust="changeTrust"
       @remove-node="removeNode"
@@ -263,6 +266,9 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import DetailNavigation from '@/components/DetailNavigation.vue'
+import NodeIdentityToolbar from './federation/NodeIdentityToolbar.vue'
+import { connectionReturn } from './federation/connectionNavigation'
 import { validContact, lastContactLabel } from './web5/nodeAvailability'
 import { rpcClient } from '@/api/rpc-client'
 import { useCachedResource } from '@/composables/useCachedResource'
@@ -304,6 +310,12 @@ const error = ref('')
  *  separate from `error`, which renders in NodeList behind the modal. */
 const nodeActionError = ref('')
 const selectedNode = ref<FederatedNode | null>(null)
+const removingNode = ref(false)
+const nodeRemoved = ref(false)
+watch(() => selectedNode.value?.did, () => {
+  nodeRemoved.value = false
+  nodeActionError.value = ''
+})
 const inviteType = ref<'trusted' | 'observer'>('trusted')
 
 const inviteCode = ref('')
@@ -325,12 +337,13 @@ const viewTabs = [
   { id: 'discover', label: 'Discover' },
   { id: 'requests', label: 'Requests' },
   { id: 'connected', label: 'Connected' },
-  { id: 'map', label: 'Network Map' },
+  { id: 'map', label: 'Map' },
 ] as const
 
 type ViewId = typeof viewTabs[number]['id']
 const route = useRoute()
 const router = useRouter()
+const returnDestination = computed(() => connectionReturn(route.query))
 function normalizedView(value: unknown): ViewId {
   if (value === 'list') return 'connected'
   return viewTabs.some(tab => tab.id === value) ? value as ViewId : 'discover'
@@ -339,7 +352,7 @@ const requestedView = () => route.query.view ?? (route.hash === '#connection-req
 const activeView = ref<ViewId>(normalizedView(requestedView()))
 watch(requestedView, value => { activeView.value = normalizedView(value) })
 watch([() => route.query.node, nodes], ([identity, available]) => {
-  if (typeof identity !== 'string') return
+  if (typeof identity !== 'string' || nodeRemoved.value) return
   selectedNode.value = available.find(node => node.did === identity || node.pubkey === identity || node.onion === identity) ?? null
 }, { immediate: true })
 function closeNode() {
@@ -767,12 +780,19 @@ async function changeTrust(did: string, level: string) {
 }
 
 async function removeNode(did: string) {
+  if (removingNode.value) return
+  removingNode.value = true
+  nodeActionError.value = ''
   try {
     await rpcClient.federationRemoveNode(did)
-    selectedNode.value = null
+    if (selectedNode.value?.did === did) nodeRemoved.value = true
     await loadNodes()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : 'Failed to remove node'
+    const message = e instanceof Error ? e.message : 'Failed to remove node'
+    if (selectedNode.value?.did === did) nodeActionError.value = message
+    else error.value = message
+  } finally {
+    removingNode.value = false
   }
 }
 

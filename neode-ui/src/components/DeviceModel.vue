@@ -69,9 +69,23 @@ function layout() {
     const top = frame.value.getBoundingClientRect().top + scroll
     // Keep a visible page gutter below the showcase; the frame sits inside a
     // glass card whose bottom margin must remain visible in the viewport.
-    remainingHeight.value = `${Math.max(260, window.innerHeight - top - 88)}px`
+    const panel = frame.value.closest<HTMLElement>('.dashboard-scroll-panel')
+    const card = frame.value.closest<HTMLElement>('.glass-card')
+    const bottom = panel?.getBoundingClientRect().bottom ?? window.innerHeight
+    const gutter = panel ? parseFloat(getComputedStyle(panel).paddingBottom) : 32
+    const cardPadding = card ? parseFloat(getComputedStyle(card).paddingBottom) : 0
+    remainingHeight.value = `${Math.max(120, bottom - top - gutter - cardPadding)}px`
   }
   view?.resize()
+}
+// Route entrance transforms temporarily change viewport coordinates without a
+// resize. Re-measure the showcase once its ancestor transition has settled.
+let layoutFrame = 0
+function settledLayout(event: Event) {
+  if (event.target instanceof Element && event.target.contains(frame.value ?? null)) {
+    cancelAnimationFrame(layoutFrame)
+    layoutFrame = requestAnimationFrame(layout)
+  }
 }
 function disposeScene() {
   stop(); ready.value = false
@@ -132,6 +146,7 @@ onMounted(() => {
   }
   motion = window.matchMedia('(prefers-reduced-motion: reduce)')
   motion.addEventListener('change', sync)
+  document.addEventListener('transitionend', settledLayout, true); document.addEventListener('animationend', settledLayout, true)
   document.addEventListener('visibilitychange', sync)
   window.addEventListener('resize', layout)
   resizeObserver = new ResizeObserver(layout)
@@ -148,6 +163,8 @@ onMounted(() => {
 onBeforeUnmount(() => {
   mounted = false; generation++; observer?.disconnect(); resizeObserver?.disconnect()
   motion?.removeEventListener('change', sync)
+  cancelAnimationFrame(layoutFrame)
+  document.removeEventListener('transitionend', settledLayout, true); document.removeEventListener('animationend', settledLayout, true)
   document.removeEventListener('visibilitychange', sync); window.removeEventListener('resize', layout)
   disposeScene()
 })
@@ -198,5 +215,5 @@ onBeforeUnmount(() => {
 .device-model__caption button { padding: 4px 9px; color: rgba(255,255,255,.65); border: 1px solid rgba(255,255,255,.12); border-radius: 20px; background: transparent; cursor: pointer; }
 .device-model__counter { color: rgba(255,255,255,.3); font-variant-numeric: tabular-nums; }
 .device-model--viewport { height: 290px; }
-@media (min-width: 1024px) { .device-model--viewport { height: var(--device-height); min-height: 260px; } }
+@media (min-width: 1024px) { .device-model--viewport { height: var(--device-height); min-height: 120px; } }
 </style>

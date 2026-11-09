@@ -2,15 +2,11 @@
   <!-- System Monitoring Summary -->
   <div class="glass-card p-6 flex flex-col">
     <div class="flex items-center justify-between mb-4">
-      <div class="flex items-center gap-3">
-        <div class="flex-shrink-0 w-10 h-10 rounded-lg bg-white/10 flex items-center justify-center">
-          <svg class="w-5 h-5 text-white/80" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
-          </svg>
-        </div>
+      <div class="flex items-center gap-4">
+        <Web5CardIcon kind="monitoring" />
         <div>
-          <h2 class="text-lg font-semibold text-white">Monitoring</h2>
-          <p class="text-xs text-white/60">System resources &amp; health</p>
+          <h2 class="web5-card-title">Monitoring</h2>
+          <p class="web5-card-description">System resources &amp; health</p>
         </div>
       </div>
       <RouterLink to="/dashboard/monitoring" class="web5-card-actions-top glass-button glass-button-sm px-3 rounded-lg text-sm font-medium items-center gap-2 no-underline">
@@ -74,6 +70,7 @@
 </template>
 
 <script setup lang="ts">
+import Web5CardIcon from './Web5CardIcon.vue'
 import { computed, onMounted, onBeforeUnmount, onActivated, onDeactivated } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useHomeStatusStore } from '@/stores/homeStatus'

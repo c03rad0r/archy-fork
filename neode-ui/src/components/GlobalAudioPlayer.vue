@@ -157,3 +157,9 @@ function formatTime(seconds: number): string {
   opacity: 0;
 }
 </style>
+
+<style scoped>
+@media (max-width: 920px) {
+ .audio-player-bar { bottom: calc(var(--mobile-tab-bar-height, 88px) + var(--safe-area-bottom, env(safe-area-inset-bottom, 0px))); }
+}
+</style>

@@ -3,6 +3,10 @@
     class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5 mb-8 transition-opacity duration-300"
     :class="{ 'opacity-0 pointer-events-none': !show }"
   >
+    <div v-if="goals.length === 0" class="col-span-full glass-card p-8 text-center" role="status">
+      <h2 class="text-lg font-semibold mb-2">No matching goals</h2>
+      <p class="text-white/60">Try another search or choose a different category.</p>
+    </div>
     <RouterLink
       v-for="(goal, idx) in goals"
       :key="goal.id"
@@ -47,20 +51,30 @@
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { GOALS } from '@/data/goals'
 import { useGoalStore } from '@/stores/goals'
 import type { GoalDefinition } from '@/types/goals'
 
-defineProps<{
+const props = defineProps<{
   show: boolean
   animate: boolean
+  goalIds?: string[]
+  category?: string
+  search?: string
 }>()
 
 const { t } = useI18n()
 const goalStore = useGoalStore()
-const goals = GOALS
+const goals = computed(() => GOALS.filter(goal => {
+  if (props.goalIds && !props.goalIds.includes(goal.id)) return false
+  if (props.category && props.category !== 'all' && goal.category !== props.category) return false
+  const words = (props.search || '').trim().toLowerCase().split(/\s+/).filter(Boolean)
+  const text = [goal.title, goal.subtitle, ...goal.requiredApps.map(id => id.replace(/-/g, ' '))].join(' ').toLowerCase()
+  return words.every(word => text.includes(word))
+}))
 const goalStatuses = goalStore.goalStatuses
 
 /** Map appId to its icon file path under /assets/img/app-icons/ */

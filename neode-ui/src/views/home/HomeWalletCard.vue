@@ -8,7 +8,7 @@
   >
     <div class="home-card-shell">
       <div class="home-card-inner p-6 flex flex-col h-full min-h-0">
-        <div class="home-card-header flex items-start justify-between mb-4 shrink-0">
+        <div class="home-card-header wallet-card-header relative pr-9 flex items-start justify-between mb-4 shrink-0">
           <div class="home-card-text flex items-start gap-4">
             <div class="flex-shrink-0 w-12 h-12 rounded-lg bg-white/10 flex items-center justify-center">
               <svg class="w-6 h-6 text-white/80" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -20,8 +20,8 @@
               <p class="text-sm text-white/70">{{ walletConnected ? t('common.connected') : t('common.disconnected') }}</p>
             </div>
           </div>
-          <div class="flex items-center gap-2">
-            <button
+          <div class="wallet-activity-actions flex flex-wrap items-center gap-2">
+            <button v-if="incomingTxCount > 0 || showIncomingTxPanel || !(outgoingTxCount > 0 || showOutgoingTxPanel)"
               @click="incomingTxCount > 0 || showIncomingTxPanel ? toggleIncomingPanel() : $emit('showTransactions')"
               :class="incomingTxCount > 0 ? 'incoming-tx-badge' : 'text-white/50 hover:text-white/80 text-xs px-2 py-1 rounded-lg bg-white/5 hover:bg-white/10 transition-colors'"
               class="shrink-0"
@@ -40,11 +40,14 @@
                 <span>Transactions</span>
               </template>
             </button>
+            <button v-if="outgoingTxCount > 0 || showOutgoingTxPanel" @click="outgoingTxCount > 0 || showOutgoingTxPanel ? toggleOutgoingPanel() : $emit('showOutgoingTransactions')" class="outgoing-tx-badge shrink-0" :class="outgoingTxCount > 0 ? 'incoming-tx-badge' : 'text-white/50 text-xs px-2 py-1 rounded-lg bg-white/5'">
+              <span aria-hidden="true">↑</span><span>Outgoing {{ outgoingTxCount || '' }}</span>
+            </button>
             <button
               @click="$emit('showWalletSettings')"
               aria-label="Wallet settings"
               title="Wallet settings"
-              class="text-white/60 hover:text-white transition-colors"
+              class="wallet-settings-button absolute right-0 top-0 text-white/60 hover:text-white transition-colors"
             >
               <svg class="w-5 h-5" aria-hidden="true" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
@@ -74,8 +77,8 @@
                 v-for="tx in incomingTransactions"
                 :key="txKey(tx)"
                 class="flex items-center justify-between gap-3 px-4 py-3 hover:bg-white/5 transition-colors"
-                :class="isOnchain(tx) ? 'cursor-pointer' : ''"
-                @click="isOnchain(tx) && $emit('openInMempool', tx.tx_hash)"
+                :class="'cursor-pointer'"
+                @click="isOnchain(tx) ? $emit('openInMempool', tx.tx_hash) : $emit('showTransaction', tx)"
               >
                 <div class="flex items-center gap-3 min-w-0 flex-1">
                   <div
@@ -99,6 +102,62 @@
                       <span
                         v-else
                         class="text-[10px] px-1.5 py-0.5 rounded-full font-medium bg-green-500/15 text-green-400"
+                      >
+                        {{ railBadge(tx) }}
+                      </span>
+                    </div>
+                    <p class="text-[11px] text-white/40 font-mono truncate mt-0.5">{{ tx.tx_hash }}</p>
+                  </div>
+                </div>
+                <div class="flex items-center gap-2 shrink-0">
+                  <span class="text-[11px] text-white/40">{{ formatTxTime(tx.time_stamp) }}</span>
+                  <svg v-if="isOnchain(tx)" class="w-3.5 h-3.5 text-white/30" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
+                  </svg>
+                </div>
+              </div>
+            </div>
+          </div>
+        </transition>
+        <!-- Outgoing Transactions Panel -->
+        <transition name="incoming-tx-slide">
+          <div v-if="showOutgoingTxPanel && outgoingTransactions.length > 0" class="mb-4 rounded-xl overflow-hidden border border-orange-500/20">
+            <div class="px-4 py-2.5 bg-orange-500/10 border-b border-orange-500/15 flex items-center justify-between">
+              <span class="text-xs font-medium text-orange-400 uppercase tracking-wide">Outgoing Transactions</span>
+              <button @click="toggleOutgoingPanel" class="text-white/40 hover:text-white/70 transition-colors">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" /></svg>
+              </button>
+            </div>
+            <div class="divide-y divide-white/5">
+              <div
+                v-for="tx in outgoingTransactions"
+                :key="txKey(tx)"
+                class="flex items-center justify-between gap-3 px-4 py-3 hover:bg-white/5 transition-colors"
+                :class="'cursor-pointer'"
+                @click="isOnchain(tx) ? $emit('openInMempool', tx.tx_hash) : $emit('showTransaction', tx)"
+              >
+                <div class="flex items-center gap-3 min-w-0 flex-1">
+                  <div
+                    class="w-7 h-7 rounded-full flex items-center justify-center shrink-0"
+                    :class="isOnchain(tx) && tx.num_confirmations === 0 ? 'bg-yellow-500/15' : 'bg-orange-500/15'"
+                  >
+                    <svg class="w-3.5 h-3.5" :class="isOnchain(tx) && tx.num_confirmations === 0 ? 'text-yellow-400' : 'text-orange-400'" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 10l7-7m0 0l7 7m-7-7v18" />
+                    </svg>
+                  </div>
+                  <div class="min-w-0 flex-1">
+                    <div class="flex items-center gap-2">
+                      <span class="text-sm font-medium text-orange-400">-{{ Math.abs(tx.amount_sats).toLocaleString() }} sats</span>
+                      <span
+                        v-if="isOnchain(tx)"
+                        class="text-[10px] px-1.5 py-0.5 rounded-full font-medium"
+                        :class="tx.num_confirmations === 0 ? 'bg-yellow-500/15 text-yellow-400' : 'bg-orange-500/15 text-orange-400'"
+                      >
+                        {{ tx.num_confirmations === 0 ? 'Unconfirmed' : tx.num_confirmations + ' conf' }}
+                      </span>
+                      <span
+                        v-else
+                        class="text-[10px] px-1.5 py-0.5 rounded-full font-medium bg-orange-500/15 text-orange-400"
                       >
                         {{ railBadge(tx) }}
                       </span>
@@ -204,7 +263,8 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue'
+import { useWalletActivity } from '@/composables/useWalletActivity'
+import { computed } from 'vue'
 import BalanceAmount from '@/components/BalanceAmount.vue'
 import { useI18n } from 'vue-i18n'
 
@@ -212,6 +272,10 @@ const { t } = useI18n()
 
 export interface WalletTransaction {
   tx_hash: string
+  payment_hash?: string
+  mint_url?: string
+  peer?: string
+  status?: string
   amount_sats: number
   direction: 'incoming' | 'outgoing'
   num_confirmations: number
@@ -244,12 +308,14 @@ defineEmits<{
   showSend: []
   showReceive: []
   showTransactions: []
+  showOutgoingTransactions: []
+  showTransaction: [tx: WalletTransaction]
   showWalletSettings: []
   faucet: []
   openInMempool: [txHash: string]
 }>()
 
-const showIncomingTxPanel = ref(false)
+
 
 // The total is only a number once every rail that makes it up is. Summing
 // with nulls treated as 0 would quietly under-report the balance — a total
@@ -264,106 +330,9 @@ function isOnchain(tx: WalletTransaction): boolean {
   return !tx.kind || tx.kind === 'onchain'
 }
 
-// Instant rails (lightning/cashu/fedimint/ark) settle immediately, so there is
-// no confirmation to wait for and no natural moment for them to leave the
-// badge. They used to drop out on a five-minute wall clock, which meant a
-// receipt could appear and then silently disappear before anyone looked at it
-// — and if you opened the panel a few minutes late, the payment you came to
-// check on had already evaporated. For ecash that is the worst case
-// available: it leaves no public ledger entry, so this panel was the only
-// place the receipt was ever shown.
-//
-// So they stay until they have actually been *seen*. Opening the panel is
-// what marks them seen, which is the same unread model the mesh inbox uses.
-// On-chain is unchanged — a confirmation count is a real signal and does the
-// job by itself.
-//
-// "Seen" has to outlive the page, or this is worse than the timer it
-// replaced: held only in component state, every refresh forgot the
-// acknowledgement and the whole ecash history came back as new. It is stored
-// per-node in localStorage, capped so it cannot grow without bound.
-const SEEN_KEY = 'archy-seen-incoming-v1'
-const SEEN_CAP = 300
-// On a browser that has never stored an acknowledgement, treating the entire
-// history as unseen would greet the user with a wall of old receipts. Only
-// what arrived in the last few minutes is genuinely news on a first run.
-const FIRST_RUN_GRACE_SECS = 5 * 60
-
-function loadSeen(): { seen: Set<string>; firstRun: boolean } {
-  try {
-    const raw = localStorage.getItem(SEEN_KEY)
-    if (raw === null) return { seen: new Set(), firstRun: true }
-    const parsed: unknown = JSON.parse(raw)
-    return { seen: new Set(Array.isArray(parsed) ? (parsed as string[]) : []), firstRun: false }
-  } catch {
-    // Unreadable storage must not resurrect the history — treat it as a fresh
-    // start rather than as "nothing acknowledged".
-    return { seen: new Set(), firstRun: true }
-  }
-}
-
-const initial = loadSeen()
-const seenIncoming = ref(initial.seen)
-let needsFirstRunSeeding = initial.firstRun
-
-function persistSeen() {
-  try {
-    // Keep the newest entries; the oldest can never resurface anyway, because
-    // an instant-rail receipt that far back is long gone from the history the
-    // backend returns.
-    const keys = [...seenIncoming.value].slice(-SEEN_CAP)
-    seenIncoming.value = new Set(keys)
-    localStorage.setItem(SEEN_KEY, JSON.stringify(keys))
-  } catch { /* storage full or unavailable — acknowledgement stays in-session */ }
-}
-
-function txKey(tx: WalletTransaction): string {
-  // Instant rails have no txid to key on, so fall back to rail+time+amount.
-  return tx.tx_hash || `${tx.kind ?? 'onchain'}:${tx.time_stamp}:${tx.amount_sats}`
-}
-
-// Seed the first run once history actually arrives — at mount the list is
-// still empty, so there is nothing to judge yet.
-watch(
-  () => props.walletTransactions,
-  (txs) => {
-    if (!needsFirstRunSeeding || txs.length === 0) return
-    needsFirstRunSeeding = false
-    const cutoff = Math.floor(Date.now() / 1000) - FIRST_RUN_GRACE_SECS
-    for (const tx of txs) {
-      if (tx.direction !== 'incoming' || isOnchain(tx)) continue
-      if (tx.time_stamp < cutoff) seenIncoming.value.add(txKey(tx))
-    }
-    persistSeen()
-  },
-  { immediate: true },
-)
-
-const incomingTransactions = computed(() =>
-  props.walletTransactions.filter(tx => {
-    if (tx.direction !== 'incoming') return false
-    if (isOnchain(tx)) return tx.num_confirmations < 3
-    return !seenIncoming.value.has(txKey(tx))
-  })
-)
-const incomingTxCount = computed(() => incomingTransactions.value.length)
-
-/// Open or close the panel. Closing is what acknowledges the instant-rail
-/// receipts currently listed — marking them on *open* would make a row vanish
-/// under the cursor of someone still reading it.
-function toggleIncomingPanel() {
-  if (showIncomingTxPanel.value) {
-    for (const tx of incomingTransactions.value) {
-      if (!isOnchain(tx)) seenIncoming.value.add(txKey(tx))
-    }
-    // Vue tracks Set mutations, but reassigning keeps the dependency obvious.
-    seenIncoming.value = new Set(seenIncoming.value)
-    persistSeen()
-    showIncomingTxPanel.value = false
-    return
-  }
-  showIncomingTxPanel.value = true
-}
+const { show: showIncomingTxPanel, transactions: incomingTransactions, count: incomingTxCount, toggle: toggleIncomingPanel } = useWalletActivity(() => props.walletTransactions, 'incoming', 'archy-seen-incoming-v1')
+const { show: showOutgoingTxPanel, transactions: outgoingTransactions, count: outgoingTxCount, toggle: toggleOutgoingPanel } = useWalletActivity(() => props.walletTransactions, 'outgoing', 'archy-seen-outgoing-v1')
+function txKey(tx: WalletTransaction) { return tx.tx_hash || `${tx.kind ?? 'onchain'}:${tx.time_stamp}:${tx.amount_sats}` }
 
 function railBadge(tx: WalletTransaction): string {
   if (tx.kind === 'lightning') return '⚡ Instant'
@@ -388,3 +357,18 @@ function formatTxTime(timestamp: number): string {
   return date.toLocaleDateString()
 }
 </script>
+
+<style scoped>
+.outgoing-tx-badge { display: inline-flex; align-items: center; gap: 5px; }
+.outgoing-tx-badge.incoming-tx-badge { color: #fdba74; background: rgba(249,115,22,.12); border-color: rgba(249,115,22,.25); }
+@media (max-width: 600px) { .home-card-header { flex-wrap: wrap; gap: 12px; } .wallet-activity-actions { width: 100%; } }
+</style>
+
+<style scoped>
+@media (max-width: 920px) {
+ .wallet-card-header { flex-wrap: wrap; gap: 12px; padding-right: 0; }
+ .wallet-card-header .home-card-text { padding-right: 36px; }
+ .wallet-activity-actions { display: flex; flex-wrap: nowrap; width: 100%; }
+ .wallet-activity-actions > button:not(.wallet-settings-button) { flex: 1 1 0; min-width: 0; justify-content: center; }
+}
+</style>

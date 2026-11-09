@@ -1,6 +1,6 @@
 <template>
   <div class="pb-6">
-    <BackButton label="Back to Settings" desktop-margin="mb-6" @click="$router.push('/dashboard/settings')" />
+    <BackButton label="Back to Settings" desktop-margin="mb-6" @click="$router.push('/dashboard/settings?tab=system')" />
     <div class="mb-6">
       <h1 class="text-3xl font-bold text-white mb-2">App registries</h1>
       <p class="text-white/70">

@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import ControllerIndicator from '@/components/ControllerIndicator.vue'
 import { rpcClient } from '@/api/rpc-client'
+import { safeClipboardWrite } from '@/views/web5/utils'
 import { useBodyScrollLock } from '@/composables/useBodyScrollLock'
 
 const { t } = useI18n()
@@ -68,60 +69,6 @@ const copiedOnion = ref(false)
 const copiedDid = ref(false)
 let copiedTimer: ReturnType<typeof setTimeout> | null = null
 
-// Location sharing — opt-in only, off by default. Lets this node's own
-// position appear on OTHER trusted federation peers' Mesh Map (with the
-// Archy logo marker), the same way a mesh radio peer's position shows up.
-// Backed by the store's serverInfo (already synced live over the WS), not
-// a separate fetch, so it stays in sync with any other tab/session too.
-const shareLocation = computed(() => !!store.serverInfo?.['share-location'])
-const savedLat = computed(() => store.serverInfo?.lat ?? null)
-const savedLon = computed(() => store.serverInfo?.lon ?? null)
-const locationSaving = ref(false)
-const locationError = ref('')
-
-async function useCurrentLocation() {
-  locationError.value = ''
-  if (!navigator.geolocation) {
-    locationError.value = 'Geolocation not supported by this browser'
-    return
-  }
-  locationSaving.value = true
-  navigator.geolocation.getCurrentPosition(
-    async (pos) => {
-      await saveLocation(pos.coords.latitude, pos.coords.longitude, shareLocation.value)
-      locationSaving.value = false
-    },
-    (err) => {
-      locationError.value = err.code === 1 ? 'Location permission denied' : err.message
-      locationSaving.value = false
-    },
-    { enableHighAccuracy: true, timeout: 15000 },
-  )
-}
-
-async function toggleShareLocation() {
-  const next = !shareLocation.value
-  await saveLocation(savedLat.value, savedLon.value, next)
-}
-
-async function saveLocation(lat: number | null, lon: number | null, share: boolean) {
-  try {
-    locationSaving.value = true
-    await rpcClient.call({ method: 'server.set-location', params: { lat, lon, share } })
-    // Optimistic update — the next WS state push confirms it, but no need
-    // to wait for that round-trip to reflect the change in the toggle/coords.
-    if (store.serverInfo) {
-      store.serverInfo.lat = lat
-      store.serverInfo.lon = lon
-      store.serverInfo['share-location'] = share
-    }
-  } catch (e) {
-    locationError.value = e instanceof Error ? e.message : 'Failed to save location'
-  } finally {
-    locationSaving.value = false
-  }
-}
-
 // mDNS hostname — HTTPS (even self-signed) is required for mic/camera access
 // (getUserMedia refuses plain HTTP outside localhost); surface both so users
 // know where to go for features that need it, without forcing HTTPS on anyone.
@@ -132,7 +79,7 @@ const copiedHttps = ref(false)
 async function copyHttpsUrl() {
   if (!httpsUrl.value) return
   try {
-    await navigator.clipboard.writeText(httpsUrl.value)
+    await safeClipboardWrite(httpsUrl.value)
     copiedHttps.value = true
     setTimeout(() => { copiedHttps.value = false }, 2000)
   } catch { /* unavailable */ }
@@ -179,7 +126,7 @@ async function copyDid() {
 async function copyNpub() {
   if (!userNpub.value) return
   try {
-    await navigator.clipboard.writeText(userNpub.value)
+    await safeClipboardWrite(userNpub.value)
   } catch {
     return
   }
@@ -232,124 +179,69 @@ init()
 </script>
 
 <template>
-  <!-- Controller indicator - Mobile only -->
-  <div class="md:hidden mb-4">
-    <ControllerIndicator />
-  </div>
-
-  <!-- Info Grid -->
-  <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
-    <!-- Server Name Card (editable) — container: Enter to edit, Enter to save, Escape to exit -->
-    <div data-controller-container tabindex="0" class="bg-black/20 rounded-xl px-5 py-4 border border-white/10 transition-all hover:-translate-y-1">
-      <div class="flex items-center gap-3 mb-2">
-        <svg class="w-5 h-5 text-white/70" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+  <div class="app-header-mobile mb-4"><ControllerIndicator /></div>
+  <section class="glass-card p-6 mb-6" aria-label="Node details">
+    <h2 class="text-xl font-semibold mb-5">Node details</h2>
+    <div class="node-info-row mb-5">
+      <div class="min-w-0">
+        <div class="flex items-center gap-3 mb-2"><svg class="w-5 h-5 text-white/70" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 12h14M5 12a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v4a2 2 0 01-2 2M5 12a2 2 0 00-2 2v4a2 2 0 002 2h14a2 2 0 002-2v-4a2 2 0 00-2-2m-2-4h.01M17 16h.01" />
-        </svg>
-        <p class="text-xs font-semibold text-white/60 uppercase tracking-wide">{{ t('settings.serverName') }}</p>
+        </svg><p class="text-xs font-semibold text-white/60 uppercase tracking-wide">{{ t('settings.serverName') }}</p></div>
+        <div v-if="editingServerName" class="flex flex-wrap items-center gap-2">
+          <input ref="serverNameInput" v-model="serverNameDraft" type="text" maxlength="64" aria-label="Hostname" class="min-w-0 flex-1 px-3 py-2 bg-white/10 border border-white/20 rounded-lg" @keydown.enter="saveServerName" @keydown.escape="editingServerName = false" />
+          <button class="glass-button px-3 py-2 rounded-lg" @click="saveServerName">Save</button>
+          <button class="glass-button px-3 py-2 rounded-lg" @click="editingServerName = false">Cancel</button>
+        </div>
+        <p v-else class="text-lg font-semibold break-words">{{ serverName }}</p>
+        <p v-if="serverNameWarning" role="alert" class="text-sm text-amber-300 mt-2">{{ serverNameWarning }}</p>
       </div>
-      <div v-if="editingServerName" class="flex items-center gap-2">
-        <input
-          ref="serverNameInput"
-          v-model="serverNameDraft"
-          type="text"
-          maxlength="64"
-          class="flex-1 px-3 py-1.5 bg-white/10 border border-white/20 rounded-lg text-white text-lg font-semibold focus:outline-none focus:border-white/40 transition-colors"
-          @keydown.enter="saveServerName"
-          @keydown.escape="editingServerName = false"
-        />
-        <button
-          class="px-3 py-1.5 bg-white/10 border border-white/20 rounded-lg text-white/70 hover:text-white hover:bg-white/15 transition-colors text-sm"
-          @click="saveServerName"
-        >Save</button>
-        <button
-          class="px-3 py-1.5 text-white/50 hover:text-white/70 transition-colors text-sm"
-          @click="editingServerName = false"
-        >Cancel</button>
-      </div>
-      <div v-else class="flex items-center gap-2 group cursor-pointer" @click="startEditServerName">
-        <p class="text-lg font-semibold text-white/95">{{ serverName }}</p>
-        <svg class="w-4 h-4 text-white/30 group-hover:text-white/60 transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
-        </svg>
-      </div>
-      <p v-if="serverNameWarning" class="mt-2 text-xs text-yellow-300">{{ serverNameWarning }}</p>
+      <button v-if="!editingServerName" class="node-info-action glass-button inline-flex items-center justify-center gap-2" @click="startEditServerName">Rename</button>
     </div>
-
-    <!-- Version Card -->
-    <div class="bg-black/20 rounded-xl px-5 py-4 border border-white/10">
-      <div class="flex items-center gap-3 mb-2">
-        <svg class="w-5 h-5 text-white/70" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+    <div class="node-info-row mb-5">
+      <div><div class="flex items-center gap-3 mb-2"><svg class="w-5 h-5 text-white/70" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z" />
-        </svg>
-        <p class="text-xs font-semibold text-white/60 uppercase tracking-wide">{{ t('common.version') }}</p>
-      </div>
-      <div class="flex items-center justify-between">
-        <p class="text-lg font-semibold text-white/95">{{ version }}</p>
-        <button
-          @click="showReleaseNotes = true"
-          class="glass-button px-3 py-1.5 text-xs"
-        >What's New</button>
-      </div>
+        </svg><p class="text-xs font-semibold text-white/60 uppercase tracking-wide">Version</p></div><p>{{ version }}</p></div>
+      <button class="node-info-action glass-button inline-flex items-center justify-center gap-2" @click="showReleaseNotes = true">What's New</button>
     </div>
-
-    <!-- Access This Node Card — local hostname + HTTP/HTTPS. HTTPS (even
-         self-signed) is needed for mic/camera access on some features; never
-         forced, just surfaced so people who need it know where to go. -->
-    <div v-if="mdnsHostname" class="bg-black/20 rounded-xl px-5 py-4 border border-white/10">
-      <div class="flex items-center gap-3 mb-2">
-        <svg class="w-5 h-5 text-white/70" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5.636 18.364a9 9 0 010-12.728m12.728 0a9 9 0 010 12.728m-9.9-2.829a5 5 0 010-7.07m7.072 0a5 5 0 010 7.07M13 12a1 1 0 11-2 0 1 1 0 012 0z" />
-        </svg>
-        <p class="text-xs font-semibold text-white/60 uppercase tracking-wide">Access on this network</p>
+    <div><div class="flex items-center gap-3 mb-2"><svg class="w-5 h-5 text-green-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+        </svg><p class="text-xs font-semibold text-white/60 uppercase tracking-wide">{{ t('settings.sessionStatus') }}</p></div><p>{{ t('settings.loggedIn') }}</p></div>
+  </section>
+  <section v-if="mdnsHostname" class="glass-card p-6 mb-6" aria-label="Local access">
+    <h2 class="text-xl font-semibold mb-5">Local access</h2>
+    <div class="node-info-row">
+      <div class="min-w-0">
+        <p class="font-medium break-all mb-2">{{ mdnsHostname }}</p>
+        <p class="text-sm text-white/60"><a :href="httpUrl!" class="underline">HTTP</a> · <a :href="httpsUrl!" class="underline">HTTPS</a></p>
+        <p class="text-xs text-white/50 mt-2">Use HTTPS for microphone and camera features.</p>
       </div>
-      <p class="text-lg font-semibold text-white/95 mb-1">{{ mdnsHostname }}</p>
-      <div class="flex items-center gap-2 text-xs text-white/50">
-        <a :href="httpUrl!" class="hover:text-white/80 transition-colors underline">http</a>
-        <span>·</span>
-        <a :href="httpsUrl!" class="hover:text-white/80 transition-colors underline">https</a>
-        <span class="text-white/30">(needed for mic/camera features)</span>
-        <button @click="copyHttpsUrl" class="ml-auto text-white/40 hover:text-white/70 transition-colors">
-          {{ copiedHttps ? 'Copied!' : 'Copy HTTPS link' }}
-        </button>
-      </div>
+      <button class="node-info-action glass-button inline-flex items-center justify-center gap-2" @click="copyHttpsUrl"><svg class="w-4 h-4 shrink-0" aria-hidden="true" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" /></svg>{{ copiedHttps ? 'Copied!' : 'Copy HTTPS link' }}</button>
     </div>
-
-    <!-- Location Sharing Card — opt-in, off by default. Puts this node on
-         OTHER trusted peers' Mesh Map with the Archy logo marker. -->
-    <div class="bg-black/20 rounded-xl px-5 py-4 border border-white/10">
-      <div class="flex items-center gap-3 mb-2">
-        <svg class="w-5 h-5 text-white/70" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z" />
-          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" />
-        </svg>
-        <p class="text-xs font-semibold text-white/60 uppercase tracking-wide">Share Location</p>
-      </div>
-      <div class="flex items-center justify-between gap-3 mb-1">
-        <p class="text-sm text-white/70">Show this node on trusted peers' Mesh Map</p>
-        <button
-          class="glass-toggle"
-          :class="{ active: shareLocation }"
-          role="switch"
-          :aria-checked="shareLocation"
-          :disabled="locationSaving"
-          @click="toggleShareLocation"
-        >
-          <span class="glass-toggle-knob" />
-        </button>
-      </div>
-      <div class="flex items-center gap-2 text-xs text-white/50 mt-2">
-        <span v-if="savedLat !== null && savedLon !== null">{{ savedLat.toFixed(3) }}, {{ savedLon.toFixed(3) }}</span>
-        <span v-else class="text-white/30">No location set</span>
-        <button
-          class="ml-auto glass-button px-3 py-1 text-xs"
-          :disabled="locationSaving"
-          @click="useCurrentLocation"
-        >{{ locationSaving ? 'Locating…' : 'Use current location' }}</button>
-      </div>
-      <p v-if="locationError" class="mt-2 text-xs text-yellow-300">{{ locationError }}</p>
+  </section>
+  <section v-if="userDid || userNpub" class="glass-card p-6 mb-6" aria-label="Node identity">
+    <h2 class="text-xl font-semibold mb-5">Identity</h2>
+    <div v-if="userDid" class="node-info-row" :class="{ 'mb-6': userNpub }">
+      <div class="min-w-0"><div class="flex items-center gap-3 mb-2"><svg class="w-5 h-5 text-amber-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z" />
+            </svg><p class="text-xs font-semibold text-white/60 uppercase tracking-wide">{{ t('settings.yourDid') }}</p></div><p class="font-mono text-sm break-all">{{ userDid }}</p><p class="text-xs text-white/50 mt-2">{{ t('settings.didHelper') }}</p></div>
+      <button class="node-info-action glass-button inline-flex items-center justify-center gap-2" aria-label="Copy node DID" @click="copyDid"><svg class="w-4 h-4 shrink-0" aria-hidden="true" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" /></svg>{{ copiedDid ? t('common.copied') : t('common.copy') }}</button>
     </div>
-
-    <!-- Release Notes Modal -->
+    <div v-if="userNpub" class="node-info-row">
+      <div class="min-w-0"><div class="flex items-center gap-3 mb-2"><svg class="w-5 h-5 text-purple-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z" />
+            </svg><p class="text-xs font-semibold text-white/60 uppercase tracking-wide">Node npub</p></div><p class="font-mono text-sm break-all">{{ userNpub }}</p><p class="text-xs text-white/50 mt-2">Your node's Nostr public key, derived from its seed.</p></div>
+      <button class="node-info-action glass-button inline-flex items-center justify-center gap-2" aria-label="Copy node npub" @click="copyNpub"><svg class="w-4 h-4 shrink-0" aria-hidden="true" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" /></svg>{{ copiedNpub ? t('common.copied') : t('common.copy') }}</button>
+    </div>
+  </section>
+  <section v-if="serverTorAddress" class="glass-card p-6 mb-6" aria-label="Tor access">
+    <h2 class="text-xl font-semibold mb-5">Tor access</h2>
+    <div class="node-info-row">
+      <div class="min-w-0"><div class="flex items-center gap-3 mb-2"><svg class="w-5 h-5 text-amber-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 12a9 9 0 01-9 9m9-9a9 9 0 00-9-9m9 9H3m9 9a9 9 0 01-9-9m9 9c1.657 0 3-4.03 3-9s-1.343-9-3-9m0 18c-1.657 0-3-4.03-3-9s1.343-9 3-9m-9 9a9 9 0 019-9" />
+          </svg><p class="text-xs font-semibold text-white/60 uppercase tracking-wide">{{ t('settings.onionAddress') }}</p></div><p class="font-mono text-sm break-all text-amber-300/90">{{ serverTorAddress }}</p><p class="text-xs text-white/50 mt-2">{{ t('settings.onionHelper') }}</p></div>
+      <button class="node-info-action glass-button inline-flex items-center justify-center gap-2" aria-label="Copy onion address" @click="copyOnionAddress"><svg class="w-4 h-4 shrink-0" aria-hidden="true" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" /></svg>{{ copiedOnion ? t('common.copied') : t('common.copy') }}</button>
+    </div>
+  </section>
     <Teleport to="body">
       <Transition name="modal">
         <div v-if="showReleaseNotes" class="fixed inset-0 z-[3000] flex items-center justify-center p-4" @click="showReleaseNotes = false">
@@ -827,84 +719,9 @@ init()
         </div>
       </Transition>
     </Teleport>
-
-    <!-- Session Card -->
-    <div class="bg-black/20 rounded-xl px-5 py-4 border border-white/10 md:col-span-2">
-      <div class="flex items-center gap-3 mb-2">
-        <svg class="w-5 h-5 text-green-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
-        </svg>
-        <p class="text-xs font-semibold text-white/60 uppercase tracking-wide">{{ t('settings.sessionStatus') }}</p>
-      </div>
-      <p class="text-base font-medium text-white/90">{{ t('settings.loggedIn') }}</p>
-    </div>
-
-    <!-- Identity Card: DID + npub + Tor Address -->
-    <div v-if="userDid || userNpub || serverTorAddress" class="bg-black/20 rounded-xl px-5 py-4 border border-white/10 md:col-span-2 space-y-4">
-      <div v-if="userDid">
-        <div class="flex items-center justify-between gap-2 mb-2">
-          <div class="flex items-center gap-3 min-w-0">
-            <svg class="w-5 h-5 text-amber-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z" />
-            </svg>
-            <p class="text-xs font-semibold text-white/60 uppercase tracking-wide">{{ t('settings.yourDid') }}</p>
-          </div>
-          <button
-            @click="copyDid"
-            class="shrink-0 px-3 py-1.5 rounded-lg glass-button glass-button-sm text-xs font-medium text-white/90 hover:text-white transition-colors flex items-center gap-1.5"
-          >
-            <svg v-if="!copiedDid" class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
-            </svg>
-            <span v-else class="text-green-400 text-xs">{{ t('common.copied') }}</span>
-            <span v-if="!copiedDid">{{ t('common.copy') }}</span>
-          </button>
-        </div>
-        <p class="text-sm font-mono text-white/90 break-all" :title="userDid">{{ userDid }}</p>
-        <p class="text-xs text-white/50 mt-1">{{ t('settings.didHelper') }}</p>
-      </div>
-      <div v-if="userNpub" :class="userDid ? 'pt-4 border-t border-white/10' : ''">
-        <div class="flex items-center justify-between gap-2 mb-2">
-          <div class="flex items-center gap-3 min-w-0">
-            <svg class="w-5 h-5 text-purple-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z" />
-            </svg>
-            <p class="text-xs font-semibold text-white/60 uppercase tracking-wide">Node npub</p>
-          </div>
-          <button
-            @click="copyNpub"
-            class="shrink-0 px-3 py-1.5 rounded-lg glass-button glass-button-sm text-xs font-medium text-white/90 hover:text-white transition-colors flex items-center gap-1.5"
-          >
-            <svg v-if="!copiedNpub" class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
-            </svg>
-            <span v-else class="text-green-400 text-xs">{{ t('common.copied') }}</span>
-            <span v-if="!copiedNpub">{{ t('common.copy') }}</span>
-          </button>
-        </div>
-        <p class="text-sm font-mono text-white/90 break-all" :title="userNpub">{{ userNpub }}</p>
-        <p class="text-xs text-white/50 mt-1">Your node's Nostr public key, derived from its seed.</p>
-      </div>
-      <div v-if="serverTorAddress" :class="(userDid || userNpub) ? 'pt-4 border-t border-white/10' : ''">
-        <div class="flex items-center gap-3 mb-2">
-          <svg class="w-5 h-5 text-amber-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 12a9 9 0 01-9 9m9-9a9 9 0 00-9-9m9 9H3m9 9a9 9 0 01-9-9m9 9c1.657 0 3-4.03 3-9s-1.343-9-3-9m0 18c-1.657 0-3-4.03-3-9s1.343-9 3-9m-9 9a9 9 0 019-9" />
-          </svg>
-          <p class="text-xs font-semibold text-white/60 uppercase tracking-wide">{{ t('settings.onionAddress') }}</p>
-        </div>
-        <p class="text-sm font-mono text-amber-400/90 break-all mb-1" :title="serverTorAddress">{{ serverTorAddress }}</p>
-        <p class="text-xs text-white/50 mb-3">{{ t('settings.onionHelper') }}</p>
-        <button
-          @click="copyOnionAddress"
-          class="w-full min-h-[44px] rounded-lg glass-button text-sm font-medium text-white/90 hover:text-white transition-colors flex items-center justify-center gap-2"
-        >
-          <svg v-if="!copiedOnion" class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
-          </svg>
-          <span v-if="!copiedOnion">{{ t('common.copy') }}</span>
-          <span v-else class="text-green-400">{{ t('common.copied') }}</span>
-        </button>
-      </div>
-    </div>
-  </div>
 </template>
+<style scoped>
+.node-info-row { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 16px; }
+.node-info-action { min-height: 44px; padding: 8px 16px; border-radius: 8px; font-size: 14px; white-space: nowrap; }
+@media (max-width: 920px) { .node-info-row { grid-template-columns: minmax(0,1fr); } .node-info-action { width: 100%; } }
+</style>

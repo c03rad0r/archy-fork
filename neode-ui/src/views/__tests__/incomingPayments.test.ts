@@ -170,3 +170,28 @@ describe('incoming payments', () => {
     expect(w.emitted('showTransactions')).toBeUndefined()
   })
 })
+
+describe('outgoing payments', () => {
+  it('keeps instant sends visible until the outgoing panel closes, independently of incoming', async () => {
+    const outgoing = tx({ direction: 'outgoing', tx_hash: 'outgoing-cashu' })
+    const w = mountCard([tx(), outgoing])
+    const outgoingButton = w.findAll('button').find(b => b.text().includes('Outgoing 1'))!
+    await outgoingButton.trigger('click')
+    expect(w.text()).toContain('Outgoing Transactions')
+    expect(w.text()).toContain('Outgoing 1')
+    await outgoingButton.trigger('click')
+    expect(w.text()).not.toContain('Outgoing 1')
+    expect(w.text()).toContain('Incoming 1')
+    w.unmount()
+    expect(mountCard([outgoing]).text()).not.toContain('Outgoing 1')
+  })
+  it('keeps an unconfirmed send after acknowledgement and retires it at three confirmations', async () => {
+    const outgoing = tx({ direction: 'outgoing', kind: 'onchain', num_confirmations: 0 })
+    const w = mountCard([outgoing])
+    const badge = w.findAll('button').find(b => b.text().includes('Outgoing 1'))!
+    await badge.trigger('click'); await badge.trigger('click')
+    expect(w.text()).toContain('Outgoing 1')
+    await w.setProps({ walletTransactions: [{ ...outgoing, num_confirmations: 3 }] })
+    expect(w.text()).not.toContain('Outgoing 1')
+  })
+})

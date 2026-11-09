@@ -471,7 +471,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="pb-12">
+  <div class="openwrt-gateway">
     <!-- mb-0 overrides the pill's default mb-4, which pushed it above the
          title's centerline in this inline header row. -->
     <div class="flex items-center gap-3 mb-6">
@@ -549,10 +549,9 @@ onMounted(() => {
     <div ref="routerCard" class="glass-card p-6 mb-6 overflow-hidden router-model-card" :style="routerCardHeight ? { height: routerCardHeight } : undefined">
       <div class="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_minmax(280px,360px)] gap-6 items-start">
         <DeviceModel v-if="!routerShopOpen" model="beryl-ax" label="Beryl AX (GL-MT3000) OpenWrt router" fill-viewport :controls="false" />
-        <HardwareMarketplace :expanded="routerShopOpen" @open="openRouterShop" @close="closeRouterShop" />
+        <HardwareMarketplace route-on-buy :expanded="routerShopOpen" @open="openRouterShop" @close="closeRouterShop" />
       </div>
     </div>
-    <div class="h-16" aria-hidden="true"></div>
 
     </template>
 
@@ -1036,7 +1035,7 @@ onMounted(() => {
 
 <style scoped>
 .router-model-card {
-  margin: 24px 0 48px;
+  margin: 24px 0 0;
 }
 .router-model-card > .grid { height: 100%; min-height: 0; grid-template-rows: minmax(0, 1fr); }
 

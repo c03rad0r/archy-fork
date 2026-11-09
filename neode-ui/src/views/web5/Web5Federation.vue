@@ -2,15 +2,11 @@
   <!-- Federation Summary -->
   <div class="glass-card p-6 flex flex-col">
     <div class="flex items-center justify-between mb-4">
-      <div class="flex items-center gap-3">
-        <div class="flex-shrink-0 w-10 h-10 rounded-lg bg-white/10 flex items-center justify-center">
-          <svg class="w-5 h-5 text-white/80" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3.055 11H5a2 2 0 012 2v1a2 2 0 002 2 2 2 0 012 2v2.945M8 3.935V5.5A2.5 2.5 0 0010.5 8h.5a2 2 0 012 2 2 2 0 104 0 2 2 0 012-2h1.064M15 20.488V18a2 2 0 012-2h3.064M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-          </svg>
-        </div>
+      <div class="flex items-center gap-4">
+        <Web5CardIcon kind="federation" />
         <div>
-          <h2 class="text-lg font-semibold text-white">Federation</h2>
-          <p class="text-xs text-white/60">Federated nodes &amp; peers</p>
+          <h2 class="web5-card-title">Federation</h2>
+          <p class="web5-card-description">Federated nodes &amp; peers</p>
         </div>
       </div>
       <div class="web5-card-actions-top items-center gap-2">
@@ -84,6 +80,7 @@
 </template>
 
 <script setup lang="ts">
+import Web5CardIcon from './Web5CardIcon.vue'
 import { ref, onMounted } from 'vue'
 import { RouterLink } from 'vue-router'
 import { rpcClient } from '@/api/rpc-client'

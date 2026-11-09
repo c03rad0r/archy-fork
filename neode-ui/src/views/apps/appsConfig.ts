@@ -12,7 +12,7 @@ import {
   isServiceContainer as sharedIsServiceContainer,
 } from './serviceNames'
 
-export type AppsTab = 'apps' | 'websites' | 'services'
+export type AppsTab = 'apps' | 'websites' | 'services' | 'goals'
 
 /** Use manifest-generated names when a new service has only its ID in runtime state. */
 export function resolveAppTitle(id: string, pkg: PackageDataEntry, curatedTitle?: string): string {
@@ -84,10 +84,7 @@ export function isKnownApp(id: string, pkg?: PackageDataEntry): boolean {
   return !!(APP_CATEGORY_MAP[id] || (manifestId && APP_CATEGORY_MAP[manifestId]) || isWebOnlyApp(id))
 }
 
-// True when the package's manifest declares a front-end UI interface. This is
-// the authoritative "is this a user-facing app?" signal (#45/#51): apps with a
-// UI belong in "My Apps", while headless services (databases, APIs, backends,
-// workers) declare no UI and belong in the "Services" tab.
+// Whether a package exposes a frontend; independent of its navigation tab.
 export function hasFrontendUi(pkg?: PackageDataEntry): boolean {
   return !!pkg?.manifest?.interfaces?.main?.ui
 }
@@ -97,8 +94,8 @@ export function isWebsitePackage(id: string, pkg?: PackageDataEntry): boolean {
   // Headless infra (databases/backends/companions) keyed by container name are
   // services regardless of any stray UI string.
   if (isServicePackage(id, pkg)) return true
-  // A declared front-end UI is the deciding factor: it's an app, not a website.
-  if (hasFrontendUi(pkg)) return false
+  // Catalog apps stay in My Apps; user-deployed frontends belong in Web.
+  if (hasFrontendUi(pkg) && (GENERATED_APP_TITLES[id] || GENERATED_APP_TITLES[pkg?.manifest?.id || ''])) return false
   // Curated known apps stay in My Apps even if their manifest predates the UI
   // interface field.
   if (isKnownApp(id, pkg)) return false
@@ -139,6 +136,7 @@ export function filterEntriesForTab(
 // Group a (non-launcher) service container by type for the Services tab sub-nav
 // (#12). Heuristic over the container id + manifest id.
 export function getServiceCategory(id: string, pkg?: PackageDataEntry): string {
+  if (hasFrontendUi(pkg)) return 'frontend'
   const s = `${id} ${pkg?.manifest?.id || ''}`.toLowerCase()
   if (/postgres|mariadb|mysql|(^|[-_])db([-_]|$)/.test(s)) return 'database'
   if (/redis|valkey|(^|[-_])cache([-_]|$)/.test(s)) return 'cache'
@@ -149,6 +147,7 @@ export function getServiceCategory(id: string, pkg?: PackageDataEntry): string {
 export function buildServiceCategories(t: (key: string) => string): Array<{ id: string; name: string }> {
   return [
     { id: 'all', name: t('marketplace.all') },
+    { id: 'frontend', name: 'Frontends' },
     { id: 'database', name: 'Databases' },
     { id: 'cache', name: 'Caches' },
     { id: 'api', name: 'APIs' },
