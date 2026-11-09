@@ -38,6 +38,9 @@ pub(in crate::api::rpc) const IDENTITY_MUTATING_ONBOARDING_METHODS: &[&str] = &[
     "backup.restore-identity",
     "auth.setup",
     "auth.onboardingComplete",
+    "node.createBackup",
+    "node.signChallenge",
+    "identity.create",
 ];
 
 /// The refusal text. MUST begin with `Not supported:` — `sanitize_error_message`
@@ -271,10 +274,30 @@ mod tests {
     fn every_identity_mutating_method_still_carries_its_guard() {
         const SEED_RPC: &str = include_str!("seed_rpc.rs");
         const BACKUP_RPC: &str = include_str!("backup_rpc.rs");
+        const NODE_RPC: &str = include_str!("node.rs");
+        const IDENTITY_RPC: &str = include_str!("identity/handlers.rs");
         const AUTH_RPC: &str = include_str!("auth.rs");
 
         // method -> (source file, the fn whose body serves it, guard call)
         let coverage: &[(&str, &str, &str, &str)] = &[
+            (
+                "node.createBackup",
+                NODE_RPC,
+                "async fn handle_node_create_backup",
+                "ensure_onboarding_open",
+            ),
+            (
+                "node.signChallenge",
+                NODE_RPC,
+                "async fn handle_node_sign_challenge",
+                "ensure_onboarding_open",
+            ),
+            (
+                "identity.create",
+                IDENTITY_RPC,
+                "async fn handle_identity_create(",
+                "ensure_onboarding_open",
+            ),
             (
                 "seed.generate",
                 SEED_RPC,

@@ -244,7 +244,7 @@ impl RpcHandler {
             "identity.list" => self.handle_identity_list(params).await,
             "identity.capabilities" => Ok(serde_json::json!({"import_nostr":true})),
             "identity.import-nostr" => self.handle_identity_import_nostr(params).await,
-            "identity.create" => self.handle_identity_create(params).await,
+            "identity.create" => self.handle_identity_create(params, session_token).await,
             "identity.get" => self.handle_identity_get(params).await,
             "identity.delete" => self.handle_identity_delete(params).await,
             "identity.set-default" => self.handle_identity_set_default(params).await,

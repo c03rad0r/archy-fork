@@ -31,6 +31,8 @@ impl RpcHandler {
         &self,
         params: Option<serde_json::Value>,
     ) -> Result<serde_json::Value> {
+        super::onboarding_gate::ensure_onboarding_open(&self.config.data_dir, &self.auth_manager)
+            .await?;
         let params = params.ok_or_else(|| anyhow::anyhow!("Missing params"))?;
         let challenge = params
             .get("challenge")
@@ -49,6 +51,8 @@ impl RpcHandler {
         &self,
         params: Option<serde_json::Value>,
     ) -> Result<serde_json::Value> {
+        super::onboarding_gate::ensure_onboarding_open(&self.config.data_dir, &self.auth_manager)
+            .await?;
         let params = params.ok_or_else(|| anyhow::anyhow!("Missing params"))?;
         let passphrase = params
             .get("passphrase")

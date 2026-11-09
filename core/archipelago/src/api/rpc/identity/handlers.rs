@@ -82,7 +82,25 @@ impl RpcHandler {
     pub(in crate::api::rpc) async fn handle_identity_create(
         &self,
         params: Option<serde_json::Value>,
+        session_token: &Option<String>,
     ) -> Result<serde_json::Value> {
+        // Repeat the gate at the write boundary in case setup completed after
+        // the outer RPC classified this as an onboarding request.
+        if let Err(error) = crate::api::rpc::onboarding_gate::ensure_onboarding_open(
+            &self.config.data_dir,
+            &self.auth_manager,
+        )
+        .await
+        {
+            let authenticated = match session_token {
+                Some(token) => self.session_store.validate(token).await,
+                None => false,
+            };
+            anyhow::ensure!(
+                authenticated,
+                "Unauthorized: identity creation requires a session: {error}"
+            );
+        }
         let params = params.unwrap_or_default();
         let name = params
             .get("name")

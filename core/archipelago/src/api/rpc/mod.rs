@@ -615,7 +615,24 @@ impl RpcHandler {
         }
 
         // Enforce authentication for non-allowlisted methods
-        let is_unauthenticated = UNAUTHENTICATED_METHODS.contains(&rpc_req.method.as_str());
+        // Identity creation is public only during the existing fail-closed
+        // onboarding window. Provisioned requests take full session/RBAC/CSRF.
+        let onboarding_identity_create = rpc_req.method == "identity.create"
+            && session_token.is_none()
+            && onboarding_gate::ensure_onboarding_open(&self.config.data_dir, &self.auth_manager)
+                .await
+                .is_ok();
+        let is_unauthenticated = UNAUTHENTICATED_METHODS.contains(&rpc_req.method.as_str())
+            || onboarding_identity_create;
+        if rpc_req.method == "identity.create"
+            && !privileged_admin_origin_allowed(&parts.headers, self.config.dev_mode)
+        {
+            return Ok(self.error_response(
+                403,
+                "Identity creation requires the dashboard origin",
+                StatusCode::FORBIDDEN,
+            ));
+        }
         if !is_unauthenticated || rpc_req.method.starts_with("auth.") {
             if let Err(error) = SessionStore::load_or_create_remember_secret().await {
                 tracing::error!(%error, "Persistent session signing key unavailable");
@@ -667,7 +684,8 @@ impl RpcHandler {
             let user = self.auth_manager.get_user().await;
             if matches!(
                 rpc_req.method.as_str(),
-                "package.credentials"
+                "identity.create"
+                    | "package.credentials"
                     | "package.credentials-authorize"
                     | "lnd.connectpeer"
                     | "handshake.discover"
@@ -703,7 +721,8 @@ impl RpcHandler {
                 || rpc_req.method.starts_with("cloud.sources.")
                 || matches!(
                     rpc_req.method.as_str(),
-                    "package.credentials"
+                    "identity.create"
+                        | "package.credentials"
                         | "package.credentials-authorize"
                         | "lnd.connectpeer"
                         | "handshake.discover"
@@ -2111,3 +2130,6 @@ mod signer_login_tests {
         ));
     }
 }
+
+#[cfg(test)]
+mod security_identity_tests;
