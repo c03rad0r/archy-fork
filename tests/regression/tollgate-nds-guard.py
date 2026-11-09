@@ -45,6 +45,8 @@ generate_uci_config() {
     case "$SCENARIO" in
       bad) echo 'GatewayInterface br-lan';;
       duplicate) printf 'GatewayInterface br-tollgate\\nGatewayInterface br-lan\\n';;
+      matching-duplicate) printf 'GatewayInterface br-tollgate\\ngatewayinterface br-tollgate\\n';;
+      conflicting-lowercase) printf 'GatewayInterface br-tollgate\\ngatewayinterface br-lan\\n';;
       missing) echo '# no gateway';;
       *) echo 'GatewayInterface br-tollgate';;
     esac > /tmp/etc/nodogsplash_main.conf
@@ -78,18 +80,18 @@ esac
             for section in ("stock", "custom", "main"):
                 assert f"uci set nodogsplash.{section}.enabled=0" in log
             assert log.index("uci commit nodogsplash") < log.index("\nstop")
-        elif scenario == "good":
+        elif scenario in ("good", "matching-duplicate"):
             assert result.returncode == 0, result.stderr
             assert log.endswith("restart\nenable\n"), log
         else:
             assert result.returncode != 0, scenario
             assert log.endswith("stop\ndisable\n"), log
             assert "\nenable\n" not in log
-            if scenario in ("bad", "duplicate", "missing", "extra"):
+            if scenario in ("bad", "duplicate", "conflicting-lowercase", "missing", "extra"):
                 assert "restart\n" not in log, log
 
 
 run("prepare", prepare=True)
-for case in ("good", "bad", "duplicate", "missing", "extra", "wrongpath", "absent"):
+for case in ("good", "matching-duplicate", "bad", "duplicate", "conflicting-lowercase", "missing", "extra", "wrongpath", "absent"):
     run(case)
 print("PASS: disabled install defaults, preserved configuration, render/start guards and failure cleanup")
