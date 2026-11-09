@@ -189,9 +189,12 @@ describe('independent lifecycle challenges',()=>{
   expect(frame().getAttribute('allow')).toBe("clipboard-write 'src'")
   expect(calls).toContainEqual(expect.objectContaining({action:'release',session:active.session}))
  })
- it('clears storefront memory and fallback without changing authenticated fetch options',async()=>{
+ it('clears verified storefront memory and legacy storage without changing authenticated fetch options',async()=>{
   fetcher.mockImplementation(async(url:string)=>url==='/api/app-catalog'?{ok:true,json:async()=>({apps:{[id]:entry()}})}:{ok:false})
-  expect(await fetchAppCatalog()).not.toBeNull();expect(localStorage.getItem('archy_catalog')).not.toBeNull()
+  expect(await fetchAppCatalog()).not.toBeNull();expect(localStorage.getItem('archy_catalog')).toBeNull()
+  // Older builds persisted an unsigned fallback. Logout still removes it,
+  // while new authenticated fetches must never recreate that authority.
+  localStorage.setItem('archy_catalog',JSON.stringify({apps:{[id]:entry()}}))
   await store.logout();expect(localStorage.getItem('archy_catalog')).toBeNull()
   fetcher.mockResolvedValue({ok:false});expect(await fetchAppCatalog()).toBeNull();expect(appIframePermissions(id,'1')).toBe('')
   for(const [,opts] of fetcher.mock.calls) {expect(opts.credentials).toBe('include');expect(opts.signal).toBeDefined()}
