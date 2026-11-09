@@ -402,7 +402,7 @@ mod tests {
             .await
             .unwrap();
         let session = handler.session_store.create().await;
-        let csrf = crate::session::derive_csrf_token(&session);
+        let csrf = crate::api::rpc::derive_csrf_token(&session).await.unwrap();
         let identity = dir.path().join("identity");
         std::fs::create_dir_all(&identity).unwrap();
         std::fs::write(identity.join("node_key"), b"retained-key-material").unwrap();
@@ -426,7 +426,7 @@ mod tests {
                     serde_json::json!({"method":method,"params":{}}).to_string(),
                 ))
                 .unwrap();
-            let response = handler.handle(request).await.unwrap();
+            let response = handler.clone().handle(request).await.unwrap();
             let bytes = hyper::body::to_bytes(response.into_body()).await.unwrap();
             let body: Value = serde_json::from_slice(&bytes).unwrap();
             assert!(

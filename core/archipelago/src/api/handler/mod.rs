@@ -46,7 +46,7 @@ pub(super) fn build_response(
     body: hyper::Body,
 ) -> Response<hyper::Body> {
     Response::builder()
-        .status(status)
+        .status(status.as_u16())
         .header("Content-Type", content_type)
         .body(body)
         .unwrap_or_else(|_| Response::new(hyper::Body::from("Internal error")))
@@ -346,7 +346,7 @@ impl ApiHandler {
             serde_json::json!({"error": "stream unavailable"})
         };
         Ok(Response::builder()
-            .status(status)
+            .status(status.as_u16())
             .header("Content-Type", "application/json")
             .header("Cache-Control", "no-store")
             .header("Access-Control-Allow-Origin", "*")
@@ -411,7 +411,7 @@ impl ApiHandler {
             hyper::Body::wrap_stream(upstream.bytes_stream())
         };
         Ok(Response::builder()
-            .status(status)
+            .status(status.as_u16())
             .header("Content-Type", content_type)
             .header("X-Content-Type-Options", "nosniff")
             .header(
@@ -459,7 +459,7 @@ impl ApiHandler {
             b"key unavailable".to_vec()
         };
         Ok(Response::builder()
-            .status(status)
+            .status(status.as_u16())
             .header("Content-Type", "application/octet-stream")
             .header("X-Content-Type-Options", "nosniff")
             .header("Cache-Control", "no-store")
@@ -517,7 +517,7 @@ impl ApiHandler {
             value = serde_json::json!({"error": "stream unavailable"});
         }
         Ok(Response::builder()
-            .status(status)
+            .status(status.as_u16())
             .header("Content-Type", "application/json")
             .header("Cache-Control", "no-store")
             .body(hyper::Body::from(serde_json::to_vec(&value)?))?)
@@ -572,7 +572,7 @@ impl ApiHandler {
             hyper::Body::wrap_stream(upstream.bytes_stream())
         };
         Ok(Response::builder()
-            .status(status)
+            .status(status.as_u16())
             .header("Content-Type", content_type)
             .header("X-Content-Type-Options", "nosniff")
             .header(
@@ -614,7 +614,7 @@ impl ApiHandler {
             b"key unavailable".to_vec()
         };
         Ok(Response::builder()
-            .status(status)
+            .status(status.as_u16())
             .header("Content-Type", "application/octet-stream")
             .header("X-Content-Type-Options", "nosniff")
             .header("Cache-Control", "no-store")
@@ -1248,7 +1248,7 @@ impl ApiHandler {
                     }
                 };
                 Ok(Response::builder()
-                    .status(status)
+                    .status(status.as_u16())
                     .header("Content-Type", "application/json")
                     .header("Cache-Control", "private, no-store")
                     .body(hyper::Body::from(body))?)
