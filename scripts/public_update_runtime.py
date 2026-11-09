@@ -105,7 +105,7 @@ def runtime_resume_units(state):
     for unit, before in state.get('maintenance_units', {}).items():
         enabled = command('/usr/bin/systemctl', 'show', unit, '-p', 'UnitFileState', '--value').strip()
         expected = before.get('UnitFileState', '')
-        if (state.get('runtime_startup_guard') and state.get('phase') == 'restored-pending-start'
+        if (state.get('runtime_startup_guard') and state.get('phase') in ('restored-pending-start', 'aborted')
                 and unit.endswith('.timer') and expected == 'disabled' and enabled == 'enabled'):
             # The authenticated older binary enables these two timers during
             # startup. The pause condition prevents execution; remove only its
