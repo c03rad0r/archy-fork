@@ -78,16 +78,17 @@ impl RpcHandler {
             })?;
 
         let setup_json: serde_json::Value = serde_json::from_slice(&setup_bytes)?;
-        let totp_data: crate::totp::TotpData =
+        let mut totp_data: crate::totp::TotpData =
             serde_json::from_value(setup_json["totp_data"].clone())?;
         let backup_codes: Vec<String> = serde_json::from_value(setup_json["backup_codes"].clone())?;
 
         // Decrypt and verify the TOTP code
         let secret = crate::totp::decrypt_secret(&totp_data, password)?;
         let step = crate::totp::verify_code(&secret, code, &[])?;
-        if step.is_none() {
-            anyhow::bail!("Invalid code. Please check your authenticator app and try again.");
-        }
+        let step = step.ok_or_else(|| {
+            anyhow::anyhow!("Invalid code. Please check your authenticator app and try again.")
+        })?;
+        totp_data.used_steps.push(step);
 
         // Revoke old browser credentials before enabling the second factor.
         self.session_store
@@ -127,17 +128,7 @@ impl RpcHandler {
             anyhow::bail!("Password Incorrect");
         }
 
-        // Get and verify TOTP
-        let totp_data = self
-            .auth_manager
-            .get_totp_data()
-            .await?
-            .ok_or_else(|| anyhow::anyhow!("2FA is not enabled"))?;
-        let secret = crate::totp::decrypt_secret(&totp_data, password)?;
-        let step = crate::totp::verify_code(&secret, code, &totp_data.used_steps)?;
-        if step.is_none() {
-            anyhow::bail!("Invalid TOTP code");
-        }
+        self.auth_manager.consume_totp_code(password, code).await?;
 
         self.session_store
             .invalidate_all_except(session_token.as_deref().unwrap_or(""))
@@ -178,42 +169,20 @@ impl RpcHandler {
                 anyhow::anyhow!("Session expired or too many attempts. Please log in again.")
             })?;
 
-        // Get used steps from stored data for replay protection
-        let totp_data = self.auth_manager.get_totp_data().await?;
-        let used_steps = totp_data
-            .as_ref()
-            .map(|d| d.used_steps.clone())
-            .unwrap_or_default();
-
-        let step = crate::totp::verify_code(&secret, code, &used_steps)?;
-        match step {
-            Some(used_step) => {
-                // Record the used step for replay protection
-                if let Some(mut data) = totp_data {
-                    data.used_steps.push(used_step);
-                    // Prune old steps (keep only last 5 minutes worth)
-                    let now = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap()
-                        .as_secs() as i64;
-                    let cutoff = (now / 30) - 10; // ~5 minutes
-                    data.used_steps.retain(|s| *s > cutoff);
-                    let _ = self.auth_manager.update_totp(data).await;
-                }
-
-                // Upgrade pending session to full (rotates token)
-                let new_token = self
-                    .session_store
-                    .upgrade_to_full(token)
-                    .await
-                    .ok_or_else(|| anyhow::anyhow!("Session expired. Please log in again."))?;
-
-                Ok(serde_json::json!({ "success": true, "new_session_token": new_token }))
-            }
-            None => {
-                anyhow::bail!("Invalid code. Please try again.");
-            }
-        }
+        let expected = self
+            .session_store
+            .pending_login_config(token)
+            .await
+            .ok_or_else(|| anyhow::anyhow!("Session expired. Please log in again."))?;
+        self.auth_manager
+            .consume_totp_secret(&secret, code, &expected)
+            .await?;
+        let new_token = self
+            .session_store
+            .upgrade_to_full(token)
+            .await
+            .ok_or_else(|| anyhow::anyhow!("Session expired. Please log in again."))?;
+        Ok(serde_json::json!({ "success": true, "new_session_token": new_token }))
     }
 
     /// Step 2 of login (alternative): verify backup code.
@@ -241,40 +210,21 @@ impl RpcHandler {
                 anyhow::anyhow!("Session expired or too many attempts. Please log in again.")
             })?;
 
-        // Verify backup code against stored hashes
-        let mut totp_data = self
+        let expected = self
+            .session_store
+            .pending_login_config(token)
+            .await
+            .ok_or_else(|| anyhow::anyhow!("Session expired. Please log in again."))?;
+        let remaining = self
             .auth_manager
-            .get_totp_data()
-            .await?
-            .ok_or_else(|| anyhow::anyhow!("2FA is not enabled"))?;
-
-        match crate::totp::verify_backup_code(&totp_data.backup_codes, code)? {
-            Some(idx) => {
-                // Remove the used backup code (one-time use)
-                totp_data.backup_codes.remove(idx);
-                self.auth_manager.update_totp(totp_data).await?;
-
-                // Upgrade pending session to full (rotates token)
-                let new_token = self
-                    .session_store
-                    .upgrade_to_full(token)
-                    .await
-                    .ok_or_else(|| anyhow::anyhow!("Session expired. Please log in again."))?;
-
-                tracing::info!(
-                    "Login via backup code (codes remaining: {})",
-                    self.auth_manager
-                        .get_totp_data()
-                        .await?
-                        .map(|d| d.backup_codes.len())
-                        .unwrap_or(0)
-                );
-
-                Ok(serde_json::json!({ "success": true, "new_session_token": new_token }))
-            }
-            None => {
-                anyhow::bail!("Invalid backup code");
-            }
-        }
+            .consume_backup_code(code, &expected)
+            .await?;
+        let new_token = self
+            .session_store
+            .upgrade_to_full(token)
+            .await
+            .ok_or_else(|| anyhow::anyhow!("Session expired. Please log in again."))?;
+        tracing::info!("Login via backup code (codes remaining: {})", remaining);
+        Ok(serde_json::json!({ "success": true, "new_session_token": new_token }))
     }
 }
