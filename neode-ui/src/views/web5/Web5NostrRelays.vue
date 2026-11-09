@@ -1,15 +1,11 @@
 <template>
   <!-- Nostr Relays -->
   <div data-controller-container tabindex="0" :class="{ 'card-stagger': showStagger }" class="glass-card p-6 flex flex-col" style="--stagger-index: 2">
-    <div class="flex items-start gap-4 mb-4 shrink-0">
-      <div class="flex-shrink-0 w-12 h-12 rounded-lg bg-white/10 flex items-center justify-center">
-        <svg class="w-6 h-6 text-white/80" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8.111 16.404a5.5 5.5 0 017.778 0M12 20h.01m-7.08-7.071c3.904-3.905 10.236-3.905 14.141 0M1.394 9.393c5.857-5.857 15.355-5.857 21.213 0" />
-        </svg>
-      </div>
+    <div class="flex items-center gap-4 mb-4 shrink-0">
+      <Web5CardIcon kind="relays" />
       <div class="flex-1">
-        <h2 class="text-xl font-semibold text-white mb-2">{{ t('web5.nostrRelays') }}</h2>
-        <p class="text-white/70 text-sm mb-4">{{ t('web5.nostrRelaysDesc') }}</p>
+        <h2 class="web5-card-title">{{ t('web5.nostrRelays') }}</h2>
+        <p class="web5-card-description">{{ t('web5.nostrRelaysDesc') }}</p>
       </div>
     </div>
 
@@ -110,6 +106,7 @@
 </template>
 
 <script setup lang="ts">
+import Web5CardIcon from './Web5CardIcon.vue'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { rpcClient } from '@/api/rpc-client'

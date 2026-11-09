@@ -708,14 +708,23 @@ export function useControllerNav(containerRef?: { value: HTMLElement | null }) {
     // caused the wheel to scroll a previously-clicked container (e.g. the mesh
     // peer list, still focused after a click) instead of the panel actually
     // being hovered — producing a double-scroll where both moved at once.
+    if (e.defaultPrevented || e.ctrlKey || e.deltaY === 0 || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return
     const start = (e.target as HTMLElement | null) ?? (document.activeElement as HTMLElement | null)
     if (!start) return
     let p: HTMLElement | null = start
     while (p) {
       const style = getComputedStyle(p)
       if ((style.overflowY === 'auto' || style.overflowY === 'scroll') && p.scrollHeight > p.clientHeight) {
-        if (e.deltaY !== 0) { p.scrollTop += e.deltaY; e.preventDefault() }
-        return
+        const canScroll = e.deltaY < 0 ? p.scrollTop > 0 : p.scrollTop < p.scrollHeight - p.clientHeight - 1
+        if (canScroll) {
+          const delta = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaMode === 2 ? e.deltaY * p.clientHeight : e.deltaY
+          p.scrollTop += delta
+          e.preventDefault()
+          return
+        }
+        // Preserve intentional boundaries (dialogs/chat), but let regular
+        // inner lists hand off to the next scrollable ancestor at either end.
+        if (style.overscrollBehaviorY === 'contain' || style.overscrollBehaviorY === 'none') return
       }
       p = p.parentElement
     }

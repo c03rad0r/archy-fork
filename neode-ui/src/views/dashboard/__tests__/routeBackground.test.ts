@@ -14,7 +14,11 @@ describe('dashboard route backgrounds', () => {
     expect(backgroundForRoute('/dashboard/cloud/folder')).toBe('bg-cloud.webp')
     expect(backgroundForRoute('/dashboard/settings/account')).toBe('bg-settings.webp')
     expect(backgroundForRoute('/dashboard/web5/credentials')).toBe('bg-web5.jpg')
-    expect(backgroundForRoute('/dashboard/apps/bitcoin')).toBe('bg-intro.jpg')
+    expect(backgroundForRoute('/dashboard/apps/bitcoin')).toBe('bg-myapps.webp')
     expect(backgroundForRoute('/dashboard')).toBe('bg-home.webp')
   })
+})
+
+it('keeps goals and guided setup in Apps', () => {
+  for (const path of ['/dashboard/goals/sell-online', '/dashboard/setup/website', '/dashboard/setup/non-surveillance-phone']) expect(backgroundForRoute(path)).toBe('bg-myapps.webp')
 })

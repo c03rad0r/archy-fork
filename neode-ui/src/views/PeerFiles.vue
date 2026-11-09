@@ -2,16 +2,28 @@
   <div class="pb-6">
     <!-- Header with back button — shared component so peer files match local
          files (CloudFolder) on both desktop and mobile. -->
-    <div class="shrink-0 mb-4">
-      <BackButton label="Back to Cloud" @click="goBack" />
-
-      <!-- Peer Header -->
-      <div class="flex items-center gap-4">
-        <div class="flex-shrink-0 w-12 h-12 rounded-xl flex items-center justify-center bg-purple-500/15">
-          <svg class="w-7 h-7 text-purple-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+    <div ref="navigationRow" class="peer-files-navigation apps-sticky-header flex items-center gap-3 mb-4" :class="{ 'apps-header-scrolled': contentUnderHeader }">
+        <div class="flex-shrink-0 w-10 h-10 rounded-xl flex items-center justify-center bg-purple-500/15">
+          <svg class="w-6 h-6 text-purple-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 12h14M5 12a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v4a2 2 0 01-2 2M5 12a2 2 0 00-2 2v4a2 2 0 002 2h14a2 2 0 002-2v-4a2 2 0 00-2-2" />
           </svg>
         </div>
+      <BackButton inline label="Back to Cloud" desktop-margin="mb-0" @click="goBack" />
+        <!-- Keep the peer transport visible alongside the icon on mobile. -->
+        <span
+          v-if="transportPill"
+          :class="transportPill.cls"
+          :title="transportPill.title"
+          class="md:hidden text-xs px-2 py-0.5 rounded-full font-medium"
+        >{{ transportPill.label }}</span>
+      <div class="mode-switcher ml-auto">
+        <RouterLink :to="{ name: 'federation', query: { view: 'connected', from: 'peer-files', peer: peerOnion, node: currentPeer?.did } }" class="mode-switcher-btn">Node connections</RouterLink>
+      </div>
+    </div>
+    <div class="hidden md:block shrink-0 mb-4">
+
+      <!-- Peer Header -->
+      <div class="flex items-center gap-4">
         <div class="hidden md:block">
           <div class="flex items-center gap-2">
             <h1 class="text-2xl font-bold text-white">{{ peerDisplayName }}</h1>
@@ -25,21 +37,9 @@
           <p v-if="currentPeer?.did" class="text-sm text-white/50 font-mono truncate max-w-md" :title="currentPeer.did">{{ currentPeer.did }}</p>
           <p v-else class="text-sm text-white/50">Peer files</p>
         </div>
-        <!-- Mobile: the title block above is hidden (the global header carries the
-             peer name), so the transport pill would vanish with it. Render it on
-             its own here so mobile also sees whether this peer is FIPS or Tor. -->
-        <span
-          v-if="transportPill"
-          :class="transportPill.cls"
-          :title="transportPill.title"
-          class="md:hidden text-xs px-2 py-0.5 rounded-full font-medium"
-        >{{ transportPill.label }}</span>
       </div>
     </div>
 
-    <div class="mb-4">
-      <RouterLink :to="{ name: 'federation', query: { view: 'connected', from: 'peer-files', peer: peerOnion, node: currentPeer?.did } }" class="glass-button inline-flex px-4 py-2 rounded-lg text-sm">Node connections</RouterLink>
-    </div>
 
     <!-- Loading -->
     <div v-if="loading && catalogItems.length === 0" class="glass-card p-8 text-center">
@@ -629,7 +629,10 @@ import { rpcClient } from '@/api/rpc-client'
 import { useResourcesStore } from '@/stores/resources'
 import { useAudioPlayer } from '@/composables/useAudioPlayer'
 import { pipSupported, togglePip } from '@/utils/pip'
+import { useStickyAppsHeader } from '@/composables/useStickyAppsHeader'
 import BackButton from '@/components/BackButton.vue'
+const navigationRow = ref<HTMLElement | null>(null)
+const { contentUnderHeader } = useStickyAppsHeader(navigationRow)
 
 const props = defineProps<{
   peerId?: string

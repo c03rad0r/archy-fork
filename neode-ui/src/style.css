@@ -154,7 +154,7 @@ select:focus-visible {
    scroll padding. On desktop the player spans full width and BOTH the sidebar
    and the main content scale into the reduced height above it. Mobile keeps the
    tab-bar + player handled via .mobile-scroll-pad padding. */
-@media (min-width: 768px) {
+@media (min-width: 921px) {
   html.audio-active .dashboard-view {
     height: calc(100dvh - var(--audio-player-height, 0px));
     min-height: 0;
@@ -752,17 +752,18 @@ html.controller-nav [data-controller-container]:focus {
   /* Goal wizard steps */
   .goal-step {
     padding: 1rem 1.25rem;
-    border-left: 3px solid rgba(255, 255, 255, 0.1);
+    border: 1px solid transparent;
+    border-radius: inherit;
     transition: border-color 0.3s ease, background-color 0.3s ease;
   }
 
   .goal-step-active {
-    border-left-color: #fb923c;
-    background: rgba(251, 146, 60, 0.05);
+    border-color: rgba(255, 255, 255, 0.24);
+    background: rgba(10, 10, 10, 0.35);
   }
 
   .goal-step-completed {
-    border-left-color: #4ade80;
+    border-color: rgba(255, 255, 255, 0.06);
   }
 
   .goal-step-pending {
@@ -3294,4 +3295,119 @@ select::-ms-expand {
   .dashboard-scroll-panel.mobile-scroll-pad-back:has(.node-map-stage) {
     padding-bottom: calc(var(--mobile-tab-bar-height, 88px) + var(--safe-area-bottom, env(safe-area-inset-bottom, 0px)) + var(--audio-player-height, 0px) + 64px);
   }
+}
+
+/* Keep the existing Apps header in view without adding a visual container. */
+@media (min-width: 921px) {
+  .apps-sticky-header {
+    position: sticky;
+    top: 0;
+    z-index: 30;
+  }
+}
+
+@media (min-width: 921px) {
+  .apps-sticky-header .mode-switcher,
+  .apps-sticky-header .segmented-select,
+  .apps-sticky-header .app-header-search,
+  .apps-sticky-header .sideload-icon-btn {
+    transition: background-color 180ms ease, backdrop-filter 180ms ease;
+  }
+  .apps-header-scrolled .mode-switcher,
+  .apps-header-scrolled .segmented-select,
+  .apps-header-scrolled .app-header-search,
+  .apps-header-scrolled .sideload-icon-btn {
+    background-color: rgba(10, 10, 10, 0.95);
+    backdrop-filter: blur(12px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .apps-sticky-header * { transition: none !important; }
+}
+
+@media (min-width: 921px) {
+  .goals-mobile-filters { display: none !important; }
+}
+
+@media (max-width: 920px) {
+  .mobile-tab-controls .mode-switcher-btn,
+  .app-header-mobile .mode-switcher-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    line-height: 1;
+    padding-block: 0;
+    min-height: 44px;
+  }
+}
+
+/* Floating bottom navigation; content padding already adds the safe-area inset. */
+.floating-mobile-nav {
+  left: max(12px, env(safe-area-inset-left, 0px));
+  right: max(12px, env(safe-area-inset-right, 0px));
+  bottom: calc(12px + var(--safe-area-bottom, env(safe-area-inset-bottom, 0px)));
+  background: rgba(0, 0, 0, 0.25);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+}
+
+/* Detail screens share the same segmented tabs as Apps and Cloud. */
+@media (max-width: 920px) {
+  .detail-page-tabs { display: flex; width: 100%; }
+  .detail-page-tabs .mode-switcher-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 44px;
+    padding: 0 0.5rem;
+    line-height: 1;
+  }
+}
+
+@media (min-width: 1280px) {
+  .web5-peer-card { height: 32rem; min-height: 0; }
+}
+/* Let normal card lists hand scrolling back to the dashboard at either end. */
+.web5-peer-card .overflow-y-auto { overscroll-behavior-y: auto; }
+
+/* A single page gutter owns scroll clearance; route padding and the old
+   spacer must not add a second or third bottom gap. */
+.dashboard-scroll-panel { --page-gutter: 2rem; }
+.dashboard-scroll-panel > .view-container { padding-bottom: 0 !important; }
+.dashboard-scroll-panel > .view-container > :last-child { margin-bottom: 0; }
+.dashboard-bottom-spacer { height: 0; }
+.dashboard-scroll-panel.mobile-scroll-pad,
+.dashboard-scroll-panel.mobile-scroll-pad-back { padding-bottom: var(--page-gutter); }
+@media (max-width: 920px) {
+ .dashboard-scroll-panel { --page-gutter: 1rem; }
+ .dashboard-scroll-panel.mobile-scroll-pad {
+  padding-bottom: calc(var(--mobile-tab-bar-height, 88px) + var(--safe-area-bottom, env(safe-area-inset-bottom, 0px)) + var(--audio-player-height, 0px) + var(--page-gutter));
+ }
+ .dashboard-scroll-panel.mobile-scroll-pad-back {
+  padding-bottom: calc(var(--mobile-tab-bar-height, 88px) + var(--safe-area-bottom, env(safe-area-inset-bottom, 0px)) + var(--audio-player-height, 0px) + 56px + var(--page-gutter));
+ }
+}
+
+.web5-card-title { font-size: 1.25rem; line-height: 1.4; font-weight: 600; color: rgba(255,255,255,.96); margin: 0; }
+.web5-card-description { font-size: .875rem; line-height: 1.5; color: rgba(255,255,255,.6); margin: 4px 0 0; }
+
+@media (min-width: 1024px) {
+ .dashboard-scroll-panel:has(.federation-connected) { display: flex; flex-direction: column; }
+ .dashboard-scroll-panel > .federation-connected { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+ .federation-connected > :not(.connected-node-list) { flex-shrink: 0; }
+ .federation-connected .connected-node-list { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+ .federation-connected .connected-node-grid { flex: 1 1 auto; min-height: 0; margin-bottom: 0; }
+ .federation-connected .connected-node-grid > .glass-card { min-height: 0; max-height: none; }
+ .federation-connected .connected-node-grid > .glass-card > :not(.overflow-y-auto) { flex-shrink: 0; }
+ .federation-connected .connected-node-grid .overflow-y-auto { min-height: 0; flex: 1 1 auto; }
+}
+
+/* Reserve clearance based on the rendered back control, including routes that
+   do not belong to a hard-coded detail-route list. */
+@media (max-width: 767px) {
+  .dashboard-scroll-panel:has(.detail-back-anchor) {
+    padding-bottom: calc(var(--mobile-tab-bar-height, 88px) + var(--safe-area-bottom, env(safe-area-inset-bottom, 0px)) + var(--audio-player-height, 0px) + var(--detail-back-clearance, 58px) + var(--page-gutter));
+  }
+  .home-welcome-title { font-size: clamp(1rem, 6.1vw, 1.875rem); white-space: nowrap; }
+  .mobile-back-btn { bottom: calc(var(--mobile-tab-bar-height, 72px) + var(--safe-area-bottom, env(safe-area-inset-bottom, 0px)) + var(--audio-player-height, 0px) + 8px); }
 }

@@ -38,18 +38,28 @@ export const ROUTE_BACKGROUNDS: Record<string, string> = {
   '/dashboard/chat': 'bg-aiui.jpg',
 }
 
+export function isGoalRoute(path: string): boolean {
+  return path.startsWith('/dashboard/goals/') || ['/dashboard/setup/external-access', '/dashboard/setup/website', '/dashboard/setup/non-surveillance-phone'].some(parent => path === parent || path.startsWith(`${parent}/`))
+}
+export function navigationTabForRoute(path: string): string {
+  if (isGoalRoute(path) || ['/dashboard/apps', '/dashboard/discover', '/dashboard/marketplace', '/dashboard/app-session'].some(parent => path === parent || path.startsWith(`${parent}/`))) return '/dashboard/apps'
+  if (['/dashboard/server/federation', '/dashboard/monitoring', '/dashboard/fleet'].some(parent => path === parent || path.startsWith(`${parent}/`))) return '/dashboard/web5'
+  return TAB_ORDER.find(parent => parent !== '/dashboard' && (path === parent || path.startsWith(`${parent}/`))) || '/dashboard'
+}
+
 /** Detail screens share the parent tab image unless explicitly mapped above. */
 export function backgroundForRoute(path: string): string {
+  if (isGoalRoute(path)) return ROUTE_BACKGROUNDS['/dashboard/apps']!
   const mapped = ROUTE_BACKGROUNDS[path]
   if (mapped) return mapped
-  for (const parent of ['/dashboard/cloud', '/dashboard/web5', '/dashboard/server', '/dashboard/settings']) {
+  for (const parent of ['/dashboard/apps', '/dashboard/discover', '/dashboard/marketplace', '/dashboard/cloud', '/dashboard/web5', '/dashboard/server', '/dashboard/settings', '/dashboard/mesh']) {
     if (path.startsWith(`${parent}/`)) return ROUTE_BACKGROUNDS[parent]!
   }
   return isDetailRoute(path) ? 'bg-intro.jpg' : 'bg-home.webp'
 }
 
 export function isDetailRoute(path: string): boolean {
-  return (path.includes('/apps/') && !path.endsWith('/apps')) ||
+  return isGoalRoute(path) || (path.includes('/apps/') && !path.endsWith('/apps')) ||
     (path.includes('/marketplace/') && !path.endsWith('/marketplace'))
 }
 
@@ -81,9 +91,9 @@ export function useRouteTransitions() {
       return 'chat-close'
     }
 
-    const isAppDetails = currentPath.includes('/apps/') && !currentPath.endsWith('/apps')
+    const isAppDetails = (currentPath.includes('/apps/') && !currentPath.endsWith('/apps')) || isGoalRoute(currentPath)
     const isAppsList = currentPath === '/dashboard/apps'
-    const wasAppDetails = previousPath.includes('/apps/') && !previousPath.endsWith('/apps')
+    const wasAppDetails = (previousPath.includes('/apps/') && !previousPath.endsWith('/apps')) || isGoalRoute(previousPath)
     const wasAppsList = previousPath === '/dashboard/apps'
 
     const isMarketplaceDetails = currentPath.includes('/marketplace/') && !currentPath.endsWith('/marketplace')

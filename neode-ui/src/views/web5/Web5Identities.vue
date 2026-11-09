@@ -3,15 +3,11 @@
   <div class="glass-card p-6 identities-card flex flex-col">
     <!-- Desktop: side-by-side -->
     <div class="hidden md:flex items-center justify-between mb-4">
-      <div class="flex items-center gap-3">
-        <div class="flex-shrink-0 w-10 h-10 rounded-lg bg-white/10 flex items-center justify-center">
-          <svg class="w-5 h-5 text-white/80" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H5a2 2 0 00-2 2v9a2 2 0 002 2h14a2 2 0 002-2V8a2 2 0 00-2-2h-5m-4 0V5a2 2 0 114 0v1m-4 0a2 2 0 104 0m-5 8a2 2 0 100-4 2 2 0 000 4zm0 0c1.306 0 2.417.835 2.83 2M9 14a3.001 3.001 0 00-2.83 2M15 11h3m-3 4h2" />
-          </svg>
-        </div>
+      <div class="flex items-center gap-4">
+        <Web5CardIcon kind="identity" />
         <div>
-          <h2 class="text-lg font-semibold text-white">{{ t('web5.identities') }}</h2>
-          <p class="text-xs text-white/60">{{ t('web5.identitiesDesc') }}</p>
+          <h2 class="web5-card-title">{{ t('web5.identities') }}</h2>
+          <p class="web5-card-description">{{ t('web5.identitiesDesc') }}</p>
         </div>
       </div>
       <button @click="showCreateIdentityModal = true" class="web5-card-actions-top glass-button glass-button-sm px-3 rounded-lg text-sm font-medium items-center gap-2">
@@ -20,15 +16,10 @@
     </div>
     <!-- Mobile: stacked -->
     <div class="md:hidden mb-4">
-      <div class="flex items-center gap-3 mb-2">
-        <div class="flex-shrink-0 w-10 h-10 rounded-lg bg-white/10 flex items-center justify-center">
-          <svg class="w-5 h-5 text-white/80" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H5a2 2 0 00-2 2v9a2 2 0 002 2h14a2 2 0 002-2V8a2 2 0 00-2-2h-5m-4 0V5a2 2 0 114 0v1m-4 0a2 2 0 104 0m-5 8a2 2 0 100-4 2 2 0 000 4zm0 0c1.306 0 2.417.835 2.83 2M9 14a3.001 3.001 0 00-2.83 2M15 11h3m-3 4h2" />
-          </svg>
-        </div>
-        <h2 class="text-lg font-semibold text-white">{{ t('web5.identities') }}</h2>
+      <div class="flex items-center gap-4">
+        <Web5CardIcon kind="identity" />
+        <div><h2 class="web5-card-title">{{ t('web5.identities') }}</h2><p class="web5-card-description">{{ t('web5.identitiesDesc') }}</p></div>
       </div>
-      <p class="text-xs text-white/60 mb-3">{{ t('web5.identitiesDesc') }}</p>
     </div>
 
     <!-- Loading -->
@@ -496,6 +487,7 @@
 </template>
 
 <script setup lang="ts">
+import Web5CardIcon from './Web5CardIcon.vue'
 import { reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { rpcClient } from '@/api/rpc-client'

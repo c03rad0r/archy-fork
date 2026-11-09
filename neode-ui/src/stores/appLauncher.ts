@@ -333,25 +333,10 @@ export const useAppLauncherStore = defineStore('appLauncher', () => {
       // Basic use is immediate, including offline. Background policy discovery
       // must never reload or move a frame the user has already started using.
       openSession(appId, {...opts,basicFrameOnly:true}, true)
-      const policyGeneration = launchGeneration
-      useToast().info('App opened. Checking optional integration settings…')
-      void ensureAppLaunchPolicy().then(available => {
-        if (policyGeneration !== launchGeneration) return
-        if (!available) {
-          useToast().action('App opened with basic controls. Optional integration settings are unavailable.',
-            {label:'Retry settings',onClick:()=>{
-              if(policyGeneration !== launchGeneration) return
-              void ensureAppLaunchPolicy().then(recovered=>{
-                if(policyGeneration !== launchGeneration) return
-                if(!recovered) useToast().error('Integration settings remain unavailable. The app is still open.')
-              })
-            }}, {variant:'error'})
-          return
-        }
-        // Successful background policy discovery needs no user-facing toast.
-        // The app is already open; the policy is available for later launches
-        // and media admission can still converge through its own bridge.
-      })
+      // Optional metadata must not interrupt a successful app launch. A failed
+      // lookup stays retryable through ensureAppLaunchPolicy on the next launch.
+      void ensureAppLaunchPolicy()
+
       return
     }
     // Home/goal/deep-link launchers do not pass through AppCard.canLaunch.

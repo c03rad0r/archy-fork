@@ -99,7 +99,7 @@ export class HardwareInventory {
     return true
   }
 
-  listings(kind: 'router' | 'phone', now = Math.floor(Date.now() / 1000)): HardwareListing[] {
+  listings(kind: 'router' | 'phone' | 'lora', now = Math.floor(Date.now() / 1000)): HardwareListing[] {
     const result: HardwareListing[] = []
     for (const [address, { event, relay }] of this.latest) {
       if (this.deletedIds.has(`${event.pubkey}:${event.id}`)
@@ -108,11 +108,11 @@ export class HardwareInventory {
       const expiration = tag(event, 'expiration')
       if (status !== 'active' || (expiration && (!/^\d+$/.test(expiration)
         || !Number.isSafeInteger(Number(expiration)) || Number(expiration) <= now))) continue
-      const title = tag(event, 'title') || (kind === 'phone' ? 'Pixel phone' : 'OpenWrt router')
+      const title = tag(event, 'title') || (kind === 'phone' ? 'Pixel phone' : kind === 'lora' ? 'LoRa device' : 'OpenWrt router')
       const summary = tag(event, 'summary') || event.content.split('\n')[0]?.slice(0, 150) || 'Hardware listing'
       // Search seller-provided metadata, never our generated fallback title.
       const searchable = `${tag(event, 'title')} ${tag(event, 'summary')} ${event.content} ${event.tags.flat().join(' ')}`
-      if (!(kind === 'phone' ? /\bpixel\b/i : /openwrt|gl[- .]?inet|beryl|flint|nanopi|gl-mt3000|gl-mt6000/i).test(searchable)) continue
+      if (!(kind === 'phone' ? /\bpixel\b/i : kind === 'lora' ? /\blora\b|meshcore|meshtastic|t[- ]?deck|t[- ]?echo|rak4631|heltec/i : /openwrt|gl[- .]?inet|beryl|flint|nanopi|gl-mt3000|gl-mt6000/i).test(searchable)) continue
       const price = event.tags.find(row => row[0] === 'price')
       const identifier = event.tags.find(row => row[0] === 'd')![1]!
       result.push({ id: event.id, pubkey: event.pubkey, title, summary, content: event.content,

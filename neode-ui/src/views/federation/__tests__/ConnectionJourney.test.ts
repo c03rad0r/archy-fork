@@ -25,11 +25,11 @@ describe('connection journey navigation', () => {
     const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: Federation }] })
     await router.push('/?view=requests')
     await router.isReady()
-    const wrapper = shallowMount(Federation, { global: { plugins: [router] } })
+    const wrapper = shallowMount(Federation, { global: { plugins: [router], stubs: { DetailNavigation: { template: '<div><slot /></div>' } } } })
     await flushPromises()
     const selected = () => wrapper.get('[role="tab"][aria-selected="true"]').text()
     expect(selected()).toBe('Requests')
-    expect(wrapper.findAll('[role="tab"]').map(t => t.text())).toEqual(['Discover', 'Requests', 'Connected', 'Network Map'])
+    expect(wrapper.findAll('[role="tab"]').map(t => t.text())).toEqual(['Discover', 'Requests', 'Connected', 'Map'])
     expect(wrapper.findComponent({ name: 'PendingRequestsPanel' }).props('showEmpty')).toBe(true)
     await wrapper.findAll('[role="tab"]')[2]!.trigger('click')
     await flushPromises()
@@ -51,7 +51,7 @@ it('does not start a poll timer after navigating away during initial identity lo
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: Federation }] })
   await router.push('/')
   const timer = vi.spyOn(globalThis, 'setInterval')
-  const wrapper = shallowMount(Federation, { global: { plugins: [router] } })
+  const wrapper = shallowMount(Federation, { global: { plugins: [router], stubs: { DetailNavigation: { template: '<div><slot /></div>' } } } })
   wrapper.unmount()
   // jsdom uses a 60Hz interval for requestAnimationFrame, including queued Vue
   // transitions. Observe the actual five-second poll and its RPC effect rather
@@ -70,7 +70,7 @@ it('opens an existing peer deep link and clears it when the detail closes', asyn
   fixtures.nodes = [{ did: 'did:key:peer', pubkey: 'key', onion: 'fixture.onion', trust_level: 'observer', added_at: new Date().toISOString() }]
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: Federation }] })
   await router.push('/?node=fixture.onion&from=cloud&tab=peers')
-  const wrapper = shallowMount(Federation, { global: { plugins: [router] } })
+  const wrapper = shallowMount(Federation, { global: { plugins: [router], stubs: { DetailNavigation: { template: '<div><slot /></div>' } } } })
   await flushPromises()
   expect(wrapper.get('[role="tab"][aria-selected="true"]').text()).toBe('Connected')
   const detail = wrapper.findComponent({ name: 'NodeDetailModal' })

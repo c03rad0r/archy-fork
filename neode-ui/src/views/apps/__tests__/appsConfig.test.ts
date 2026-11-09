@@ -121,20 +121,21 @@ describe('appsConfig service filtering', () => {
     expect(resolveAppIcon('strfry', pkg)).toBe(DEFAULT_APP_ICON)
   })
 
-  it('classifies an unknown app by whether its manifest declares a UI (#45)', () => {
+  it('keeps user-deployed backends and frontends in Web', () => {
     // Headless: a LAN address but no declared UI → Website.
     const headless = makePkg('some-backend', 'Some Backend', 'other')
     headless.installed = { 'interface-addresses': { main: { 'lan-address': 'http://localhost:9000' } } } as unknown as PackageDataEntry['installed']
     expect(hasFrontendUi(headless)).toBe(false)
     expect(isWebsitePackage('some-backend', headless)).toBe(true)
 
-    // Front-end app: declares interfaces.main.ui → My Apps even when not in the
-    // curated category map.
+    // User-deployed frontends belong in Web even with a declared UI.
     const uiApp = makePkg('some-ui-app', 'Some UI App', 'other')
     ;(uiApp.manifest as unknown as Record<string, unknown>).interfaces = { main: { ui: 'http://localhost:9001' } }
     uiApp.installed = { 'interface-addresses': { main: { 'lan-address': 'http://localhost:9001' } } } as unknown as PackageDataEntry['installed']
     expect(hasFrontendUi(uiApp)).toBe(true)
-    expect(isWebsitePackage('some-ui-app', uiApp)).toBe(false)
+    expect(isWebsitePackage('some-ui-app', uiApp)).toBe(true)
+    expect(filterEntriesForTab([['some-ui-app', uiApp]], 'apps', 'all')).toEqual([])
+    expect(filterEntriesForTab([['some-ui-app', uiApp]], 'services', 'frontend')).toEqual([['some-ui-app', uiApp]])
   })
 
   it('keeps GitWorkshop in My Apps while installing metadata is minimal', () => {

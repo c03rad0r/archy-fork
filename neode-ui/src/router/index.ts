@@ -185,6 +185,9 @@ const router = createRouter({
           name: 'server',
           component: () => import('../views/Server.vue'),
         },
+        { path: 'server/openwrt/products', name: 'router-products', component: () => import('../views/HardwareProducts.vue'), props: { kind: 'router' } },
+        { path: 'setup/non-surveillance-phone/products', name: 'phone-products', component: () => import('../views/HardwareProducts.vue'), props: { kind: 'phone' } },
+        { path: 'mesh/products', name: 'lora-products', component: () => import('../views/HardwareProducts.vue'), props: { kind: 'lora' } },
         {
           path: 'server/openwrt',
           name: 'openwrt-gateway',

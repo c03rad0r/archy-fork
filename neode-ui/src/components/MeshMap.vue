@@ -236,11 +236,12 @@ function initMap() {
     zoom: 3,
   })
 
-  L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
-    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/">CARTO</a>',
-    subdomains: 'abcd',
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
     maxZoom: 19,
-    detectRetina: true,
+    detectRetina: false,
+    className: 'mesh-basemap-tiles',
+    referrerPolicy: 'strict-origin-when-cross-origin',
   }).addTo(map)
 
   markersLayer.value = L.layerGroup().addTo(map)
@@ -723,4 +724,9 @@ onUnmounted(() => {
   background: rgba(0, 0, 0, 0.85) !important;
   color: #fff !important;
 }
+</style>
+
+<style scoped>
+/* Darken only the basemap; peer markers and labels retain their own colours. */
+:deep(.mesh-basemap-tiles) { filter: invert(1) hue-rotate(180deg) brightness(0.7) saturate(0.55); }
 </style>
