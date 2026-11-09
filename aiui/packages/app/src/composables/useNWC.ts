@@ -12,14 +12,26 @@ export interface NWCConnection {
 const isConnected = ref(false)
 const balance = ref<number | null>(null)
 const connectionString = ref<string | null>(null)
+let connectionGeneration = 0
+
+/** Drop decrypted session state without removing the persisted wallet entry. */
+export function lockNWC() {
+  connectionGeneration++
+  connectionString.value = null
+  isConnected.value = false
+  balance.value = null
+}
 
 async function loadConnection(): Promise<NWCConnection | null> {
+  const generation = connectionGeneration
   try {
     const stored = await getApiKey(VAULT_PROVIDER)
-    if (stored) {
+    if (generation !== connectionGeneration) return null
+    const parsed = stored ? parseConnectionString(stored) : null
+    if (stored && parsed) {
       connectionString.value = stored
       isConnected.value = true
-      return parseConnectionString(stored)
+      return parsed
     }
   } catch { /* ignore */ }
   return null
@@ -41,10 +53,12 @@ function parseConnectionString(str: string): NWCConnection | null {
 
 export function useNWC() {
   async function connect(nwcString: string): Promise<boolean> {
+    const generation = connectionGeneration
     const parsed = parseConnectionString(nwcString)
     if (!parsed) return false
 
     await storeApiKey(VAULT_PROVIDER, nwcString)
+    if (generation !== connectionGeneration) return false
     connectionString.value = nwcString
     isConnected.value = true
     return true
@@ -52,9 +66,7 @@ export function useNWC() {
 
   async function disconnect() {
     await deleteApiKey(VAULT_PROVIDER)
-    connectionString.value = null
-    isConnected.value = false
-    balance.value = null
+    lockNWC()
   }
 
   async function getBalance(): Promise<number | null> {

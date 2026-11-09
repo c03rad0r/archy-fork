@@ -15,9 +15,11 @@ import { usePlayer } from './composables/usePlayer'
 import { useVideoPlayerStore } from './stores/videoPlayer'
 import { useArticleOverlayStore } from './stores/articleOverlay'
 import { clearSessionKey } from './utils/crypto'
+import { lockNWC } from './composables/useNWC'
 const pinia = getActivePinia()
 onBeforeUnmount(() => {
   flushPendingSaves()
+  lockNWC()
   clearSessionKey()
   useContentPanel().resetSession()
   usePlayer().clearQueue()
