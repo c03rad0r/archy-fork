@@ -294,6 +294,80 @@ impl AuthManager {
         self.save_totp(totp_data).await
     }
 
+    /// Fresh password/TOTP proof with replay consumption serialized against
+    /// password and TOTP configuration changes. Never accept device tokens or
+    /// ignore a persistence failure. No TOTP enrollment means password-only.
+    pub async fn consume_totp_code(&self, password: &str, code: &str) -> Result<()> {
+        let _write = USER_WRITE.lock().await;
+        let mut user = self
+            .get_user()
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("Unauthorized: user unavailable"))?;
+        let password_valid = if user.password_hash.starts_with("$2") {
+            bcrypt::verify(password, &user.password_hash)?
+        } else {
+            argon2id_verify(password, &user.password_hash)
+        };
+        anyhow::ensure!(password_valid, "Incorrect password");
+        let Some(data) = user.totp.as_mut() else {
+            return Ok(());
+        };
+        anyhow::ensure!(!code.is_empty(), "A 2FA code is required");
+        let secret = zeroize::Zeroizing::new(crate::totp::decrypt_secret(data, password)?);
+        let step = crate::totp::verify_code(&secret, code, &data.used_steps)?
+            .ok_or_else(|| anyhow::anyhow!("Invalid 2FA code"))?;
+        data.used_steps.push(step);
+        data.used_steps.retain(|previous| *previous >= step - 10);
+        self.write_user_atomically(&user).await
+    }
+
+    /// Consume a pending-login TOTP proof against the current record. The
+    /// caller's expected configuration prevents a stale verification from
+    /// replacing a newly enrolled/rekeyed TOTP record.
+    pub async fn consume_totp_secret(
+        &self,
+        secret: &[u8],
+        code: &str,
+        expected: &TotpData,
+    ) -> Result<()> {
+        let _write = USER_WRITE.lock().await;
+        let mut user = self
+            .get_user()
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("Unauthorized: user unavailable"))?;
+        let data = user
+            .totp
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("2FA is not enabled"))?;
+        ensure_same_totp_config(data, expected)?;
+        let step = crate::totp::verify_code(secret, code, &data.used_steps)?
+            .ok_or_else(|| anyhow::anyhow!("Invalid code. Please try again."))?;
+        data.used_steps.push(step);
+        data.used_steps.retain(|previous| *previous >= step - 10);
+        self.write_user_atomically(&user).await
+    }
+
+    /// Atomically consume a backup code without overwriting concurrent replay
+    /// counters or a newer TOTP configuration. Returns remaining code count.
+    pub async fn consume_backup_code(&self, code: &str, expected: &TotpData) -> Result<usize> {
+        let _write = USER_WRITE.lock().await;
+        let mut user = self
+            .get_user()
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("Unauthorized: user unavailable"))?;
+        let data = user
+            .totp
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("2FA is not enabled"))?;
+        ensure_same_totp_config(data, expected)?;
+        let index = crate::totp::verify_backup_code(&data.backup_codes, code)?
+            .ok_or_else(|| anyhow::anyhow!("Invalid backup code"))?;
+        data.backup_codes.remove(index);
+        let remaining = data.backup_codes.len();
+        self.write_user_atomically(&user).await?;
+        Ok(remaining)
+    }
+
     /// Linked signers enrolled for login, first enrolled first.
     pub async fn login_signers(&self) -> Result<Vec<LoginSigner>> {
         Ok(self
@@ -455,6 +529,18 @@ impl AuthManager {
 }
 
 /// Validate password strength: 12+ chars, upper, lower, digit, special.
+fn ensure_same_totp_config(current: &TotpData, expected: &TotpData) -> Result<()> {
+    anyhow::ensure!(
+        current.kek_salt == expected.kek_salt
+            && current.mek_nonce == expected.mek_nonce
+            && current.encrypted_mek == expected.encrypted_mek
+            && current.secret_nonce == expected.secret_nonce
+            && current.encrypted_secret == expected.encrypted_secret,
+        "Session security configuration changed; please sign in again"
+    );
+    Ok(())
+}
+
 fn validate_password_strength(password: &str) -> Result<()> {
     if password.len() < 12 {
         anyhow::bail!("Password must be at least 12 characters");
@@ -577,6 +663,62 @@ fn argon2id_verify(password: &str, hash: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn fresh_totp_proof_requires_password_and_atomically_consumes_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth = AuthManager::new(dir.path().to_path_buf());
+        let password = "fixture-password";
+        auth.setup_user(password).await.unwrap();
+        let setup = crate::totp::setup(password).unwrap();
+        let expected = setup.totp_data.clone();
+        let backup = setup.backup_codes[0].clone();
+        let secret = crate::totp::decrypt_secret(&setup.totp_data, password).unwrap();
+        auth.save_totp(setup.totp_data).await.unwrap();
+        let verifier = totp_rs::TOTP::new(
+            totp_rs::Algorithm::SHA1,
+            6,
+            1,
+            30,
+            secret.clone(),
+            None,
+            String::new(),
+        )
+        .unwrap();
+        let code = verifier.generate_current().unwrap();
+        assert!(auth.consume_totp_code(password, "").await.is_err());
+        assert!(auth
+            .consume_totp_code("wrong-password", &code)
+            .await
+            .is_err());
+        let (one, two) = tokio::join!(
+            auth.consume_totp_code(password, &code),
+            auth.consume_totp_secret(&secret, &code, &expected)
+        );
+        assert_ne!(one.is_ok(), two.is_ok());
+        assert_eq!(
+            auth.get_totp_data()
+                .await
+                .unwrap()
+                .unwrap()
+                .used_steps
+                .len(),
+            1
+        );
+        let (one, two) = tokio::join!(
+            auth.consume_backup_code(&backup, &expected),
+            auth.consume_backup_code(&backup, &expected)
+        );
+        assert_ne!(one.is_ok(), two.is_ok());
+        let saved = auth.get_totp_data().await.unwrap().unwrap();
+        assert_eq!(saved.used_steps.len(), 1);
+        assert_eq!(saved.backup_codes.len(), 7);
+        let mut stale = expected;
+        stale.encrypted_secret = "stale configuration".into();
+        assert!(auth
+            .consume_totp_secret(&secret, &code, &stale)
+            .await
+            .is_err());
+    }
 
     #[tokio::test]
     async fn test_setup_user_and_verify_password() {

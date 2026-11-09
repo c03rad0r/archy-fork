@@ -55,6 +55,21 @@ impl RpcHandler {
     pub(super) fn dispatch<'a>(
         self: &'a Arc<Self>,
         method: &'a str,
+        mut params: Option<serde_json::Value>,
+        session_token: &'a Option<String>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<serde_json::Value>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            self.enforce_fresh_authorization(method, &mut params, session_token)
+                .await?;
+            self.dispatch_authorized(method, params, session_token)
+                .await
+        })
+    }
+
+    fn dispatch_authorized<'a>(
+        self: &'a Arc<Self>,
+        method: &'a str,
         params: Option<serde_json::Value>,
         session_token: &'a Option<String>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<serde_json::Value>> + Send + 'a>>
@@ -85,6 +100,8 @@ impl RpcHandler {
             "server.get-state" => self.handle_server_get_state().await,
             "health" => self.handle_health().await,
             "auth.login" => self.handle_auth_login(params).await,
+            "auth.reauthenticate" => self.handle_reauthenticate(params, session_token).await,
+            "security.rotate-app-admin" => self.handle_security_rotate_app_admin(params).await,
             "auth.logout" => self.handle_auth_logout().await,
             "auth.changePassword" => {
                 self.handle_auth_change_password(params, session_token)

@@ -1092,7 +1092,7 @@ fi
 track_container "homeassistant"
 
 # 7. Single-container apps (Grafana, Uptime Kuma, Jellyfin, PhotoPrism, Ollama, Vaultwarden)
-if ! $DOCKER ps --format '{{.Names}}' 2>/dev/null | grep -q grafana; then
+if ! $DOCKER ps --format '{{.Names}}' 2>/dev/null | grep -q grafana && GRAFANA_ADMIN_PASSWORD=$(python3 "$SCRIPT_DIR_FBC/lib/app_admin_credentials.py" grafana); then
   log "Creating Grafana..."
   mkdir -p /var/lib/archipelago/grafana
   podman unshare chown -R 472:472 /var/lib/archipelago/grafana 2>/dev/null || true
@@ -1103,6 +1103,7 @@ if ! $DOCKER ps --format '{{.Names}}' 2>/dev/null | grep -q grafana; then
     --security-opt no-new-privileges:true \
     --read-only --tmpfs /tmp:rw,noexec,nosuid,size=256m --tmpfs /run:rw,noexec,nosuid,size=64m \
     -p 3000:3000 -v /var/lib/archipelago/grafana:/var/lib/grafana \
+    -e GF_SECURITY_ADMIN_PASSWORD="$GRAFANA_ADMIN_PASSWORD" \
     -e GF_PATHS_DATA=/var/lib/grafana -e GF_USERS_ALLOW_SIGN_UP=false \
     "$GRAFANA_IMAGE" 2>>"$LOG" || true
 fi
@@ -1135,7 +1136,7 @@ if ! $DOCKER ps --format '{{.Names}}' 2>/dev/null | grep -q jellyfin; then
     "$JELLYFIN_IMAGE" 2>>"$LOG" || true
 fi
 track_container "jellyfin"
-if ! $DOCKER ps --format '{{.Names}}' 2>/dev/null | grep -q photoprism; then
+if ! $DOCKER ps --format '{{.Names}}' 2>/dev/null | grep -q photoprism && PHOTOPRISM_ADMIN_PASSWORD=$(python3 "$SCRIPT_DIR_FBC/lib/app_admin_credentials.py" photoprism); then
   log "Creating PhotoPrism..."
   mkdir -p /var/lib/archipelago/photoprism
   $DOCKER run --pull=never -d --name photoprism --restart unless-stopped \
@@ -1144,7 +1145,7 @@ if ! $DOCKER ps --format '{{.Names}}' 2>/dev/null | grep -q photoprism; then
     --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID \
     --security-opt no-new-privileges:true \
     -p 2342:2342 -v /var/lib/archipelago/photoprism:/photoprism/storage \
-    -e PHOTOPRISM_ADMIN_PASSWORD=archipelago -e PHOTOPRISM_DEFAULT_LOCALE=en \
+    -e PHOTOPRISM_ADMIN_PASSWORD="$PHOTOPRISM_ADMIN_PASSWORD" -e PHOTOPRISM_DEFAULT_LOCALE=en \
     "${PHOTOPRISM_IMAGE}" 2>>"$LOG" || true
 fi
 track_container "photoprism"

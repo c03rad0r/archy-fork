@@ -1,10 +1,12 @@
 //! At-rest encryption for local state stores (chat messages, mesh contacts).
 //!
-//! Best-practice envelope, matching `credentials::store`:
+//! Local authenticated encryption, matching `credentials::store`:
 //! - **Key**: SHA-256(domain-separator ‖ node identity key). The node key is
-//!   seed-derived and never leaves the device, so each store is bound to this
-//!   node's identity — a stolen disk image is unreadable without it, and the
-//!   per-domain separator means one store's key can't open another.
+//!   seed-derived and stored as `identity/node_key` on the same filesystem.
+//!   A disclosure of both that file and a store permits decryption. This is
+//!   a ciphertext-only disclosure boundary, not protection against a complete
+//!   disk image or the service account/root. Domain separation gives each
+//!   store its own key; host/disk key protection is a separate control.
 //! - **Cipher**: ChaCha20-Poly1305 AEAD with a fresh random 96-bit nonce per
 //!   write (`nonce ‖ ciphertext` on disk). The Poly1305 tag makes it
 //!   tamper-evident — any on-disk modification fails to open.

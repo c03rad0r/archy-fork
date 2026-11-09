@@ -2539,7 +2539,19 @@
             "data_uid": "472:472",
             "image": "source.archipelago-foundation.org/lfg2025/grafana:10.2.0",
             "image_signature": "cosign://...",
-            "pull_policy": "if-not-present"
+            "pull_policy": "if-not-present",
+            "generated_secrets": [
+              {
+                "name": "grafana-admin-password",
+                "kind": "hex32"
+              }
+            ],
+            "secret_env": [
+              {
+                "key": "GF_SECURITY_ADMIN_PASSWORD",
+                "secret_file": "grafana-admin-password"
+              }
+            ]
           },
           "dependencies": [
             {
@@ -2549,7 +2561,6 @@
           "description": "Analytics and monitoring platform. Visualize metrics and create dashboards.",
           "environment": [
             "GF_SECURITY_ADMIN_USER=admin",
-            "GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD}",
             "GF_SERVER_ROOT_URL=http://localhost:3000",
             "GF_INSTALL_PLUGINS="
           ],
@@ -4849,7 +4860,19 @@
         "app": {
           "container": {
             "image": "source.archipelago-foundation.org/lfg2025/photoprism:240915",
-            "pull_policy": "if-not-present"
+            "pull_policy": "if-not-present",
+            "generated_secrets": [
+              {
+                "name": "photoprism-admin-password",
+                "kind": "hex32"
+              }
+            ],
+            "secret_env": [
+              {
+                "key": "PHOTOPRISM_ADMIN_PASSWORD",
+                "secret_file": "photoprism-admin-password"
+              }
+            ]
           },
           "dependencies": [
             {
@@ -4858,7 +4881,6 @@
           ],
           "description": "AI-powered photo management with facial recognition.",
           "environment": [
-            "PHOTOPRISM_ADMIN_PASSWORD=archipelago",
             "PHOTOPRISM_DEFAULT_LOCALE=en"
           ],
           "health_check": {

@@ -1953,13 +1953,25 @@ impl RpcHandler {
             }));
         }
 
-        if app_id == "photoprism" {
+        if crate::container::app_admin::supported(app_id) {
+            let secrets = self.config.data_dir.join("secrets");
+            let password = crate::container::app_admin::initial_password(
+                &secrets,
+                &self.config.runtime_data_dir().join(app_id),
+                app_id,
+            )?;
+            let username_path = secrets.join(format!("{app_id}-admin-username"));
+            let username = if username_path.try_exists()? {
+                crate::container::app_admin::read_private(&username_path)?
+            } else {
+                "admin".to_string()
+            };
             return Ok(serde_json::json!({
-                "title": "PhotoPrism credentials",
-                "description": "Use these credentials when PhotoPrism asks you to sign in.",
+                "title": "Application administrator credentials",
+                "description": "Use these credentials to sign in to this application's administrator account.",
                 "credentials": [
-                    { "label": "Username", "value": "admin" },
-                    { "label": "Password", "value": "archipelago", "sensitive": true }
+                    { "label": "Username", "value": username },
+                    { "label": "Password", "value": password, "sensitive": true }
                 ]
             }));
         }

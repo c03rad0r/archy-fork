@@ -22,6 +22,7 @@ pub mod registry;
 pub mod secrets;
 pub mod traits;
 pub mod ui_detection;
+pub(crate) mod app_admin;
 pub mod version_config;
 
 pub use boot_reconciler::{BootReconciler, DEFAULT_INTERVAL as RECONCILER_DEFAULT_INTERVAL};

@@ -10,6 +10,7 @@
 
 [ -n "${_CONTAINER_SPECS_LOADED:-}" ] && return 0
 _CONTAINER_SPECS_LOADED=1
+_APP_ADMIN_HELPER="$(dirname "${BASH_SOURCE[0]}")/lib/app_admin_credentials.py"
 
 # Source image versions
 for f in /opt/archipelago/image-versions.sh \
@@ -390,7 +391,11 @@ load_spec_grafana() {
   SPEC_VOLUMES="/var/lib/archipelago/grafana:/var/lib/grafana"
   SPEC_MEMORY="$(mem_limit grafana)"
   SPEC_HEALTH_CMD="curl -sf http://localhost:3000/api/health || exit 1"
-  SPEC_ENV="GF_PATHS_DATA=/var/lib/grafana GF_USERS_ALLOW_SIGN_UP=false"
+  local password
+  password=$(python3 "$_APP_ADMIN_HELPER" grafana) || {
+    SPEC_SKIP_REASON="Requires Grafana administrator credential migration"; return;
+  }
+  SPEC_ENV="GF_SECURITY_ADMIN_PASSWORD=$password GF_PATHS_DATA=/var/lib/grafana GF_USERS_ALLOW_SIGN_UP=false"
   SPEC_READONLY="true"
   SPEC_TMPFS="/tmp:rw,noexec,nosuid,size=256m /run:rw,noexec,nosuid,size=64m"
   SPEC_TIER="3"
@@ -437,7 +442,11 @@ load_spec_photoprism() {
   SPEC_VOLUMES="/var/lib/archipelago/photoprism:/photoprism/storage"
   SPEC_MEMORY="$(mem_limit photoprism)"
   SPEC_HEALTH_CMD="curl -sf http://localhost:2342/ || exit 1"
-  SPEC_ENV="PHOTOPRISM_ADMIN_PASSWORD=archipelago PHOTOPRISM_DEFAULT_LOCALE=en"
+  local password
+  password=$(python3 "$_APP_ADMIN_HELPER" photoprism) || {
+    SPEC_SKIP_REASON="Requires PhotoPrism administrator credential migration"; return;
+  }
+  SPEC_ENV="PHOTOPRISM_ADMIN_PASSWORD=$password PHOTOPRISM_DEFAULT_LOCALE=en"
   SPEC_TIER="3"
   SPEC_DATA_DIR="/var/lib/archipelago/photoprism"
   SPEC_CAPS="CHOWN SETUID SETGID"

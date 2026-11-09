@@ -1,7 +1,7 @@
 // Encrypted secrets management for containers
 // Stores secrets encrypted with AES-256-GCM and injects them at runtime
 
-use aes_gcm::aead::{Aead, KeyInit};
+use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
@@ -12,7 +12,10 @@ use tokio::fs;
 use uuid::Uuid;
 
 /// Prefix to identify encrypted files (magic bytes)
-const ENCRYPTED_MAGIC: &[u8] = b"ARCHI_ENC1";
+const LEGACY_MAGIC: &[u8] = b"ARCHI_ENC1";
+const ENCRYPTED_MAGIC: &[u8] = b"ARCHI_ENC2";
+
+mod protected;
 
 /// Metadata for a stored secret (stored alongside the encrypted data).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -39,11 +42,13 @@ pub struct SecretsManager {
     secrets_dir: PathBuf,
     cipher: Aes256Gcm,
     _raw_key: zeroize::Zeroizing<[u8; 32]>,
+    _lock: Option<std::fs::File>,
 }
 
 impl SecretsManager {
     /// Create a new SecretsManager with a 32-byte encryption key.
-    /// In production, derive this key from the user's password via Argon2.
+    /// Production callers must use `open_protected` to obtain durable random
+    /// key custody and the authenticated legacy migration.
     pub fn new(secrets_dir: PathBuf, encryption_key: Vec<u8>) -> Result<Self> {
         anyhow::ensure!(
             encryption_key.len() == 32,
@@ -58,6 +63,7 @@ impl SecretsManager {
             secrets_dir,
             cipher,
             _raw_key: zeroize::Zeroizing::new(key_array),
+            _lock: None,
         })
     }
 
@@ -70,7 +76,13 @@ impl SecretsManager {
 
         let ciphertext = self
             .cipher
-            .encrypt(nonce, plaintext)
+            .encrypt(
+                nonce,
+                Payload {
+                    msg: plaintext,
+                    aad: ENCRYPTED_MAGIC,
+                },
+            )
             .map_err(|e| anyhow::anyhow!("Encryption failed: {}", e))?;
 
         let mut output = Vec::with_capacity(ENCRYPTED_MAGIC.len() + 12 + ciphertext.len());
@@ -93,7 +105,13 @@ impl SecretsManager {
         let ciphertext = &data[magic_len + 12..];
 
         self.cipher
-            .decrypt(nonce, ciphertext)
+            .decrypt(
+                nonce,
+                Payload {
+                    msg: ciphertext,
+                    aad: ENCRYPTED_MAGIC,
+                },
+            )
             .map_err(|e| anyhow::anyhow!("Decryption failed (wrong key or corrupted data): {}", e))
     }
 
@@ -163,11 +181,6 @@ impl SecretsManager {
         let data = fs::read(&secret_path)
             .await
             .context("Failed to read secret file")?;
-
-        // Support reading legacy plaintext secrets (no magic prefix)
-        if data.len() < ENCRYPTED_MAGIC.len() || &data[..ENCRYPTED_MAGIC.len()] != ENCRYPTED_MAGIC {
-            return String::from_utf8(data).context("Legacy secret is not valid UTF-8");
-        }
 
         let plaintext = self.decrypt(&data)?;
         String::from_utf8(plaintext).context("Decrypted secret is not valid UTF-8")

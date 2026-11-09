@@ -759,6 +759,16 @@ mod tests {
         setup_data_dir(dir.path());
         std::fs::create_dir_all(dir.path().join("secrets")).unwrap();
         std::fs::write(dir.path().join("secrets/lnd-wallet-password"), "s3cret").unwrap();
+        let manager = archipelago_security::SecretsManager::open_protected(
+            dir.path().join("secrets"),
+            vec![7; 32],
+        )
+        .unwrap();
+        let protected_id = manager
+            .store_secret("fixture", "api-key", "retained protected secret")
+            .await
+            .unwrap();
+        drop(manager);
 
         let meta = create_full_backup(dir.path(), "pass", None).await.unwrap();
 
@@ -769,6 +779,17 @@ mod tests {
 
         let pw = std::fs::read_to_string(dir.path().join("secrets/lnd-wallet-password")).unwrap();
         assert_eq!(pw, "s3cret");
+        // Includes hidden key custody and its private modes; restored v2
+        // ciphertext does not depend on the old path-derived key.
+        let manager = archipelago_security::SecretsManager::open_protected(
+            dir.path().join("secrets"),
+            vec![9; 32],
+        )
+        .unwrap();
+        assert_eq!(
+            manager.read_secret("fixture", &protected_id).await.unwrap(),
+            "retained protected secret"
+        );
     }
 
     #[tokio::test]

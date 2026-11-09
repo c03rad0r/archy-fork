@@ -3,6 +3,7 @@ mod appgate;
 mod ark;
 mod assistant_chat;
 mod auth;
+mod reauth;
 mod backup_rpc;
 mod bitcoin;
 pub(crate) mod bitcoin_relay;
@@ -272,6 +273,7 @@ pub struct RpcHandler {
     endpoint_rate_limiter: EndpointRateLimiter,
     /// One-use, process-memory-only authority for secret-returning package RPC.
     credential_capabilities: tokio::sync::Mutex<HashMap<String, CredentialCapability>>,
+    fresh_authorization: tokio::sync::Mutex<reauth::FreshAuthorization>,
     /// Signer login and enrolment attempts, with the node-wide login budget.
     signer_logins: Arc<crate::signer_login::LoginAttempts>,
     response_cache: ResponseCache,
@@ -449,6 +451,7 @@ impl RpcHandler {
             app_gate,
             endpoint_rate_limiter,
             credential_capabilities: tokio::sync::Mutex::new(HashMap::new()),
+            fresh_authorization: tokio::sync::Mutex::new(reauth::FreshAuthorization::default()),
             signer_logins: Arc::new(crate::signer_login::LoginAttempts::default()),
             response_cache: ResponseCache::new(5),
             playback_handles: Default::default(),

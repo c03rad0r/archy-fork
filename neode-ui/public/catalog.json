@@ -544,7 +544,6 @@
           "/var/lib/archipelago/photoprism:/photoprism/storage"
         ],
         "env": [
-          "PHOTOPRISM_ADMIN_PASSWORD=archipelago",
           "PHOTOPRISM_DEFAULT_LOCALE=en"
         ]
       }
