@@ -1,0 +1,31 @@
+[Unit]
+Description=Archipelago owned host and FIPS default-deny firewall
+DefaultDependencies=no
+After=local-fs.target
+Before=network-pre.target shutdown.target
+Wants=network-pre.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/python3 -I -B /usr/libexec/archipelago-host-firewall
+ExecReload=/usr/bin/python3 -I -B /usr/libexec/archipelago-host-firewall
+# Stop never removes protection or flushes other controllers' rules.
+User=root
+Group=root
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths=/run
+CapabilityBoundingSet=CAP_NET_ADMIN
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+TimeoutStartSec=45
+MemoryMax=64M
+TasksMax=8
+
+[Install]
+WantedBy=multi-user.target
