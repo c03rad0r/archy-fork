@@ -1,15 +1,27 @@
 <template>
   <div class="apps-view pb-6">
     <!-- Nav header -- tabs + categories + search -->
-    <div class="mb-4">
+    <div ref="stickyHeaderRef" class="mb-4 apps-sticky-header" :class="{ 'apps-header-scrolled': contentUnderHeader }">
       <!-- Desktop: page tabs + category tabs + search -->
       <div ref="appsHeaderRef" class="app-header-desktop items-center gap-4 relative">
         <div ref="appsPrimaryRef" class="flex-shrink-0">
           <div class="mode-switcher hidden md:inline-flex">
             <button class="mode-switcher-btn" :class="{ 'mode-switcher-btn-active': activeTab === 'apps' }" @click="activeTab = 'apps'; router.replace({ query: {} })">My Apps</button>
             <RouterLink to="/dashboard/discover" class="mode-switcher-btn">App Store</RouterLink>
-            <button class="mode-switcher-btn" :class="{ 'mode-switcher-btn-active': activeTab === 'services' }" @click="activeTab = 'services'; router.replace({ query: { tab: 'services' } })">Services</button>
+            <button class="mode-switcher-btn" :class="{ 'mode-switcher-btn-active': activeTab === 'goals' }" @click="router.replace({ query: { tab: 'goals' } })">Goals</button>
+            <button class="mode-switcher-btn" :class="{ 'mode-switcher-btn-active': activeTab === 'services' }" @click="activeTab = 'services'; router.replace({ query: { tab: 'web' } })">Web</button>
           </div>
+        </div>
+        <div v-show="activeTab === 'goals' && !collapseCategories" class="mode-switcher category-tabs-wide hidden md:inline-flex">
+          <button v-for="category in goalCategories" :key="category.id" type="button" class="mode-switcher-btn"
+            :class="{ 'mode-switcher-btn-active': goalCategory === category.id }" :aria-pressed="goalCategory === category.id"
+            @click="goalCategory = category.id">{{ category.name }}</button>
+        </div>
+        <div v-show="activeTab === 'goals' && collapseCategories" class="segmented-select flex-shrink-0">
+          <label class="sr-only" for="goals-category-select">Goal category</label>
+          <select id="goals-category-select" v-model="goalCategory" class="segmented-select-control">
+            <option v-for="category in goalCategories" :key="category.id" :value="category.id">{{ category.name }}</option>
+          </select>
         </div>
         <div v-show="activeTab === 'apps' && categoriesWithApps.length > 1 && !collapseCategories" class="mode-switcher category-tabs-wide hidden md:inline-flex">
           <button
@@ -47,7 +59,7 @@
         </div>
         <div ref="appsCategoryProbeRef" class="mode-switcher category-tabs-probe" aria-hidden="true">
           <button
-            v-for="category in categoriesWithApps"
+            v-for="category in activeTab === 'goals' ? goalCategories : categoriesWithApps"
             :key="category.id"
             class="mode-switcher-btn"
             type="button"
@@ -56,8 +68,10 @@
           </button>
         </div>
         <div class="app-header-search-wrap flex items-center gap-2">
-          <AppSearchField v-model="searchQuery" :placeholder="t('apps.searchPlaceholder')" :label="t('apps.searchLabel')" />
+          <AppSearchField v-if="activeTab === 'goals'" v-model="goalSearch" placeholder="Search goals…" label="Search goals" />
+          <AppSearchField v-else v-model="searchQuery" :placeholder="t('apps.searchPlaceholder')" :label="t('apps.searchLabel')" />
           <button
+            v-if="activeTab !== 'goals'"
             type="button"
             class="sideload-icon-btn"
             aria-label="Sideload app"
@@ -76,7 +90,8 @@
         <div class="app-header-inline-tabs mode-switcher mode-switcher-full mb-3">
           <button class="mode-switcher-btn" :class="{ 'mode-switcher-btn-active': activeTab === 'apps' }" @click="activeTab = 'apps'; router.replace({ query: {} })">My Apps</button>
           <RouterLink to="/dashboard/discover" class="mode-switcher-btn">App Store</RouterLink>
-          <button class="mode-switcher-btn" :class="{ 'mode-switcher-btn-active': activeTab === 'services' }" @click="activeTab = 'services'; router.replace({ query: { tab: 'services' } })">Services</button>
+          <button class="mode-switcher-btn" :class="{ 'mode-switcher-btn-active': activeTab === 'goals' }" @click="router.replace({ query: { tab: 'goals' } })">Goals</button>
+            <button class="mode-switcher-btn" :class="{ 'mode-switcher-btn-active': activeTab === 'services' }" @click="activeTab = 'services'; router.replace({ query: { tab: 'web' } })">Web</button>
         </div>
         <div v-if="activeTab === 'apps' && categoriesWithApps.length > 1" class="mobile-category-strip mb-3" aria-label="My Apps categories">
           <button
@@ -88,7 +103,7 @@
             type="button"
           >{{ category.name }}</button>
         </div>
-        <div v-if="activeTab === 'services' && serviceCategoriesWithItems.length > 1" class="mobile-category-strip mb-3" aria-label="Services categories">
+        <div v-if="activeTab === 'services' && serviceCategoriesWithItems.length > 1" class="mobile-category-strip mb-3" aria-label="Web categories">
           <button
             v-for="category in serviceCategoriesWithItems"
             :key="category.id"
@@ -98,7 +113,17 @@
             type="button"
           >{{ category.name }}</button>
         </div>
-        <div class="flex items-center gap-2">
+      <div v-if="activeTab === 'goals'" class="goals-mobile-filters">
+        <div class="mobile-category-strip min-w-0 mb-3" aria-label="Goal categories">
+          <button v-for="category in goalCategories" :key="category.id" type="button"
+            class="mobile-category-pill" :class="{ 'mobile-category-pill-active': goalCategory === category.id }"
+            :aria-pressed="goalCategory === category.id" @click="goalCategory = category.id">{{ category.name }}</button>
+        </div>
+        <div class="w-full">
+          <AppSearchField v-model="goalSearch" placeholder="Search goals…" label="Search goals" />
+        </div>
+      </div>
+        <div v-if="activeTab !== 'goals'" class="flex items-center gap-2">
           <AppSearchField v-model="searchQuery" :placeholder="t('apps.searchPlaceholder')" :label="t('apps.searchLabel')" />
           <button
             type="button"
@@ -113,8 +138,11 @@
           </button>
         </div>
       </div>
+
     </div>
 
+    <EasyHome v-if="activeTab === 'goals'" :show="true" :animate="false" :category="goalCategory" :search="goalSearch" />
+    <template v-else>
     <!-- Loading Skeleton -->
     <div v-if="isLoadingApps" class="text-center py-16 pb-6">
       <div class="glass-card p-8 max-w-md mx-auto">
@@ -240,6 +268,8 @@
       />
     </div>
 
+    </template>
+
     <AppsUninstallModal
       :show="uninstallModal.show"
       :app-id="uninstallModal.appId"
@@ -280,26 +310,9 @@
       </template>
     </BaseModal>
 
-    <Teleport to="body">
-    <Transition name="fade">
-      <div
-        v-if="showSideload"
-        class="fixed inset-0 z-[2600] flex items-end justify-center bg-black/60 backdrop-blur-md p-0 md:items-center md:p-6"
-        @click.self="closeSideload"
-      >
-        <form class="sideload-modal" @submit.prevent="submitSideload">
-          <div class="flex items-start justify-between gap-4 mb-5">
-            <div>
-              <h2 class="text-lg font-semibold text-white">Sideload app</h2>
-              <p class="text-sm text-white/55 mt-1">Install a trusted Docker image with a simple web UI.</p>
-            </div>
-            <button type="button" class="sideload-close-btn" aria-label="Close" @click="closeSideload">
-              <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
-              </svg>
-            </button>
-          </div>
-
+    <BaseModal :show="showSideload" title="Sideload app" max-width="max-w-xl" :trap-focus="true" @close="closeSideload">
+      <form id="sideload-app-form" @submit.prevent="submitSideload">
+        <p class="text-sm text-white/55 mb-5">Install a trusted Docker image with a simple web UI.</p>
           <div class="space-y-4">
             <label class="block">
               <span class="sideload-label">App ID</span>
@@ -332,16 +345,16 @@
             <p>Use images from Docker Hub, GHCR, the Archipelago app registry, or localhost. Good first candidates: Excalidraw, Stirling PDF, FreshRSS, Wallabag, HedgeDoc, CyberChef, Mealie, or PairDrop.</p>
           </div>
 
-          <div class="mt-5 flex gap-3">
-            <button type="button" class="flex-1 glass-button px-4 py-3 rounded-lg" @click="closeSideload">Cancel</button>
-            <button type="submit" class="flex-1 glass-button px-4 py-3 rounded-lg font-semibold" :disabled="sideloading">
-              {{ sideloading ? 'Installing...' : 'Install' }}
-            </button>
-          </div>
-        </form>
-      </div>
-    </Transition>
-    </Teleport>
+      </form>
+      <template #footer>
+        <div class="flex gap-3">
+          <button type="button" class="flex-1 glass-button px-4 py-3 rounded-lg" :disabled="sideloading" @click="closeSideload">Cancel</button>
+          <button type="submit" form="sideload-app-form" class="flex-1 glass-button px-4 py-3 rounded-lg font-semibold" :disabled="sideloading">
+            {{ sideloading ? 'Installing...' : 'Install' }}
+          </button>
+        </div>
+      </template>
+    </BaseModal>
 
     <!-- Action error toast -->
     <Transition name="fade">
@@ -361,6 +374,8 @@ let appsAnimationDone = false
 </script>
 
 <script setup lang="ts">
+import { useStickyAppsHeader } from '@/composables/useStickyAppsHeader'
+import EasyHome from '@/components/EasyHome.vue'
 import AppSearchField from '@/components/AppSearchField.vue'
 import { computed, ref, watch, onActivated, onBeforeUnmount, onDeactivated, onMounted } from 'vue'
 import { useRouter, useRoute, RouterLink } from 'vue-router'
@@ -383,12 +398,15 @@ import { useMarketplaceApp } from '@/composables/useMarketplaceApp'
 import { useCollapsingHeaderTabs } from '@/composables/useCollapsingHeaderTabs'
 import { useContainersScanTimeout } from '@/composables/useContainersScanTimeout'
 import {
-  type AppsTab, filterEntriesForTab, isWebOnlyApp, isWebsitePackage, opensInTab, resolveRuntimeLaunchUrl,
+  type AppsTab, filterEntriesForTab, hasFrontendUi, isWebOnlyApp, isWebsitePackage, opensInTab, resolveRuntimeLaunchUrl,
   WEB_ONLY_APPS, WEB_ONLY_APP_URLS, buildAllCategories, useCategoriesWithApps,
   buildServiceCategories, useServiceCategories,
 } from './apps/appsConfig'
 import { getCuratedAppList, INSTALLED_ALIASES, type MarketplaceApp } from './marketplace/marketplaceData'
 import { IS_DEMO, isDemoApp } from '@/composables/useDemoIntro'
+
+const stickyHeaderRef = ref<HTMLElement | null>(null)
+const { contentUnderHeader } = useStickyAppsHeader(stickyHeaderRef)
 
 const { t } = useI18n()
 const router = useRouter()
@@ -420,13 +438,12 @@ const credentialModal = ref({
 const showStagger = !appsAnimationDone
 
 // Tabs
-const activeTab = ref<AppsTab>(
-  route.query.tab === 'websites' || route.query.tab === 'services' ? 'services' : 'apps'
-)
-
-watch(() => route.query.tab, (tab) => {
-  activeTab.value = tab === 'websites' || tab === 'services' ? 'services' : 'apps'
-})
+function resolveTab(tab: unknown): AppsTab {
+  if (tab === 'goals') return 'goals'
+  return ['web', 'websites', 'services'].includes(String(tab)) ? 'services' : 'apps'
+}
+const activeTab = ref<AppsTab>(resolveTab(route.query.tab))
+watch(() => route.query.tab, tab => { activeTab.value = resolveTab(tab) })
 
 // Search (debounced)
 const searchQuery = ref('')
@@ -440,6 +457,18 @@ onBeforeUnmount(() => { clearTimeout(searchDebounceTimer) })
 
 // Category filter (shared by My Apps and Services; reset when switching tabs so
 // an apps-category selection never carries into the Services sub-nav).
+const goalCategory = ref('all')
+const goalSearch = ref('')
+const goalCategories = [
+  { id: 'all', name: 'All' },
+  { id: 'commerce', name: 'Business' },
+  { id: 'payments', name: 'Payments' },
+  { id: 'network', name: 'Connectivity' },
+  { id: 'community', name: 'Publishing & community' },
+  { id: 'storage', name: 'Files' },
+  { id: 'backup', name: 'Backups' },
+  { id: 'identity', name: 'Privacy & identity' },
+]
 const selectedCategory = ref('all')
 watch(activeTab, () => { selectedCategory.value = 'all' })
 
@@ -637,7 +666,7 @@ function launchAppNow(id: string, credentialsChecked = false) {
     useAppLauncherStore().open({ url: webOnlyUrl, title: pkg.manifest.title, openInNewTab: !isMobile })
     return
   }
-  if (pkg && isWebsitePackage(id, pkg)) {
+  if (pkg && isWebsitePackage(id, pkg) && !hasFrontendUi(pkg)) {
     const url = resolveRuntimeLaunchUrl(pkg)
     if (url) {
       useAppLauncherStore().open({ url, title: pkg.manifest.title, openInNewTab: !isMobile })
@@ -833,44 +862,6 @@ async function submitSideload() {
 .sideload-icon-btn-mobile {
   width: 52px;
   height: 52px;
-}
-.sideload-modal {
-  width: 100%;
-  max-width: 34rem;
-  max-height: calc(100dvh - var(--safe-area-top, env(safe-area-inset-top, 0px)) - 12px);
-  overflow-y: auto;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  /* Bottom sheet on mobile (flush with the screen edge, so only the top
-     corners round); the md: breakpoint below switches to a centered
-     floating card, matching the wrapper's own items-end -> md:items-center
-     layout switch, so it gets fully rounded corners like every other modal. */
-  border-radius: 1.5rem 1.5rem 0 0;
-  background: rgba(8, 10, 18, 0.94);
-  padding: 1.25rem;
-  padding-bottom: calc(1.25rem + var(--safe-area-bottom, env(safe-area-inset-bottom, 0px)));
-  box-shadow: 0 -24px 70px rgba(0, 0, 0, 0.55);
-}
-@media (min-width: 768px) {
-  .sideload-modal {
-    border-radius: 1.5rem;
-    box-shadow: 0 24px 70px rgba(0, 0, 0, 0.55);
-  }
-}
-.sideload-close-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 2.25rem;
-  height: 2.25rem;
-  border-radius: 0.75rem;
-  color: rgba(255, 255, 255, 0.7);
-  background: transparent;
-  transition: background-color 0.15s ease, color 0.15s ease;
-}
-.sideload-close-btn:hover,
-.sideload-close-btn:focus-visible {
-  background: rgba(255, 255, 255, 0.1);
-  color: white;
 }
 .sideload-label {
   display: block;

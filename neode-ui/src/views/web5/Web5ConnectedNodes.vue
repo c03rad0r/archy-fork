@@ -1,27 +1,9 @@
 <template>
   <!-- Connected Nodes (P2P over Tor) -->
-  <div data-controller-container tabindex="0" class="glass-card p-6 scroll-mt-24 flex flex-col min-h-0 xl:min-h-[40rem]">
-    <!-- Desktop: side-by-side layout -->
-    <div class="hidden md:flex items-start gap-4 mb-4">
-      <div class="flex-shrink-0 w-12 h-12 rounded-lg bg-white/10 flex items-center justify-center">
-        <svg class="w-6 h-6 text-white/80" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z" />
-        </svg>
-      </div>
-      <div class="flex-1">
-        <h2 class="text-xl font-semibold text-white mb-2">{{ t('web5.connectedNodes') }}</h2>
-      </div>
-    </div>
-    <!-- Mobile: stacked layout -->
-    <div class="md:hidden mb-4">
-      <div class="flex items-center gap-4 mb-2">
-        <div class="flex-shrink-0 w-12 h-12 rounded-lg bg-white/10 flex items-center justify-center">
-          <svg class="w-6 h-6 text-white/80" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z" />
-          </svg>
-        </div>
-        <h2 class="text-xl font-semibold text-white">{{ t('web5.connectedNodes') }}</h2>
-      </div>
+  <div data-controller-container tabindex="0" class="glass-card web5-peer-card p-6 scroll-mt-24 flex flex-col min-h-0">
+    <div class="flex items-center gap-3 mb-4 shrink-0">
+      <Web5CardIcon kind="nodes" />
+      <h2 class="web5-card-title">{{ t('web5.connectedNodes') }}</h2>
     </div>
 
     <!-- Tabs: Trusted | Observers | Messages | Requests -->
@@ -247,6 +229,7 @@
 </template>
 
 <script setup lang="ts">
+import Web5CardIcon from './Web5CardIcon.vue'
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'

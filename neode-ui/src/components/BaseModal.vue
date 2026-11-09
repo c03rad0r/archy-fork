@@ -3,7 +3,8 @@
     <Transition name="modal">
       <div
         v-if="show"
-        class="fixed inset-0 flex items-center justify-center p-4"
+        data-archy-inset="css"
+        class="safe-modal-overlay fixed inset-0 flex items-center justify-center p-4"
         :class="zClass"
         @click.self="close"
       >
@@ -24,7 +25,10 @@
           @click.stop
         >
           <div class="flex items-start justify-between gap-4 mb-4 shrink-0">
-            <h3 class="text-xl font-semibold text-white">{{ title }}</h3>
+            <div class="flex items-center gap-3 min-w-0">
+              <slot name="title-leading" />
+              <h3 class="text-xl font-semibold text-white min-w-0">{{ title }}</h3>
+            </div>
             <button
               @click="close"
               class="p-2 rounded-lg hover:bg-white/10 text-white/70 hover:text-white transition-colors"
@@ -137,4 +141,12 @@ useModalHistory(computed(() => props.show && props.manageHistory), close)
 .modal-leave-to .glass-card {
   transform: scale(0.95);
 }
+</style>
+
+<style scoped>
+.safe-modal-overlay {
+ padding-top: calc(16px + var(--safe-area-top, env(safe-area-inset-top, 0px)));
+ padding-bottom: calc(16px + var(--safe-area-bottom, env(safe-area-inset-bottom, 0px)));
+}
+.safe-modal-overlay > [role="dialog"] { max-height: min(90dvh, calc(100dvh - 32px - var(--safe-area-top, env(safe-area-inset-top, 0px)) - var(--safe-area-bottom, env(safe-area-inset-bottom, 0px)))) !important; }
 </style>

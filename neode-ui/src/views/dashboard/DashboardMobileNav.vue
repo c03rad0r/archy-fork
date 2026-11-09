@@ -6,11 +6,11 @@
     :class="{ 'glass-throw-mobile-tabs': showZoomIn }"
     style="background: rgba(0, 0, 0, 0.25); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); transform: translateZ(0); padding-top: calc(var(--safe-area-top, env(safe-area-inset-top, 0px)) + 16px);"
   >
-    <div class="mode-switcher mode-switcher-full">
+    <div class="mode-switcher mode-switcher-full mobile-tab-controls">
       <RouterLink
         to="/dashboard/apps"
         class="mode-switcher-btn"
-        :class="{ 'mode-switcher-btn-active': (route.path === '/dashboard/apps' || route.path.startsWith('/dashboard/apps/')) && route.query.tab !== 'services' && route.query.tab !== 'websites' }"
+        :class="{ 'mode-switcher-btn-active': (route.path === '/dashboard/apps' || route.path.startsWith('/dashboard/apps/')) && !['goals', 'web', 'services'].includes(String(route.query.tab)) && route.query.tab !== 'websites' }"
         @click.prevent="router.push({ path: '/dashboard/apps', query: {} })"
       >My Apps</RouterLink>
       <RouterLink
@@ -18,12 +18,13 @@
         class="mode-switcher-btn"
         :class="{ 'mode-switcher-btn-active': route.path === '/dashboard/marketplace' || route.path.startsWith('/dashboard/marketplace/') || route.path === '/dashboard/discover' }"
       >App Store</RouterLink>
+      <RouterLink to="/dashboard/apps?tab=goals" class="mode-switcher-btn" :class="{ 'mode-switcher-btn-active': route.query.tab === 'goals' || isGoalRoute(route.path) }">Goals</RouterLink>
       <RouterLink
-        to="/dashboard/apps?tab=services"
+        to="/dashboard/apps?tab=web"
         class="mode-switcher-btn"
-        :class="{ 'mode-switcher-btn-active': route.query.tab === 'services' || route.query.tab === 'websites' }"
-        @click.prevent="router.push({ path: '/dashboard/apps', query: { tab: 'services' } })"
-      >Services</RouterLink>
+        :class="{ 'mode-switcher-btn-active': route.query.tab === 'web' || route.query.tab === 'services' || route.query.tab === 'websites' }"
+        @click.prevent="router.push({ path: '/dashboard/apps', query: { tab: 'web' } })"
+      >Web</RouterLink>
     </div>
   </div>
 
@@ -35,7 +36,7 @@
     style="background: rgba(0, 0, 0, 0.25); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); transform: translateZ(0);"
     :style="{ top: showAppsTabs ? '80px' : '0', paddingTop: showAppsTabs ? '16px' : 'calc(var(--safe-area-top, env(safe-area-inset-top, 0px)) + 16px)' }"
   >
-    <div class="mode-switcher mode-switcher-full">
+    <div class="mode-switcher mode-switcher-full mobile-tab-controls">
       <RouterLink
         to="/dashboard/web5"
         class="mode-switcher-btn"
@@ -59,32 +60,36 @@
     </div>
   </div>
 
+  <div v-if="showSettingsTabs && !isAppSessionActive"
+    class="md:hidden fixed top-0 left-0 right-0 z-40 px-4 pb-2 glass-piece mobile-top-tabs"
+    style="background: rgba(0,0,0,0.25); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); padding-top: calc(var(--safe-area-top, env(safe-area-inset-top, 0px)) + 16px);">
+    <nav class="mode-switcher mode-switcher-full mobile-tab-controls" aria-label="Settings categories">
+      <RouterLink v-for="tab in SETTINGS_TABS" :key="tab.id" :to="{ path: '/dashboard/settings', query: { tab: tab.id } }"
+        class="mode-switcher-btn" :class="{ 'mode-switcher-btn-active': settingsTab(route.query.tab) === tab.id }"
+        :aria-current="settingsTab(route.query.tab) === tab.id ? 'page' : undefined">{{ tab.label }}</RouterLink>
+    </nav>
+  </div>
+
   <!-- Mobile Bottom Tab Bar (hidden when app is open fullscreen) -->
   <nav
     v-if="!isAppSessionActive"
     ref="mobileTabBar"
     data-mobile-tab-bar
     :aria-label="t('dashboard.mobileNav')"
-    class="md:hidden fixed bottom-0 left-0 right-0 border-t border-glass-border shadow-glass z-50 glass-piece"
+    class="md:hidden fixed floating-mobile-nav rounded-xl border border-glass-border shadow-glass z-50 glass-piece"
     :class="{ 'glass-throw-tabbar': showZoomIn }"
-    style="background: rgba(0, 0, 0, 0.25); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); padding-bottom: var(--safe-area-bottom, env(safe-area-inset-bottom, 0px));"
+
   >
-    <div class="flex justify-around items-center px-2 py-3 relative">
+    <div class="flex justify-around items-center px-2 py-2 relative">
       <RouterLink
         v-for="item in mobileNavItems"
         :key="item.path"
         :to="item.path"
         aria-current-value="page"
         @click="appLauncher.closePanel()"
-        class="flex items-center justify-center w-14 h-14 rounded-xl text-white/70 transition-all duration-300 relative z-10"
+        class="flex items-center justify-center w-12 h-12 rounded-xl text-white/70 transition-all duration-300 relative z-10"
         :class="{
-          'nav-tab-active': item.isCombined
-            ? (item.path === '/dashboard/apps'
-                ? (route.path.includes('/apps') || route.path.includes('/marketplace') || route.path.includes('/discover') || route.path.includes('/app-session'))
-                : item.path === '/dashboard/web5'
-                  ? (route.path.includes('/web5') || route.path.includes('/federation') || route.path.includes('/mesh'))
-                  : (route.path.includes('/cloud') || route.path.includes('/server')))
-            : undefined
+          'nav-tab-active': navigationTabForRoute(route.path) === item.path || (item.isCombined && item.path === '/dashboard/web5' && ['/dashboard/cloud', '/dashboard/server', '/dashboard/mesh'].includes(navigationTabForRoute(route.path)))
         }"
         :exact-active-class="item.isCombined ? undefined : 'nav-tab-active'"
       >
@@ -105,7 +110,10 @@
       <!-- Chat launcher -->
       <button
         @click="router.push('/dashboard/chat')"
-        class="chat-launcher-btn-mobile flex items-center justify-center w-14 h-14 rounded-xl transition-all duration-300 relative z-10"
+        aria-label="AIUI chat"
+        :aria-current="navigationTabForRoute(route.path) === '/dashboard/chat' ? 'page' : undefined"
+        :class="{ 'nav-tab-active': navigationTabForRoute(route.path) === '/dashboard/chat' }"
+        class="chat-launcher-btn-mobile flex items-center justify-center w-12 h-12 rounded-xl transition-all duration-300 relative z-10"
       >
         <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path v-for="(path, index) in getIconPath('chat')" :key="index" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" :d="path" />
@@ -116,6 +124,8 @@
 </template>
 
 <script setup lang="ts">
+import { isGoalRoute, navigationTabForRoute } from './useRouteTransitions'
+import { SETTINGS_TABS, settingsTab } from '../settings/settingsTabs'
 import { computed, ref, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { RouterLink, useRouter, useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -152,7 +162,7 @@ const isAppSessionActive = computed(() => route.name === 'app-session' || !!appL
 const showAppsTabs = computed(() => {
   if (typeof window === 'undefined') return false
   if (viewportWidth.value > MOBILE_LAYOUT_MAX_WIDTH) return false
-  return route.path.includes('/apps') || route.path.includes('/marketplace') || route.path.includes('/discover')
+  return navigationTabForRoute(route.path) === '/dashboard/apps'
 })
 
 // Show persistent tabs for Network/Cloud on mobile
@@ -162,6 +172,8 @@ const showNetworkTabs = computed(() => {
   if (route.name === 'cloud-folder') return false
   return route.path.includes('/server') || route.path.includes('/cloud') || route.path.includes('/web5') || route.path.includes('/mesh')
 })
+
+const showSettingsTabs = computed(() => viewportWidth.value <= MOBILE_LAYOUT_MAX_WIDTH && route.path === '/dashboard/settings')
 
 // Top padding for content div to clear fixed mobile tab overlays.
 // Includes safe area inset for Android (read from CSS custom property set by WebView).
@@ -177,11 +189,12 @@ const mobileTabPaddingTop = computed(() => {
   if (typeof window === 'undefined' || viewportWidth.value > MOBILE_LAYOUT_MAX_WIDTH) return 0
   const sat = safeAreaTop.value
   if (showAppsTabs.value && showNetworkTabs.value) return 160 + sat
-  if (showAppsTabs.value || showNetworkTabs.value) return 80 + sat
+  if (showAppsTabs.value || showNetworkTabs.value || showSettingsTabs.value) return 80 + sat
   return 0
 })
 
 defineExpose({
+  showSettingsTabs,
   showAppsTabs,
   showNetworkTabs,
   mobileTabPaddingTop,
@@ -197,7 +210,7 @@ function updateTabBarHeight() {
   // content — the Cloud/files "bottom elements cut off" bug. Only write a real
   // measured height; otherwise remove the var so the fallback applies.
   if (el && el.offsetHeight > 0) {
-    document.documentElement.style.setProperty('--mobile-tab-bar-height', `${el.offsetHeight}px`)
+    document.documentElement.style.setProperty('--mobile-tab-bar-height', `${el.offsetHeight + 12}px`)
   } else {
     document.documentElement.style.removeProperty('--mobile-tab-bar-height')
   }

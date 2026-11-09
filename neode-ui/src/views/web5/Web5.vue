@@ -1,56 +1,19 @@
 <template>
   <div class="pb-6">
-    <!-- Quick Actions + HW Banner -->
-    <Web5QuickActions
-      :showStagger="showStagger"
-      :profitsBreakdown="profitsBreakdown"
-      :networkingProfitsDisplay="networkingProfitsDisplay"
-      :userDid="userDid"
-      :didStatus="didStatus"
-      :didCopied="didCopied"
-      :creatingDid="creatingDid"
-      :dhtDid="dhtDid"
-      :dhtDidCopied="dhtDidCopied"
-      :publishingDht="publishingDht"
-      :nostrRelayStats="nostrRelaysRef?.nostrRelayStats ?? null"
-      :connectedNodesCount="connectedNodesRef?.peers?.length ?? 0"
-      :detectedHwWallets="detectedHwWallets"
-      @copyDid="copyDid"
-      @showDidDocument="showDidDocument"
-      @createDid="createDID"
-      @copyDhtDid="copyDhtDid"
-      @refreshDhtDid="refreshDhtDid"
-      @publishDhtDid="publishDhtDid"
-      @manageRelays="nostrRelaysRef?.openRelaysModal()"
-    />
-
-    <!-- DID Document Modal -->
-    <Teleport to="body">
-      <div v-if="showDidDocModal" class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-md" @click.self="showDidDocModal = false" @keydown.escape="showDidDocModal = false">
-        <div class="glass-card p-6 max-w-2xl w-full max-h-[90vh] overflow-y-auto" role="dialog" aria-modal="true" aria-labelledby="did-doc-title">
-          <div class="flex items-center justify-between mb-4">
-            <h3 id="did-doc-title" class="text-lg font-semibold text-white">{{ t('web5.didDocument') }}</h3>
-            <div class="flex items-center gap-2">
-              <span v-if="didDocVerified === true" class="text-xs text-green-400 flex items-center gap-1">
-                <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clip-rule="evenodd"/></svg>
-                {{ t('web5.verified') }}
-              </span>
-              <span v-else-if="didDocVerified === false" class="text-xs text-red-400">{{ t('web5.invalid') }}</span>
-            </div>
-          </div>
-          <div v-if="loadingDidDoc" class="text-white/60 text-sm">{{ t('common.loading') }}</div>
-          <pre v-else class="text-xs text-white/80 font-mono bg-black/30 rounded-lg p-4 overflow-x-auto whitespace-pre-wrap">{{ didDocumentFormatted }}</pre>
-          <div class="flex gap-3 mt-4">
-            <button @click="copyDidDocument" class="flex-1 px-4 py-2 glass-button rounded-lg text-sm font-medium text-white/90 hover:text-white transition-colors">
-              {{ didDocCopied ? t('common.copiedBang') : t('common.copy') }}
-            </button>
-            <button @click="showDidDocModal = false" class="px-4 py-2 rounded-lg bg-white/10 text-white font-medium hover:bg-white/20 transition-colors">
-              {{ t('common.close') }}
-            </button>
-          </div>
-        </div>
-      </div>
-    </Teleport>
+  <!-- Hardware Wallet Detected Banner -->
+  <div v-if="detectedHwWallets.length > 0" class="mb-6 alert-warning flex items-center gap-3">
+    <div class="w-8 h-8 rounded-lg bg-orange-500/20 flex items-center justify-center flex-shrink-0">
+      <svg class="w-5 h-5 text-orange-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+      </svg>
+    </div>
+    <div class="flex-1 min-w-0">
+      <p class="text-sm font-medium text-orange-400">{{ t('web5.hardwareWalletDetected') }}</p>
+      <p class="text-xs text-white/60">
+        {{ detectedHwWallets.map(d => `${d.type}${d.product ? ' (' + d.product + ')' : ''}`).join(', ') }}
+      </p>
+    </div>
+  </div>
 
     <!-- Connected Nodes + Node Visibility -->
     <div class="grid grid-cols-1 xl:grid-cols-2 gap-6 mb-6">
@@ -69,6 +32,19 @@
       <Web5Monitoring />
       <Web5Federation />
     </div>
+
+    <section class="glass-card p-6 mb-6" aria-label="Networking Profits preview">
+      <div class="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-5">
+        <div><h2 class="text-xl font-semibold">Networking Profits</h2><p class="text-sm text-white/60 mt-1">Earnings from content and routing.</p></div>
+        <RouterLink to="/dashboard/web5/networking-profits" class="glass-button px-4 py-2 rounded-lg text-sm text-center">View earnings</RouterLink>
+      </div>
+      <p v-if="profitsRes.error.value && !profitsBreakdown" class="text-white/60">Earnings are temporarily unavailable.</p>
+      <dl v-else class="grid grid-cols-1 md:grid-cols-3 gap-5">
+        <div><dt class="text-sm text-white/60">Total earned</dt><dd class="text-2xl text-orange-400 mt-1">{{ networkingProfitsDisplay }}</dd></div>
+        <div><dt class="text-sm text-white/60">Content sales</dt><dd class="text-xl mt-1">{{ profitsBreakdown ? profitsBreakdown.content_sales_sats.toLocaleString() + ' sats' : '…' }}</dd></div>
+        <div><dt class="text-sm text-white/60">Routing fees</dt><dd class="text-xl mt-1">{{ profitsBreakdown ? profitsBreakdown.routing_fees_sats.toLocaleString() + ' sats' : '…' }}</dd></div>
+      </dl>
+    </section>
 
     <!-- Send/Receive Modals hidden — wallet card removed -->
     <!-- <Web5SendReceiveModals ref="sendReceiveRef" @toast="showToast" @balancesChanged="reloadBalances" /> -->
@@ -91,10 +67,9 @@ import { ref, computed, onActivated, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { rpcClient } from '@/api/rpc-client'
 import { useCachedResource } from '@/composables/useCachedResource'
-import { safeClipboardWrite } from './utils'
 import type { ProfitsData, HwWalletDevice } from './types'
 
-import Web5QuickActions from './Web5QuickActions.vue'
+import { RouterLink } from 'vue-router'
 // import Web5Wallet from './Web5Wallet.vue'  // hidden for now
 // import Web5Domains from './Web5Domains.vue'  // hidden for now
 import Web5NostrRelays from './Web5NostrRelays.vue'
@@ -140,8 +115,7 @@ const profitsRes = useCachedResource<ProfitsData>({
   persist: false, // routing/content-sale profit totals — financial data (T-02-01)
 })
 const profitsBreakdown = computed<ProfitsData | null>(() =>
-  profitsRes.data.value
-    ?? (profitsRes.error.value ? { total_sats: 0, content_sales_sats: 0, routing_fees_sats: 0 } : null))
+  profitsRes.data.value ?? null)
 const networkingProfitsDisplay = computed(() => {
   if (!profitsBreakdown.value) return '...'
   const sats = profitsBreakdown.value.total_sats
@@ -150,140 +124,6 @@ const networkingProfitsDisplay = computed(() => {
   const btc = sats / 100_000_000
   return `\u20BF${btc.toFixed(8).replace(/0+$/, '').replace(/\.$/, '')}`
 })
-
-// --- DID State ---
-const storedDid = ref<string | null>(null)
-try {
-  storedDid.value = localStorage.getItem('neode_did') || null
-} catch { /* noop */ }
-
-const userDid = computed(() => storedDid.value)
-const didStatus = computed<'active' | 'inactive' | 'pending'>(() => userDid.value ? 'active' : 'inactive')
-const creatingDid = ref(false)
-const didCopied = ref(false)
-
-// did:dht
-const dhtDid = ref<string | null>(null)
-const publishingDht = ref(false)
-const dhtDidCopied = ref(false)
-try {
-  dhtDid.value = localStorage.getItem('neode_dht_did') || null
-} catch { /* noop */ }
-
-async function createDID() {
-  creatingDid.value = true
-  try {
-    const res = await rpcClient.call<{ did: string }>({ method: 'identity.create-did' })
-    storedDid.value = res.did
-    localStorage.setItem('neode_did', res.did)
-  } catch {
-    if (!crypto.subtle) {
-      const randomBytes = new Uint8Array(32)
-      crypto.getRandomValues(randomBytes)
-      const hex = Array.from(randomBytes).map(b => b.toString(16).padStart(2, '0')).join('')
-      const did = `did:key:z${hex}`
-      storedDid.value = did
-      localStorage.setItem('neode_did', did)
-    } else {
-      const keyPair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify'])
-      const exported = await crypto.subtle.exportKey('raw', keyPair.publicKey)
-      const bytes = new Uint8Array(exported)
-      const hex = Array.from(bytes).map(b => b.toString(16).padStart(2, '0')).join('')
-      const did = `did:key:z${hex}`
-      storedDid.value = did
-      localStorage.setItem('neode_did', did)
-    }
-  } finally {
-    creatingDid.value = false
-  }
-}
-
-async function copyDid() {
-  if (!userDid.value) return
-  await safeClipboardWrite(userDid.value)
-  didCopied.value = true
-  setTimeout(() => { didCopied.value = false }, 2000)
-}
-
-async function publishDhtDid() {
-  publishingDht.value = true
-  try {
-    const identities = await rpcClient.call<{ identities: Array<{ id: string; is_default: boolean }> }>({ method: 'identity.list' })
-    const defaultId = identities.identities?.find((i: { is_default: boolean }) => i.is_default)
-    if (!defaultId) return
-    const res = await rpcClient.call<{ dht_did: string }>({
-      method: 'identity.create-dht-did',
-      params: { identity_id: defaultId.id },
-    })
-    dhtDid.value = res.dht_did
-    localStorage.setItem('neode_dht_did', res.dht_did)
-  } catch {
-    const did = storedDid.value || localStorage.getItem('neode_did')
-    if (did) {
-      const dhtVersion = did.replace('did:key:', 'did:dht:')
-      dhtDid.value = dhtVersion
-      localStorage.setItem('neode_dht_did', dhtVersion)
-    }
-  } finally {
-    publishingDht.value = false
-  }
-}
-
-async function refreshDhtDid() {
-  publishingDht.value = true
-  try {
-    const identities = await rpcClient.call<{ identities: Array<{ id: string; is_default: boolean }> }>({ method: 'identity.list' })
-    const defaultId = identities.identities?.find((i: { is_default: boolean }) => i.is_default)
-    if (!defaultId) return
-    await rpcClient.call({ method: 'identity.refresh-dht-did', params: { identity_id: defaultId.id } })
-  } catch { /* silently ignore */ }
-  finally { publishingDht.value = false }
-}
-
-async function copyDhtDid() {
-  if (!dhtDid.value) return
-  await safeClipboardWrite(dhtDid.value)
-  dhtDidCopied.value = true
-  setTimeout(() => { dhtDidCopied.value = false }, 2000)
-}
-
-// DID Document modal
-const showDidDocModal = ref(false)
-const loadingDidDoc = ref(false)
-const didDocumentData = ref<Record<string, unknown> | null>(null)
-const didDocVerified = ref<boolean | null>(null)
-const didDocCopied = ref(false)
-
-const didDocumentFormatted = computed(() =>
-  didDocumentData.value ? JSON.stringify(didDocumentData.value, null, 2) : ''
-)
-
-async function showDidDocument() {
-  showDidDocModal.value = true
-  loadingDidDoc.value = true
-  didDocVerified.value = null
-  try {
-    const doc = await rpcClient.resolveDid()
-    didDocumentData.value = doc
-    const verification = await rpcClient.call({
-      method: 'identity.verify-did-document',
-      params: { document: doc },
-    }) as { valid: boolean }
-    didDocVerified.value = verification.valid
-  } catch (err) {
-    if (import.meta.env.DEV) console.error('Failed to load DID Document:', err)
-    didDocumentData.value = null
-  } finally {
-    loadingDidDoc.value = false
-  }
-}
-
-async function copyDidDocument() {
-  if (!didDocumentFormatted.value) return
-  await safeClipboardWrite(didDocumentFormatted.value)
-  didDocCopied.value = true
-  setTimeout(() => { didDocCopied.value = false }, 2000)
-}
 
 // Hardware wallets
 const detectedHwWallets = ref<HwWalletDevice[]>([])
@@ -338,14 +178,6 @@ onMounted(() => {
   // stable for the life of the identity and the stagger animation must fire
   // exactly once.
   web5AnimationDone = true
-
-  // Load the authoritative node DID from the backend
-  rpcClient.getNodeDid().then(res => {
-    if (res.did && res.did !== storedDid.value) {
-      storedDid.value = res.did
-      try { localStorage.setItem('neode_did', res.did) } catch { /* noop */ }
-    }
-  }).catch(() => { /* use cached localStorage value */ })
 
   // Also arms the every-entry loaders directly here: onActivated is a no-op
   // outside a <KeepAlive> boundary, so a bare mount (a unit test, or any

@@ -12,6 +12,14 @@ function signed(overrides: Partial<Parameters<typeof finalizeEvent>[0]> = {}) {
 }
 
 describe('verified addressable hardware inventory', () => {
+  it('separates LoRa listings from phones, routers and unrelated products', () => {
+    const inventory = new HardwareInventory()
+    inventory.accept(signed({ content: 'LoRa handheld', tags: [['d', 'radio'], ['title', 'LILYGO T-Deck'], ['t', 'lora']] }), relay, now)
+    inventory.accept(signed(), relay, now)
+    expect(inventory.listings('lora', now).map(item => item.title)).toEqual(['LILYGO T-Deck'])
+    expect(inventory.listings('router', now)).toHaveLength(1)
+    expect(inventory.listings('phone', now)).toHaveLength(0)
+  })
   it('accepts authentic listings and generates an exact addressable Nostr source link', () => {
     const inventory = new HardwareInventory(), event = signed()
     expect(inventory.accept(event, relay, now)).toBe(true)

@@ -22,7 +22,7 @@
     </div>
 
     <!-- Two-column: Your Nodes + Peers -->
-    <div class="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
+    <div class="connected-node-grid grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
 
       <!-- Your Nodes (Trusted) -->
       <div class="glass-card p-6 max-h-[60vh] flex flex-col">

@@ -479,7 +479,7 @@ function ensureGoalStarted() {
 
 function goBack() {
   // The goal cards live on Home's Setup tab — return there, not the dashboard.
-  router.push({ path: '/dashboard', query: { tab: 'setup' } })
+  router.push({ path: '/dashboard/apps', query: { tab: 'goals' } })
 }
 
 // ── Fund-wallet step: live sync status + on-chain balance ───────────────────

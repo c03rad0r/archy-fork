@@ -11,7 +11,7 @@
       <DeviceModel
         :model="deviceImage.model"
         :label="deviceImage.label"
-        dev-browse
+        :controls="false"
       />
       <p class="text-white text-base font-medium">{{ deviceImage.label }}</p>
       <p class="text-white/60 text-xs mt-1">

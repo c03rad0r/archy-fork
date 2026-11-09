@@ -150,14 +150,14 @@ async function handleRelayLightning() {
       <!-- Header send/receive toggles (issue #28) -->
       <div class="flex items-center justify-between gap-3 pt-3 mt-2 border-t border-white/10">
         <div class="min-w-0">
-          <span class="mesh-bitcoin-label">Send headers</span>
+          <span class="mesh-bitcoin-label block mb-1">Send headers</span>
           <small class="mesh-bitcoin-hint">Broadcast new block headers to mesh peers (needs internet)</small>
         </div>
         <ToggleSwitch :model-value="announceHeaders" :disabled="headersSaving" @update:model-value="setAnnounceHeaders" />
       </div>
       <div class="flex items-center justify-between gap-3 pt-3">
         <div class="min-w-0">
-          <span class="mesh-bitcoin-label">Receive headers</span>
+          <span class="mesh-bitcoin-label block mb-1">Receive headers</span>
           <small class="mesh-bitcoin-hint">Accept block headers relayed by peers</small>
         </div>
         <ToggleSwitch :model-value="receiveHeaders" :disabled="headersSaving" @update:model-value="setReceiveHeaders" />

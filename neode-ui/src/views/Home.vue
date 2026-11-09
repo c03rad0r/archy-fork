@@ -3,7 +3,7 @@
     <div class="mb-4 md:mb-8 flex items-start justify-between gap-4">
       <div class="min-h-[4.5rem]">
         <div class="flex items-center gap-2">
-          <h1 class="text-3xl font-bold text-white mb-2 drop-shadow-[0_2px_8px_rgba(0,0,0,0.6)]">
+          <h1 class="home-welcome-title text-3xl font-bold text-white mb-2 drop-shadow-[0_2px_8px_rgba(0,0,0,0.6)]">
             {{ line1Text }}<span v-if="showCaretLine1" class="typing-caret"></span>
           </h1>
           <RefreshIndicator :state="homeRefreshIndicatorState" label="Refreshing wallet balance" />
@@ -11,16 +11,6 @@
         <p class="text-white/80">
           {{ line2Text }}<span v-if="showCaretLine2" class="typing-caret"></span>
         </p>
-      </div>
-      <!-- Desktop: tabs inline with header -->
-      <div
-        v-if="!uiMode.isChat"
-        role="tablist"
-        class="hidden md:flex mode-switcher flex-shrink-0 transition-opacity duration-500"
-        :class="{ 'opacity-0 pointer-events-none': showWelcomeBlock && !animateCards }"
-      >
-        <button class="mode-switcher-btn" role="tab" :aria-selected="homeTab === 'dashboard'" :class="{ 'mode-switcher-btn-active': homeTab === 'dashboard' }" @click="homeTab = 'dashboard'">{{ t('home.dashboardTab') }}</button>
-        <button class="mode-switcher-btn" role="tab" :aria-selected="homeTab === 'setup'" :class="{ 'mode-switcher-btn-active': homeTab === 'setup' }" @click="homeTab = 'setup'">{{ t('home.setupTab') }}</button>
       </div>
     </div>
 
@@ -50,22 +40,8 @@
 
     <!-- Tab bar + content (all non-chat modes) -->
     <template v-if="!uiMode.isChat">
-      <!-- Mobile: full-width tabs -->
-      <div
-        role="tablist"
-        class="md:hidden mode-switcher mb-6 w-full transition-opacity duration-500"
-        :class="{ 'opacity-0 pointer-events-none': showWelcomeBlock && !animateCards }"
-      >
-        <button class="mode-switcher-btn" role="tab" :aria-selected="homeTab === 'dashboard'" :class="{ 'mode-switcher-btn-active': homeTab === 'dashboard' }" @click="homeTab = 'dashboard'">{{ t('home.dashboardTab') }}</button>
-        <button class="mode-switcher-btn" role="tab" :aria-selected="homeTab === 'setup'" :class="{ 'mode-switcher-btn-active': homeTab === 'setup' }" @click="homeTab = 'setup'">{{ t('home.setupTab') }}</button>
-      </div>
-
-      <!-- Setup tab -->
-      <EasyHome v-if="homeTab === 'setup'" :show="!showWelcomeBlock || animateCards" :animate="animateCards" />
-
       <!-- Dashboard tab: overview cards -->
       <div
-        v-else
         class="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-8 transition-opacity duration-300"
         :class="{ 'opacity-0 pointer-events-none': showWelcomeBlock && !animateCards }"
       >
@@ -152,7 +128,9 @@
           @show-scan="showScanModal = true"
           @show-send="showSendModal = true"
           @show-receive="showReceiveModal = true"
-          @show-transactions="showTransactionsModal = true"
+          @show-transactions="initialTransaction = null; transactionDirection = undefined; showTransactionsModal = true"
+          @show-outgoing-transactions="initialTransaction = null; transactionDirection = 'outgoing'; showTransactionsModal = true"
+          @show-transaction="initialTransaction = $event; transactionDirection = undefined; showTransactionsModal = true"
           @show-wallet-settings="showWalletSettingsModal = true"
           @faucet="devFaucet"
           @open-in-mempool="openInMempool"
@@ -267,11 +245,7 @@
                   <svg class="w-5 h-5" aria-hidden="true" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" /></svg>
                 </button>
               </div>
-              <div class="grid grid-cols-1 gap-3 mt-auto">
-                <RouterLink v-for="goal in topGoals" :key="goal.id" :to="goal.route || `/dashboard/goals/${goal.id}`" class="home-card-btn path-action-button path-action-button--continue flex items-center justify-center gap-3">
-                  <span>{{ goal.title }}</span>
-                </RouterLink>
-              </div>
+              <EasyHome :show="true" :animate="false" :goal-ids="topGoals.map(goal => goal.id)" class="!mb-0" />
             </div>
           </div>
         </div>
@@ -296,7 +270,7 @@
     <WalletScanModal :show="showScanModal" @close="showScanModal = false" @sent="loadWeb5Status()" />
     <SendBitcoinModal :show="showSendModal" @close="showSendModal = false" @sent="loadWeb5Status()" @scan="showSendModal = false; showScanModal = true" />
     <ReceiveBitcoinModal :show="showReceiveModal" @close="showReceiveModal = false" @received="loadWeb5Status()" @scan="showReceiveModal = false; showScanModal = true" />
-    <TransactionsModal :show="showTransactionsModal" :transactions="walletTransactions" @updated="loadWeb5Status" @close="showTransactionsModal = false" />
+    <TransactionsModal :direction="transactionDirection" :initial-transaction="initialTransaction" :show="showTransactionsModal" :transactions="walletTransactions" @updated="loadWeb5Status" @close="showTransactionsModal = false" />
     <WalletSettingsModal :show="showWalletSettingsModal" @close="showWalletSettingsModal = false" @changed="loadWeb5Status()" />
   </div>
 </template>
@@ -320,9 +294,7 @@ import { useLoginTransitionStore } from '../stores/loginTransition'
 import { useUIModeStore } from '@/stores/uiMode'
 import { useHomeStatusStore } from '@/stores/homeStatus'
 import { PackageState } from '../types/api'
-import { playTypingSound } from '@/composables/useLoginSounds'
 import { GOALS } from '@/data/goals'
-import EasyHome from '@/components/EasyHome.vue'
 import { fileBrowserClient } from '@/api/filebrowser-client'
 import { rpcClient } from '@/api/rpc-client'
 import { getAppUsage } from '@/utils/appUsage'
@@ -331,6 +303,7 @@ import { useMarketplaceApp } from '@/composables/useMarketplaceApp'
 import { getCuratedAppList, type MarketplaceApp } from './marketplace/marketplaceData'
 import { getHomeRecommendedApps } from './home/homeRecommendations'
 import { summariseHomeApps } from './home/homeApps'
+import EasyHome from '@/components/EasyHome.vue'
 import HomeWalletCard from './home/HomeWalletCard.vue'
 import HomeSystemCard from './home/HomeSystemCard.vue'
 import type { WalletTransaction } from './home/HomeWalletCard.vue'
@@ -340,12 +313,11 @@ const router = useRouter()
 const route = useRoute()
 const uiMode = useUIModeStore()
 const isDev = import.meta.env.DEV
-// ?tab=setup lands on the Setup tab (e.g. "Back to Goals" from a goal wizard)
-const homeTab = ref<'dashboard' | 'setup'>(route.query.tab === 'setup' ? 'setup' : 'dashboard')
-watch(() => route.query.tab, (tab) => {
-  if (tab === 'setup') homeTab.value = 'setup'
-  else if (tab === 'dashboard') homeTab.value = 'dashboard'
-})
+// Preserve old links to the Goals interface.
+watch(() => route.query.tab, tab => {
+  if (tab === 'setup') router.replace('/dashboard/apps?tab=goals')
+}, { immediate: true })
+
 const topGoals = GOALS.slice(0, 3)
 
 const QUICK_START_APPS = [...new Set(topGoals.flatMap((g) => g.requiredApps))]
@@ -385,7 +357,7 @@ watch(() => loginTransition.startWelcomeTyping, (shouldStart) => {
   hasTypedWelcome.value = true; showWelcomeBlock.value = true
   displayLine1.value = ''; displayLine2.value = ''
   showCaretLine1.value = true; showCaretLine2.value = false
-  playTypingSound(); animateCards.value = true
+  animateCards.value = true
   let i = 0
   typingInterval = setInterval(() => {
     if (i < LINE1.length) { displayLine1.value = LINE1.slice(0, i + 1); i++ }
@@ -703,6 +675,8 @@ const walletFedimint = ref<number | null>(null)
 let walletInfoFailures = 0
 const walletArk = ref<number | null>(null)
 const walletTransactions = ref<WalletTransaction[]>([])
+const initialTransaction = ref<WalletTransaction | null>(null)
+const transactionDirection = ref<'incoming' | 'outgoing'>()
 
 // Overlay the local Mempool app when it's running; otherwise route through
 // the external-explorer consent flow (pruned nodes can't run Mempool).
@@ -727,6 +701,8 @@ interface EcashTransaction {
 function ecashToWalletTransaction(tx: EcashTransaction): WalletTransaction {
   return {
     tx_hash: tx.id,
+    mint_url: tx.mint_url,
+    peer: tx.peer,
     amount_sats: tx.amount_sats,
     direction: tx.tx_type === 'receive' ? 'incoming' : 'outgoing',
     num_confirmations: 1,

@@ -248,7 +248,7 @@
       </div>
 
       <!-- Replay Intro / Restart Onboarding - Bottom of Page -->
-      <div class="mt-8 text-center flex items-center justify-center gap-4">
+      <div v-if="showDevelopmentControls" class="mt-8 text-center flex items-center justify-center gap-4">
         <button 
           @click="replayIntro" 
           class="text-xs text-white/50 hover:text-white/70 transition-colors underline-offset-2 hover:underline"
@@ -273,6 +273,7 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
+const showDevelopmentControls = import.meta.env.DEV
 import { useRouter, useRoute } from 'vue-router'
 import { isLocalRedirect } from '../router'
 import { useI18n } from 'vue-i18n'

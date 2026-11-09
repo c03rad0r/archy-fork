@@ -1294,8 +1294,8 @@ onActivated(() => { if (built && !staticMode) attachTicker() })
     radial-gradient(ellipse at 50% 42%, rgba(251, 146, 60, 0.05), transparent 55%),
     radial-gradient(ellipse at 50% 120%, rgba(255, 255, 255, 0.04), transparent 60%),
     rgba(0, 0, 0, 0.6);
-  backdrop-filter: blur(24px);
-  -webkit-backdrop-filter: blur(24px);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   border-radius: 1rem;
   border: 1px solid rgba(255, 255, 255, 0.1);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
