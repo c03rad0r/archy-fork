@@ -2,8 +2,8 @@
 defineProps<{ kind: 'nodes' | 'visibility' | 'identity' | 'relays' | 'monitoring' | 'federation' }>()
 </script>
 <template>
-  <span class="glass web5-card-icon" aria-hidden="true">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+  <span class="web5-card-icon flex-shrink-0 w-12 h-12 rounded-lg bg-white/10 inline-flex items-center justify-center" aria-hidden="true">
+    <svg class="w-6 h-6 text-white/80" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
       <g v-if="kind === 'nodes'"><circle cx="12" cy="5" r="2.5" /><circle cx="5" cy="19" r="2.5" /><circle cx="19" cy="19" r="2.5" /><path d="m11 7-5 9m7-9 5 9M8 19h8" /></g>
       <g v-else-if="kind === 'visibility'"><path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12Z" /><circle cx="12" cy="12" r="3" /></g>
       <g v-else-if="kind === 'identity'"><rect x="3" y="4" width="18" height="16" rx="3" /><circle cx="9" cy="10" r="2" /><path d="M6 16c0-3 6-3 6 0m3-7h3m-3 4h3m-3 4h2" /></g>
@@ -13,7 +13,3 @@ defineProps<{ kind: 'nodes' | 'visibility' | 'identity' | 'relays' | 'monitoring
     </svg>
   </span>
 </template>
-<style scoped>
-.web5-card-icon { flex: 0 0 48px; width: 48px; height: 48px; display: inline-flex; align-items: center; justify-content: center; border-radius: 12px; color: rgba(255,255,255,.85); }
-svg { width: 26px; height: 26px; }
-</style>
