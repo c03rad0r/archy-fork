@@ -171,6 +171,7 @@ def verify_production(root, backend, version, document, *, iso=False):
     if value.get('signed_by') != RELEASE_ROOT or not value.get('signature'):
         raise ValueError('unsigned or wrong-root document; UAT cannot publish')
     if not iso:
+        validate_release_components(value)
         components = [c for c in value['components'] if c['name'] == 'archipelago']
         candidate = regular(backend)
         if (value.get('version') != version or value.get('source_commit') != build['source_commit']
@@ -233,6 +234,38 @@ def component_asset_name(component, version):
             or filename not in allowed or not url.path.endswith('/v' + version + '/' + filename)):
         raise ValueError('component URL version/name/hash mismatch')
     return filename
+
+
+def validate_release_components(manifest):
+    """Explicit public application releases or exact target-bound OS releases."""
+    version = manifest['version']
+    expected = ['archipelago', f'archipelago-frontend-{version}.tar.gz']
+    components = manifest['components']
+    if not isinstance(components, list) or not components:
+        raise ValueError('release components required')
+    if 'application_update' in manifest:
+        policy = manifest['application_update']
+        if (not isinstance(policy, dict) or type(policy.get('version')) is not int
+                or policy not in ({'version': 1, 'mode': 'signed-application-only'},
+                                  {'version': 2, 'mode': 'signed-application-runtime'})
+                or 'os_update' in manifest):
+            raise ValueError('invalid or mixed public application release policy')
+    else:
+        expected.append('os-update-plan.json')
+        plans = [c for c in components if c['name'] == 'os-update-plan.json']
+        policy = manifest.get('os_update')
+        if (len(plans) != 1 or not isinstance(policy, dict)
+                or type(policy.get('version')) is not int
+                or policy != {'version': 1, 'plan_sha256': plans[0]['sha256']}):
+            raise ValueError('authenticated exact OS plan binding required')
+    if sorted(c['name'] for c in components) != sorted(expected):
+        raise ValueError('release component domain differs from its declared policy')
+    for component in components:
+        if (component['new_version'] != version or type(component['size_bytes']) is not int
+                or component['size_bytes'] <= 0):
+            raise ValueError('invalid release component version/size')
+        component_asset_name(component, version)
+    return manifest
 
 
 def runtime_sources(root):

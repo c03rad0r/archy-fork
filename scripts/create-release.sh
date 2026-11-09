@@ -15,15 +15,29 @@ if [ "${1:-}" = --backend-only ]; then
 fi
 
 VERSION="${1:-}"
-DRY_RUN="${2:-}"
+[ "$#" -gt 0 ] && shift
+DRY_RUN='' APPLICATION_ONLY=0
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --dry-run) DRY_RUN=--dry-run ;;
+        --application-only) APPLICATION_ONLY=1 ;;
+        *) echo "Usage: $0 VERSION [--application-only] [--dry-run]" >&2; exit 1 ;;
+    esac
+    shift
+done
 [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.]+)?$ ]] \
-    && [ "$#" -le 2 ] && [[ "$DRY_RUN" = '' || "$DRY_RUN" = --dry-run ]] \
-    || { echo "Usage: $0 VERSION [--dry-run]" >&2; exit 1; }
+    || { echo 'Invalid release version' >&2; exit 1; }
 [ "${SKIP_RELEASE_TESTS:-0}" = 0 ] || { echo 'Release gate bypass is forbidden' >&2; exit 1; }
 SOURCE_COMMIT=$(python3 "$SCRIPT_DIR/release_payload.py" source --version "$VERSION")
-OS_PLAN=${ARCHIPELAGO_OS_RELEASE_PLAN:?Set ARCHIPELAGO_OS_RELEASE_PLAN to the reviewed exact OS transaction JSON}
-[ -f "$OS_PLAN" ] && [ ! -L "$OS_PLAN" ] || { echo 'OS release plan must be a regular file' >&2; exit 1; }
-OS_PLAN=$(realpath "$OS_PLAN")
+OS_PLAN=${ARCHIPELAGO_OS_RELEASE_PLAN:-}
+if [ "$APPLICATION_ONLY" = 1 ]; then
+    [ -z "$OS_PLAN" ] || { echo 'Application-only release must not carry an OS plan' >&2; exit 1; }
+else
+    [ -n "$OS_PLAN" ] && [ -f "$OS_PLAN" ] && [ ! -L "$OS_PLAN" ] || {
+        echo 'Set ARCHIPELAGO_OS_RELEASE_PLAN to the reviewed exact OS transaction JSON' >&2; exit 1;
+    }
+    OS_PLAN=$(realpath "$OS_PLAN")
+fi
 PENDING="$PROJECT_ROOT/releases/pending/v$VERSION/manifest.json"
 ARTIFACTS="$PROJECT_ROOT/releases/v$VERSION"
 [ ! -e "$PENDING" ] && [ ! -e "$ARTIFACTS" ] || { echo 'Existing candidate retained; use its verification/signing steps rather than rebuilding over it' >&2; exit 1; }
@@ -43,8 +57,14 @@ cp -r aiui/packages/app/dist web/dist/neode-ui/aiui
 (cd reticulum-daemon && ./build.sh)
 test "$SOURCE_COMMIT" = "$(python3 scripts/release_payload.py source --version "$VERSION")"
 mkdir -p "$(dirname "$PENDING")" "$ARTIFACTS"
-install -m 0644 "$OS_PLAN" "$ARTIFACTS/os-update-plan.json"
-bash scripts/create-release-manifest.sh --version "$VERSION" --output "$PENDING" --os-plan "$ARTIFACTS/os-update-plan.json"
+manifest_args=(--version "$VERSION" --output "$PENDING")
+if [ "$APPLICATION_ONLY" = 1 ]; then
+    manifest_args+=(--application-only)
+else
+    install -m 0644 "$OS_PLAN" "$ARTIFACTS/os-update-plan.json"
+    manifest_args+=(--os-plan "$ARTIFACTS/os-update-plan.json")
+fi
+bash scripts/create-release-manifest.sh "${manifest_args[@]}"
 install -m 0755 core/target/release/archipelago "$ARTIFACTS/archipelago"
 install -m 0644 "/tmp/archipelago-frontend-$VERSION.tar.gz" "$ARTIFACTS/archipelago-frontend-$VERSION.tar.gz"
 bash scripts/check-release-manifest.sh "$PENDING"

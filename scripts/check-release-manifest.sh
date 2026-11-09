@@ -91,14 +91,12 @@ COMPONENT_COUNT=$(python3 -c "import json; print(len(json.load(open('$MANIFEST')
 python3 - "$MANIFEST" "$REPO_ROOT/scripts" <<'PY'
 import json, re, sys
 sys.path.insert(0, sys.argv[2])
-from release_payload import component_asset_name
+from release_payload import component_asset_name, validate_release_components
 m = json.load(open(sys.argv[1]))
 v = m['version']
 assert re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.]+)?', v), 'invalid version'
 assert re.fullmatch(r'[0-9a-f]{40}', m.get('source_commit', '')), 'missing source commit'
-assert sorted(c['name'] for c in m['components']) == sorted(['archipelago', f'archipelago-frontend-{v}.tar.gz', 'os-update-plan.json']), 'exact backend/frontend/OS plan required'
-plan = next(c for c in m['components'] if c['name'] == 'os-update-plan.json')
-assert m.get('os_update') == {'version': 1, 'plan_sha256': plan['sha256']}, 'authenticated OS plan binding required'
+validate_release_components(m)
 for c in m['components']:
     assert c['new_version'] == v, 'component version mismatch'
     assert re.fullmatch(r'[0-9a-f]{64}', c['sha256']), 'invalid hash'

@@ -256,6 +256,30 @@ class ManifestIntegrationTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(output.read_bytes(), saved)
 
+        public_output = self.root / 'public-manifest.json'
+        public_command = command[:-2]
+        public_command[public_command.index('--output') + 1] = str(public_output)
+        public_command.append('--application-only')
+        public_result = subprocess.run(public_command, env=env, capture_output=True, text=True)
+        self.assertEqual(public_result.returncode, 0, public_result.stdout + public_result.stderr)
+        public = json.loads(public_output.read_text())
+        self.assertEqual(public['application_update'], {'version': 2, 'mode': 'signed-application-runtime'})
+        self.assertNotIn('os_update', public)
+        self.assertEqual(len(public['components']), 2)
+        payload.validate_release_components(public)
+        self.assertEqual(public['components'], manifest['components'][:2])
+        mixed = dict(public, os_update=manifest['os_update'])
+        with self.assertRaises(ValueError):
+            payload.validate_release_components(mixed)
+        boolean_policy = json.loads(json.dumps(public))
+        boolean_policy['application_update']['version'] = True
+        with self.assertRaises(ValueError):
+            payload.validate_release_components(boolean_policy)
+        missing_policy = dict(public)
+        missing_policy.pop('application_update')
+        with self.assertRaises(ValueError):
+            payload.validate_release_components(missing_policy)
+
 
 if __name__ == '__main__':
     unittest.main()

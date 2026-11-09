@@ -142,6 +142,13 @@ use container::{
 use server::Server;
 
 fn main() -> Result<()> {
+    if std::env::args().nth(1).as_deref() == Some("public-update-prepare-v1") {
+        anyhow::ensure!(std::env::args().count() == 2, "unexpected preparation arguments");
+        return update::prepare_public_update_owner();
+    }
+    if std::env::args().nth(1).as_deref() == Some("public-update-owner-v1") {
+        return update::public_update_owner(&std::env::args().skip(2).collect::<Vec<_>>());
+    }
     match std::env::args().nth(1).as_deref() {
         Some("c01-power-prepare-v1") => return c01_supervisor::power("prepare"),
         Some("c01-power-return-v1") => return c01_supervisor::power("return"),
@@ -302,6 +309,12 @@ async fn run(c01_application: Option<c01_launcher::ApplicationLaunch>) -> Result
         }
         None => Config::load().await?,
     };
+    update::initialize_public_runtime()?;
+    if update::admit_legacy_startup(&config.data_dir).await? {
+        // The independent PID1 job owns replacement/recovery and will stop
+        // this invocation. Do not race it by running startup mutations.
+        return std::future::pending::<Result<()>>().await;
+    }
     let protected_launch = c01_application.is_some();
     let protected_host_policy = if protected_launch {
         use fips::config::protected_owner::{self, Disposition, Operation};
