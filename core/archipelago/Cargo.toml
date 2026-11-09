@@ -160,3 +160,6 @@ tempfile = "3.10"
 [dev-dependencies]
 tokio-test = "0.4"
 tokio_tungstenite_026 = { package = "tokio-tungstenite", version = "=0.26.2" }
+
+[target.'cfg(unix)'.dev-dependencies]
+serial2-tokio = { version = "0.1", features = ["unix"] }

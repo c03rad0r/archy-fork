@@ -5649,6 +5649,30 @@ impl ContainerOrchestrator for ProdContainerOrchestrator {
         Ok(())
     }
 
+    async fn prepare_restart(&self, app_id: &str) -> Result<()> {
+        self.validate_start(app_id).await?;
+        if app_id != "lnd" {
+            return Ok(());
+        }
+        let lm = self.loaded(app_id).await?;
+        let lock = self.app_lock(app_id).await;
+        let _guard = lock.lock().await;
+        self.validate_start(app_id).await?;
+        let name = compute_container_name(&lm.manifest);
+        if super::supervised_update::installed_unit(&self.data_dir, &name)?.is_some() {
+            return Ok(()); // A retained recipe needs its reviewed migration.
+        }
+        let inventory = self.runtime.list_containers().await?;
+        if inventory.iter().any(|c| {
+            c.name.trim_start_matches('/') == name && matches!(c.state, ContainerState::Running)
+        }) {
+            // Package restart uses stop + start, so qualify the proxy before
+            // its stop half. Already-stopped apps acquire it during start.
+            self.ensure_lnd_tor(&lm).await?;
+        }
+        Ok(())
+    }
+
     async fn start(&self, app_id: &str) -> Result<()> {
         self.validate_start(app_id).await?;
         if let Ok(lm) = self.loaded(app_id).await {
@@ -5873,6 +5897,13 @@ impl ContainerOrchestrator for ProdContainerOrchestrator {
         let lock = self.app_lock(app_id).await;
         let _guard = lock.lock().await;
         self.validate_start(app_id).await?;
+        if app_id == "lnd" {
+            // Restart bypasses ensure_running_locked. Prepare and verify the
+            // proxy here too, before config hooks can enable Tor or systemd
+            // can stop the currently working wallet. Reviewed recipes returned
+            // above and remain owned by their explicit migration path.
+            self.ensure_lnd_tor(&lm).await?;
+        }
         self.ensure_app_secrets(app_id).await?;
         let name = compute_container_name(&lm.manifest);
         let mut resolved_manifest =

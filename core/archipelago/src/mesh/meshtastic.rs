@@ -31,8 +31,9 @@ const NODEINFO_APP: u32 = 4;
 const ADMIN_APP: u32 = 6;
 /// AdminMessage.set_owner oneof field number (carries a `User`).
 const ADMIN_SET_OWNER_FIELD: u64 = 32;
-/// Meshtastic firmware caps long_name at ~40 bytes and short_name at 4 bytes.
-const MESHTASTIC_LONG_NAME_MAX: usize = 39;
+/// Current firmware stores 24 long-name bytes even though its wire decoder
+/// accepts 39. Stay within both limits and the four-byte short-name field.
+const MESHTASTIC_LONG_NAME_MAX: usize = 24;
 const MESHTASTIC_SHORT_NAME_MAX: usize = 4;
 const STALE_RX_SECS: u32 = 24 * 60 * 60;
 const PLAUSIBLE_RX_EPOCH_SECS: u32 = 1_700_000_000; // 2023-11-14
@@ -327,22 +328,19 @@ impl MeshtasticDevice {
     /// no session passkey, so this is the same path the official phone/CLI client
     /// uses for "set owner".
     pub async fn set_advert_name(&mut self, name: &str) -> Result<()> {
-        let long_name: String = name.chars().take(MESHTASTIC_LONG_NAME_MAX).collect();
+        let long_name = utf8_prefix(name, MESHTASTIC_LONG_NAME_MAX).to_owned();
         let short_name = derive_short_name(name).unwrap_or_else(|| {
             self.short_name
-                .clone()
-                .unwrap_or_else(|| "NODE".to_string())
+                .as_deref()
+                .map(|s| utf8_prefix(s, MESHTASTIC_SHORT_NAME_MAX))
+                .filter(|s| !s.is_empty())
+                .unwrap_or("NODE")
+                .to_owned()
         });
 
-        let Some(node_num) = self.node_num else {
-            // No local node number yet (initialize() not completed) — can't
-            // address a local admin packet. Record the intent so advert_name()
-            // still reflects it, but skip the device write.
-            warn!("Meshtastic set_advert_name: node_num unknown, skipping device write");
-            self.long_name = Some(long_name);
-            self.short_name = Some(short_name);
-            return Ok(());
-        };
+        let node_num = self
+            .node_num
+            .context("Meshtastic owner cannot be set before the radio reports its node number")?;
 
         // User { id?(1), long_name(2), short_name(3) }. Echo back the existing id
         // when known so the firmware keeps the node's stable `!xxxxxxxx` id.
@@ -363,7 +361,7 @@ impl MeshtasticDevice {
             .await
             .context("Failed to send Meshtastic set_owner admin packet")?;
 
-        info!(node_num, long_name = %long_name, short_name = %short_name, "Set Meshtastic device owner");
+        info!(node_num, long_name = %long_name, short_name = %short_name, "Sent Meshtastic set_owner");
         self.long_name = Some(long_name);
         self.short_name = Some(short_name);
         Ok(())
@@ -1004,6 +1002,17 @@ impl MeshtasticDevice {
                     );
                 }
             }
+            if Some(node.num) == self.node_num {
+                // MyInfo supplies the node number; User identity normally
+                // arrives separately in NodeInfo. Retain it for set_owner and
+                // fallback short names rather than overwriting it speculatively.
+                if let Some(id) = &node.id {
+                    self.user_id = Some(id.clone());
+                }
+                if let Some(short_name) = &node.short_name {
+                    self.short_name = Some(short_name.clone());
+                }
+            }
             let key = synthetic_pubkey(node.num);
             let name = node
                 .long_name
@@ -1251,20 +1260,32 @@ fn encode_want_config() -> Vec<u8> {
     encode_varint_field(TO_RADIO_WANT_CONFIG_ID, 1)
 }
 
-/// Derive a Meshtastic short_name (≤4 chars, the label shown on node icons) from
+/// Nanopb's string bounds count UTF-8 bytes, including a trailing NUL in the
+/// firmware buffer. Never split a scalar or send an overflowing admin packet.
+fn utf8_prefix(value: &str, max_bytes: usize) -> &str {
+    let mut end = value.len().min(max_bytes);
+    while !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    &value[..end]
+}
+
+/// Derive a Meshtastic short_name (≤4 bytes, the label shown on node icons) from
 /// the human node name: the first few alphanumeric characters, upper-cased.
 /// Returns `None` when the name has no usable alphanumeric characters.
 fn derive_short_name(name: &str) -> Option<String> {
-    let short: String = name
+    let uppercase: String = name
         .chars()
         .filter(|c| c.is_alphanumeric())
-        .take(MESHTASTIC_SHORT_NAME_MAX)
-        .collect::<String>()
-        .to_uppercase();
+        .flat_map(char::to_uppercase)
+        .collect();
+    // Uppercasing can expand a character (for example ß → SS), so apply the
+    // byte bound after case conversion, not before it.
+    let short = utf8_prefix(&uppercase, MESHTASTIC_SHORT_NAME_MAX);
     if short.is_empty() {
         None
     } else {
-        Some(short)
+        Some(short.to_owned())
     }
 }
 
@@ -1843,6 +1864,119 @@ fn synthetic_pubkey(node_num: u32) -> [u8; 32] {
 mod tests {
     use super::*;
     use crate::mesh::protocol;
+
+    fn radio_pair() -> (MeshtasticDevice, serial2_tokio::SerialPort) {
+        let (port, peer) = serial2_tokio::SerialPort::pair().unwrap();
+        (
+            MeshtasticDevice {
+                port: super::super::owned_serial::RadioPort::Local(port),
+                read_buf: Vec::new(),
+                node_num: None,
+                user_id: None,
+                long_name: None,
+                short_name: None,
+                contacts: HashMap::new(),
+                peer_pubkeys: HashMap::new(),
+                current_region: None,
+                current_modem_preset: None,
+                current_primary_channel: None,
+                current_secondary_channel: None,
+                device_path: "disposable-pty".into(),
+                last_rx_encrypted: false,
+                pending_reinit: false,
+            },
+            peer,
+        )
+    }
+
+    #[tokio::test]
+    async fn rename_without_identity_fails_without_writing_or_claiming_new_name() {
+        let (mut device, peer) = radio_pair();
+        device.long_name = Some("existing radio".into());
+        assert!(device.set_advert_name("new name").await.is_err());
+        assert_eq!(device.advert_name().as_deref(), Some("existing radio"));
+        let mut bytes = [0; 256];
+        assert!(
+            tokio::time::timeout(Duration::from_millis(30), peer.read(&mut bytes))
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn rename_sends_local_owner_packet_with_bounded_names_and_preserved_id() {
+        let (mut device, peer) = radio_pair();
+        let number = 0x1234_5678;
+        device.node_num = Some(number);
+        let mut original_user = Vec::new();
+        encode_len_field(1, b"!12345678", &mut original_user);
+        encode_len_field(2, b"Meshtastic 5678", &mut original_user);
+        encode_len_field(3, b"5678", &mut original_user);
+        let mut node = encode_varint_field(1, number as u64);
+        encode_len_field(2, &original_user, &mut node);
+        device.update_node_info(&node);
+        assert_eq!(device.short_name.as_deref(), Some("5678"));
+
+        let requested = "東京の無線機".repeat(5);
+        device.set_advert_name(&requested).await.unwrap();
+        let frame = tokio::time::timeout(Duration::from_secs(1), async {
+            let mut bytes = Vec::new();
+            let mut buf = [0; 256];
+            loop {
+                let n = peer.read(&mut buf).await.unwrap();
+                assert!(n > 0);
+                bytes.extend_from_slice(&buf[..n]);
+                if bytes.len() >= 4
+                    && bytes.len() >= 4 + u16::from_be_bytes([bytes[2], bytes[3]]) as usize
+                {
+                    break bytes;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(&frame[..2], &[START1, START2]);
+        let (field, FieldValue::Bytes(packet), _) = next_field(&frame[4..], 0).unwrap() else {
+            panic!("missing ToRadio.packet")
+        };
+        assert_eq!(field, TO_RADIO_PACKET);
+        let packet = parse_mesh_packet(packet).unwrap();
+        assert_eq!(packet.to, Some(number));
+        assert_eq!(packet.portnum, ADMIN_APP);
+        let (field, FieldValue::Bytes(user), _) = next_field(&packet.payload, 0).unwrap() else {
+            panic!("missing set_owner")
+        };
+        assert_eq!(field, ADMIN_SET_OWNER_FIELD);
+        let user = parse_user(user).unwrap();
+        assert_eq!(user.id.as_deref(), Some("!12345678"));
+        assert_eq!(
+            user.long_name.as_deref(),
+            Some(utf8_prefix(&requested, MESHTASTIC_LONG_NAME_MAX))
+        );
+        assert_eq!(user.short_name.as_deref(), Some("東"));
+        assert_eq!(device.advert_name(), user.long_name);
+    }
+
+    #[test]
+    fn owner_names_fit_firmware_utf8_buffers_after_case_expansion() {
+        assert_eq!(derive_short_name("archy-x250"), Some("ARCH".into()));
+        assert_eq!(derive_short_name("ßßßß"), Some("SSSS".into()));
+        assert_eq!(derive_short_name("ééé"), Some("ÉÉ".into()));
+        assert_eq!(derive_short_name("東京ノード"), Some("東".into()));
+        assert_eq!(derive_short_name("---"), None);
+        for name in [
+            "a".repeat(100),
+            "é".repeat(40),
+            "📻".repeat(40),
+            "東京".repeat(30),
+        ] {
+            let long = utf8_prefix(&name, MESHTASTIC_LONG_NAME_MAX);
+            assert!(long.len() <= MESHTASTIC_LONG_NAME_MAX);
+            assert!(name.starts_with(long));
+            let next = name[long.len()..].chars().next().unwrap();
+            assert!(long.len() + next.len_utf8() > MESHTASTIC_LONG_NAME_MAX);
+        }
+    }
 
     fn serial_frame(payload: &[u8]) -> Vec<u8> {
         let mut frame = Vec::new();
