@@ -284,6 +284,9 @@ describe('useAppLauncherStore', () => {
     it('opens File Browser in the native WebView without revealing credentials', () => {
       const store = useAppLauncherStore()
       store.openSession('filebrowser')
+      expect(store.credentialPrompt.show).toBe(true)
+      expect(openInApp).not.toHaveBeenCalled()
+      store.continueCredentialLaunch()
       expect(openInApp).toHaveBeenCalledWith(expect.stringContaining(':8083'))
       expect(mockRpcCall).not.toHaveBeenCalled()
     })
@@ -321,15 +324,58 @@ describe('useAppLauncherStore', () => {
 
     // Default panel mode: sets panelAppId, doesn't open overlay
     expect(store.isOpen).toBe(false)
+    expect(store.credentialPrompt.show).toBe(true)
+    expect(mockRpcCall).not.toHaveBeenCalled()
+    store.continueCredentialLaunch()
     expect(store.panelAppId).toBe('filebrowser')
     expect(mockWindowOpen).not.toHaveBeenCalled()
   })
 
-  it.each(['filebrowser', 'datum', 'photoprism', 'portainer', 'gitea', 'archipelago-source'])('opens %s without credential authorization', (id) => {
+  it.each(['gitea', 'archipelago-source', 'indeedhub', 'mempool'])('opens %s without credential authorization', (id) => {
     const store = useAppLauncherStore()
     store.openSession(id)
     expect(mockRpcCall).not.toHaveBeenCalled()
     expect(store.panelAppId === id || mockWindowOpen.mock.calls.length > 0).toBe(true)
+  })
+
+  it.each(['filebrowser', 'datum', 'photoprism', 'portainer'])('preserves the %s login interstitial without fetching credentials', id => {
+    const store = useAppLauncherStore()
+    store.openSession(id, { path: '/fixture-path' })
+    expect(store.credentialPrompt).toMatchObject({ show: true, appId: id })
+    expect(store.panelAppId).toBeNull()
+    expect(mockWindowOpen).not.toHaveBeenCalled()
+    expect(mockRpcCall).not.toHaveBeenCalled()
+    store.continueCredentialLaunch()
+    expect(store.credentialPrompt.show).toBe(false)
+    expect(store.panelAppId === id || mockWindowOpen.mock.calls.length > 0).toBe(true)
+    expect(mockRpcCall).not.toHaveBeenCalled()
+  })
+
+  it('does not launch when app readiness is lost while the login interstitial is open', () => {
+    const store = useAppLauncherStore()
+    const app = useAppStore()
+    app.data = { 'package-data': { filebrowser: { state: 'running', 'ui-ready': true, manifest: { id: 'filebrowser', title: 'File Browser' } } } } as never
+    store.openSession('filebrowser')
+    expect(store.credentialPrompt.show).toBe(true)
+    app.data = { 'package-data': { filebrowser: { state: 'running', 'ui-ready': false, manifest: { id: 'filebrowser', title: 'File Browser' } } } } as never
+    store.continueCredentialLaunch()
+    expect(store.credentialPrompt.show).toBe(false)
+    expect(store.panelAppId).toBeNull()
+    expect(mockWindowOpen).not.toHaveBeenCalled()
+    expect(mockRpcCall).not.toHaveBeenCalled()
+  })
+
+  it.each(['cancel', 'close-panel', 'close', 'another-app'])('discards a pending credential launch after %s', action => {
+    const store = useAppLauncherStore()
+    store.openSession('filebrowser')
+    if (action === 'cancel') store.cancelCredentialLaunch()
+    if (action === 'close-panel') store.closePanel()
+    if (action === 'close') store.close()
+    if (action === 'another-app') store.openSession('mempool')
+    expect(store.credentialPrompt.show).toBe(false)
+    store.continueCredentialLaunch()
+    expect(store.panelAppId).toBe(action === 'another-app' ? 'mempool' : null)
+    expect(mockRpcCall).not.toHaveBeenCalled()
   })
 
   it('uses the store-driven panel on mobile (no route change, no background swap)', () => {
@@ -620,6 +666,9 @@ describe('useAppLauncherStore', () => {
 
     // Known port — routes to session (panel mode by default)
     expect(store.isOpen).toBe(false)
+    expect(store.credentialPrompt.show).toBe(true)
+    expect(mockRpcCall).not.toHaveBeenCalled()
+    store.continueCredentialLaunch()
     expect(store.panelAppId).toBe('filebrowser')
   })
 

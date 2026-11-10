@@ -1,5 +1,6 @@
 import { appHasMediaBridge, appHasVideoPip, appRequiresHostFrame, appLaunchPolicyLoaded, ensureAppLaunchPolicy, ensureNodeAppAvailable, nodeAppIsAvailable } from '@/views/discover/curatedApps'
 import { defineStore } from 'pinia'
+import { CREDENTIAL_INTERSTITIAL_APPS } from '@/views/apps/appCredentials'
 import { ref, watch, onScopeDispose } from 'vue'
 import { recordAppLaunch } from '@/utils/appUsage'
 import { requestExternalOpen } from '@/api/remote-relay'
@@ -221,7 +222,7 @@ export const useAppLauncherStore = defineStore('appLauncher', () => {
 
   function openSessionNow(appId: string, opts: LaunchOptions = {}) {
     const pkg = useAppStore().data?.['package-data']?.[appId]
-    if (pkg?.['ui-ready'] === false) {
+    if (pkg && (pkg['ui-ready'] === false || (pkg.state === 'running' && !isAppReadyForLaunch(pkg)))) {
       useToast().info(`${pkg.manifest?.title || appId} is not ready to open yet`)
       return
     }
@@ -282,8 +283,21 @@ export const useAppLauncherStore = defineStore('appLauncher', () => {
   /** One launch gate for Home, My Apps, Discover, Spotlight and details.
    * Previously each Apps view owned a private modal, so Home skipped the
    * Portainer first-run token entirely. */
+  const credentialPrompt = ref<{show: boolean; appId: string; title: string}>({show:false, appId:'', title:''})
+  let pendingCredentialLaunch: {appId: string; opts: LaunchOptions} | null = null
+  function cancelCredentialLaunch() {
+    pendingCredentialLaunch = null
+    credentialPrompt.value.show = false
+  }
+  function continueCredentialLaunch() {
+    const pending = pendingCredentialLaunch
+    cancelCredentialLaunch()
+    if (pending) openSessionNow(pending.appId, pending.opts)
+  }
+
   function openSession(appId: string, opts: LaunchOptions = {}, checkedPolicy = false) {
     const generation = ++launchGeneration
+    cancelCredentialLaunch()
     const installed = useAppStore().data?.['package-data']?.[appId]
     if (mediaAppId.value === appId && mediaVersion === installed?.manifest.version) {
       openSessionNow(appId, opts)
@@ -319,10 +333,16 @@ export const useAppLauncherStore = defineStore('appLauncher', () => {
       useToast().info(`${pkg.manifest?.title || appId} is still starting — try again in a moment`)
       return
     }
+    if (!IS_DEMO && CREDENTIAL_INTERSTITIAL_APPS.has(appId)) {
+      pendingCredentialLaunch = {appId, opts}
+      credentialPrompt.value = {show:true, appId, title:`${pkg?.manifest?.title || appId} login`}
+      return
+    }
     openSessionNow(appId, opts)
   }
 
   function closePanel() {
+    cancelCredentialLaunch()
     launchGeneration += 1
     panelAppId.value = null
     panelPath.value = null
@@ -446,6 +466,7 @@ export const useAppLauncherStore = defineStore('appLauncher', () => {
   }
 
   function close() {
+    cancelCredentialLaunch()
     launchGeneration += 1
     bridge.cancelPending()
     registrationBridge.cancel(); rentalBridge.cancel()
@@ -531,6 +552,9 @@ export const useAppLauncherStore = defineStore('appLauncher', () => {
     title,
     open,
     openSession,
+    credentialPrompt,
+    cancelCredentialLaunch,
+    continueCredentialLaunch,
     close,
     closePanel,
     panelAppId,

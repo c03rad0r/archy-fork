@@ -1,5 +1,5 @@
 <template>
-  <section :class="toolbar ? 'shrink-0 z-30' : compact ? 'shrink-0 border-b border-white/10 px-3 py-2' : 'glass-card p-6'">
+  <section v-if="eligible" :class="toolbar ? 'shrink-0 z-30' : compact ? 'shrink-0 border-b border-white/10 px-3 py-2' : 'glass-card p-6'">
     <div class="flex items-center justify-between gap-3">
       <button v-if="!open" type="button" class="glass-button px-3 py-2 text-sm" @click="reveal">{{ toolbar ? 'Login details' : 'Show login details' }}</button>
       <template v-else>
@@ -7,7 +7,10 @@
         <button type="button" class="glass-button px-3 py-2 text-sm" @click="hide">Hide login details</button>
       </template>
     </div>
-    <div v-if="open" :class="toolbar ? 'absolute right-3 top-full mt-2 w-[calc(100%-1.5rem)] max-w-lg rounded-xl border border-white/20 bg-[#171521] p-4 shadow-2xl' : 'mt-3'" aria-live="polite">
+    <div v-if="open" :class="toolbar ? 'absolute right-3 top-full mt-2 w-[calc(100%-1.5rem)] max-w-lg rounded-xl border border-white/20 bg-[#171521] p-4 pt-12 shadow-2xl' : 'relative mt-3 pt-10'" aria-live="polite">
+      <button type="button" aria-label="Close login details" class="absolute right-2 top-2 flex h-9 w-9 items-center justify-center rounded-lg text-white/70 hover:bg-white/10" @click="hide">
+        <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" stroke-linecap="round" /></svg>
+      </button>
       <p v-if="loading" class="text-sm text-white/60">Waiting for authorization…</p>
       <p v-else-if="error" role="alert" class="text-sm text-red-300">{{ error }}</p>
       <template v-else>
@@ -29,13 +32,15 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { APP_LOGIN_CREDENTIALS } from '@/views/apps/appCredentials'
 import { fetchPackageCredentials } from '@/api/packageCredentials'
 import { useAuthStore } from '@/stores/auth'
 import type { AppCredential } from '@/types/api'
 
 const props = defineProps<{ appId: string; compact?: boolean; toolbar?: boolean }>()
 const auth = useAuthStore()
+const eligible = computed(() => APP_LOGIN_CREDENTIALS.has(props.appId) || (!props.toolbar && props.appId === 'qortal'))
 const open = ref(false)
 const loading = ref(false)
 const credentials = ref<AppCredential[]>([])
@@ -55,7 +60,7 @@ function hide() {
   error.value = ''
 }
 async function reveal() {
-  if (loading.value || auth.sessionClosed) return
+  if (!eligible.value || loading.value || auth.sessionClosed) return
   hide()
   const request = new AbortController()
   controller = request

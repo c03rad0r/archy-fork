@@ -37,6 +37,24 @@ describe('explicit app login details', () => {
     await wrapper.get('button').trigger('click'); expect(wrapper.findAll('input')).toHaveLength(0)
     wrapper.unmount()
   })
+  it.each(['gitea', 'archipelago-source', 'indeedhub', 'mempool', 'unknown-app', 'qortal'])('hides the iframe login control for %s without probing credentials', async appId => {
+    const wrapper = mount(AppLoginDetails, { props: { appId, toolbar: true } })
+    await flushPromises()
+    expect(wrapper.find('section').exists()).toBe(false)
+    expect(fetchPackageCredentials).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+  it('closes and clears credentials using the top-right close button', async () => {
+    const wrapper = mount(AppLoginDetails, { props: { appId: 'datum', toolbar: true } })
+    await wrapper.get('button').trigger('click'); await flushPromises()
+    const close = wrapper.get('[aria-label="Close login details"]')
+    expect(close.classes()).toEqual(expect.arrayContaining(['absolute', 'right-2', 'top-2']))
+    await close.trigger('click')
+    expect(wrapper.findAll('input')).toHaveLength(0)
+    expect(wrapper.text()).toBe('Login details')
+    expect(fetchPackageCredentials).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
   it.each(['app change', 'logout', 'unmount'])('aborts an outstanding reveal on %s', async reason => {
     let resolve!: (value: { credentials: typeof fields }) => void
     vi.mocked(fetchPackageCredentials).mockImplementationOnce(() => new Promise(done => { resolve = done }))
