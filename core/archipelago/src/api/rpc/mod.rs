@@ -163,7 +163,7 @@ fn credential_dashboard_origin_allowed(headers: &hyper::HeaderMap, dev_mode: boo
 fn native_consent_origin_allowed(method: &str, headers: &hyper::HeaderMap, dev_mode: bool) -> bool {
     if matches!(
         method,
-        "package.credentials-authorize" | "identity.app-login"
+        "package.credentials-authorize" | "identity.app-login" | "identity.app-http-auth"
     ) {
         return credential_dashboard_origin_allowed(headers, dev_mode);
     }
@@ -913,6 +913,10 @@ impl RpcHandler {
         let fresh_authorization_refused = fresh_authorization.is_err();
         let result = if let Err(error) = fresh_authorization {
             Err(error)
+        } else if rpc_req.method == "identity.app-http-auth" {
+            // HTTP-only: the origin and installed app endpoint are not caller params.
+            self.handle_identity_app_http_auth(params, &parts.headers)
+                .await
         } else if rpc_req.method == "package.credentials-authorize" {
             self.mint_credential_capability(&session_token, &params)
                 .await
