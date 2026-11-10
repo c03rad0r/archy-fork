@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.1.0-beta.2 (2026-11-10)
+
+- Let already-running maintenance helpers finish before a signed application upgrade, including helpers queued during legacy startup.
+- Pause new maintenance runs during the transaction and preserve active, stopped and disabled timer choices through upgrade and recovery.
+- Retain the beta.1 startup handoff correction and authenticated recovery checks for interrupted upgrades.
+
 ## v2.1.0-beta.1 (2026-11-10)
 
 - Fix signed legacy OTA adoption timing out when systemd reloads units during startup. Preserve the authenticated recovery pair and defer unit reloads until the independent worker stops the starting manager.

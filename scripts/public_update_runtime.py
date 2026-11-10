@@ -62,34 +62,44 @@ def runtime_copy(source, target):
     return identity
 
 
-def runtime_unit_states():
+def runtime_unit_states(units=None):
     result = {}
-    for unit in MAINTENANCE_UNITS:
+    for unit in MAINTENANCE_UNITS if units is None else units:
         fields = command('/usr/bin/systemctl', 'show', unit, '-p', 'LoadState',
-                         '-p', 'ActiveState', '-p', 'UnitFileState')
-        value = dict(line.split('=', 1) for line in fields.splitlines() if '=' in line)
-        if value.get('ActiveState') not in ('active', 'inactive', 'failed'):
-            raise ValueError('maintenance operation in flight; retry after it finishes')
-        if unit.endswith('.service') and value.get('ActiveState') == 'active':
-            raise ValueError('maintenance helper is running; retry after it finishes')
-        result[unit] = value
+                         '-p', 'ActiveState', '-p', 'UnitFileState', '-p', 'Job', timeout=10)
+        result[unit] = dict(line.split('=', 1) for line in fields.splitlines() if '=' in line)
     return result
 
 
 def runtime_pause_units(tx, state):
-    state['maintenance_units'] = runtime_unit_states()
+    timers = [unit for unit in MAINTENANCE_UNITS if unit.endswith('.timer')]
+    services = [unit for unit in MAINTENANCE_UNITS if unit.endswith('.service')]
+    before = runtime_unit_states(timers)
+    if any(value.get('ActiveState') not in ('active', 'inactive', 'failed')
+           for value in before.values()):
+        raise ValueError('maintenance timer transition in flight; retry after it finishes')
+    # Persist timer decisions before stopping anything. If draining fails, both
+    # recovery and boot recovery can restore exactly the previously active set.
+    state['maintenance_units'] = before
     state = journal(tx, state, 'preparing')
     runtime_hold_maintenance(state)
-    # Timer state is retained before stopping any unit. Start only previously
-    # active units on recovery; disabled/masked/inactive decisions remain intact.
-    for unit, value in state['maintenance_units'].items():
+    for unit, value in before.items():
         if value['ActiveState'] == 'active':
             command('/usr/bin/systemctl', 'stop', unit)
-    for unit in MAINTENANCE_UNITS:
-        if unit.endswith('.service') and command('/usr/bin/systemctl', 'show', unit,
-                '-p', 'ActiveState', '--value').strip() not in ('inactive', 'failed'):
-            raise ValueError('maintenance helper started while draining timers')
-    return state
+    # A timer's already queued helper can begin when the starting manager is
+    # stopped. Its oneshot state is "activating", not "active". Let that work
+    # finish without killing it; the pause condition prevents further starts.
+    # Also wait for queued jobs, including inactive units awaiting conditions.
+    deadline = time.monotonic() + 360
+    while True:
+        drained = runtime_unit_states(services)
+        if all(value.get('ActiveState') in ('inactive', 'failed')
+               and value.get('Job', '0') in ('', '0') for value in drained.values()):
+            state['maintenance_units'].update(drained)
+            return journal(tx, state, 'preparing')
+        if time.monotonic() >= deadline:
+            raise ValueError('maintenance helpers did not drain before the update deadline')
+        time.sleep(0.5)
 
 
 def runtime_hold_maintenance(state):
