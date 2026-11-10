@@ -1,5 +1,14 @@
 # Changelog
 
+## v2.1.0-beta (2026-11-10)
+
+- Bring connected Nextcloud and Immich files into Cloud folders and search, with uploads, permission-aware deletion, explicit sharing, and persistent disconnect choices.
+- Refine mobile navigation, the mini-player, file action controls, network views, and dashboard layouts.
+- Integrate native Chat and improve media viewing, authenticated downloads, and Companion playback support.
+- Include the security audit fixes, maintained TLS dependencies, and strengthened image and runtime checks.
+- Fix public updater startup for large embedded helpers while preserving wallets, app data, and stopped or removed app choices.
+- Include Companion 0.5.40 (build 60) with the Beta VPN compatibility changes.
+
 ## v2.0.4-alpha.1 (2026-11-09)
 
 - Fix the signed application updater's root-owner launch exceeding Linux's argument-size limit; retain the same authenticated owner and recovery checks.
