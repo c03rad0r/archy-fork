@@ -16,20 +16,20 @@ const alice: SelectedIdentity = {
 describe('useAppIdentity explicit identity selection', () => {
   beforeEach(() => {
     localStorage.clear()
-    vi.mocked(rpcClient.call).mockResolvedValue({ signature: 'proof' })
+    vi.mocked(rpcClient.call).mockResolvedValue({ app_id: 'archipelago-source', did: alice.did, challenge: `archipelago-identity:${Date.now()}`, signature: 'proof' })
   })
 
   it('reuses a stored identity normally but reopens the picker for login', async () => {
     localStorage.setItem('archipelago_app_identity_archipelago-source', JSON.stringify(alice))
     const postMessage = vi.fn()
-    const frame = ref({ contentWindow: { postMessage } } as unknown as HTMLIFrameElement)
+    const frame = ref({ src: 'https://app.example/', contentWindow: { postMessage } } as unknown as HTMLIFrameElement)
     const showPicker = ref(false)
     const identity = useAppIdentity(ref('archipelago-source'), frame, showPicker)
 
     identity.handleIdentityRequest()
     await vi.waitFor(() => expect(postMessage).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'archipelago:identity', nostr_pubkey: 'nostr-key' }),
-      '*',
+      'https://app.example',
     ))
 
     postMessage.mockClear()
@@ -38,9 +38,35 @@ describe('useAppIdentity explicit identity selection', () => {
     expect(postMessage).not.toHaveBeenCalled()
   })
 
+  it('uses a bounded app login proof and never generic signing on iframe load', async () => {
+    localStorage.setItem('archipelago_app_identity_archipelago-source', JSON.stringify(alice))
+    const postMessage = vi.fn()
+    const identity = useAppIdentity(ref('archipelago-source'), ref({ src: 'https://app.example/', contentWindow: { postMessage } } as unknown as HTMLIFrameElement), ref(false))
+    identity.onIframeLoadIdentity()
+    await vi.waitFor(() => expect(postMessage).toHaveBeenCalled())
+    expect(rpcClient.call).toHaveBeenLastCalledWith({ method: 'identity.app-login', params: { id: alice.id, app_id: 'archipelago-source' } })
+    expect(postMessage.mock.calls[0]![0].challenge).toMatch(/^archipelago-identity:\d+$/)
+  })
+
+  it.each(['frame', 'app', 'did', 'epoch', 'navigation'])('discards a stale or mismatched %s proof', async reason => {
+    let resolve!: (value: unknown) => void
+    vi.mocked(rpcClient.call).mockImplementationOnce(() => new Promise(done => { resolve = done }) as any)
+    const postMessage = vi.fn(), app = ref('archipelago-source')
+    const frame = ref({ src: 'https://app.example/', contentWindow: { postMessage } } as unknown as HTMLIFrameElement)
+    const identity = useAppIdentity(app, frame, ref(false))
+    const pending = identity.sendIdentity(alice)
+    if (reason === 'frame') frame.value = null as any
+    if (reason === 'navigation') frame.value.src = 'https://another.example/'
+    if (reason === 'app') app.value = 'nostrudel'
+    if (reason === 'epoch') identity.clearRememberedIdentity()
+    resolve({ app_id: 'archipelago-source', did: reason === 'did' ? 'another-did' : alice.did, challenge: `archipelago-identity:${Date.now()}`, signature: 'proof' })
+    await pending
+    expect(postMessage).not.toHaveBeenCalled()
+  })
+
   it('notifies the requesting app when the chooser is cancelled', () => {
     const postMessage = vi.fn()
-    const frame = ref({ contentWindow: { postMessage } } as unknown as HTMLIFrameElement)
+    const frame = ref({ src: 'https://app.example/', contentWindow: { postMessage } } as unknown as HTMLIFrameElement)
     const showPicker = ref(true)
     const identity = useAppIdentity(ref('archipelago-source'), frame, showPicker)
 

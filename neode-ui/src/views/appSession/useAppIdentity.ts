@@ -1,6 +1,7 @@
 /** Composable for managing app identity selection and NIP-07 identity injection */
 
-import { type Ref } from 'vue'
+import { onBeforeUnmount, watch, type Ref } from 'vue'
+import { appIdentityTargetOrigin, freshAppLoginChallenge } from '@/api/appLoginProof'
 import { rpcClient } from '@/api/rpc-client'
 import { IS_DEMO } from '@/composables/useDemoIntro'
 
@@ -26,6 +27,10 @@ export function useAppIdentity(
   iframeRef: Ref<HTMLIFrameElement | null>,
   showIdentityPicker: Ref<boolean>,
 ) {
+  let epoch = 0
+  watch([appId, iframeRef], () => { epoch++ }, { flush: 'sync' })
+  onBeforeUnmount(() => { epoch++ })
+
   function getStoredIdentity(): SelectedIdentity | null {
     try {
       const stored = localStorage.getItem(IDENTITY_KEY + appId.value)
@@ -40,19 +45,26 @@ export function useAppIdentity(
   /** Forget only this app's automatic identity choice. Saved node identities
    * and their keys remain intact for a later explicit sign-in. */
   function clearRememberedIdentity() {
+    epoch++
     try { localStorage.removeItem(IDENTITY_KEY + appId.value) } catch {}
     showIdentityPicker.value = false
   }
 
   async function sendIdentity(identity: SelectedIdentity) {
     try {
-      const challenge = `archipelago-identity:${Date.now()}`
-      const sigRes = await rpcClient.call<{ signature: string }>({ method: 'identity.sign', params: { id: identity.id, message: challenge } })
-      iframeRef.value?.contentWindow?.postMessage({
+      if (!isIdentityAwareApp(appId.value)) return
+      const app = appId.value, frame = iframeRef.value, target = frame?.contentWindow, generation = ++epoch
+      if (!target || !frame) return
+      const source = frame.src, targetOrigin = appIdentityTargetOrigin(frame)
+      if (!targetOrigin) return
+      const proof = await rpcClient.call<{ app_id: string; did: string; challenge: string; signature: string }>({ method: 'identity.app-login', params: { id: identity.id, app_id: app } })
+      if (generation !== epoch || appId.value !== app || iframeRef.value !== frame || frame?.contentWindow !== target || frame.src !== source || proof.app_id !== app || proof.did !== identity.did || typeof proof.signature !== 'string' || !proof.signature || !freshAppLoginChallenge(proof.challenge)) return
+      const { challenge, signature } = proof
+      target.postMessage({
         type: 'archipelago:identity', did: identity.did, name: identity.name,
         pubkey: identity.pubkey, nostr_pubkey: identity.nostr_pubkey || null,
-        nostr_npub: identity.nostr_npub || null, challenge, signature: sigRes.signature
-      }, '*')
+        nostr_npub: identity.nostr_npub || null, challenge, signature
+      }, targetOrigin)
     } catch {}
   }
 
@@ -64,6 +76,7 @@ export function useAppIdentity(
 
   /** Called on iframe load to inject identity if the app supports it */
   function onIframeLoadIdentity() {
+    epoch++
     // Public demo: never interrupt the visitor with the identity picker —
     // the embedded IndeeHub is already signed in via the seeded throwaway
     // demo account (see docker/indee-demo-signin.js). Real-node behavior is
@@ -78,6 +91,7 @@ export function useAppIdentity(
 
   /** Handle identity request messages from iframe */
   function handleIdentityRequest(force = false) {
+    epoch++
     if (IS_DEMO) return
     const stored = getStoredIdentity()
     if (stored && !force) sendIdentity(stored)
@@ -85,6 +99,7 @@ export function useAppIdentity(
   }
 
   function cancelIdentitySelection() {
+    epoch++
     showIdentityPicker.value = false
     iframeRef.value?.contentWindow?.postMessage({ type: 'archipelago:identity-cancelled' }, '*')
   }

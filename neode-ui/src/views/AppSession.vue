@@ -18,6 +18,7 @@
     >
       <AppSessionHeader
         :app-title="appTitle"
+        :app-id="!auth.sessionClosed && !props.suspended ? appId : undefined"
         :is-refreshing="isRefreshing"
         :display-mode="displayMode"
         @go-back="iframeGoBack"
@@ -27,8 +28,6 @@
         @close="closeSession"
         @set-mode="setMode"
       />
-
-      <AppLoginDetails v-if="!auth.sessionClosed && !props.suspended" :app-id="appId" :key="appId" compact />
 
       <AppSessionFrame
         ref="frameRef"
@@ -48,6 +47,7 @@
         :blocked-reason="blockedReason"
         :blocked-title="blockedTitle"
         :warming-up="warmingUp"
+        :transitioning="packageEntry?.state === PackageState.Starting || packageEntry?.state === PackageState.Restarting || packageEntry?.health === 'starting'"
         :electrs-sync="electrsSync"
         @iframe-load="onLoad"
         @iframe-error="onError"
@@ -142,7 +142,6 @@ import { useMediaRegistrationBridge } from '@/composables/useMediaRegistrationBr
 import { useRentalPurchaseBridge } from '@/composables/useRentalPurchaseBridge'
 import { isAutoTabApp, rememberAutoTabApp, forgetAutoTabApp } from '@/utils/autoTabApps'
 import AppSessionHeader from './appSession/AppSessionHeader.vue'
-import AppLoginDetails from '@/components/AppLoginDetails.vue'
 import AppSessionFrame from './appSession/AppSessionFrame.vue'
 import MobileGamepad from './appSession/MobileGamepad.vue'
 import {

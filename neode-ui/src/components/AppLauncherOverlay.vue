@@ -28,6 +28,7 @@
               </svg>
             </div>
             <span class="flex-1 truncate text-sm font-medium text-white/90">{{ store.title || 'App' }}</span>
+            <AppLoginDetails v-if="toolbarAppId" :key="toolbarAppId" :app-id="toolbarAppId" toolbar />
             <button
               type="button"
               class="flex items-center justify-center w-9 h-9 rounded-lg hover:bg-white/15 text-white/70 hover:text-white transition-colors disabled:opacity-70"
@@ -220,6 +221,8 @@ import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useAppLauncherStore } from '@/stores/appLauncher'
 import NostrSignConsent from '@/components/NostrSignConsent.vue'
 import MediaRegistrationConsent from '@/components/MediaRegistrationConsent.vue'
+import { appIdentityTargetOrigin, freshAppLoginChallenge } from '@/api/appLoginProof'
+import AppLoginDetails from '@/components/AppLoginDetails.vue'
 import RentalPurchaseConsent from '@/components/RentalPurchaseConsent.vue'
 import NostrIdentityPicker from '@/components/NostrIdentityPicker.vue'
 import AppLoadingScreen from '@/components/AppLoadingScreen.vue'
@@ -334,21 +337,37 @@ function onIdentitySelected(identity: SelectedIdentity) {
 }
 
 function cancelIdentitySelection() {
+  identityEpoch++
   showIdentityPicker.value = false
   iframeRef.value?.contentWindow?.postMessage({ type: 'archipelago:identity-cancelled' }, '*')
 }
 
+const toolbarAppId = computed(() => {
+  if (!store.url) return null
+  try {
+    const url = new URL(store.url, window.location.href)
+    const match = url.pathname.match(/^\/app\/([a-z0-9][a-z0-9._-]*)\//)
+    return match?.[1] || (isIdentityAwareApp(store.url) ? 'indeedhub' : null)
+  } catch { return null }
+})
+let identityEpoch = 0
+watch([() => store.isOpen, () => store.url, iframeRef], () => { identityEpoch++ }, { flush: 'sync' })
+
 /** Send a specific identity to the iframe */
 async function sendSelectedIdentity(identity: SelectedIdentity) {
   try {
-    const challenge = `archipelago-identity:${Date.now()}`
-    const sigRes = await rpcClient.call<{ signature: string }>({
-      method: 'identity.sign',
-      params: { id: identity.id, message: challenge }
+    if (!store.url || !isIdentityAwareApp(store.url)) return
+    const app = 'indeedhub', url = store.url, generation = ++identityEpoch
+    const iframe = iframeRef.value, target = iframe?.contentWindow
+    if (!target || !iframe) return
+    const source = iframe.src, targetOrigin = appIdentityTargetOrigin(iframe)
+    if (!targetOrigin) return
+    const proof = await rpcClient.call<{ app_id: string; did: string; challenge: string; signature: string }>({
+      method: 'identity.app-login', params: { id: identity.id, app_id: app }
     })
-    const iframe = iframeRef.value
-    if (!iframe?.contentWindow) return
-    iframe.contentWindow.postMessage({
+    if (!store.isOpen || store.url !== url || identityEpoch !== generation || iframeRef.value !== iframe || iframe?.contentWindow !== target || iframe.src !== source || proof.app_id !== app || proof.did !== identity.did || typeof proof.signature !== 'string' || !proof.signature || !freshAppLoginChallenge(proof.challenge)) return
+    const { challenge, signature } = proof
+    target.postMessage({
       type: 'archipelago:identity',
       did: identity.did,
       name: identity.name,
@@ -356,8 +375,8 @@ async function sendSelectedIdentity(identity: SelectedIdentity) {
       nostr_pubkey: identity.nostr_pubkey || null,
       nostr_npub: identity.nostr_npub || null,
       challenge,
-      signature: sigRes.signature
-    }, '*')
+      signature
+    }, targetOrigin)
   } catch {
     /* identity signing not available */
   }
@@ -425,6 +444,7 @@ function openInNewTabAndClose() {
 }
 
 function onIframeLoad(event: Event) {
+  identityEpoch++
   if (!store.isOpen || event.currentTarget !== iframeRef.value) return
   slowLoad.value = false
   iframeBlocked.value = false
@@ -730,6 +750,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  identityEpoch++
   store.setNostrFrame(null)
   clearTimers()
   stopProgress()

@@ -1,5 +1,5 @@
 <template>
-  <dialog ref="overlay" class="fixed inset-0 m-0 h-full max-h-none w-full max-w-none bg-black/80 p-3 text-white backdrop-blur-sm" @cancel.prevent="$emit('cancel')">
+  <div v-if="request" class="absolute inset-0 z-40 m-0 h-full w-full bg-black/80 p-3 text-white backdrop-blur-sm">
   <div v-if="request" class="flex h-full items-center justify-center">
     <section ref="modal" role="dialog" aria-modal="true" aria-label="Confirm video rental" :aria-busy="busy" class="glass-card max-h-[90%] w-full max-w-lg overflow-y-auto rounded-2xl border border-white/15 p-5 text-white shadow-2xl sm:p-7">
       <header class="flex items-start gap-3">
@@ -43,19 +43,20 @@
         <textarea :value="quote.invoice || quote.address" readonly :aria-label="quote.address ? 'Bitcoin address' : 'Lightning invoice'" class="w-full rounded-lg bg-black/40 p-3 text-xs" />
       </section>
       <p v-if="quote?.state === 'onchain_pending'" role="status" class="mb-4 rounded-xl bg-white/5 p-4">Payment sent. Waiting for Bitcoin confirmation. You can close this window and return to the same rental.</p>
+      <p v-if="quote?.invoice || quote?.address" role="status" class="mb-3 text-sm text-white/60">Waiting for payment. Your video opens automatically when it arrives.</p>
       <p class="text-sm leading-relaxed text-white/60">Your viewing time starts when you press Start viewing.</p>
       <p v-if="error" role="alert" class="mt-4 rounded-lg border border-red-400/25 bg-red-500/10 p-3 break-words text-sm text-red-200">{{ customerError }}</p>
 
       <button type="button" v-if="quote && !quote.invoice && quote.rail !== 'lightning' && quote.rail !== 'onchain' && quote.state !== 'external_token_required'" :disabled="busy" class="mt-4 min-h-11 w-full rounded-lg border border-white/20 text-sm text-white/70 disabled:opacity-40" @click="$emit('cancelUnpaid')">Cancel payment</button>
-      <footer class="mt-6 flex flex-col-reverse gap-3 sm:flex-row"><button type="button" class="glass-button min-h-11 flex-1 rounded-lg px-4" @click="$emit('cancel')">Close</button><button type="button" :disabled="busy" class="glass-button min-h-11 flex-1 rounded-lg border border-orange-400/30 px-4 font-semibold text-orange-200 disabled:opacity-40" @click="phase === 'confirm' ? $emit('approve') : emit('review', externalToken || undefined)">{{ quote?.invoice || quote?.address || quote?.state === 'onchain_pending' ? 'Check payment' : phase === 'confirm' ? `Pay ${quote?.wallet_debit_sats} sats from ${quote?.payment_origin === 'external' ? 'ecash token' : 'node wallet'}` : 'Continue' }}</button></footer>
+      <footer class="mt-6 flex flex-col-reverse gap-3 sm:flex-row"><button type="button" class="glass-button min-h-11 flex-1 rounded-lg px-4" @click="$emit('cancel')">Close</button><button v-if="!quote?.invoice && !quote?.address && quote?.state !== 'onchain_pending'" type="button" :disabled="busy" class="glass-button min-h-11 flex-1 rounded-lg border border-orange-400/30 px-4 font-semibold text-orange-200 disabled:opacity-40" @click="phase === 'confirm' ? $emit('approve') : emit('review', externalToken || undefined)">{{ phase === 'confirm' ? `Pay ${quote?.wallet_debit_sats} Sats` : 'Continue' }}</button></footer>
         </template>
       <div v-else role="status" aria-live="polite" class="flex min-h-52 flex-col items-center justify-center gap-5 py-10 text-center text-sm text-white/65"><span aria-hidden="true" class="h-10 w-10 animate-spin rounded-full border-2 border-white/10 border-t-green-400 motion-reduce:animate-none"></span><p>{{ phase === 'preparing' ? 'Preparing your video…' : phase === 'paying' ? 'Confirming payment…' : 'Connecting…' }}</p></div>
     </section>
   </div>
-  </dialog>
+  </div>
 </template>
 <script setup lang="ts">
-import { computed, ref, watch, onMounted } from 'vue'
+import { computed, ref, watch } from 'vue'
 import QRCode from 'qrcode'
 import { useModalKeyboard } from '@/composables/useModalKeyboard'
 import type { RentalOffer } from '@/composables/useRentalPurchaseBridge'
@@ -75,13 +76,6 @@ watch(paymentUri, async invoice => {
   } catch { /* The full invoice remains available to copy. */ }
 }, {immediate:true})
 const modal = ref<HTMLElement | null>(null)
-const overlay = ref<HTMLDialogElement | null>(null)
-function syncOverlay() {
-  if (props.request && !overlay.value?.open) overlay.value?.showModal()
-  else if (!props.request) overlay.value?.close()
-}
-watch(() => props.request, syncOverlay, { flush: 'post' })
-onMounted(syncOverlay)
 useModalKeyboard(modal, computed(() => Boolean(props.request)), () => emit('cancel'))
 const customerError = computed(() => /whole|fee limit|token|insufficient|balance/i.test(props.error) && !/original|recover|identifier|binding/i.test(props.error) ? 'Check your wallet balance and payment details, then try again.' : 'We couldn’t connect. Try again.')
 const busy = computed(() => props.phase === 'preparing' || props.phase === 'loading' || props.phase === 'paying')

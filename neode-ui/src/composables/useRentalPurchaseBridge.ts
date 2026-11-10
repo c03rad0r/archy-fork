@@ -93,6 +93,11 @@ export function useRentalPurchaseBridge(context: FrameContext) {
   const originalPayments = new Map<string, {method:RentalMethod;feeLimit?:number}>()
   let externalToken = ''
   let stopWait: (() => void) | undefined
+  let paymentPoll: ReturnType<typeof setTimeout> | undefined
+  function observeOriginalPayment(item: Pending) {
+    if (paymentPoll) clearTimeout(paymentPoll)
+    paymentPoll = setTimeout(() => { paymentPoll = undefined; if (current(item) && phase.value === 'external') void run(false) }, 3000)
+  }
   let pending: Pending | null = null, disposed = false, generation = 0
   const film = useFilmBridge(context, () => pending !== null)
   const frameOrigin = () => { try { return new URL(context.appUrl(), window.location.origin).origin } catch { return '' } }
@@ -106,6 +111,8 @@ export function useRentalPurchaseBridge(context: FrameContext) {
     if (pending && current(pending)) pending.source.postMessage({ type: 'archipelago-rental-progress', id: pending.id, stage: value }, pending.origin)
   }
   function cancel() {
+    if (paymentPoll) clearTimeout(paymentPoll)
+    paymentPoll = undefined
     film.cancel()
     if (pending) reply(pending, undefined, (phase.value === 'paying' || phase.value === 'external')
       ? 'Payment may be processing. Reopen this title to recover the same purchase.' : 'Rental confirmation closed. No new payment was approved.')
@@ -128,8 +135,10 @@ export function useRentalPurchaseBridge(context: FrameContext) {
       error.value = 'Enter your maximum Lightning routing fee in whole sats (zero is allowed).'; return
     }
     if (paymentMethod.value === 'onchain' && (!/^[1-9][0-9]*$/.test(feeLimit.value) || !Number.isSafeInteger(Number(feeLimit.value) + item.offer.terms.priceSats))) { error.value = 'Enter a maximum network fee in whole sats.'; return }
+    const observing = !confirm && phase.value === 'external'
+    const originalOperation = observing ? quote.value?.operation_id : undefined
     selectionLocked.value = true
-    phase.value = confirm ? 'paying' : 'loading'; error.value = ''; progress.value = ''
+    phase.value = observing ? 'external' : confirm ? 'paying' : 'loading'; error.value = ''; progress.value = ''
     stage(confirm ? 'paying' : 'quoting')
     try {
       const terms = item.offer.terms
@@ -148,7 +157,7 @@ export function useRentalPurchaseBridge(context: FrameContext) {
         seller_did: terms.nodeDid, content_id: terms.contentId, expected_sha256: terms.sha256,
         expected_price_sats: terms.priceSats, expected_viewing_seconds: terms.viewingSeconds,
         renew_expired: item.renewExpired,
-        ...(!confirm && attempt === 0 ? { retry_preparation: true } : {}),
+        ...(!confirm && !observing && attempt === 0 ? { retry_preparation: true } : {}),
         max_wallet_debit: confirm ? item.quote!.wallet_debit_sats : Number.MAX_SAFE_INTEGER,
         ...(confirm ? { consent: { operation_id: item.quote!.operation_id,
           envelope_sha256: item.quote!.envelope_sha256, wallet_debit_sats: item.quote!.wallet_debit_sats } } : {}),
@@ -166,6 +175,7 @@ export function useRentalPurchaseBridge(context: FrameContext) {
       if (!current(item)) return
       }
       progress.value = ''
+      if (observing && (!originalOperation || result.operation_id !== originalOperation)) throw new Error('Original payment operation changed.')
       if (result.state === 'external_token_required') {
         if (paymentMethod.value !== 'external-cashu' || result.payment_origin !== 'external'
           || result.rail !== 'cashu' || result.seller_net_sats !== terms.priceSats || !validCashuIdentity(result)) throw new Error('External ecash terms could not be verified.')
@@ -173,7 +183,7 @@ export function useRentalPurchaseBridge(context: FrameContext) {
       }
       if (result.state === 'onchain_pending') {
         if (paymentMethod.value !== 'onchain' || result.rail !== 'onchain' || !readyPattern.test(result.operation_id)) throw new Error('Original transaction could not be verified.')
-        request.value = item.offer; quote.value = result; phase.value = 'external'; stage('awaiting-approval'); return
+        request.value = item.offer; quote.value = result; phase.value = 'external'; stage('awaiting-approval'); observeOriginalPayment(item); return
       }
       if (result.state === 'external_payment_required') {
         const externalValid = paymentMethod.value === 'external-lightning'
@@ -181,7 +191,7 @@ export function useRentalPurchaseBridge(context: FrameContext) {
           : paymentMethod.value === 'external-onchain' && result.rail === 'onchain' && typeof result.address === 'string' && /^(bc1|tb1|bcrt1)[a-z0-9]{20,90}$/.test(result.address)
         if (!externalValid || result.price_sats !== terms.priceSats || !readyPattern.test(result.operation_id)
           || !['mainnet','testnet','regtest','signet','simnet'].includes(result.network)) throw new Error('Original external payment could not be verified.')
-        request.value = item.offer; quote.value = {...result,wallet_debit_sats:0}; phase.value = 'external'; stage('awaiting-approval'); return
+        request.value = item.offer; quote.value = {...result,wallet_debit_sats:0}; phase.value = 'external'; stage('awaiting-approval'); observeOriginalPayment(item); return
       }
       if (result.state === 'confirmation_required') {
         const validRail = signedRail(paymentMethod.value) === 'cashu' ? result.rail !== 'lightning' && result.rail !== 'onchain' && validCashuIdentity(result) && (paymentMethod.value === 'external-cashu' ? result.payment_origin === 'external' && result.wallet_debit_sats === result.gross_token_sats && Number.isSafeInteger(result.redemption_fee_sats) && result.redemption_fee_sats! >= 0 && result.redemption_fee_sats! <= result.gross_token_sats - result.seller_net_sats : result.payment_origin !== 'external')
@@ -363,7 +373,6 @@ export function useRentalPurchaseBridge(context: FrameContext) {
         if (original.state !== 'expired' && original.state !== 'recovery') throw new Error('Recover the original purchase before requesting another viewing period.')
       }
       if (document.visibilityState === 'hidden') throw new Error('Rental confirmation is unavailable while the node window is hidden. Reopen the app from your node dashboard.')
-      if (typeof document.createElement('dialog').showModal !== 'function') throw new Error('This host cannot display trusted rental confirmation. Open the app in a supported node dashboard browser.')
       if (document.fullscreenElement) await document.exitFullscreen()
       if (!current(item)) return
       request.value = originalPayment ? null : item.offer; phase.value = 'review'

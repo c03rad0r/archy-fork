@@ -8,13 +8,15 @@ const signedEvent = finalizeEvent({kind:34235,created_at:1000,content:'',tags:[[
 const offer = { title: 'Film', terms, signedEvent, eventId: signedEvent.id, producer: signedEvent.pubkey }
 const installed = { appId: 'indeedhub', appOrigins: ['https://node.test:7778'] }
 const quote = { state: 'confirmation_required', network: 'mainnet', mint_url: 'https://original-mint.example.test', operation_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', envelope_sha256: 'b'.repeat(64), wallet_debit_sats: 10, gross_token_sats: 9, seller_net_sats: 8, expires_at: 2000, seller_onion: 'fixture.onion' }
+const disposeFixtures: Array<() => void> = []
 function fixture(consentBusy: () => boolean = () => false) {
  const child = { postMessage: vi.fn() }
  const bridge = useRentalPurchaseBridge({ consentBusy, appId: () => 'indeedhub', appUrl: () => 'https://node.test:7778/browse', frameWindow: () => child as unknown as Window })
+ disposeFixtures.push(() => bridge.dispose())
  const send = (origin = 'https://node.test:7778', source: unknown = child) => bridge.handle({ data: { type: 'archipelago-rental-request', playbackProtocol: 2, id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', offer }, origin, source } as MessageEvent)
  return { bridge, child, send }
 }
-afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); vi.restoreAllMocks() })
+afterEach(() => { disposeFixtures.splice(0).forEach(dispose => dispose()); vi.unstubAllGlobals(); vi.useRealTimers(); vi.restoreAllMocks() })
 beforeEach(() => { HTMLDialogElement.prototype.showModal = vi.fn() })
 beforeEach(() => { vi.stubGlobal('location', new URL('https://node.test')); vi.clearAllMocks(); rpc.call.mockImplementation(async ({ method }) => method === 'media.registration.context' ? installed : method === 'content.native-rental-checkout' ? quote : { handle: 'd'.repeat(64), expires_at: null }) })
 describe('native rental confirmation', () => {
@@ -68,7 +70,8 @@ describe('native rental confirmation', () => {
   await f.bridge.review()
   expect(f.bridge.error.value).toContain('maximum Lightning routing fee')
  })
- it('shows a retained external invoice and only checks settlement, never approves a native debit',async()=>{
+ it('automatically observes the retained external invoice without native approval or new preparation',async()=>{
+  vi.useFakeTimers()
   const f=fixture()
   rpc.call.mockImplementation(async({method})=>method==='media.registration.context'?installed:{state:'external_payment_required',rail:'lightning',operation_id:quote.operation_id,invoice:'lnbcfixture',price_sats:8,network:'mainnet'})
   await f.bridge.handle({data:{type:'archipelago-rental-request',playbackProtocol:2,id:'cccccccc-cccc-4ccc-8ccc-cccccccccccc',offer,paymentMethod:'external-lightning'},origin:'https://node.test:7778',source:f.child} as unknown as MessageEvent)
@@ -80,8 +83,10 @@ describe('native rental confirmation', () => {
   expect(payments()[0]![0].params).toMatchObject({payment_method:'external-lightning'})
   expect(payments()[0]![0].params.consent).toBeUndefined()
   await f.bridge.approve();expect(payments()).toHaveLength(1)
-  await f.bridge.review();expect(payments()).toHaveLength(2)
+  await vi.advanceTimersByTimeAsync(3000);expect(payments()).toHaveLength(2)
   expect(payments()[1]![0].params.consent).toBeUndefined()
+  expect(payments()[1]![0].params.retry_preparation).toBeUndefined()
+  f.bridge.cancel();await vi.advanceTimersByTimeAsync(6000);expect(payments()).toHaveLength(2)
  })
  it('rejects unsupported app-selected payment methods before any native quote',async()=>{
   const f=fixture()
@@ -130,10 +135,11 @@ describe('native rental confirmation', () => {
    expect(f.child.postMessage.mock.lastCall![0].error).toContain('hidden')
    expect(rpc.call.mock.calls.some(([v])=>v.method==='content.native-rental-checkout')).toBe(false)
  })
- it('rejects hosts without a trusted top-layer dialog', async () => {
+ it('keeps trusted parent consent contained without requiring a browser top-layer dialog', async () => {
    HTMLDialogElement.prototype.showModal = undefined as any
    const f=fixture();await f.send()
-   expect(f.child.postMessage.mock.lastCall![0].error).toContain('supported node dashboard')
+   expect(f.bridge.request.value?.title).toBe('Film')
+   expect(f.child.postMessage.mock.calls.some(([message]) => message.error)).toBe(false)
    expect(rpc.call.mock.calls.some(([v])=>v.method==='content.native-rental-checkout')).toBe(false)
  })
  it('requires a Lightning fee budget before quoting and confirms its maximum debit', async () => {

@@ -82,9 +82,9 @@
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
             </svg>
           </div>
-          <h3 class="text-lg font-semibold text-white mb-2">{{ warmingUp ? `${appTitle} is starting…` : blockedReason ? blockedTitle : (mustOpenNewTab ? 'This app opens in a new tab' : 'App not reachable') }}</h3>
+          <h3 class="text-lg font-semibold mb-2" :class="warmingUp || transitioning ? 'text-orange-300' : 'text-white'">{{ warmingUp || transitioning ? `${appTitle} is starting…` : blockedReason ? blockedTitle : (mustOpenNewTab ? 'This app opens in a new tab' : 'App not reachable') }}</h3>
           <p class="text-white/50 text-sm mb-6">
-            <template v-if="uiReadyBlocked">{{ blockedReason }} This screen opens automatically when it is ready.</template>
+            <template v-if="uiReadyBlocked"><span v-if="transitioning" class="text-orange-200">{{ appTitle }} is starting after an update or restart. This screen opens automatically when it is ready.</span><span v-else>{{ blockedReason }} This screen opens automatically when it is ready.</span></template>
             <template v-else-if="mustOpenNewTab">{{ appTitle }} sets security headers that prevent iframe embedding.<br>Open it in a new browser tab instead.</template>
             <template v-else-if="warmingUp">The container is running but hasn't finished warming up yet.<br>This screen opens on its own as soon as it answers.<span v-if="autoRetryCount > 0" class="block text-yellow-400/70">Checking again automatically ({{ autoRetryCount }})...</span></template>
             <template v-else-if="blockedReason">{{ blockedReason }}<br><span v-if="autoRetryCount > 0" class="text-yellow-400/70">Checking again automatically ({{ autoRetryCount }})...</span></template>
@@ -172,6 +172,7 @@ const props = withDefaults(defineProps<{
   blockedTitle?: string
   // True while the container is up but its probe hasn't answered yet and the
   // auto-retries are still in flight — a warm-up, not a failure.
+  transitioning?: boolean
   warmingUp?: boolean
   // Non-null only for ElectrumX while its index is still building — shows the
   // sync screen and gates the iframe until status flips to "synced".

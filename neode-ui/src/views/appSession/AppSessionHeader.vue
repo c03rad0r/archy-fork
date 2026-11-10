@@ -1,7 +1,7 @@
 <template>
-  <div class="sticky top-0 z-10 hidden md:flex items-center gap-3 border-b border-white/10 px-4 py-3 bg-black/60 backdrop-blur-md md:bg-transparent md:backdrop-blur-none">
+  <div class="sticky top-0 z-30 flex items-center gap-3 border-b border-white/10 px-4 py-3 bg-black/60 backdrop-blur-md md:bg-transparent md:backdrop-blur-none">
     <!-- Back / Forward navigation -->
-    <div class="flex items-center gap-0.5">
+    <div class="hidden md:flex items-center gap-0.5">
       <button class="app-session-btn" aria-label="Back" title="Go back" @click="$emit('goBack')">
         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7" />
@@ -16,6 +16,8 @@
 
     <span class="flex-1 truncate text-sm font-medium text-white/90">{{ appTitle }}</span>
 
+    <AppLoginDetails v-if="appId" :key="appId" :app-id="appId" toolbar />
+
     <button class="app-session-btn" aria-label="Refresh" :disabled="isRefreshing" @click="$emit('refresh')">
       <svg class="w-5 h-5 transition-transform duration-300" :class="{ 'animate-spin': isRefreshing }" fill="none" stroke="currentColor" viewBox="0 0 24 24">
         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
@@ -23,7 +25,7 @@
     </button>
 
     <!-- Display mode: one-click switch -->
-    <div class="flex items-center gap-0.5">
+    <div class="hidden md:flex items-center gap-0.5">
       <button
         class="app-session-btn"
         :class="{ 'app-session-btn-active': displayMode === 'panel' }"
@@ -76,9 +78,11 @@
 </template>
 
 <script setup lang="ts">
+import AppLoginDetails from '@/components/AppLoginDetails.vue'
 import type { DisplayMode } from './appSessionConfig'
 
 defineProps<{
+  appId?: string
   appTitle: string
   isRefreshing: boolean
   displayMode: DisplayMode

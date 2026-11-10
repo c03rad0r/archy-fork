@@ -86,6 +86,14 @@ describe('HTTP readiness gate', () => {
     expect(frame.text()).not.toContain('App not configured')
     expect(frame.find('iframe').exists()).toBe(false)
   })
+  it('shows a friendly orange startup state without hiding a stopped app failure', () => {
+    const frame = mountFrame({ iframeBlocked: false, uiReadyBlocked: true, transitioning: true, blockedReason: 'Web UI not ready' })
+    expect(frame.get('h3').classes()).toContain('text-orange-300')
+    expect(frame.text()).toContain('starting after an update or restart')
+    expect(frame.text()).not.toContain('Web UI not ready')
+    frame.unmount()
+  })
+
   it('does not mount an iframe before readiness, then opens automatically', async () => {
     const frame = mountFrame({ iframeBlocked: false, uiReadyBlocked: true, blockedReason: 'Waiting for the app to be ready…', blockedTitle: 'App not ready' })
     expect(frame.find('iframe').exists()).toBe(false)

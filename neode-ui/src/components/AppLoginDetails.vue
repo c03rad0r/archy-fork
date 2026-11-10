@@ -1,13 +1,13 @@
 <template>
-  <section :class="compact ? 'shrink-0 border-b border-white/10 px-3 py-2' : 'glass-card p-6'">
+  <section :class="toolbar ? 'shrink-0 z-30' : compact ? 'shrink-0 border-b border-white/10 px-3 py-2' : 'glass-card p-6'">
     <div class="flex items-center justify-between gap-3">
-      <button v-if="!open" type="button" class="glass-button px-3 py-2 text-sm" @click="reveal">Show login details</button>
+      <button v-if="!open" type="button" class="glass-button px-3 py-2 text-sm" @click="reveal">{{ toolbar ? 'Login details' : 'Show login details' }}</button>
       <template v-else>
-        <span class="text-sm font-medium text-white/80">Login details</span>
+        <span v-if="!toolbar" class="text-sm font-medium text-white/80">Login details</span>
         <button type="button" class="glass-button px-3 py-2 text-sm" @click="hide">Hide login details</button>
       </template>
     </div>
-    <div v-if="open" class="mt-3" aria-live="polite">
+    <div v-if="open" :class="toolbar ? 'absolute right-3 top-full mt-2 w-[min(32rem,calc(100vw-2rem))] rounded-xl border border-white/20 bg-[#171521] p-4 shadow-2xl' : 'mt-3'" aria-live="polite">
       <p v-if="loading" class="text-sm text-white/60">Waiting for authorization…</p>
       <p v-else-if="error" role="alert" class="text-sm text-red-300">{{ error }}</p>
       <template v-else>
@@ -34,7 +34,7 @@ import { fetchPackageCredentials } from '@/api/packageCredentials'
 import { useAuthStore } from '@/stores/auth'
 import type { AppCredential } from '@/types/api'
 
-const props = defineProps<{ appId: string; compact?: boolean }>()
+const props = defineProps<{ appId: string; compact?: boolean; toolbar?: boolean }>()
 const auth = useAuthStore()
 const open = ref(false)
 const loading = ref(false)

@@ -12,6 +12,17 @@ beforeEach(() => {
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: vi.fn().mockResolvedValue(undefined) } })
 })
 describe('explicit app login details', () => {
+  it('keeps toolbar credentials closed until clicked and open while the app is used', async () => {
+    const wrapper = mount(AppLoginDetails, { props: { appId: 'filebrowser', toolbar: true } })
+    await flushPromises()
+    expect(wrapper.text()).toBe('Login details')
+    expect(fetchPackageCredentials).not.toHaveBeenCalled()
+    await wrapper.get('button').trigger('click'); await flushPromises()
+    window.dispatchEvent(new Event('blur'))
+    expect(wrapper.findAll('input')).toHaveLength(2)
+    expect(wrapper.get('[aria-live]').classes()).toContain('absolute')
+    wrapper.unmount()
+  })
   it('does not fetch on mount; explicit reveal keeps both copy fields available', async () => {
     const wrapper = mount(AppLoginDetails, { props: { appId: 'filebrowser' } })
     await flushPromises(); expect(fetchPackageCredentials).not.toHaveBeenCalled()
