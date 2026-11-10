@@ -284,6 +284,12 @@ impl BuyerRecord {
     pub fn receipt(&self) -> Option<&Receipt> {
         self.receipt.as_ref()
     }
+    /// Stable ordering for previously settled viewing windows. This is not
+    /// playback authority; the selected receipt and seller window are checked.
+    pub(crate) fn accepted_at(&self) -> Option<i64> {
+        self.acceptance.as_ref().map(|acceptance| acceptance.accepted_at)
+    }
+
     fn validate(&self) -> Result<()> {
         self.contract.validate()?;
         if let Some(external) = &self.external_funding {

@@ -66,6 +66,7 @@
         @close="closeSession"
       />
       <div v-else class="md:hidden app-session-mobile-bar">
+        <AppLoginDetails v-if="!auth.sessionClosed && !props.suspended && appId" :key="appId" :app-id="appId" toolbar />
         <button class="app-session-bar-btn" aria-label="Back" @click="iframeGoBack">
           <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7" />
@@ -144,6 +145,7 @@ import { useMediaRegistrationBridge } from '@/composables/useMediaRegistrationBr
 import { useRentalPurchaseBridge } from '@/composables/useRentalPurchaseBridge'
 import { isAutoTabApp, rememberAutoTabApp, forgetAutoTabApp } from '@/utils/autoTabApps'
 import AppSessionHeader from './appSession/AppSessionHeader.vue'
+import AppLoginDetails from '@/components/AppLoginDetails.vue'
 import AppSessionFrame from './appSession/AppSessionFrame.vue'
 import MobileGamepad from './appSession/MobileGamepad.vue'
 import {

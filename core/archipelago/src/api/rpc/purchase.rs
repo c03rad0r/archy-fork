@@ -248,8 +248,14 @@ impl RpcHandler {
                 .collect();
             let record = if live.len() == 1 {
                 live[0]
-            } else if live.is_empty() && records.len() == 1 {
-                &records[0]
+            } else if live.is_empty() && !records.is_empty() {
+                // Completed rental histories are not conflicting pending
+                // payments. Inspect the latest retained settled window; still
+                // validate its exact publication/receipt and ask the seller.
+                records.iter().max_by(|a, b| {
+                    a.accepted_at().cmp(&b.accepted_at())
+                        .then(a.contract.id.cmp(&b.contract.id))
+                }).context("Original rental history disappeared")?
             } else if records.is_empty() {
                 return Ok(serde_json::json!({"state":"none"}));
             } else {
