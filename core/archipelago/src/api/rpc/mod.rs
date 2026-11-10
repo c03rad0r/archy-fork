@@ -167,7 +167,10 @@ fn native_consent_origin_allowed(method: &str, headers: &hyper::HeaderMap, dev_m
     ) {
         return credential_dashboard_origin_allowed(headers, dev_mode);
     }
-    if method == "lnd.connectpeer" {
+    if matches!(
+        method,
+        "lnd.connectpeer" | "identity.nostr-sign" | "node.nostr-sign"
+    ) {
         return privileged_admin_origin_allowed(headers, dev_mode);
     }
     !matches!(

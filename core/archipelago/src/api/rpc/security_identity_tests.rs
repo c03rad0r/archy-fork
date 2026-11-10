@@ -2,6 +2,65 @@
 use super::*;
 use serde_json::{json, Value};
 
+#[tokio::test]
+async fn security_identity_app_nostr_consent_needs_session_and_origin_not_another_password() {
+    let (handler, dir) = tests_support::test_rpc_handler().await;
+    handler.auth_manager.complete_onboarding().await.unwrap();
+    let manager = crate::identity_manager::IdentityManager::new(dir.path())
+        .await
+        .unwrap();
+    let identity = manager
+        .create(
+            "App login".into(),
+            crate::identity_manager::IdentityPurpose::Personal,
+        )
+        .await
+        .unwrap();
+    let token = handler.session_store.create().await;
+    let csrf = derive_csrf_token(&token).await.unwrap();
+    let params = json!({"id":identity.id,"event":{"kind":27235,"created_at":chrono::Utc::now().timestamp(),"tags":[["u","http://node.example:7778/api/auth/nostr/session"],["method","POST"]],"content":""}});
+    for (session, proof, origin) in [
+        (None, None, Some("http://node.example")),
+        (Some(token.as_str()), None, Some("http://node.example")),
+        (
+            Some(token.as_str()),
+            Some(csrf.as_str()),
+            Some("http://node.example:7778"),
+        ),
+        (
+            Some(token.as_str()),
+            Some(csrf.as_str()),
+            Some("https://attacker.example"),
+        ),
+    ] {
+        let (_, body) = call(
+            &handler,
+            "identity.nostr-sign",
+            params.clone(),
+            session,
+            proof,
+            origin,
+        )
+        .await;
+        assert!(body["result"].is_null(), "{body}");
+    }
+    let (_, body) = call(
+        &handler,
+        "identity.nostr-sign",
+        params,
+        Some(&token),
+        Some(&csrf),
+        Some("http://node.example"),
+    )
+    .await;
+    assert!(body["error"].is_null(), "{body}");
+    let signed: nostr_sdk::Event = serde_json::from_value(body["result"].clone()).unwrap();
+    signed.verify().unwrap();
+    assert_eq!(Some(signed.pubkey.to_hex()), identity.nostr_pubkey);
+    assert!(reauth::protected("identity.export-keys", false));
+    assert!(reauth::protected("lnd.payinvoice", true));
+}
+
 async fn call(
     handler: &Arc<RpcHandler>,
     method: &str,
@@ -399,7 +458,7 @@ async fn app_login_proof_is_dashboard_bound_and_never_signs_caller_messages() {
     .await;
     assert!(body["result"].is_null(), "{body}");
     assert!(reauth::protected("identity.sign", false));
-    assert!(reauth::protected("identity.nostr-sign", false));
+    assert!(!reauth::protected("identity.nostr-sign", false));
 }
 
 #[tokio::test]
@@ -416,7 +475,10 @@ async fn security_identity_app_http_auth_binds_installed_app_session_without_gen
         )
         .await
         .unwrap();
-    let pubkey = identity.nostr_pubkey.clone().expect("new profile Nostr key");
+    let pubkey = identity
+        .nostr_pubkey
+        .clone()
+        .expect("new profile Nostr key");
     let (mut state, _) = handler.state_manager.get_snapshot().await;
     let package: crate::data_model::PackageDataEntry = serde_json::from_value(json!({
         "state":"running","static-files":{"license":"","instructions":"","icon":""},
@@ -470,7 +532,15 @@ async fn security_identity_app_http_auth_binds_installed_app_session_without_gen
     for (host, allowed) in [("a".repeat(56), true), ("b".repeat(56), false)] {
         let mut tor = params.clone();
         tor["event"]["tags"][0][1] = json!(format!("http://{host}.onion/api/auth/nostr/session"));
-        let (_, result) = call(&handler, "identity.app-http-auth", tor, Some(&token), Some(&csrf), Some("http://node.example")).await;
+        let (_, result) = call(
+            &handler,
+            "identity.app-http-auth",
+            tor,
+            Some(&token),
+            Some(&csrf),
+            Some("http://node.example"),
+        )
+        .await;
         assert_eq!(result["error"].is_null(), allowed, "{result}");
     }
     assert!(handler
@@ -533,6 +603,6 @@ async fn security_identity_app_http_auth_binds_installed_app_session_without_gen
     )
     .await;
     assert!(body["result"].is_null(), "{body}");
-    assert!(reauth::protected("identity.nostr-sign", false));
+    assert!(!reauth::protected("identity.nostr-sign", false));
     assert!(reauth::protected("identity.sign", false));
 }

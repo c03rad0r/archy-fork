@@ -23,14 +23,13 @@ pub(super) struct FreshAuthorization {
     attempts: Vec<Instant>,
 }
 
-/// Key export/signing and security-policy changes always require fresh proof.
-/// The funds preference controls only spending, never export or signing.
+/// Key export, general message signing and security changes require fresh proof.
+/// Nostr app signing retains its original dashboard session and app-consent flow;
+/// it must not add a password challenge to each application login.
 pub(super) fn protected(method: &str, funds: bool) -> bool {
     matches!(
         method,
         "identity.sign"
-            | "identity.nostr-sign"
-            | "node.nostr-sign"
             | "identity.issue-credential"
             | "identity.create-presentation"
             | "identity.publish-profile"
@@ -280,6 +279,10 @@ mod tests {
 
     #[test]
     fn funds_preference_cannot_disable_signing_exports_or_policy_protection() {
+        for method in ["identity.nostr-sign", "node.nostr-sign"] {
+            assert!(!protected(method, false));
+            assert!(!protected(method, true));
+        }
         for method in [
             "lnd.sendcoins",
             "lnd.payinvoice",
