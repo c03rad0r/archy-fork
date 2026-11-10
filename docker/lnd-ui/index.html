@@ -979,13 +979,17 @@
         }
 
         // The full channel-management UI is the Archipelago one, served by the
-        // main UI on the standard web port — not this app's :18083, so the port
-        // is dropped. The /dashboard prefix matters: the route is a CHILD of
+        // main UI on the standard web port when served by the standalone app.
+        // Under /app/ the dashboard already proxies this UI: retain its origin,
+        // including the local UX port. The /dashboard prefix is required by
         // the /dashboard record in neode-ui/src/router/index.ts, so bare
         // /apps/lnd/channels is not a route at all. nginx's SPA fallback still
         // returns 200 for it, so it fails as vue-router's NotFound view rather
         // than an HTTP 404 — which is exactly how it presented on a test node.
-        const CHANNELS_URL = window.location.protocol + '//' + window.location.hostname + '/dashboard/apps/lnd/channels';
+        const dashboardOrigin = window.location.pathname.startsWith('/app/')
+            ? window.location.origin
+            : window.location.protocol + '//' + window.location.hostname;
+        const CHANNELS_URL = dashboardOrigin + '/dashboard/apps/lnd/channels';
 
         // ── State ───────────────────────────────────────────────────────
         let unit = 'sats';

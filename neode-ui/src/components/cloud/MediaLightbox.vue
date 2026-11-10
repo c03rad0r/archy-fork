@@ -3,9 +3,9 @@
     <Transition name="lightbox-fade">
       <div
         v-if="show"
-        class="lightbox-backdrop"
-        :class="{ 'lightbox-pip-handoff': pipHandoff, 'lightbox-expanded': expanded }"
-        role="dialog" aria-modal="true" aria-label="File viewer"
+        class="lightbox-backdrop lightbox-frameless"
+        :class="{ 'lightbox-pip-handoff': pipHandoff, 'lightbox-expanded': expanded, 'lightbox-video-view': currentItem && isVideoFile(currentItem) }"
+        role="dialog" aria-modal="true" aria-label="File viewer" data-controller-keyboard="native"
         @click.self="close"
         @keydown.capture="onKeydown"
         tabindex="0"
@@ -14,10 +14,6 @@
         <section class="lightbox-panel" @click.stop>
         <!-- Top bar -->
         <div class="lightbox-topbar">
-          <button class="lightbox-back lightbox-btn" aria-label="Close viewer" title="Back to files" @click="close">
-            <svg width="20" height="20" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6-6 6 6 6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" /></svg>
-            <span>Back</span>
-          </button>
           <div class="lightbox-heading">
             <span v-if="mediaItems.length > 1" class="lightbox-count">
               {{ currentIndex + 1 }} / {{ mediaItems.length }}
@@ -27,11 +23,15 @@
               <p v-if="caption" class="lightbox-caption">{{ caption }}</p>
             </div>
           </div>
-          <FileActionsMenu ref="actionsMenu" v-if="currentItem && (fileActions || downloadUrl || downloadFile)" :key="currentItem.path" :name="currentItem.name"
+          <FileActionsMenu ref="actionsMenu" v-if="currentItem && isVideoFile(currentItem) && (fileActions || downloadUrl || downloadFile)" :key="currentItem.path" :name="currentItem.name"
             :download="downloadFile ? signal => downloadFile!(currentItem!.path, signal) : undefined"
             :download-href="downloadFile ? undefined : downloadUrl?.(currentItem.path)" :can-share="fileActions && (!currentItem.source || currentItem.source.download)" :can-delete="fileActions && (!currentItem.source || currentItem.source.deletable === true)"
             @share="fileAction('share')" @delete="fileAction('delete')" />
           <div class="lightbox-actions">
+            <FileActionsMenu ref="actionsMenu" v-if="currentItem && !isVideoFile(currentItem) && (fileActions || downloadUrl || downloadFile)" :key="currentItem.path" :name="currentItem.name"
+              :download="downloadFile ? signal => downloadFile!(currentItem!.path, signal) : undefined"
+              :download-href="downloadFile ? undefined : downloadUrl?.(currentItem.path)" :can-share="fileActions && (!currentItem.source || currentItem.source.download)" :can-delete="fileActions && (!currentItem.source || currentItem.source.deletable === true)"
+              @share="fileAction('share')" @delete="fileAction('delete')" />
             <button class="lightbox-btn" :aria-label="expanded ? 'Exit fullscreen' : 'Fullscreen'"
               :title="expanded ? 'Exit fullscreen' : 'Fullscreen'" @click.stop="toggleFullscreen">
               <svg width="20" height="20" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
@@ -50,6 +50,9 @@
                 <rect x="3" y="5" width="18" height="14" rx="2" stroke-width="2" />
                 <rect x="12" y="12" width="7" height="5" rx="1" stroke-width="2" />
               </svg>
+            </button>
+            <button class="lightbox-btn" aria-label="Close viewer" title="Close" @click="close">
+              <svg width="20" height="20" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6" stroke-width="2" stroke-linecap="round" /></svg>
             </button>
             <span v-if="companionPip.error.value" role="alert" class="max-w-64 text-xs text-red-200">{{ companionPip.error.value }}</span>
           </div>
@@ -88,6 +91,10 @@
             :src="currentUrl"
             :alt="currentItem.name"
             class="lightbox-media-img"
+            @touchstart.passive="startImageSwipe"
+            @touchmove.passive="trackImageSwipe"
+            @touchend="endImageSwipe"
+            @touchcancel="imageSwipe = null"
             @dblclick="toggleFullscreen"
             @error="onMediaError"
           />
@@ -159,6 +166,7 @@
 </template>
 
 <script setup lang="ts">
+import { rememberRecentFile } from '@/composables/useRecentFiles'
 import { ref, computed, watch, onBeforeUnmount, onUnmounted, nextTick } from 'vue'
 import type { FileBrowserItem } from '@/api/filebrowser-client'
 import { getFileCategory } from '@/composables/useFileType'
@@ -178,6 +186,7 @@ const props = withDefaults(defineProps<{
   downloadFile?: (path: string, signal?: AbortSignal) => Promise<void>
   fileActions?: boolean
   caption?: string
+  trackRecent?: boolean
   revokeBlobUrls?: boolean
 }>(), { revokeBlobUrls: true })
 
@@ -222,6 +231,27 @@ const urlCache = new Map<string, string>()
 const mediaItems = computed(() => props.items.filter(item => !item.isDir))
 
 const currentItem = computed(() => mediaItems.value[currentIndex.value] ?? null)
+let imageSwipe: { x: number; y: number; started: number; path: string } | null = null
+function startImageSwipe(event: TouchEvent) {
+  imageSwipe = null
+  if (event.touches.length !== 1 || !currentItem.value || !isImageFile(currentItem.value)) return
+  const touch = event.touches[0]!
+  imageSwipe = { x: touch.clientX, y: touch.clientY, started: Date.now(), path: currentItem.value.path }
+}
+function trackImageSwipe(event: TouchEvent) {
+  if (event.touches.length !== 1) imageSwipe = null
+}
+function endImageSwipe(event: TouchEvent) {
+  const start = imageSwipe
+  imageSwipe = null
+  if (!start || event.touches.length || event.changedTouches.length !== 1 || currentItem.value?.path !== start.path) return
+  const touch = event.changedTouches[0]!
+  const dx = touch.clientX - start.x, dy = touch.clientY - start.y
+  if (Date.now() - start.started > 1000 || Math.abs(dx) < 50 || Math.abs(dx) < Math.abs(dy) * 1.5) return
+  if (event.cancelable) event.preventDefault()
+  if (dx < 0) next()
+  else prev()
+}
 
 function category(item: FileBrowserItem) {
   // Peer catalogs can use opaque names; response MIME takes precedence.
@@ -257,7 +287,7 @@ async function loadMedia(item: FileBrowserItem) {
       }
       urlCache.set(item.path, url)
     }
-    if (requestId === loadId) currentUrl.value = url
+    if (requestId === loadId) { currentUrl.value = url; if (props.trackRecent) rememberRecentFile(item) }
   } catch {
     if (requestId === loadId) mediaError.value = true
   } finally {
@@ -424,6 +454,7 @@ watch(() => props.show, async (visible) => {
 
 watch([currentItem, () => props.show], ([item, visible]) => {
   companionPip.stop()
+  if (visible && item && !isPlayableFile(item) && props.trackRecent) rememberRecentFile(item)
   if (visible && item && isPlayableFile(item)) void loadMedia(item)
   else { ++loadId; mediaConnecting.value = false; loading.value = false; mediaError.value = false; currentUrl.value = null }
 }, { immediate: true })
@@ -461,18 +492,17 @@ onUnmounted(() => {
 .lightbox-panel {
   position: relative; width: min(1200px, 100%); height: min(860px, 100%); min-height: 0;
   display: flex; flex-direction: column; overflow: hidden; border-radius: 20px;
-  background: #111519; color: #f1f4f7; border: 1px solid #ffffff26; box-shadow: 0 24px 100px #0009;
+  background: transparent; color: #f1f4f7; border: 0; box-shadow: none;
 }
 .lightbox-topbar {
   display: flex; flex: none; align-items: center; gap: 12px; padding: 12px 16px;
-  background: #1c2229; border-bottom: 1px solid #ffffff14; z-index: 10;
+  background: transparent; border-bottom: 0; z-index: 10;
 }
 .lightbox-heading-text { min-width: 0; }
 .lightbox-caption { color: #d0b991; font-size: 12px; margin-top: 3px; }
-.lightbox-back.lightbox-btn { width: auto; flex-basis: auto; gap: 4px; padding: 0 12px 0 8px; border-radius: 12px; color: white; font-size: 14px; }
 .lightbox-file-details { max-width: 520px; text-align: center; padding: 16px; display: flex; flex-direction: column; align-items: center; gap: 16px; color: #b7c0ca; overflow: auto; max-height: 100%; }
 .lightbox-file-name { max-width: 100%; overflow-wrap: anywhere; font-weight: 600; color: white; }
-.lightbox-footer { flex: none; display: flex; justify-content: center; padding: 12px; background: #1c2229; border-top: 1px solid #ffffff14; }
+.lightbox-footer { flex: none; display: flex; justify-content: center; padding: 12px; background: transparent; border-top: 0; }
 .lightbox-footer :deep(button) { min-height: 44px; padding: 10px 24px; border-radius: 12px; background: #303b47; color: white; }
 .lightbox-heading { flex: 1; display: flex; align-items: center; gap: 12px; min-width: 0; }
 .lightbox-title { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: #eee; font-size: 14px; }
@@ -495,9 +525,11 @@ onUnmounted(() => {
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   border: 1px solid rgba(255, 255, 255, 0.1);
-  transition: all 0.2s;
+  transition: background-color 0.2s, color 0.2s, border-color 0.2s;
   cursor: pointer;
 }
+/* Override the global button press scale without moving pagination targets. */
+.lightbox-btn, .lightbox-btn:active:not(:disabled), .lightbox-nav:active:not(:disabled) { transform: none !important; }
 .lightbox-btn:hover {
   background: rgba(255, 255, 255, 0.15);
   color: white;
@@ -505,8 +537,8 @@ onUnmounted(() => {
 
 .lightbox-nav {
   position: absolute;
-  top: 50%;
-  transform: translateY(-50%);
+  top: calc(50% - 1.5rem);
+  transform: none !important;
   width: 3rem;
   height: 3rem;
   padding: 0;
@@ -519,7 +551,7 @@ onUnmounted(() => {
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   border: 1px solid rgba(255, 255, 255, 0.08);
-  transition: all 0.2s;
+  transition: background-color 0.2s, color 0.2s, border-color 0.2s;
   cursor: pointer;
   z-index: 10;
 }
@@ -534,7 +566,7 @@ onUnmounted(() => {
 .lightbox-connecting { position: absolute; align-self: center; padding: 12px 20px; border-radius: 12px; background: #111c; color: #eee; pointer-events: none; }
 .lightbox-content {
   position: relative; flex: 1; display: flex; align-items: center; justify-content: center; width: 100%; min-height: 0; max-width: none; max-height: none;
-  box-sizing: border-box; overflow: hidden; padding: 20px 72px; background: #090c10;
+  box-sizing: border-box; overflow: hidden; padding: 20px 72px; background: transparent;
 }
 
 .lightbox-media-img {
@@ -647,4 +679,58 @@ onUnmounted(() => {
 @media (prefers-reduced-motion: reduce) {
   .lightbox-fade-enter-active, .lightbox-fade-leave-active { transition: none; }
 }
+/* Cloud media and screenshot galleries share the same frameless viewer. */
+.lightbox-frameless .lightbox-panel {
+  width: fit-content; height: auto; max-width: 100%; overflow: visible;
+  border: 0; border-radius: 0; padding: 0; background: transparent; box-shadow: none;
+}
+.lightbox-frameless .lightbox-topbar {
+  position: fixed; top: max(12px, var(--safe-area-top, env(safe-area-inset-top, 0px)));
+  left: 12px; right: 12px; padding: 0; border: 0; background: transparent;
+}
+.lightbox-frameless .lightbox-actions { position: static; transform: none; }
+.lightbox-frameless .lightbox-content { flex: none; padding: 0; background: transparent; overflow: visible; }
+.lightbox-frameless .lightbox-media-img {
+  display: block; width: auto; height: auto; max-width: 100%; max-height: calc(100dvh - 144px);
+  border-radius: 0.5rem; box-shadow: none; touch-action: pan-y pinch-zoom;
+}
+.lightbox-frameless .lightbox-nav { position: fixed; }
+.lightbox-frameless .lightbox-footer { background: transparent; border: 0; }
+@media (max-width: 640px) {
+  .lightbox-frameless .lightbox-actions {
+    position: fixed;
+    top: auto;
+    bottom: calc(24px + var(--safe-area-bottom, env(safe-area-inset-bottom, 0px)));
+    left: 50%; right: auto; transform: translateX(-50%);
+    gap: 8px;
+  }
+  .lightbox-frameless .lightbox-nav {
+    bottom: calc(88px + var(--safe-area-bottom, env(safe-area-inset-bottom, 0px)));
+  }
+  .lightbox-frameless .lightbox-nav-prev { left: calc(24px + env(safe-area-inset-left, 0px)); }
+  .lightbox-frameless .lightbox-nav-next { right: calc(24px + env(safe-area-inset-right, 0px)); }
+  .lightbox-frameless .lightbox-media-img { max-height: calc(100dvh - 200px); }
+}
+
+/* Restore the earlier edge-to-edge video viewer, keeping native controls clear. */
+.lightbox-video-view .lightbox-panel { width: 100%; height: 100%; }
+.lightbox-video-view .lightbox-content {
+  flex: 1; height: 100%; overflow: hidden;
+  padding: calc(var(--safe-area-top, env(safe-area-inset-top, 0px)) + 76px) 56px calc(var(--safe-area-bottom, env(safe-area-inset-bottom, 0px)) + 16px);
+}
+@media (max-width: 768px), (max-height: 500px) and (pointer: coarse) {
+  .lightbox-video-view .lightbox-actions {
+    position: fixed;
+    bottom: calc(var(--safe-area-bottom, env(safe-area-inset-bottom, 0px)) + 12px);
+    left: 50%; right: auto; transform: translateX(-50%); gap: 8px;
+  }
+  .lightbox-video-view .lightbox-content {
+    padding: calc(var(--safe-area-top, env(safe-area-inset-top, 0px)) + 48px) max(8px, env(safe-area-inset-right, 0px)) calc(var(--safe-area-bottom, env(safe-area-inset-bottom, 0px)) + 72px) max(8px, env(safe-area-inset-left, 0px));
+  }
+  .lightbox-video-view .lightbox-nav { top: auto; bottom: calc(var(--safe-area-bottom, env(safe-area-inset-bottom, 0px)) + 12px); }
+  .lightbox-video-view .lightbox-nav-prev { left: max(12px, env(safe-area-inset-left, 0px)); }
+  .lightbox-video-view .lightbox-nav-next { right: max(12px, env(safe-area-inset-right, 0px)); }
+}
+.lightbox-video-view.lightbox-expanded .lightbox-content { padding-top: var(--safe-area-top, env(safe-area-inset-top, 0px)); }
+.lightbox-video-view.lightbox-expanded .lightbox-heading { visibility: hidden; }
 </style>

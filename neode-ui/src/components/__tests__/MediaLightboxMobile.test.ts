@@ -13,12 +13,37 @@ const button = (name: string) => document.querySelector(`[aria-label="${name}"]`
 beforeEach(() => { URL.revokeObjectURL = vi.fn() })
 afterEach(() => { mounted.forEach(w => w.unmount()); mounted.length = 0; document.body.innerHTML = ''; vi.restoreAllMocks() })
 describe('mobile media viewer', () => {
+  it('swipes photos in both directions without turning vertical or pinch gestures into navigation', async () => {
+    await viewer()
+    const swipe = async (dx: number, dy = 0, pinch = false) => {
+      const img = document.querySelector('img')!
+      const fire = (type: string, touches: unknown[], changedTouches: unknown[] = []) => {
+        const event = new Event(type, { bubbles: true, cancelable: true })
+        Object.assign(event, { touches, changedTouches })
+        img.dispatchEvent(event)
+      }
+      fire('touchstart', [{ clientX: 200, clientY: 200 }])
+      if (pinch) fire('touchmove', [{ clientX: 180, clientY: 200 }, { clientX: 240, clientY: 200 }])
+      fire('touchend', [], [{ clientX: 200 + dx, clientY: 200 + dy }])
+      await flushPromises()
+    }
+    await swipe(-100)
+    expect(document.querySelector('img')?.getAttribute('src')).toBe('blob:/second.jpg')
+    await swipe(100)
+    expect(document.querySelector('img')?.getAttribute('src')).toBe('blob:/first.jpg')
+    await swipe(-10)
+    await swipe(-60, 120)
+    await swipe(-100, 0, true)
+    expect(document.querySelector('img')?.getAttribute('src')).toBe('blob:/first.jpg')
+  })
   it('opens the selected document without fetching, framing, or executing its contents', async () => {
     const fetchBlobUrl = vi.fn()
     const downloadFile = vi.fn(async () => {})
     const documentItem = { name: 'invoice.html', path: '/invoice.html', isDir: false, type: 'text/html' } as FileBrowserItem
     await viewer({ items: [items[0]!, documentItem], startIndex: 1, fetchBlobUrl, downloadFile })
     expect(document.querySelector('.lightbox-file-name')?.textContent).toBe('invoice.html')
+    expect(document.querySelector('.lightbox-frameless')).toBeTruthy()
+    expect(document.querySelector('.lightbox-back')).toBeNull()
     expect(document.querySelector('iframe, object, embed')).toBeNull()
     expect(fetchBlobUrl).not.toHaveBeenCalled()
     ;(document.querySelector('.lightbox-file-details button') as HTMLButtonElement).click()
@@ -54,6 +79,9 @@ describe('mobile media viewer', () => {
   })
   it('uses the Safari video fullscreen fallback', async () => {
     await viewer({ startIndex: 2 })
+    expect(document.querySelector('.lightbox-frameless')).toBeTruthy()
+    expect(document.querySelector('.lightbox-video-view')).toBeTruthy()
+    expect(document.querySelector('.lightbox-back')).toBeNull()
     const video = document.querySelector('video')! as HTMLVideoElement & { webkitEnterFullscreen: () => void }
     video.webkitEnterFullscreen = vi.fn()
     button('Fullscreen').click(); await flushPromises()
