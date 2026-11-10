@@ -501,8 +501,6 @@ RUN set -e; \
 
 # Create archipelago systemd service
 COPY archipelago.service /etc/systemd/system/archipelago.service
-COPY archipelago-update.service /etc/systemd/system/archipelago-update.service
-COPY archipelago-update.timer /etc/systemd/system/archipelago-update.timer
 COPY archipelago-doctor.service /etc/systemd/system/archipelago-doctor.service
 COPY archipelago-doctor.timer /etc/systemd/system/archipelago-doctor.timer
 COPY archipelago-tor-helper.service /etc/systemd/system/archipelago-tor-helper.service
@@ -586,7 +584,6 @@ RUN systemctl enable NetworkManager || true && \
     systemctl enable tor || true && \
     systemctl enable tailscaled || true && \
     systemctl enable chrony || true && \
-    systemctl enable archipelago-update.timer || true && \
     systemctl enable archipelago-doctor.timer || true && \
     systemctl enable archipelago-tor-helper.path || true && \
     systemctl enable nostr-relay || true && \
@@ -724,12 +721,7 @@ NGINXCONF
         echo "   Using 99-mesh-radio.rules from configs/"
     fi
 
-    # Copy update service and timer
-    if [ -f "$SCRIPT_DIR/../configs/archipelago-update.service" ]; then
-        cp "$SCRIPT_DIR/../configs/archipelago-update.service" "$WORK_DIR/archipelago-update.service"
-        cp "$SCRIPT_DIR/../configs/archipelago-update.timer" "$WORK_DIR/archipelago-update.timer"
-        echo "   Using archipelago-update.service + timer from configs/"
-    fi
+    # Legacy self-update units are masked by the offline D09 policy.
 
     # Copy container doctor timer + reconcile script (the reconcile systemd
     # timer is gone as of Step 8a — BootReconciler replaces it — but the

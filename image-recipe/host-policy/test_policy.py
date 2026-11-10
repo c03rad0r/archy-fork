@@ -82,6 +82,13 @@ class ProvisionTests(unittest.TestCase):
         self.assertIn('Requires=archipelago-app-profiles.service', dependency)
         self.assertIn('After=archipelago-app-profiles.service', dependency)
 
+    def test_recipe_does_not_create_mask_collisions(self):
+        source = (HERE.parent/'_archived/build-auto-installer-iso.sh').read_text()
+        copied = set(re.findall(r'^COPY \S+ /etc/systemd/system/(\S+)$', source, re.M))
+        enabled = set(re.findall(r'systemctl enable ([a-zA-Z0-9@_.-]+)', source))
+        self.assertFalse(copied & set(p.MASKED), copied & set(p.MASKED))
+        self.assertFalse(enabled & set(p.MASKED), enabled & set(p.MASKED))
+
     def test_catalog_inventory(self):
         source = (HERE.parents[1] / 'core/archipelago/src/fips/app_ports.rs').read_text()
         ports = list(map(int, re.findall(r'^\s+(\d+),$', source, re.M)))
