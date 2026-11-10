@@ -34,7 +34,7 @@
     </div>
 
     <section class="glass-card p-6 mb-6 grid grid-cols-1 md:grid-cols-[1fr_auto] gap-5" aria-label="Networking Profits preview">
-      <div><h2 class="text-xl font-semibold">Networking Profits</h2><p class="text-sm text-white/60 mt-1">Earnings from content and routing.</p></div>
+      <div class="flex items-center gap-3"><Web5CardIcon kind="profits" /><div><h2 class="web5-card-title">Networking Profits</h2><p class="text-sm text-white/60 mt-1">Earnings from content and routing.</p></div></div>
       <p v-if="profitsRes.error.value && !profitsBreakdown" class="text-white/60 md:row-start-2 md:col-span-2">Earnings are temporarily unavailable.</p>
       <dl v-else class="grid grid-cols-1 md:grid-cols-3 gap-5 md:row-start-2 md:col-span-2">
         <div><dt class="text-sm text-white/60">Total earned</dt><dd class="text-2xl text-orange-400 mt-1">{{ networkingProfitsDisplay }}</dd></div>
@@ -61,6 +61,7 @@ let web5AnimationDone = false
 </script>
 
 <script setup lang="ts">
+import Web5CardIcon from './Web5CardIcon.vue'
 import { ref, computed, onActivated, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { rpcClient } from '@/api/rpc-client'

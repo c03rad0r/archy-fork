@@ -17,6 +17,7 @@ pub(crate) struct InstalledTarget {
     pub kind: SourceKind,
     pub installation: String,
     base: Url,
+    pub(super) runtime_id: String,
     _lease: Option<std::sync::Arc<tokio::sync::OwnedMutexGuard<()>>>,
     _lifecycle_lease: Option<std::sync::Arc<std::fs::File>>,
 }
@@ -87,6 +88,7 @@ impl InstalledTarget {
         ))?;
         Ok(Self {
             kind,
+            runtime_id: runtime.id.clone(),
             installation: hex::encode(Sha256::digest(scope)),
             base: Url::parse(&format!("http://127.0.0.1:{}/", mappings[0].host))?,
             _lease: binding.lease.clone(),
@@ -132,6 +134,7 @@ impl InstalledTarget {
         Self {
             kind,
             installation: "synthetic-installation".into(),
+            runtime_id: "fixture".into(),
             _lease: None,
             _lifecycle_lease: None,
             base: Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap(),

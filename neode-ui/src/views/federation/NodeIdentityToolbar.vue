@@ -1,15 +1,12 @@
 <template>
-      <!-- Your Node DID — top right card (desktop) -->
-      <div v-if="selfDid" class="node-identity-toolbar hidden md:block ml-auto min-w-0">
-        <div class="glass-card px-3 py-1.5 flex items-center gap-2">
-          <div class="min-w-0">
-            <p class="text-[10px] text-white/40 mb-0.5">{{ serverName }}</p>
-            <p class="text-xs text-white/80 font-mono cursor-pointer truncate" :title="selfDid" @click="handleCopy">{{ didCopied ? 'Copied!' : shortDidDisplay }}</p>
-          </div>
-          <button @click="handleCopy" class="glass-button px-2.5 py-1 rounded text-[10px]">{{ didCopied ? 'Copied!' : 'Copy' }}</button>
-          <button @click="$emit('rotate')" class="glass-button px-2.5 py-1 rounded text-[10px] text-orange-300">Rotate</button>
-        </div>
-      </div>
+  <div v-if="selfDid" class="node-identity-toolbar hidden md:block ml-auto min-w-0">
+    <div class="mode-switcher node-identity-controls w-full items-center">
+      <span class="node-identity-name text-xs text-white/60 truncate" :title="serverName">{{ serverName }}</span>
+      <button class="node-identity-did text-xs text-white/80 font-mono min-w-0 truncate" :title="selfDid" aria-label="Copy node DID" @click="handleCopy">{{ shortDidDisplay }}</button>
+      <button @click="handleCopy" class="mode-switcher-btn node-identity-copy">{{ didCopied ? 'Copied!' : 'Copy' }}</button>
+      <button @click="$emit('rotate')" class="mode-switcher-btn !text-orange-300">Rotate</button>
+    </div>
+  </div>
 </template>
 <script setup lang="ts">
 import { ref, computed } from 'vue'
@@ -39,7 +36,10 @@ function handleCopy() {
 </script>
 
 <style scoped>
-.node-identity-toolbar { flex: 0 1 19rem; }
-.node-identity-toolbar .glass-card { padding: 4px 10px; min-height: 40px; }
-.node-identity-toolbar button { flex-shrink: 0; min-height: 28px; }
+.node-identity-toolbar { flex: 0 1 28rem; }
+.node-identity-controls { min-height: 40px; }
+.node-identity-name { max-width: 7rem; margin: 0 8px; flex-shrink: 1; }
+.node-identity-did { flex: 1 1 8rem; text-align: left; padding: 6px 4px; }
+.node-identity-controls .mode-switcher-btn { flex: 0 0 auto; }
+.node-identity-copy { min-width: 66px; }
 </style>

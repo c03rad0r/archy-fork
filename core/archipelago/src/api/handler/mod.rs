@@ -1021,6 +1021,10 @@ impl ApiHandler {
             return self.handle_rental_control(req).await;
         }
 
+        if method == Method::PUT && path == "/api/blob/cloud-source-upload" {
+            return self.handle_cloud_source_upload(req).await;
+        }
+
         // Convert body to bytes for non-WS routes
         let headers = req.headers().clone();
         let query_string = req.uri().query().map(|s| s.to_string()).unwrap_or_default();

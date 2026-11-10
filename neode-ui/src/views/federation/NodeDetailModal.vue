@@ -1,8 +1,8 @@
 <template>
   <Teleport to="body">
   <div v-if="node" class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-md" @click.self="handleClose">
-    <div class="glass-card p-6 w-full max-w-lg max-h-[80vh] overflow-y-auto" role="dialog" aria-label="Node Details">
-      <div class="flex items-center justify-between mb-6">
+    <div class="glass-card p-6 w-full max-w-lg max-h-[80dvh] flex flex-col overflow-hidden" role="dialog" aria-label="Node Details">
+      <div class="flex items-center justify-between mb-6 shrink-0">
         <h2 class="text-xl font-semibold text-white">Node Details</h2>
         <button @click="handleClose" aria-label="Close node details" class="text-white/40 hover:text-white/70 transition-colors">
           <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -16,7 +16,8 @@
         <p class="text-sm text-white/70 break-all">{{ node.did }}</p>
         <button class="glass-button w-full px-4 py-2 rounded-lg" @click="handleClose">Done</button>
       </div>
-      <div v-else class="space-y-4">
+      <div v-else class="min-h-0 flex flex-col">
+        <div class="space-y-4 min-h-0 overflow-y-auto">
         <div class="bg-white/5 rounded-lg p-3">
           <p class="text-xs text-white/40 mb-1">Name / hostname</p>
           <p class="text-sm text-white/80 break-words">{{ node.name || node.hostname || 'Not provided' }}</p>
@@ -115,15 +116,17 @@
           </button>
         </div>
 
+        </div>
+        <div class="node-details-footer shrink-0 pt-4">
         <div v-if="!confirmRemove">
           <button
             @click="confirmRemove = true"
-            class="w-full mt-4 px-4 py-2 rounded text-sm glass-button glass-button-danger transition-colors"
+            class="w-full px-4 py-2 rounded text-sm glass-button glass-button-danger transition-colors"
           >
             {{ isObserver ? 'Remove from observing' : 'Remove from federation' }}
           </button>
         </div>
-        <div v-else class="mt-4 p-3 bg-red-400/10 rounded-lg border border-red-400/20">
+        <div v-else class="p-3 bg-red-400/10 rounded-lg border border-red-400/20">
           <p class="text-sm text-red-400 mb-3">{{ isObserver ? 'Stop observing this node?' : 'Remove this node from your federation?' }}</p>
           <div class="flex gap-3">
             <button
@@ -135,6 +138,7 @@
               class="flex-1 px-3 py-1.5 rounded text-sm glass-button glass-button-danger transition-colors font-medium"
             >{{ removing ? 'Removing…' : 'Confirm remove' }}</button>
           </div>
+        </div>
         </div>
       </div>
     </div>

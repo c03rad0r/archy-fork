@@ -50,9 +50,12 @@
           <div class="home-card-shell">
             <div class="home-card-inner p-6 flex flex-col h-full min-h-0">
               <div class="home-card-header flex items-start justify-between mb-4 shrink-0">
-                <div class="home-card-text">
-                  <h2 class="text-xl font-semibold text-white mb-1">{{ t('home.myApps') }}</h2>
-                  <p class="text-sm text-white/70">{{ t('home.myAppsDesc') }}</p>
+                <div class="home-card-text flex items-start gap-4 min-w-0">
+                  <HomeCardIcon kind="apps" />
+                  <div class="min-w-0">
+                    <h2 class="text-xl font-semibold text-white mb-1">{{ t('home.myApps') }}</h2>
+                    <p class="text-sm text-white/70">{{ t('home.myAppsDesc') }}</p>
+                  </div>
                 </div>
                 <RouterLink to="/dashboard/apps" :aria-label="t('home.goToApps')" class="text-white/60 hover:text-white transition-colors">
                   <svg class="w-5 h-5" aria-hidden="true" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" /></svg>
@@ -71,7 +74,7 @@
                     </div>
                   </dl>
                 </div>
-                <div class="p-4 bg-white/5 rounded-lg flex items-center justify-around">
+                <div class="home-quick-launch p-4 bg-white/5 rounded-lg flex items-center justify-around">
                   <button v-for="app in quickLaunchApps" :key="app.id" @click="useAppLauncherStore().openSession(app.id)" class="group" :title="app.name">
                     <div class="w-14 h-14 rounded-xl overflow-hidden transition-all group-hover:-translate-y-1 group-hover:shadow-lg flex items-center justify-center">
                       <img :src="app.icon" :alt="app.name" class="w-full h-full rounded-xl archy-app-icon" @error="handleImageError" />
@@ -92,9 +95,12 @@
           <div class="home-card-shell">
             <div class="home-card-inner p-6 flex flex-col h-full min-h-0">
               <div class="home-card-header flex items-start justify-between mb-4 shrink-0">
-                <div class="home-card-text">
-                  <h2 class="text-xl font-semibold text-white mb-1">{{ t('home.cloud') }}</h2>
-                  <p class="text-sm text-white/70">{{ t('home.cloudDesc') }}</p>
+                <div class="home-card-text flex items-start gap-4 min-w-0">
+                  <HomeCardIcon kind="cloud" />
+                  <div class="min-w-0">
+                    <h2 class="text-xl font-semibold text-white mb-1">{{ t('home.cloud') }}</h2>
+                    <p class="text-sm text-white/70">{{ t('home.cloudDesc') }}</p>
+                  </div>
                 </div>
                 <RouterLink to="/dashboard/cloud" :aria-label="t('home.goToCloud')" class="text-white/60 hover:text-white transition-colors">
                   <svg class="w-5 h-5" aria-hidden="true" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" /></svg>
@@ -141,9 +147,12 @@
           <div class="home-card-shell">
             <div class="home-card-inner p-6 flex flex-col h-full min-h-0">
               <div class="home-card-header flex items-start justify-between mb-4 shrink-0">
-                <div class="home-card-text">
-                  <h2 class="text-xl font-semibold text-white mb-1">{{ t('home.network') }}</h2>
-                  <p class="text-sm text-white/70">{{ t('home.networkDesc') }}</p>
+                <div class="home-card-text flex items-start gap-4 min-w-0">
+                  <HomeCardIcon kind="network" />
+                  <div class="min-w-0">
+                    <h2 class="text-xl font-semibold text-white mb-1">{{ t('home.network') }}</h2>
+                    <p class="text-sm text-white/70">{{ t('home.networkDesc') }}</p>
+                  </div>
                 </div>
                 <RouterLink to="/dashboard/server" :aria-label="t('home.goToNetwork')" class="text-white/60 hover:text-white transition-colors">
                   <svg class="w-5 h-5" aria-hidden="true" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" /></svg>
@@ -190,9 +199,12 @@
           <div class="home-card-shell">
             <div class="home-card-inner p-6 flex flex-col h-full min-h-0">
               <div class="home-card-header flex items-start justify-between mb-4 shrink-0">
-                <div class="home-card-text">
-                  <h2 class="text-xl font-semibold text-white mb-1">{{ t('home.recommendedApps') }}</h2>
-                  <p class="text-sm text-white/70">{{ t('home.recommendedAppsDesc') }}</p>
+                <div class="home-card-text flex items-start gap-4 min-w-0">
+                  <HomeCardIcon kind="recommended" />
+                  <div class="min-w-0">
+                    <h2 class="text-xl font-semibold text-white mb-1">{{ t('home.recommendedApps') }}</h2>
+                    <p class="text-sm text-white/70">{{ t('home.recommendedAppsDesc') }}</p>
+                  </div>
                 </div>
                 <RouterLink to="/dashboard/marketplace" :aria-label="t('home.goToAppStore')" class="text-white/60 hover:text-white transition-colors">
                   <svg class="w-5 h-5" aria-hidden="true" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" /></svg>
@@ -237,9 +249,12 @@
           <div class="home-card-shell">
             <div class="home-card-inner px-6 py-6 flex flex-col h-full min-h-0">
               <div class="flex items-start justify-between mb-2 shrink-0">
-                <div>
-                  <h2 class="text-xl font-semibold text-white/96 mb-1">{{ t('home.quickStartGoals') }}</h2>
-                  <p class="text-sm text-white/60 mb-4">{{ t('home.quickStartDesc') }}</p>
+                <div class="home-card-text flex items-start gap-4 min-w-0">
+                  <HomeCardIcon kind="goals" />
+                  <div class="min-w-0">
+                    <h2 class="text-xl font-semibold text-white/96 mb-1">{{ t('home.quickStartGoals') }}</h2>
+                    <p class="text-sm text-white/60 mb-4">{{ t('home.quickStartDesc') }}</p>
+                  </div>
                 </div>
                 <button @click="dismissQuickStart" aria-label="Dismiss Quick Start" class="text-white/40 hover:text-white/80 transition-colors p-1 -mt-1 -mr-1" title="Dismiss">
                   <svg class="w-5 h-5" aria-hidden="true" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" /></svg>
@@ -305,6 +320,7 @@ import { getHomeRecommendedApps } from './home/homeRecommendations'
 import { summariseHomeApps } from './home/homeApps'
 import EasyHome from '@/components/EasyHome.vue'
 import HomeWalletCard from './home/HomeWalletCard.vue'
+import HomeCardIcon from './home/HomeCardIcon.vue'
 import HomeSystemCard from './home/HomeSystemCard.vue'
 import type { WalletTransaction } from './home/HomeWalletCard.vue'
 
@@ -857,4 +873,13 @@ defineExpose({
 @keyframes btn-pop { 0% { opacity: 0; transform: scale(0.5); border-color: transparent; } 85% { opacity: 1; transform: scale(1); border-color: transparent; } 100% { opacity: 1; transform: scale(1); border-color: rgba(255, 255, 255, 0.18); } }
 .home-card:not(.home-card-animate) .home-card-inner, .home-card:not(.home-card-animate) .home-card-btn { opacity: 1; animation: none; clip-path: none; transform: none; border-color: rgba(255, 255, 255, 0.18); }
 .home-card:not(.home-card-animate) .home-card-shell { border-color: rgba(255, 255, 255, 0.18); }
+</style>
+
+<style scoped>
+.home-quick-launch { container-type: inline-size; }
+@media (min-width: 921px) {
+  @container (max-width: 180px) {
+    .home-quick-launch > button:nth-child(n + 3) { display: none; }
+  }
+}
 </style>

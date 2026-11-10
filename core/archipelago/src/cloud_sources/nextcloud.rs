@@ -165,6 +165,71 @@ impl NextcloudAdapter {
         );
         Ok(url)
     }
+    pub(super) async fn delete(&self, request: &super::handles::StreamRequest) -> Result<()> {
+        ensure!(
+            self.current_account().await? == self.identity.account_id,
+            "Nextcloud account changed"
+        );
+        let url = self.verified_file(request).await?;
+        // Strong entity precondition prevents deleting a replacement at this path.
+        ensure!(
+            request.revision.starts_with('"') && request.revision.ends_with('"'),
+            "File revision unavailable"
+        );
+        self.response_bytes(
+            self.client
+                .delete(url)
+                .header("If-Match", &request.revision),
+            204,
+        )
+        .await?;
+        Ok(())
+    }
+    pub(super) async fn upload(
+        &self,
+        folder: &[String],
+        name: &str,
+        file: tokio::fs::File,
+        length: u64,
+    ) -> Result<()> {
+        ensure!(
+            self.current_account().await? == self.identity.account_id,
+            "Nextcloud account changed"
+        );
+        ensure!(
+            folder.len() <= 63 && folder.iter().map(String::len).sum::<usize>() <= 4096,
+            "Invalid upload folder"
+        );
+        validate_segment(name)?;
+        for segment in folder {
+            validate_segment(segment)?;
+        }
+        let mut path = vec![
+            "remote.php",
+            "dav",
+            "files",
+            self.identity.account_id.as_str(),
+        ];
+        path.extend(folder.iter().map(String::as_str));
+        path.push(name);
+        let response = InstalledTarget::stream_client()?
+            .put(self.target.url(&path)?)
+            .header("authorization", self.authorization.clone())
+            .header("If-None-Match", "*")
+            .header("Content-Length", length)
+            .header("Content-Type", "application/octet-stream")
+            .body(reqwest::Body::wrap_stream(
+                tokio_util::io::ReaderStream::new(file),
+            ))
+            .send()
+            .await?;
+        ensure!(
+            response.status().as_u16() == 201,
+            "Upload refused; check folder permissions or choose a new filename (HTTP {})",
+            response.status().as_u16()
+        );
+        Ok(())
+    }
     pub(super) async fn open_stream(
         &self,
         request: &super::handles::StreamRequest,
@@ -359,6 +424,8 @@ impl NextcloudAdapter {
                     && property(DAV, "getcontenttype")
                         .is_some_and(|mime| super::stream::inline_mime(mime)),
                 download: !row.directory,
+                deletable: !row.directory
+                    && property(OC, "permissions").is_some_and(|v| v.contains('D')),
             });
         }
         paginate_listing(&self.identity, folder, items, page, expected_revision)
@@ -419,6 +486,7 @@ fn paginate_listing(
     let next_page = (offset + PAGE_ITEMS < items.len()).then_some(page + 1);
     let items = items.into_iter().skip(offset).take(PAGE_ITEMS).collect();
     Ok(SourcePage {
+        upload: true,
         items,
         next_page,
         listing_revision: Some(revision),
@@ -874,6 +942,7 @@ mod tests {
                 directory: false,
                 preview: true,
                 download: true,
+                deletable: false,
             })
             .collect();
         (identity, items)

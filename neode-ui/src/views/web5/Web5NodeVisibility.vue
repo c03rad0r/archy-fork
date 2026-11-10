@@ -68,7 +68,7 @@
       </div>
       <!-- min 14rem, otherwise scale with the viewport so a long discovery
            list uses the screen instead of cramming into a fixed 224px box -->
-      <div v-else class="space-y-2 max-h-[max(14rem,45vh)] xl:max-h-none xl:flex-1 xl:min-h-0 overflow-y-auto pr-1">
+      <div v-else v-scroll-fade class="space-y-2 max-h-[max(14rem,45vh)] xl:max-h-none xl:flex-1 xl:min-h-0 overflow-y-auto pr-1">
         <div
           v-for="node in discoveredNodes"
           :key="node.nostr_pubkey"
@@ -138,6 +138,7 @@
 </template>
 
 <script setup lang="ts">
+import { vScrollFade } from '@/directives/scrollFade'
 import Web5CardIcon from './Web5CardIcon.vue'
 import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'

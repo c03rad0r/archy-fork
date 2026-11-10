@@ -322,41 +322,6 @@ html.controller-nav [data-controller-container]:focus {
     overflow-y: visible;
   }
 
-  /* Dashboard content lives inside animated perspective/scroll containers.
-     Chromium/Brave can corrupt backdrop-filter + transformed cards into black
-     square/rectangle layers, so use translucent fills there instead.
-
-     `.home-card-shell` (Home.vue) was missing from this list and kept its own
-     `backdrop-filter: blur(18px)`, producing a second, subtler form of the
-     same corruption: a vertical seam where the blurred backdrop is refreshed
-     on one side and stale on the other. Because the boundary is in SCREEN
-     space, it cut both dashboard cards at the same x and vanished in the gap
-     between them — which is how it was identified from a screenshot
-     (2026-08-03: a lone unpaired brightness step at CSS x=633, present on
-     10/13 sampled rows inside the cards and 2/10 in the gap). It surfaced on
-     hover because a hover repaint is what re-rasterises part of the
-     backdrop. The card's fill is already rgba(0,0,0,0.65) — the same as
-     .glass-card, which renders unblurred here — so dropping the blur also
-     makes the shell consistent with the tiles beside it. */
-  body.dashboard-active .dashboard-scroll-panel .glass-card,
-  body.dashboard-active .dashboard-scroll-panel .home-card-shell,
-  body.dashboard-active .dashboard-scroll-panel .glass,
-  body.dashboard-active .dashboard-scroll-panel .mode-switcher,
-  body.dashboard-active .dashboard-scroll-panel .glass-button,
-  body.dashboard-active .dashboard-scroll-panel input,
-  body.dashboard-active .dashboard-scroll-panel textarea,
-  body.dashboard-active .dashboard-scroll-panel select,
-  .apps-view .glass-card,
-  .apps-view .glass,
-  .apps-view .mode-switcher,
-  .apps-view .glass-button,
-  .apps-view input {
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
-    transform: none;
-    isolation: auto;
-  }
-
   /* Mode switcher - sidebar toggle */
   .mode-switcher {
     display: inline-flex;
@@ -3410,4 +3375,86 @@ select::-ms-expand {
   }
   .home-welcome-title { font-size: clamp(1rem, 6.1vw, 1.875rem); white-space: nowrap; }
   .mobile-back-btn { bottom: calc(var(--mobile-tab-bar-height, 72px) + var(--safe-area-bottom, env(safe-area-inset-bottom, 0px)) + var(--audio-player-height, 0px) + 8px); }
+}
+
+/* Put the glass on the fixed surface itself, as on the bottom nav.
+   A child backdrop cannot sample past the glass-piece animation layer. */
+@media (max-width: 920px) {
+  .mobile-top-tabs {
+    left: max(16px, env(safe-area-inset-left, 0px));
+    right: max(16px, env(safe-area-inset-right, 0px));
+    padding: 0;
+    background: rgba(0, 0, 0, 0.25);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    border-radius: 0.75rem;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    transition: background-color 180ms ease;
+  }
+  .mobile-top-tabs .mobile-tab-controls {
+    background: transparent;
+    border: 0;
+    border-radius: inherit;
+  }
+  .mobile-top-tabs .mode-switcher-btn {
+    min-width: 0;
+    padding-inline: 4px;
+  }
+  .mobile-top-tabs.mobile-top-tabs-scrolled {
+    background: rgba(10, 10, 10, 0.95);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mobile-top-tabs { transition: none; }
+}
+@media (max-width: 400px) {
+  .mobile-top-tabs .mode-switcher-btn { font-size: 0.8125rem; }
+}
+
+@media (min-width: 921px) {
+  #cloud-folder-actions .cloud-toolbar-btn {
+    height: 32px;
+    min-height: 32px;
+    padding: 0 10px;
+    line-height: 1;
+  }
+}
+
+/* Subtle fallback for scroll panes without the intentional scrollbar-hide class. */
+:where(html, body, body *) {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.14) transparent;
+}
+:where(html, body, body *)::-webkit-scrollbar { width: 4px; height: 4px; }
+:where(html, body, body *)::-webkit-scrollbar-track,
+:where(html, body, body *)::-webkit-scrollbar-corner { background: transparent; }
+:where(html, body, body *)::-webkit-scrollbar-thumb { background: rgba(255,255,255,.14); border-radius: 999px; }
+:where(html, body, body *)::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,.24); }
+:where(html, body, body *)::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+
+/* Keep scrolling content on translucent fills: per-card backdrop layers can
+   produce partial repaint seams in Chromium/Brave. This must be unlayered so
+   component styles and mobile blur rules cannot re-enable the filters.
+   Floating navigation and modals are outside the scroll panel and keep blur. */
+body.dashboard-active .dashboard-scroll-panel .discover-principle-card,
+body.dashboard-active .dashboard-scroll-panel .discover-manifesto,
+body.dashboard-active .dashboard-scroll-panel .glass-strong,
+body.dashboard-active .dashboard-scroll-panel .glass-card,
+body.dashboard-active .dashboard-scroll-panel .home-card-shell,
+body.dashboard-active .dashboard-scroll-panel .glass,
+body.dashboard-active .dashboard-scroll-panel .mode-switcher,
+body.dashboard-active .dashboard-scroll-panel .glass-button,
+body.dashboard-active .dashboard-scroll-panel input,
+body.dashboard-active .dashboard-scroll-panel textarea,
+body.dashboard-active .dashboard-scroll-panel select,
+.apps-view .glass-card,
+.apps-view .glass,
+.apps-view .mode-switcher,
+.apps-view .glass-button,
+.apps-view input {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  transform: none;
+  isolation: auto;
 }

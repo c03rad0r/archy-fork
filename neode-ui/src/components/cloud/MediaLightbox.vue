@@ -21,7 +21,7 @@
           </div>
           <FileActionsMenu v-if="currentItem && (fileActions || downloadUrl || downloadFile)" :key="currentItem.path" :name="currentItem.name"
             :download="downloadFile ? signal => downloadFile!(currentItem!.path, signal) : undefined"
-            :download-href="downloadFile ? undefined : downloadUrl?.(currentItem.path)" :can-share="fileActions" :can-delete="fileActions"
+            :download-href="downloadFile ? undefined : downloadUrl?.(currentItem.path)" :can-share="fileActions && (!currentItem.source || currentItem.source.download)" :can-delete="fileActions && (!currentItem.source || currentItem.source.deletable === true)"
             @share="emit('share', currentItem!); close()" @delete="emit('delete', currentItem!); close()" />
           <div class="lightbox-actions">
             <button class="lightbox-btn" :aria-label="expanded ? 'Exit fullscreen' : 'Fullscreen'"

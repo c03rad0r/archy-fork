@@ -7,6 +7,7 @@
  */
 
 import express from 'express'
+import { createCloudSourcesMock } from './mock/cloud-sources.js'
 import cors from 'cors'
 import cookieParser from 'cookie-parser'
 import { WebSocketServer } from 'ws'
@@ -1468,6 +1469,10 @@ const PEER_LIBRARY = [
     description: 'Archipelago Node OS installer ISO · amd64 · SHA256 in release notes.' },
 ]
 
+const cloudSourcesMock = createCloudSourcesMock(PEER_LIBRARY)
+app.put('/api/blob/cloud-source-upload', express.raw({ type: () => true, limit: '100mb' }), (req, res) => cloudSourcesMock.upload(req, res, currentStore()))
+app.get('/api/blob/cloud-source/:handle', (req, res) => cloudSourcesMock.stream(req, res, currentStore()))
+
 /** Deterministic per-peer slice of the library. Each item lives on exactly ONE
  *  peer (slot = library index % 12, matched to the peer's position in this
  *  session's federation list), except a small POPULAR set that also appears on
@@ -1857,6 +1862,7 @@ app.post('/rpc/v1', async (req, res) => {
   }
 
   try {
+    if (method.startsWith('cloud.sources.') || ['content.list-mine', 'content.configure', 'content.remove'].includes(method)) return res.json({ result: cloudSourcesMock.rpc(method, params, currentStore()) })
     switch (method) {
       case 'publishing.status':
         return res.json({ result: mockPublishingStatus() })

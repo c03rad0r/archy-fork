@@ -9,9 +9,12 @@
     <div class="home-card-shell">
       <div class="home-card-inner p-6 flex flex-col h-full min-h-0">
         <div class="home-card-header flex items-start justify-between mb-4 shrink-0">
-          <div class="home-card-text">
-            <h2 class="text-xl font-semibold text-white mb-1">{{ t('home.system') }}</h2>
-            <p class="text-sm text-white/70">{{ uptimeDisplay }}</p>
+          <div class="home-card-text flex items-start gap-4 min-w-0">
+            <HomeCardIcon kind="system" />
+            <div class="min-w-0">
+              <h2 class="text-xl font-semibold text-white mb-1">{{ t('home.system') }}</h2>
+              <p class="text-sm text-white/70">{{ uptimeDisplay }}</p>
+            </div>
           </div>
           <RouterLink to="/dashboard/monitoring?from=home" :aria-label="t('home.goToSettings')" class="text-white/60 hover:text-white transition-colors">
             <svg class="w-5 h-5" aria-hidden="true" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -77,6 +80,7 @@
 </template>
 
 <script setup lang="ts">
+import HomeCardIcon from './HomeCardIcon.vue'
 import { RouterLink } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 

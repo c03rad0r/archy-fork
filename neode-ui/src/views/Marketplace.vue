@@ -6,9 +6,10 @@
       <div ref="marketplaceHeaderRef" class="app-header-desktop mb-4 items-center gap-4 relative">
         <div ref="marketplacePrimaryRef" class="flex-shrink-0">
           <div class="mode-switcher hidden md:inline-flex">
-            <RouterLink to="/dashboard/apps" class="mode-switcher-btn">My Apps</RouterLink>
+            <RouterLink v-if="uiMode.isEasy" to="/dashboard/apps?tab=goals" class="mode-switcher-btn">Goals</RouterLink>
+            <RouterLink to="/dashboard/apps?tab=apps" class="mode-switcher-btn">My Apps</RouterLink>
             <RouterLink to="/dashboard/discover" class="mode-switcher-btn mode-switcher-btn-active">App Store</RouterLink>
-            <RouterLink to="/dashboard/apps?tab=goals" class="mode-switcher-btn">Goals</RouterLink>
+            <RouterLink v-if="!uiMode.isEasy" to="/dashboard/apps?tab=goals" class="mode-switcher-btn">Goals</RouterLink>
             <RouterLink to="/dashboard/apps?tab=web" class="mode-switcher-btn">Web</RouterLink>
           </div>
         </div>
@@ -62,9 +63,10 @@
       <!-- Mobile: categories + search (tabs handled by Dashboard.vue header) -->
       <div class="app-header-mobile mb-4">
         <div class="app-header-inline-tabs mode-switcher mode-switcher-full mb-3">
-          <RouterLink to="/dashboard/apps" class="mode-switcher-btn">My Apps</RouterLink>
+          <RouterLink v-if="uiMode.isEasy" to="/dashboard/apps?tab=goals" class="mode-switcher-btn">Goals</RouterLink>
+          <RouterLink to="/dashboard/apps?tab=apps" class="mode-switcher-btn">My Apps</RouterLink>
           <RouterLink to="/dashboard/discover" class="mode-switcher-btn mode-switcher-btn-active">App Store</RouterLink>
-          <RouterLink to="/dashboard/apps?tab=goals" class="mode-switcher-btn">Goals</RouterLink>
+          <RouterLink v-if="!uiMode.isEasy" to="/dashboard/apps?tab=goals" class="mode-switcher-btn">Goals</RouterLink>
             <RouterLink to="/dashboard/apps?tab=web" class="mode-switcher-btn">Web</RouterLink>
         </div>
         <div class="flex items-center gap-2 mb-3">
@@ -166,6 +168,8 @@ let marketplaceAnimationDone = false
 </script>
 
 <script setup lang="ts">
+import { useUIModeStore } from '@/stores/uiMode'
+const uiMode = useUIModeStore()
 import { useStickyAppsHeader } from '@/composables/useStickyAppsHeader'
 import { normalizeStoreApps } from './apps/serviceNames'
 import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'

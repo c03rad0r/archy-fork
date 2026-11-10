@@ -21,7 +21,7 @@ async function start(kind: string) {
  const store = useCloudStore()
  const w = kind === 'viewer' ? mount(MediaLightbox, { props: { items: [item('/folder/photo.jpg'), item('/other/photo.jpg')], startIndex: 0, show: true, fetchBlobUrl: async () => 'blob:preview', downloadFile: store.downloadFile }, global: { plugins: [pinia] }, attachTo: document.body }) : mount(kind.startsWith('list') ? FileCard : FileCardGrid, { props: { item: item() }, global: { plugins: [pinia] }, attachTo: document.body })
  wrappers.push(w); await flushPromises()
- if (kind.endsWith('document')) { await w.trigger('click'); await flushPromises() }
+ if (kind.endsWith('document')) { await w.get('[role="button"][aria-label="report.pdf"]').trigger('click'); await flushPromises() }
  else { (document.querySelector('.file-actions-trigger') as HTMLButtonElement).click(); await flushPromises(); button('Download').click(); await flushPromises() }
  return w
 }

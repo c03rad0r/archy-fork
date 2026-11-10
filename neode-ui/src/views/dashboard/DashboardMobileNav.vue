@@ -2,23 +2,24 @@
   <!-- Persistent Mobile Tabs for Apps/Marketplace -->
   <div
     v-if="showAppsTabs && !isAppSessionActive"
-    class="md:hidden fixed top-0 left-0 right-0 z-40 px-4 pb-2 glass-piece mobile-top-tabs"
-    :class="{ 'glass-throw-mobile-tabs': showZoomIn }"
-    style="background: rgba(0, 0, 0, 0.25); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); transform: translateZ(0); padding-top: calc(var(--safe-area-top, env(safe-area-inset-top, 0px)) + 16px);"
+    class="md:hidden fixed left-0 right-0 z-40 px-4 glass-piece mobile-top-tabs"
+    :class="{ 'glass-throw-mobile-tabs': showZoomIn, 'mobile-top-tabs-scrolled': topTabsScrolled }"
+    style="top: calc(var(--safe-area-top, env(safe-area-inset-top, 0px)) + 12px);"
   >
     <div class="mode-switcher mode-switcher-full mobile-tab-controls">
+      <RouterLink v-if="uiMode.isEasy" to="/dashboard/apps?tab=goals" class="mode-switcher-btn" :class="{ 'mode-switcher-btn-active': route.query.tab === 'goals' || (uiMode.isEasy && route.path === '/dashboard/apps' && !route.query.tab) || isGoalRoute(route.path) }">Goals</RouterLink>
       <RouterLink
-        to="/dashboard/apps"
+        to="/dashboard/apps?tab=apps"
         class="mode-switcher-btn"
-        :class="{ 'mode-switcher-btn-active': (route.path === '/dashboard/apps' || route.path.startsWith('/dashboard/apps/')) && !['goals', 'web', 'services'].includes(String(route.query.tab)) && route.query.tab !== 'websites' }"
-        @click.prevent="router.push({ path: '/dashboard/apps', query: {} })"
+        :class="{ 'mode-switcher-btn-active': (route.path === '/dashboard/apps' || route.path.startsWith('/dashboard/apps/')) && !(uiMode.isEasy && !route.query.tab) && !['goals', 'web', 'services'].includes(String(route.query.tab)) && route.query.tab !== 'websites' }"
+        @click.prevent="router.push({ path: '/dashboard/apps', query: { tab: 'apps' } })"
       >My Apps</RouterLink>
       <RouterLink
         to="/dashboard/discover"
         class="mode-switcher-btn"
         :class="{ 'mode-switcher-btn-active': route.path === '/dashboard/marketplace' || route.path.startsWith('/dashboard/marketplace/') || route.path === '/dashboard/discover' }"
       >App Store</RouterLink>
-      <RouterLink to="/dashboard/apps?tab=goals" class="mode-switcher-btn" :class="{ 'mode-switcher-btn-active': route.query.tab === 'goals' || isGoalRoute(route.path) }">Goals</RouterLink>
+      <RouterLink v-if="!uiMode.isEasy" to="/dashboard/apps?tab=goals" class="mode-switcher-btn" :class="{ 'mode-switcher-btn-active': route.query.tab === 'goals' || (uiMode.isEasy && route.path === '/dashboard/apps' && !route.query.tab) || isGoalRoute(route.path) }">Goals</RouterLink>
       <RouterLink
         to="/dashboard/apps?tab=web"
         class="mode-switcher-btn"
@@ -31,10 +32,9 @@
   <!-- Persistent Mobile Tabs for Network/Cloud -->
   <div
     v-if="showNetworkTabs && !isAppSessionActive"
-    class="md:hidden fixed left-0 right-0 z-40 px-4 pb-2 glass-piece mobile-top-tabs"
-    :class="{ 'glass-throw-mobile-tabs-2': showZoomIn }"
-    style="background: rgba(0, 0, 0, 0.25); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); transform: translateZ(0);"
-    :style="{ top: showAppsTabs ? '80px' : '0', paddingTop: showAppsTabs ? '16px' : 'calc(var(--safe-area-top, env(safe-area-inset-top, 0px)) + 16px)' }"
+    class="md:hidden fixed left-0 right-0 z-40 px-4 glass-piece mobile-top-tabs"
+    :class="{ 'glass-throw-mobile-tabs-2': showZoomIn, 'mobile-top-tabs-scrolled': topTabsScrolled }"
+    :style="{ top: `calc(var(--safe-area-top, env(safe-area-inset-top, 0px)) + ${showAppsTabs ? 72 : 12}px)` }"
   >
     <div class="mode-switcher mode-switcher-full mobile-tab-controls">
       <RouterLink
@@ -61,8 +61,9 @@
   </div>
 
   <div v-if="showSettingsTabs && !isAppSessionActive"
-    class="md:hidden fixed top-0 left-0 right-0 z-40 px-4 pb-2 glass-piece mobile-top-tabs"
-    style="background: rgba(0,0,0,0.25); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); padding-top: calc(var(--safe-area-top, env(safe-area-inset-top, 0px)) + 16px);">
+    :class="{ 'mobile-top-tabs-scrolled': topTabsScrolled }"
+    class="md:hidden fixed left-0 right-0 z-40 px-4 glass-piece mobile-top-tabs"
+    style="top: calc(var(--safe-area-top, env(safe-area-inset-top, 0px)) + 12px);">
     <nav class="mode-switcher mode-switcher-full mobile-tab-controls" aria-label="Settings categories">
       <RouterLink v-for="tab in SETTINGS_TABS" :key="tab.id" :to="{ path: '/dashboard/settings', query: { tab: tab.id } }"
         class="mode-switcher-btn" :class="{ 'mode-switcher-btn-active': settingsTab(route.query.tab) === tab.id }"
@@ -150,6 +151,20 @@ const appLauncher = useAppLauncherStore()
 const uiMode = useUIModeStore()
 
 const mobileTabBar = ref<HTMLElement | null>(null)
+const topTabsScrolled = ref(false)
+function updateTopTabsScrolled(event?: Event) {
+  const target = event?.target
+  if (target instanceof HTMLElement) {
+    // Listen only to page scrolling, not carousels or a modal's scroll area.
+    if (!target.matches('.dashboard-scroll-panel, .mesh-left, .mesh-mobile-tools, .mesh-chat-messages')) return
+    if (!target.getClientRects().length) return
+    topTabsScrolled.value = target.scrollTop > 0
+    return
+  }
+  const panels = Array.from(document.querySelectorAll<HTMLElement>('.dashboard-scroll-panel'))
+  const visible = panels.filter(panel => panel.getClientRects().length)
+  topTabsScrolled.value = (visible.at(-1)?.scrollTop ?? 0) > 0
+}
 const MOBILE_LAYOUT_MAX_WIDTH = 920
 const viewportWidth = ref(typeof window === 'undefined' ? 1024 : window.innerWidth)
 
@@ -175,7 +190,8 @@ const showNetworkTabs = computed(() => {
 
 const showSettingsTabs = computed(() => viewportWidth.value <= MOBILE_LAYOUT_MAX_WIDTH && route.path === '/dashboard/settings')
 
-// Top padding for content div to clear fixed mobile tab overlays.
+// Top clearance: 12px inset + 52px tab group + 12px content gap.
+// A second row adds 52px + an 8px gap.
 // Includes safe area inset for Android (read from CSS custom property set by WebView).
 const safeAreaTop = ref(0)
 
@@ -188,8 +204,8 @@ function readSafeAreaTop() {
 const mobileTabPaddingTop = computed(() => {
   if (typeof window === 'undefined' || viewportWidth.value > MOBILE_LAYOUT_MAX_WIDTH) return 0
   const sat = safeAreaTop.value
-  if (showAppsTabs.value && showNetworkTabs.value) return 160 + sat
-  if (showAppsTabs.value || showNetworkTabs.value || showSettingsTabs.value) return 80 + sat
+  if (showAppsTabs.value && showNetworkTabs.value) return 136 + sat
+  if (showAppsTabs.value || showNetworkTabs.value || showSettingsTabs.value) return 76 + sat
   return 0
 })
 
@@ -238,6 +254,8 @@ function onInsetsInjected() {
 }
 
 onMounted(() => {
+  document.addEventListener('scroll', updateTopTabsScrolled, { capture: true, passive: true })
+  updateTopTabsScrolled()
   updateTabBarHeight()
   // Re-measure after the first paint: on mount the bar may not have its final
   // laid-out height yet (fonts/safe-area padding still settling), which would
@@ -258,13 +276,16 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  document.removeEventListener('scroll', updateTopTabsScrolled, true)
   window.removeEventListener('resize', onResize)
   window.removeEventListener('archy-insets', onInsetsInjected)
 })
 
 // Re-measure on route changes
-watch(() => route.path, () => {
+watch(() => route.fullPath, () => {
+  topTabsScrolled.value = false
   nextTick(() => {
+    updateTopTabsScrolled()
     updateTabBarHeight()
   })
 })

@@ -340,6 +340,9 @@
 }
 
 @media (max-width: 920px) {
+  .mesh-left, .mesh-mobile-tools, .mesh-chat-card.mesh-chat-card-active {
+    top: calc(var(--safe-area-top, env(safe-area-inset-top, 0px)) + 76px);
+  }
   .mesh-view {
     padding-left: 0;
     padding-right: 0;

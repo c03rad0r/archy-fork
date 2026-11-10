@@ -29,7 +29,7 @@
           <input
             v-model="searchQuery"
             type="text"
-            :placeholder="activeTab === 'libraries' ? 'Search files loaded in this library…' : 'Search your files and peer files…'"
+            placeholder="Search your files and peer files…"
             aria-label="Search files"
             data-controller-no-submit
             class="app-header-search min-w-0 flex-1 text-white placeholder-white/50 focus:outline-none transition-colors"
@@ -64,7 +64,7 @@
         <input
           v-model="searchQuery"
           type="text"
-          :placeholder="activeTab === 'libraries' ? 'Search files loaded in this library…' : 'Search your files and peer files…'"
+          placeholder="Search your files and peer files…"
           aria-label="Search files"
           data-controller-no-submit
           class="app-header-search w-full min-w-0 text-white placeholder-white/50 focus:outline-none transition-colors"
@@ -73,8 +73,11 @@
     </div>
 
     <!-- ═════════════ Search results (any tab, when a query is active) ═════════════ -->
-    <SourceLibraries v-if="activeTab === 'libraries'" :search="searchQuery" :category="selectedCategory" />
+    <SourceLibraries v-if="activeTab === 'libraries'" />
     <div v-else-if="searchActive">
+      <p v-if="connected.indexing" class="text-sm text-white/50 mb-3">Loading files from your connected apps…</p>
+      <p v-if="connected.error" role="alert" class="text-sm text-amber-300 mb-3">{{ connected.error }}</p>
+      <p v-for="(error, id) in connected.errors" :key="id" role="alert" class="text-sm text-amber-300 mb-3">{{ error }}</p>
       <div v-if="searching" class="glass-card p-8 text-center text-white/50 text-sm flex items-center justify-center gap-3">
         <svg class="animate-spin h-4 w-4" fill="none" viewBox="0 0 24 24">
           <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
@@ -127,13 +130,13 @@
         </svg>
         Loading your files…
       </div>
-      <div v-else-if="!fileBrowserRunning" class="glass-card p-8 text-center">
-        <p class="text-white/60 mb-3">File Browser provides local folders. You can also connect a Nextcloud or Immich account in Libraries independently.</p>
+      <div v-else-if="!fileBrowserRunning && !connected.sources.length" class="glass-card p-8 text-center">
+        <p class="text-white/60 mb-3">File Browser provides local folders. You can also connect a Nextcloud or Immich account in Connect independently.</p>
         <RouterLink to="/dashboard/marketplace" class="glass-button inline-flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-medium">
           Open App Store
         </RouterLink>
       </div>
-      <div v-else-if="filteredMyFiles.length === 0" class="glass-card p-8 text-center text-white/40 text-sm">
+      <div v-else-if="filteredMyFiles.length === 0 && !connected.indexing" class="glass-card p-8 text-center text-white/40 text-sm">
         {{ selectedCategory === 'all' ? 'No files yet — upload some from the Folders tab.' : 'No files in this category.' }}
       </div>
       <div v-else class="cloud-file-list">
@@ -147,6 +150,9 @@
           @preview="(p: string) => handlePreview(p, filteredMyFiles)"
         />
       </div>
+
+      <p v-if="connected.indexing" class="text-sm text-white/50 mt-3">Loading files from your connected apps…</p>
+      <p v-for="(error, id) in connected.errors" :key="id" role="alert" class="text-sm text-amber-300 mt-3">{{ error }}</p>
     </div>
 
     <!-- ═════════════ Paid Files tab — everything this node has purchased ═════════════
@@ -241,7 +247,65 @@
     <!-- ═════════════ Folders — section (+ peer) cards ═════════════ -->
     <div v-else class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
       <div
-        v-for="section in contentSections"
+        v-for="section in contentSections.filter(section => section.id !== 'files')"
+        :key="section.id"
+        data-controller-container
+        tabindex="0"
+        class="glass-card p-6 cursor-pointer transition-all hover:-translate-y-1 hover:bg-white/10"
+        @click="openSection(section)"
+      >
+        <div class="flex items-center gap-4 mb-4">
+          <div class="flex-shrink-0 w-12 h-12 rounded-xl flex items-center justify-center" :class="section.iconBg">
+            <svg class="w-7 h-7" :class="section.iconColor" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path
+                v-for="(path, index) in section.iconPaths"
+                :key="index"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                stroke-width="2"
+                :d="path"
+              />
+            </svg>
+          </div>
+          <div class="flex-1 min-w-0">
+            <h3 class="text-lg font-semibold text-white mb-0.5 truncate">{{ section.name }}</h3>
+            <p class="text-xs text-white/50">{{ section.description }}</p>
+          </div>
+          <!-- Arrow indicator -->
+          <svg class="w-5 h-5 text-white/30" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" />
+          </svg>
+        </div>
+
+        <!-- App status -->
+        <div class="flex items-center gap-2 text-xs">
+          <span
+            class="inline-flex items-center gap-1.5 px-2 py-1 rounded-full"
+            :class="isAppRunning(section.appId) ? 'bg-green-500/15 text-green-400' : 'bg-white/5 text-white/40'"
+          >
+            <span class="w-1.5 h-1.5 rounded-full" :class="isAppRunning(section.appId) ? 'bg-green-400' : 'bg-white/30'"></span>
+            {{ section.appLabel }}
+          </span>
+          <span v-if="!isAppRunning(section.appId)" class="text-white/30">Not installed</span>
+          <span v-else-if="countsLoading" class="text-white/30 animate-pulse">Loading...</span>
+          <span v-else-if="sectionCounts[section.id] !== undefined" class="text-white/30">{{ sectionCounts[section.id] }} items</span>
+        </div>
+      </div>
+
+      <RouterLink v-for="source in connected.sources" :key="source.connection_id"
+        :to="{ name: 'source-folder', params: { connectionId: source.connection_id } }"
+        class="glass-card p-6 block min-w-0 hover:bg-white/10 transition-colors" data-source-folder>
+        <div class="flex items-center gap-4 mb-4">
+          <img :src="source.identity?.kind === 'immich' ? '/assets/img/app-icons/immich.png' : '/assets/img/app-icons/nextcloud.webp'" alt="" class="w-12 h-12 rounded-xl object-contain shrink-0" />
+          <div class="min-w-0 flex-1"><h3 class="text-lg font-semibold text-white">{{ sourceAppName(source.identity?.kind) }} Files</h3><p class="text-xs text-white/50 truncate">{{ source.identity?.account_id }}</p></div>
+          <svg class="w-5 h-5 text-white/40" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7" stroke-width="2" /></svg>
+        </div>
+        <span class="text-xs" :class="source.error ? 'text-red-400' : 'text-emerald-400'">{{ source.error || 'Connected' }}</span>
+        <span class="text-xs text-white/40 ml-2">{{ connected.filesBySource[source.connection_id]?.length ?? 0 }} files</span>
+      </RouterLink>
+
+      <div
+        v-for="section in contentSections.filter(section => section.id === 'files')"
         :key="section.id"
         data-controller-container
         tabindex="0"
@@ -392,11 +456,11 @@
 
     <!-- Not Installed Hint (Folders tab only — My Files has its own) -->
     <div v-if="!fileBrowserRunning && !searchActive && activeTab === 'folders'" class="glass-card p-8 mt-6 text-center">
-      <p class="text-white/60 mb-3">File Browser provides local folders. You can also connect a Nextcloud or Immich account in Libraries independently.</p>
+      <p class="text-white/60 mb-3">File Browser provides local folders. You can also connect a Nextcloud or Immich account in Connect independently.</p>
       <RouterLink to="/dashboard/marketplace" class="glass-button inline-flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-medium">
         Open App Store
       </RouterLink>
-      <button class="glass-button ml-3 px-5 py-2.5 rounded-lg text-sm font-medium" @click="activeTab = 'libraries'">Open Libraries</button>
+      <button class="glass-button ml-3 px-5 py-2.5 rounded-lg text-sm font-medium" @click="activeTab = 'libraries'">Open Connect</button>
     </div>
 
     <!-- Share with peers -->
@@ -454,6 +518,9 @@ import { useAudioPlayer } from '../composables/useAudioPlayer'
 import { usePaidItemViewer, paidItemKey } from '../composables/usePaidItemViewer'
 import FileCard from '../components/cloud/FileCard.vue'
 import SourceLibraries from '../components/cloud/SourceLibraries.vue'
+import { sourceFile } from '@/api/source-files'
+import { useCloudSourcesStore, sourceAppName } from '@/stores/cloudSources'
+const connected = useCloudSourcesStore()
 import ShareModal from '../components/cloud/ShareModal.vue'
 import MediaLightbox from '../components/cloud/MediaLightbox.vue'
 
@@ -488,7 +555,7 @@ const TABS: Array<{ id: TabId; name: string }> = [
   { id: 'mine', name: 'My Files' },
   { id: 'peers', name: 'Peer Files' },
   { id: 'paid', name: 'Paid Files' },
-  { id: 'libraries', name: 'Libraries' },
+  { id: 'libraries', name: 'Connect' },
 ]
 const CATEGORIES: Array<{ id: CategoryId; name: string }> = [
   { id: 'all', name: 'All' },
@@ -526,9 +593,9 @@ async function viewPaidItem(it: PaidItem) {
 watch(activeTab, (t) => { if (t === 'paid') void loadPaidItems() })
 
 const selectedCategory = ref<CategoryId>(cloudSelection(route.query).category as CategoryId)
-watch(() => route.query, query => {
+watch([() => route.query.tab, () => route.query.category], () => {
   if (route.name !== 'cloud') return
-  const selection = cloudSelection(query)
+  const selection = cloudSelection(route.query)
   activeTab.value = selection.tab as TabId
   selectedCategory.value = selection.category as CategoryId
 })
@@ -536,7 +603,7 @@ const connectionEntry = computed(() => ({ name: 'federation', query: { view: 'di
 const searchQuery = ref('')
 const searchActive = computed(() => searchQuery.value.trim().length > 0)
 // Categories narrow file LISTS; the Folders tab is already organized by kind.
-const showCategories = computed(() => activeTab.value !== 'folders' || searchActive.value)
+const showCategories = computed(() => activeTab.value !== 'libraries' && (activeTab.value !== 'folders' || searchActive.value))
 
 interface PeerNode {
   did: string
@@ -679,7 +746,7 @@ const myFilesResource = useCachedResource<FileBrowserItem[]>({
   persist: false,
   immediate: false, // loaded when the My Files tab (or search) needs it
 })
-const myFiles = computed(() => myFilesResource.entry.data ?? [])
+const myFiles = computed(() => [...(myFilesResource.entry.data ?? []), ...connected.files.map(sourceFile)])
 const myFilesLoading = computed(() => myFilesResource.entry.loadState === 'loading')
 
 /** Depth-limited walk of the section folders; flat file list, capped. */
@@ -961,6 +1028,7 @@ let searchTimer: ReturnType<typeof setTimeout> | null = null
 let searchSeq = 0
 
 watch(searchQuery, () => {
+  if (searchActive.value && activeTab.value === 'libraries') activeTab.value = 'mine'
   if (searchTimer) clearTimeout(searchTimer)
   if (!searchActive.value) { searchResults.value = []; searching.value = false; return }
   searching.value = true
@@ -1001,10 +1069,14 @@ async function runSearch() {
   }
 }
 
+const combinedSearchResults = computed(() => [
+  ...searchResults.value.filter(result => !result.item?.source),
+  ...connected.files.filter(item => item.name.toLowerCase().includes(searchQuery.value.trim().toLowerCase())).map(item => ({ key: sourceFile(item).path, name: item.name, detail: sourceAppName(item.source.kind), category: categoryOf(item.mime_type || item.name), item: sourceFile(item) })),
+])
 const filteredSearchResults = computed(() =>
   selectedCategory.value === 'all'
-    ? searchResults.value
-    : searchResults.value.filter(r => r.category === selectedCategory.value),
+    ? combinedSearchResults.value
+    : combinedSearchResults.value.filter(r => r.category === selectedCategory.value),
 )
 
 /** Own-file items among the current search results (lightbox context). */
@@ -1079,6 +1151,7 @@ function loadCounts() {
 // KeepAlive round-trip, exactly as before.
 let cloudFreshMount = true
 async function syncOnEntry() {
+  void connected.refresh()
   loadCounts()
   await loadPeers()
   // Warm the per-peer browse cache in the background: peer cards get their

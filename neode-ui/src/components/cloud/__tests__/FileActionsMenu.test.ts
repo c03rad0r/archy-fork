@@ -34,11 +34,26 @@ describe('authenticated download wiring', () => {
 
 describe('visible file actions', () => {
  for (const card of [FileCard, FileCardGrid]) {
+  it(`${card.__name} keeps its whole action column separate from playback`, async () => {
+   const item = { name: 'song.mp3', path: '/song.mp3', extension: 'mp3', isDir: false, size: 123, modified: '2026-11-10' }
+   const w = render(card, { item })
+   await w.find('.cloud-card-action-zone').trigger('click')
+   expect(w.emitted('play')).toBeUndefined()
+   await w.find('.file-actions-trigger').trigger('click'); await flushPromises()
+   expect(document.querySelector('.file-actions-panel')).toBeTruthy()
+   expect(w.emitted('play')).toBeUndefined()
+   action('Close menu').click(); await flushPromises()
+   await w.find('.cloud-file-primary').trigger('click')
+   expect(w.emitted('play')).toEqual([['/song.mp3', 'song.mp3']])
+  })
+ }
+
+ for (const card of [FileCard, FileCardGrid]) {
   it(`${card.__name} document click opens a cancellable authenticated download without navigation`, async () => {
    let signal!: AbortSignal
    downloadFile.mockImplementation((_path, s) => { signal = s; return new Promise<void>((_resolve, reject) => s.addEventListener('abort', () => reject(new DOMException('Cancelled', 'AbortError')))) })
    const item = { name: 'report.pdf', path: '/report.pdf', extension: 'pdf', isDir: false, size: 123, modified: '2026-10-05' }
-   const w = render(card, { item }); await w.trigger('click'); await flushPromises()
+   const w = render(card, { item }); await w.find('.cloud-file-primary').trigger('click'); await flushPromises()
    expect(downloadFile).toHaveBeenCalledWith('/report.pdf', expect.any(AbortSignal))
    expect(document.querySelector('.file-actions-panel a')).toBeNull()
    action('Cancel download').click(); await flushPromises()

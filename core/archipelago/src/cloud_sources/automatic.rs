@@ -1,0 +1,154 @@
+//! Owner-requested discovery of installed file apps. Authorization is minted
+//! inside the verified runtime, never by guessing a password or bypassing HTTP.
+use super::{
+    store, ConfiguredSource, InstalledTarget, SourceCredential, SourceIdentity, SourceKind,
+};
+use anyhow::{ensure, Context, Result};
+use serde::Serialize;
+use std::{path::Path, process::Stdio, time::Duration};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+#[derive(Serialize)]
+pub(crate) struct SetupIssue {
+    pub kind: SourceKind,
+    pub message: &'static str,
+}
+
+async fn provision(target: &InstalledTarget) -> Result<SourceCredential> {
+    let mut command = tokio::process::Command::new("podman");
+    command.args(["exec", "-i"]);
+    let script = match target.kind {
+        SourceKind::Nextcloud => {
+            command.args([
+                "--user",
+                "www-data",
+                "--workdir",
+                "/var/www/html",
+                &target.runtime_id,
+                "php",
+            ]);
+            include_str!("provision/nextcloud.php")
+        }
+        SourceKind::Immich => {
+            command.args([
+                "--workdir",
+                "/usr/src/app/server",
+                &target.runtime_id,
+                "node",
+            ]);
+            include_str!("provision/immich.cjs")
+        }
+    };
+    command
+        .kill_on_drop(true)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    tokio::time::timeout(Duration::from_secs(45), async {
+        let mut child = command
+            .spawn()
+            .context("Cloud authorization service unavailable")?;
+        let mut input = child
+            .stdin
+            .take()
+            .context("Cloud authorization input unavailable")?;
+        input.write_all(script.as_bytes()).await?;
+        drop(input);
+        let mut output = zeroize::Zeroizing::new(Vec::new());
+        child
+            .stdout
+            .take()
+            .context("Cloud authorization output unavailable")?
+            .take(65537)
+            .read_to_end(&mut output)
+            .await?;
+        ensure!(
+            output.len() <= 65536,
+            "Invalid Cloud authorization response"
+        );
+        ensure!(
+            child.wait().await?.success(),
+            "App account setup is required"
+        );
+        serde_json::from_slice(&output)
+            .map_err(|_| anyhow::anyhow!("Invalid Cloud authorization response"))
+    })
+    .await
+    .context("Cloud authorization timed out")?
+}
+
+async fn verify(target: InstalledTarget, credential: &SourceCredential) -> Result<SourceIdentity> {
+    match credential {
+        SourceCredential::Nextcloud { login, password } => {
+            Ok(super::NextcloudAdapter::connect(target, login, password)
+                .await?
+                .identity()
+                .clone())
+        }
+        SourceCredential::Immich { key } => Ok(super::ImmichAdapter::connect(target, key)
+            .await?
+            .identity()
+            .clone()),
+    }
+}
+
+pub(crate) async fn discover(
+    data_dir: &Path,
+    orchestrator: &dyn crate::container::ContainerOrchestrator,
+    reconnect: Option<SourceKind>,
+) -> Result<(Vec<ConfiguredSource>, Vec<SetupIssue>)> {
+    let _mutation = super::CONNECTION_MUTATION.lock().await;
+    let mut issues = Vec::new();
+    for kind in [SourceKind::Nextcloud, SourceKind::Immich] {
+        if reconnect.is_some_and(|selected| selected != kind) {
+            continue;
+        }
+        if reconnect.is_none() && store::automatic_disabled(data_dir, kind).await? {
+            continue;
+        }
+        let target = match InstalledTarget::resolve(kind, orchestrator).await {
+            Ok(target) => target,
+            Err(_) => {
+                if reconnect == Some(kind) {
+                    issues.push(SetupIssue {
+                        kind,
+                        message: "Start this installed app, then try again.",
+                    });
+                }
+                continue;
+            }
+        };
+        let connections = store::connection_ids(data_dir).await?;
+        let mut already_connected = false;
+        for id in &connections {
+            if let Ok(record) = store::load_connection(data_dir, id).await {
+                if record.identity.kind == kind {
+                    // Do not silently replace a selected account after an app
+                    // reinstall, or create another connection to its admin.
+                    already_connected = true;
+                    break;
+                }
+            }
+        }
+        if already_connected {
+            continue;
+        }
+        ensure!(connections.len() < 64, "Cloud source limit exceeded");
+        let result: Result<()> = async {
+            let credential = provision(&target).await?;
+            let identity = verify(target, &credential).await?;
+            store::save(
+                data_dir,
+                &store::ConnectionRecord::new(identity, credential),
+            )
+            .await?;
+            store::set_automatic_disabled(data_dir, kind, false).await?;
+            Ok(())
+        }
+        .await;
+        if result.is_err() {
+            issues.push(SetupIssue { kind, message: "Finish account setup in this app, then reconnect. If it has multiple administrators, choose an account using advanced setup." });
+        }
+    }
+    Ok((super::configured(data_dir).await?, issues))
+}

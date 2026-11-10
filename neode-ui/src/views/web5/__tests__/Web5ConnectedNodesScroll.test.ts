@@ -48,6 +48,7 @@ vi.mock('@/composables/useModalKeyboard', () => ({
 describe('Web5ConnectedNodes scroll contract (UIFIX-02)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
     sessionStorage.clear()
   })
 
@@ -86,7 +87,7 @@ describe('Web5ConnectedNodes scroll contract (UIFIX-02)', () => {
     expect(classes).toContain('flex')
     expect(classes).toContain('flex-col')
     expect(classes).toContain('min-h-0')
-    expect(classes).toContain('xl:min-h-[40rem]')
+    expect(classes).toContain('web5-peer-card')
   })
 
   it('still renders the empty-state row for each pane when the node list is empty', () => {

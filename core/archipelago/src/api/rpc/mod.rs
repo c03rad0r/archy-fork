@@ -7,6 +7,7 @@ mod backup_rpc;
 mod bitcoin;
 pub(crate) mod bitcoin_relay;
 mod cloud_sources;
+mod cloud_source_snapshot;
 mod container;
 mod content;
 mod credentials;

@@ -29,7 +29,7 @@
            than the others, so it gets a heavier scrim for text contrast. -->
       <div
         class="absolute inset-0 pointer-events-none bg-black dashboard-image-overlay transition-opacity duration-500"
-        :class="route.path === '/dashboard/settings' || route.path.startsWith('/dashboard/settings/') ? 'opacity-80' : isWeb5Bg ? 'opacity-50' : 'opacity-20'"
+        :class="route.path === '/dashboard/settings' || route.path.startsWith('/dashboard/settings/') ? 'opacity-80' : isWeb5Bg ? 'opacity-75' : 'opacity-20'"
         style="z-index: 10;"
       />
 
@@ -112,6 +112,8 @@
 </template>
 
 <script setup lang="ts">
+import { useUIModeStore } from '@/stores/uiMode'
+const uiMode = useUIModeStore()
 import { SETTINGS_TABS, settingsTab } from './settings/settingsTabs'
 import { computed, ref, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
@@ -208,7 +210,7 @@ function activateMainScroll() {
 // Only active while the matching tab strip is actually showing (mobile).
 type TabTarget = { key: string; to: { path: string; query: Record<string, string> } }
 const APPS_TABS: TabTarget[] = [
-  { key: 'myapps', to: { path: '/dashboard/apps', query: {} } },
+  { key: 'myapps', to: { path: '/dashboard/apps', query: { tab: 'apps' } } },
   { key: 'store', to: { path: '/dashboard/discover', query: {} } },
   { key: 'goals', to: { path: '/dashboard/apps', query: { tab: 'goals' } } },
   { key: 'services', to: { path: '/dashboard/apps', query: { tab: 'web' } } },
@@ -221,7 +223,7 @@ const NET_TABS: TabTarget[] = [
 ]
 
 function activeAppsKey(): string {
-  if (route.query.tab === 'goals') return 'goals'
+  if (route.query.tab === 'goals' || (uiMode.isEasy && route.path === '/dashboard/apps' && !route.query.tab)) return 'goals'
   if (route.query.tab === 'web' || route.query.tab === 'services' || route.query.tab === 'websites') return 'services'
   if (route.path.includes('/marketplace') || route.path.includes('/discover')) return 'store'
   if (route.path === '/dashboard/apps' || route.path.startsWith('/dashboard/apps')) return 'myapps'
@@ -268,7 +270,7 @@ function onContentTouchEnd(e: TouchEvent) {
   if (!nav) return
   let tabs: TabTarget[] | null = null
   let activeKey = ''
-  if (nav.showAppsTabs) { tabs = APPS_TABS; activeKey = activeAppsKey() }
+  if (nav.showAppsTabs) { tabs = uiMode.isEasy ? [...APPS_TABS.filter(tab => tab.key === 'goals'), ...APPS_TABS.filter(tab => tab.key !== 'goals')] : APPS_TABS; activeKey = activeAppsKey() }
   else if (nav.showNetworkTabs) { tabs = NET_TABS; activeKey = activeNetKey() }
   else if (nav.showSettingsTabs) { tabs = SETTINGS_TABS.map(tab => ({ key: tab.id, to: { path: '/dashboard/settings', query: { tab: tab.id } } })); activeKey = settingsTab(route.query.tab) }
   if (!tabs) return

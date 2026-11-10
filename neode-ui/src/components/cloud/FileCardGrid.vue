@@ -1,13 +1,5 @@
 <template>
-  <div
-    role="button"
-    @keydown.enter.self.prevent="handleClick"
-    @keydown.space.self.prevent="handleClick"
-    class="cloud-grid-card group"
-    data-controller-container
-    tabindex="0"
-    @click="handleClick"
-  >
+  <div class="cloud-grid-card group" data-controller-container>
     <!-- Cover / Thumbnail area -->
     <div class="cloud-grid-card-cover">
       <!-- Image thumbnail -->
@@ -50,7 +42,6 @@
         v-if="isAudio || isVideo"
         class="cloud-grid-card-play"
         :class="{ 'cloud-grid-card-play-active': isCurrentlyPlaying }"
-        @click.stop="isVideo ? emit('preview', item.path) : emit('play', item.path, item.name)"
       >
         <span class="cloud-grid-card-play-btn">
           <svg v-if="!isCurrentlyPlaying" class="w-8 h-8 text-white" fill="currentColor" viewBox="0 0 24 24">
@@ -81,16 +72,22 @@
         </span>
       </div>
 
+      <div class="cloud-file-primary" role="button" tabindex="0" data-controller-primary
+        :aria-label="item.name" @click="handleClick"
+        @keydown.enter.self.prevent="handleClick" @keydown.space.self.prevent="handleClick" />
+      <div class="cloud-card-action-zone" @click.stop @pointerdown.stop @keydown.stop>
       <FileActionsMenu ref="actions" :key="item.path" class="cloud-card-menu" :name="item.name"
-        :download="item.isDir ? undefined : signal => cloudStore.downloadFile(item.path, signal)"
-        can-share :can-delete="!item.isDir"
+        :download="item.isDir || (item.source && !item.source.download) ? undefined : signal => cloudStore.downloadFile(item.path, signal)"
+        :can-share="!item.source || (!item.isDir && item.source.download)" :can-delete="!item.isDir && (!item.source || item.source.deletable === true)"
         @share="emit('share', item.path, item.name, item.isDir)" @delete="emit('delete', item.path)" />
+      </div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, toRef } from 'vue'
+import { useSourceThumbnail } from '@/composables/useSourceThumbnail'
 import FileActionsMenu from './FileActionsMenu.vue'
 import type { FileBrowserItem } from '@/api/filebrowser-client'
 import { useCloudStore } from '@/stores/cloud'
@@ -117,7 +114,9 @@ const ext = computed(() => props.item.extension)
 const isDir = computed(() => props.item.isDir)
 const { category, isImage, isAudio, isVideo, iconPaths, iconColor, badgeLabel, badgeClass } = useFileType(ext, isDir)
 
+const sourceThumbnail = useSourceThumbnail(toRef(props, 'item'))
 const thumbnailUrl = computed(() => {
+  if (props.item.source) return sourceThumbnail.value
   if (imgFailed.value) return null
   if (isImage.value || isVideo.value) return cloudStore.downloadUrl(props.item.path)
   return null
@@ -150,13 +149,19 @@ function handleClick() {
     emit('navigate', props.item.path)
   } else if (isImage.value || isVideo.value) {
     emit('preview', props.item.path)
-  } else if (!isAudio.value) {
+  } else if (isAudio.value) {
+    emit('play', props.item.path, props.item.name)
+  } else {
     void actions.value?.requestDownload()
   }
 }
 </script>
 
 <style scoped>
-.cloud-card-menu { position: absolute; bottom: 8px; right: 8px; z-index: 4; }
+.cloud-file-primary { position: absolute; inset: 0 52px 0 0; z-index: 3; cursor: pointer; border-radius: inherit; }
+.cloud-file-primary:focus-visible { outline: 2px solid rgba(255,255,255,.6); outline-offset: -3px; }
+.cloud-card-action-zone { position: absolute; inset: 0 0 0 auto; width: 52px; z-index: 4; display: flex; align-items: flex-end; padding: 0 8px 8px 0; cursor: default; }
+.cloud-card-menu { flex: none; }
+.cloud-grid-card-play { pointer-events: none; }
 .cloud-grid-card-info { padding-right: 60px; }
 </style>
