@@ -30,6 +30,7 @@ def main():
             for name,data in firewall.render(json.loads((HERE/'app-ports.json').read_text())).items():
                 path=root/name; path.parent.mkdir(parents=True,exist_ok=True); path.write_bytes(data)
             shutil.copyfile(HERE/'firewall.py',root/'firewall.py')
+            (root/'firewall.lock').touch(mode=0o600)
             hostns=os.readlink('/proc/self/ns/net')
             guard=root/'guard.py'
             guard.write_text('import os,runpy\nassert os.readlink("/proc/self/ns/net") != '+repr(hostns)+'\nrunpy.run_path('+repr(str(root/'firewall.py'))+',run_name="__main__")\n')
@@ -39,6 +40,7 @@ def main():
                        'ProtectSystem':'strict','ProtectHome':'yes','PrivateTmp':'yes','PrivateDevices':'yes',
                        'ReadWritePaths':'/run','CapabilityBoundingSet':'CAP_NET_ADMIN',
                        'RestrictAddressFamilies':'AF_UNIX AF_NETLINK','MemoryMax':'64M','TasksMax':'8',
+                       'BindPaths':f'{root}/firewall.lock:/run/archipelago-host-firewall.lock',
                        'BindReadOnlyPaths':f'{root}/etc/archipelago:/etc/archipelago {root}/etc/fips:/etc/fips'}
                 args=['systemd-run','--unit='+unit,'--wait','--pipe']
                 for key,value in props.items(): args+=['--property='+key+'='+value]

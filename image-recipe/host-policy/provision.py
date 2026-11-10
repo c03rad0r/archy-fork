@@ -113,6 +113,13 @@ Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
                 or metadata.st_uid != os.geteuid() or metadata.st_mode & 0o022
                 or not build.read_bytes().startswith(BUILD_MARKER)):
             raise ValueError('foreign build source file preserved')
+    index_hook = checked_path(root, 'etc/apt/apt.conf.d/98archipelago-build-indexes')
+    if index_hook.exists() or index_hook.is_symlink():
+        metadata = index_hook.lstat()
+        if (not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1
+                or metadata.st_uid != os.geteuid() or metadata.st_mode & 0o022
+                or not index_hook.read_bytes().startswith(b'// Archipelago image build index lock\n')):
+            raise ValueError('foreign build index hook preserved')
     # A stale snapshot/default source must not survive silently alongside the
     # runtime pockets. Foreign source files require an explicit image decision.
     source_dir = root / 'etc/apt/sources.list.d'
@@ -138,6 +145,8 @@ Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
             path.symlink_to(target)
     if build.exists():
         build.unlink()
+    if index_hook.exists():
+        index_hook.unlink()
     return {'state': 'IMAGE_POLICY_PROVISIONED_NOT_RUNTIME_QUALIFIED', 'suite': suite,
             'firewall_tables': list(firewall.TABLES), 'masked_units': list(MASKED),
             'review_cadence': 'not-appointed'}

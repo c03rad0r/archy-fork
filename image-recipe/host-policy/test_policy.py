@@ -21,7 +21,8 @@ class ProvisionTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        for name, data in {'etc/os-release': 'ID=debian\nVERSION_CODENAME=trixie\n',
+        for name, data in {'etc/apt/apt.conf.d/98archipelago-build-indexes': '// Archipelago image build index lock\nfixture\n',
+                           'etc/os-release': 'ID=debian\nVERSION_CODENAME=trixie\n',
                            'usr/share/keyrings/debian-archive-keyring.gpg': 'fixture',
                            'etc/apt/sources.list.d/archipelago-build.sources': p.BUILD_MARKER.decode() + 'fixture\n'}.items():
             dest = self.root / name
@@ -35,6 +36,7 @@ class ProvisionTests(unittest.TestCase):
         for name in p.MASKED:
             self.assertEqual(os.readlink(self.root / 'etc/systemd/system' / name), '/dev/null')
         self.assertEqual(first['review_cadence'], 'not-appointed')
+        self.assertFalse((self.root/'etc/apt/apt.conf.d/98archipelago-build-indexes').exists())
 
     def test_live_root_refused(self):
         with self.assertRaises(ValueError): p.provision(Path('/'), HERE)
