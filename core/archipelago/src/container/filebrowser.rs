@@ -24,6 +24,10 @@ pub struct CloudCredentials {
     pub schema: u32,
     pub username: String,
     pub password: String,
+    #[serde(default)]
+    legacy_admin_rotated: bool,
+    #[serde(default)]
+    legacy_admin_password: Option<String>,
 }
 
 pub async fn cloud_credentials(directory: &Path) -> Result<CloudCredentials> {
@@ -35,8 +39,8 @@ pub async fn cloud_credentials(directory: &Path) -> Result<CloudCredentials> {
             let suffix = value.username.strip_prefix("archy-").unwrap_or("");
             anyhow::ensure!(
                 value.schema == 1
-                    && suffix.len() == 32
-                    && suffix.bytes().all(|c| c.is_ascii_hexdigit())
+                    && (value.username == "archy"
+                        || (suffix.len() == 32 && suffix.bytes().all(|c| c.is_ascii_hexdigit())))
                     && value.password.len() == 64
                     && value.password.bytes().all(|c| c.is_ascii_hexdigit()),
                 "Invalid managed File Browser credentials"
@@ -58,10 +62,32 @@ pub async fn cloud_credentials(directory: &Path) -> Result<CloudCredentials> {
                 schema: 0,
                 username: "admin".into(),
                 password,
+                legacy_admin_rotated: false,
+                legacy_admin_password: None,
             })
         }
         Err(error) => Err(error).context("Cannot read private File Browser credentials"),
     }
+}
+
+/// Reveal the verified human administrator login when available, rather than
+/// asking a person to type the separate Cloud service account identifier.
+/// Existing accounts/passwords are never renamed or rotated by this read.
+pub async fn login_credentials(directory: &Path) -> Result<CloudCredentials> {
+    let mut credentials = cloud_credentials(directory).await?;
+    if credentials.legacy_admin_rotated {
+        let password = credentials
+            .legacy_admin_password
+            .as_ref()
+            .context("Verified File Browser administrator login is missing")?;
+        anyhow::ensure!(
+            password.len() == 64 && password.bytes().all(|c| c.is_ascii_hexdigit()),
+            "Invalid verified File Browser administrator login"
+        );
+        credentials.username = "admin".into();
+        credentials.password = password.clone();
+    }
+    Ok(credentials)
 }
 
 /// Prepare a stopped server using the same helper used by Quadlet and the ISO.
@@ -521,6 +547,38 @@ mod tests {
         assert!(
             cloud_credentials(dir.path()).await.is_err(),
             "damaged managed record must not fall back to old credentials"
+        );
+    }
+
+    #[tokio::test]
+    async fn human_login_uses_verified_admin_without_changing_cloud_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut value = serde_json::json!({"schema":1,"username":format!("archy-{}", "a".repeat(32)),"password":"b".repeat(64),"legacy_admin_password":"c".repeat(64)});
+        let path = dir.path().join("credentials.json");
+        fs::write(&path, value.to_string()).await.unwrap();
+        assert_eq!(
+            login_credentials(dir.path()).await.unwrap().username,
+            value["username"].as_str().unwrap()
+        );
+        value["legacy_admin_rotated"] = serde_json::json!(true);
+        fs::write(&path, value.to_string()).await.unwrap();
+        let before = fs::read(&path).await.unwrap();
+        let human = login_credentials(dir.path()).await.unwrap();
+        assert_eq!(human.username, "admin");
+        assert_eq!(human.password, "c".repeat(64));
+        assert_eq!(
+            cloud_credentials(dir.path()).await.unwrap().password,
+            "b".repeat(64)
+        );
+        assert_eq!(fs::read(&path).await.unwrap(), before);
+        value["legacy_admin_password"] = serde_json::json!("admin");
+        fs::write(&path, value.to_string()).await.unwrap();
+        assert!(login_credentials(dir.path()).await.is_err());
+        value = serde_json::json!({"schema":1,"username":"archy","password":"d".repeat(64)});
+        fs::write(&path, value.to_string()).await.unwrap();
+        assert_eq!(
+            login_credentials(dir.path()).await.unwrap().username,
+            "archy"
         );
     }
 

@@ -1916,7 +1916,7 @@ impl RpcHandler {
         }
 
         if app_id == "filebrowser" {
-            let credentials = crate::container::filebrowser::cloud_credentials(
+            let credentials = crate::container::filebrowser::login_credentials(
                 &self.config.data_dir.join("secrets/filebrowser"),
             )
             .await?;

@@ -24,7 +24,7 @@ class ProvisionError(Exception):
 def credentials(value):
     if not isinstance(value, dict) or value.get('schema') != 1:
         raise ProvisionError('Unsupported Cloud credential record')
-    if not re.fullmatch(r'archy-[0-9a-f]{32}', value.get('username', '')):
+    if value.get('username') != 'archy' and not re.fullmatch(r'archy-[0-9a-f]{32}', value.get('username', '')):
         raise ProvisionError('Invalid managed Cloud username')
     if not re.fullmatch(r'[0-9a-f]{64}', value.get('password', '')):
         raise ProvisionError('Invalid managed Cloud password')
@@ -203,7 +203,10 @@ def prepare(args):
                 raise ProvisionError('Refusing symlink credential file')
             value = credentials(json.loads(path.read_text()))
         else:
-            value = {'schema': 1, 'username': 'archy-' + secrets.token_hex(16), 'password': secrets.token_hex(32)}
+            # A brand-new database has no account collision. Retain unique service
+            # names when migrating an existing database; never rename user accounts.
+            username = 'archy' if not (data / database.removeprefix('/data/')).exists() else 'archy-' + secrets.token_hex(16)
+            value = {'schema': 1, 'username': username, 'password': secrets.token_hex(32)}
             atomic_json(pending, value)
         # Keep the rotated default admin password private for recovery. The Cloud
         # account is separate; administrator identity and existing shares survive.

@@ -14,6 +14,7 @@ class CredentialTests(unittest.TestCase):
     def test_record_validation_rejects_defaults_and_malformed_credentials(self):
         valid = {'schema': 1, 'username': 'archy-' + 'a' * 32, 'password': 'b' * 64}
         self.assertEqual(module.credentials(valid), valid)
+        self.assertEqual(module.credentials({**valid, 'username': 'archy'})['username'], 'archy')
         for values in [{**valid, 'username': 'admin'}, {**valid, 'password': 'admin'}, {**valid, 'schema': 2}, {**valid, 'password': 'x' * 64}, None]:
             with self.assertRaises(module.ProvisionError):
                 module.credentials(values)
