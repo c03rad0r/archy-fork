@@ -195,10 +195,10 @@ fi
 WEB_UI="$MNT/archipelago/web-ui"
 if [ -f "$WEB_UI/index.html" ]; then
     ok "frontend payload (archipelago/web-ui/index.html)"
-    if [ -f "$WEB_UI/aiui/index.html" ]; then
-        ok "AIUI included in frontend payload"
+    if python3 "$REPO/scripts/release_payload.py" ui "$WEB_UI" --commit "$(git -C "$REPO" rev-parse HEAD)"; then
+        ok "native AIUI payload matches the selected source and chunk"
     else
-        bad "AIUI missing from archipelago/web-ui"
+        bad "AIUI payload missing or inconsistent with selected source"
     fi
 
     COMPANION_META="$WEB_UI/packages/archipelago-companion.json"

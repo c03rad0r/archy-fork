@@ -1,4 +1,6 @@
 import { createRequire } from 'node:module'
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import postcss from 'postcss'
@@ -71,6 +73,14 @@ export function nativeAIUIStyles(): Plugin {
       }
       const host = collect(chunks.filter(chunk => chunk.isEntry).map(chunk => chunk.fileName), shell.fileName)
       for (const file of collect([shell.fileName])) if (!host.has(file)) nativeLazyAssets.add(file)
+      const repo = path.resolve(root, '../../..')
+      const sourceCommit = execFileSync('git', ['-C', repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()
+      const sourceDirty = execFileSync('git', ['-C', repo, 'status', '--porcelain', '--untracked-files=all'], { encoding: 'utf8' }).trim().length > 0
+      this.emitFile({ type: 'asset', fileName: 'NATIVE-AIUI.json', source: JSON.stringify({
+        schema: 1, mode: 'native', source_commit: sourceCommit, source_dirty: sourceDirty,
+        native_chunk: shell.fileName, sha256: createHash('sha256').update(shell.code).digest('hex'),
+        dynamic_entry: shell.isDynamicEntry,
+      }, null, 2) + '\n' })
     },
     handleHotUpdate(ctx) { if (ctx.file.startsWith(path.join(root, 'src'))) css = undefined },
   }
