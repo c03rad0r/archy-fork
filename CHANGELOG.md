@@ -1,5 +1,9 @@
 # Changelog
 
+## v2.1.0-beta.1 (2026-11-10)
+
+- Fix signed legacy OTA adoption timing out when systemd reloads units during startup. Preserve the authenticated recovery pair and defer unit reloads until the independent worker stops the starting manager.
+
 ## v2.1.0-beta (2026-11-10)
 
 - Bring connected Nextcloud and Immich files into Cloud folders and search, with uploads, permission-aware deletion, explicit sharing, and persistent disconnect choices.

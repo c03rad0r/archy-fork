@@ -107,14 +107,15 @@ def owner_dropin(state, path):
     return value.encode()
 
 
-def install_owner_dropins(state):
+def install_owner_dropins(state, *, reload=True):
     previous = load_transaction(state['previous_id'])[1] if state.get('previous_id') else None
     check_owner_dropins(previous, state)
     for path in OWNER_DROPINS:
         path.parent.mkdir(mode=0o755, exist_ok=True)
         os.close(trusted_open(path.parent, directory=True))
         atomic(path, owner_dropin(state, path), 0o644)
-    command('/usr/bin/systemctl', 'daemon-reload')
+    if reload:
+        command('/usr/bin/systemctl', 'daemon-reload')
 
 
 def retain_boot_recovery(unit):
@@ -437,6 +438,7 @@ def recovery(tx, state, boot=False):
             # old pair even if runtime preparation never became durable.
             if not boot:
                 stop_manager()
+                command('/usr/bin/systemctl', 'daemon-reload')
             replace_pair(tx, state, 'old', unprepared_adoption=True)
             retain_legacy_marker(tx, state)
             state = journal(tx, state, 'restored-pending-start')
@@ -484,7 +486,7 @@ def run_worker(expected_id=None):
             return
         try:
             require_legacy_service()
-            install_owner_dropins(state)
+            install_owner_dropins(state, reload=not state.get('adoption'))
             if not (manager_adoptable() if state.get('adoption') else manager_active()):
                 if state.get('adoption'):
                     recovery(tx, state)
@@ -503,6 +505,10 @@ def run_worker(expected_id=None):
                 verify_running(None, state, 'old')
             require_space(tx)
             stop_manager()
+            if state.get('adoption'):
+                # Reload only after the first manager has stopped. Reloading
+                # file-backed units discards its EXTEND_TIMEOUT_USEC deadline.
+                command('/usr/bin/systemctl', 'daemon-reload')
             if state.get('runtime_requested'):
                 state = runtime_pause_units(tx, state)
             if not state.get('adoption'):
@@ -630,7 +636,10 @@ def schedule_transaction(tx, state, bundle):
     # Validate/arm this boot's dependency without replaying an upgrade whose
     # pointer is not published yet. Its persistent boot command is installed
     # and enabled BEFORE the pointer can make the transaction authoritative.
-    atomic(UNIT_DIR / recovery_unit, (recovery_prefix +
+    # The live arm must not wait behind the manager's in-progress start job.
+    # Its persistent boot ordering is installed durably before current below.
+    arm_prefix = recovery_prefix.replace(f'Before={before}\n', '') if state.get('adoption') else recovery_prefix
+    atomic(UNIT_DIR / recovery_unit, (arm_prefix +
         f'ExecStart=/usr/bin/python3 -I {runner} arm {tx.name}\n').encode(), 0o644)
     atomic(UNIT_DIR / worker_unit, (
         '[Unit]\nDescription=Independent public application transaction worker\n' + mounts +
@@ -638,14 +647,18 @@ def schedule_transaction(tx, state, bundle):
         'ExecStartPre=/usr/bin/sleep 2\n'
         f'ExecStart=/usr/bin/python3 -I {runner} run {tx.name}\nRestart=on-failure\nRestartSec=2\n'
         'TimeoutStopSec=10\nRuntimeMaxSec=900\nUMask=0077\n').encode(), 0o644)
-    command('/usr/bin/systemctl', 'daemon-reload')
+    # Fresh transaction unit names are loaded on demand by start. During
+    # adoption, a daemon-reload would reset the starting manager's timeout.
+    if not state.get('adoption'):
+        command('/usr/bin/systemctl', 'daemon-reload')
     command('/usr/bin/systemctl', 'start', recovery_unit)
     atomic(UNIT_DIR / recovery_unit, (recovery_prefix +
         f'ExecStart=/usr/bin/python3 -I {runner} recover-boot {tx.name}\n').encode(), 0o644)
     retain_boot_recovery(recovery_unit)
-    command('/usr/bin/systemctl', 'daemon-reload')
+    if not state.get('adoption'):
+        command('/usr/bin/systemctl', 'daemon-reload')
     atomic(TRANSACTIONS / 'current', tx.name.encode())
-    install_owner_dropins(state)
+    install_owner_dropins(state, reload=not state.get('adoption'))
     command('/usr/bin/systemctl', 'start', '--no-block', worker_unit)
     return state
 
