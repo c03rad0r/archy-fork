@@ -756,10 +756,10 @@ function schedulePaymentResume(delay = 5000) {
     const operation = paymentOperations.begin('resume-payment', onion, item.id)
     if (!operation) return
     try {
-      if (cashuRecoveryError.value || onchainLookupError.value || (lnReceiptReadError.value && !invoiceOperationId.value)) {
-        await Promise.all([lookupCashuPurchase(onion,item,generation), lookupNodeInvoice(onion,item,generation), lookupOnchainPurchase(onion,item,generation)])
-      } else if (savedCashuPayment.value) {
+      if (savedCashuPayment.value) {
         await requestCashuPurchase(item, onion, operation, false)
+      } else if (cashuRecoveryError.value || onchainLookupError.value || (lnReceiptReadError.value && !invoiceOperationId.value)) {
+        await Promise.all([lookupCashuPurchase(onion,item,generation), lookupNodeInvoice(onion,item,generation), lookupOnchainPurchase(onion,item,generation)])
       } else if (invoiceOperationId.value && lnReceiptReadError.value && !lnReceipt.value) {
         // The buyer journal already owns this exact ID. Reconcile its original
         // seller invoice after a lost creation reply; never choose a new ID.

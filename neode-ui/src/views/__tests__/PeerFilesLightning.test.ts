@@ -971,9 +971,10 @@ describe('Automatic saved payment delivery', () => {
     wrapper.unmount()
   })
 
-  it('resumes a settled Cashu purchase without consent or another payment', async () => {
+  it.each([false,true])('resumes a settled Cashu purchase without consent or another payment (unreadable marker: %s)', async unreadable => {
     vi.useFakeTimers()
     try {
+      if (unreadable) localStorage.setItem('peer-file-cashu:peer.onion:paid-file','{broken original marker')
       vi.mocked(rpcClient.call).mockImplementation(async ({method}) => {
         if (method === 'content.payment-status') return {attempts:[{operation_id:cashuQuoteFixture.operation_id,state:'settled_delivery_pending'}]}
         if (method === 'content.purchase') return {state:'delivered',owned:true,owned_content_id:item.id,mime_type:item.mime_type}
