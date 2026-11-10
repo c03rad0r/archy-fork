@@ -115,7 +115,7 @@
     </div>
 
     <Teleport defer :to="uiTeleportTarget()">
-      <div v-if="showModelPicker" class="fixed inset-0 z-[9998]" aria-hidden="true" @click="showModelPicker = false" />
+      <div v-if="showModelPicker" class="fixed inset-0 z-[9998]" @click.self="showModelPicker = false">
       <Transition name="picker">
         <div
           v-if="showModelPicker"
@@ -173,11 +173,12 @@
           </div>
       </div>
       </Transition>
+      </div>
     </Teleport>
 
     <!-- Conversation menu (export, delete) -->
     <Teleport defer :to="uiTeleportTarget()">
-      <div v-if="showMenu" class="fixed inset-0 z-[9998]" aria-hidden="true" @click="showMenu = false" />
+      <div v-if="showMenu" class="fixed inset-0 z-[9998]" @click.self="showMenu = false">
       <Transition name="picker">
         <div
           v-if="showMenu"
@@ -220,6 +221,7 @@
           </div>
         </div>
       </Transition>
+      </div>
     </Teleport>
 
     <input
@@ -302,8 +304,9 @@ function updateModelPickerPosition() {
       modelPickerDropdownStyle.value = {
         top: `${r.bottom + 4}px`,
         right: 'auto',
-        left: `${r.left}px`,
-        width: `${Math.max(r.width + 24, 220)}px`,
+        left: `${Math.max(8, Math.min(r.left, window.innerWidth - 228))}px`,
+        width: `${Math.min(Math.max(r.width + 24, 220), window.innerWidth - 16)}px`,
+        maxHeight: `${Math.max(120, window.innerHeight - r.bottom - 16)}px`,
       }
     }
   })
