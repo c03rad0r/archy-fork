@@ -223,14 +223,16 @@ async fn measured_backend() -> Value {
 pub async fn collect(root: &Path) -> Value {
     let path = root.to_str().unwrap_or("/");
     let (update, artifact) = tokio::join!(updater(), measured_backend());
+    let disk_args = ["-P", "-B1", path];
+    let inode_args = ["-Pi", path];
     let (uptime, memory, load, os, kernel, disk_bytes, inodes, journal, kernel_journal) = tokio::join!(
         read(Path::new("/proc/uptime"), 128),
         read(Path::new("/proc/meminfo"), 16 * 1024),
         read(Path::new("/proc/loadavg"), 256),
         read(Path::new("/etc/os-release"), 4096),
         read(Path::new("/proc/sys/kernel/osrelease"), 128),
-        command("/usr/bin/df", &["-P", "-B1", path]),
-        command("/usr/bin/df", &["-Pi", path]),
+        command("/usr/bin/df", &disk_args),
+        command("/usr/bin/df", &inode_args),
         command(
             "/usr/bin/journalctl",
             &[

@@ -37,7 +37,7 @@ pub struct RelayResult {
 }
 
 fn public_url(raw: &str, scheme: &str) -> Result<String> {
-    let url = url::Url::parse(raw)?;
+    let url = reqwest::Url::parse(raw)?;
     let host = url.host_str().context("Missing public destination host")?;
     ensure!(
         raw.len() <= 300
