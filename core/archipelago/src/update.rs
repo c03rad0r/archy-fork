@@ -8,6 +8,12 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tokio::fs;
 use tracing::{debug, info, warn};
 
+mod public_admission;
+pub(crate) use public_admission::{
+    admit_legacy_startup, initialize_runtime as initialize_public_runtime,
+    managed_runtime as public_runtime_managed,
+};
+
 /// Live download progress counters. Updated by download_component_resumable
 /// as bytes arrive and read by the update.status RPC so the UI can show
 /// a real progress bar instead of a fake creep. Global because the
@@ -88,6 +94,7 @@ const DEFAULT_UPDATE_MANIFEST_URL: &str =
 // DNS/TLS-broken fallback until 2026-08-11, when bare-IP origins were retired
 // from the update registry. `load_mirrors` strips it from saved lists by host.
 const UPDATE_STATE_FILE: &str = "update_state.json";
+const SIGNED_MANIFEST_FILE: &str = "update-manifest.signed.json";
 const UPDATE_MIRRORS_FILE: &str = "update-mirrors.json";
 /// Marker written by apply_update() just before the service restart and
 /// consumed by verify_pending_update() in the NEW binary's startup path.
@@ -922,6 +929,24 @@ pub async fn save_state(data_dir: &Path, state: &UpdateState) -> Result<()> {
     fs::write(&path, data).await.context("Writing update state")
 }
 
+/// Preserve the original signed document, before mirror URL rewriting. This
+/// cache is untrusted input: application admission must verify it again and
+/// bind its component identity to the selected and staged update.
+async fn cache_signed_manifest(data_dir: &Path, raw: &serde_json::Value) -> Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let temporary = data_dir.join(format!(".update-manifest-{}", uuid::Uuid::new_v4()));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .await?;
+    file.write_all(&serde_json::to_vec(raw)?).await?;
+    file.sync_all().await?;
+    drop(file);
+    fs::rename(&temporary, data_dir.join(SIGNED_MANIFEST_FILE)).await?;
+    Ok(())
+}
+
 /// Check for available updates by walking the mirror list. The first
 /// mirror that returns a parseable manifest with a strictly-newer
 /// version wins; if no mirror offers a newer version, the node is
@@ -993,6 +1018,7 @@ async fn check_for_updates_locked(data_dir: &Path) -> Result<UpdateState> {
                                 signed,
                                 "Update available"
                             );
+                            cache_signed_manifest(data_dir, &raw).await?;
                             state.available_update = Some(manifest);
                             state.manifest_mirror = Some(manifest_url.clone());
                             state.manifest_signed = signed;
@@ -1104,6 +1130,9 @@ pub async fn test_mirror(url: &str) -> MirrorTestResult {
 
 /// Get current update status without checking remote.
 pub async fn get_status(data_dir: &Path) -> Result<UpdateState> {
+    if public_admission::selected_runtime_mode()? == public_admission::RuntimeMode::Legacy {
+        return public_admission::status(data_dir).await;
+    }
     // Do not hold the download/apply lock while waiting on the owner. Exact
     // staging-generation comparison below rejects a download completed meanwhile.
     let disposition = crate::d09_lifecycle::inspect().await;
@@ -1823,6 +1852,58 @@ pub(crate) async fn host_sudo_output(args: &[&str]) -> Result<std::process::Outp
     }
 }
 
+async fn host_sudo_output_with_input(args: &[&str], input: &[u8]) -> Result<std::process::Output> {
+    use std::process::Stdio;
+    use tokio::io::AsyncWriteExt;
+    anyhow::ensure!(
+        !crate::host_access::installed(),
+        "protected manager requires a typed host operation"
+    );
+    anyhow::ensure!(input.len() <= 65536, "oversized preparation request");
+    #[cfg(test)]
+    let mut command = {
+        anyhow::ensure!(
+            std::env::var("ARCHY_TEST_ISOLATED").as_deref() == Ok("1"),
+            "Host-operation tests require scripts/test-backend-isolated.sh"
+        );
+        let (program, arguments) = args.split_first().context("missing isolated command")?;
+        let mut command = tokio::process::Command::new(program);
+        command.args(arguments);
+        command
+    };
+    #[cfg(not(test))]
+    let mut command = {
+        let mut command = tokio::process::Command::new("sudo");
+        command.args([
+            "systemd-run",
+            "--wait",
+            "--quiet",
+            "--collect",
+            "--pipe",
+            "--expand-environment=no",
+            "--",
+        ]);
+        command.args(args);
+        command
+    };
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut stdin = child.stdin.take().context("missing preparation stdin")?;
+    let written = stdin.write_all(input).await;
+    drop(stdin);
+    let output = child.wait_with_output().await?;
+    written?;
+    anyhow::ensure!(
+        output.stdout.len() <= 65536 && output.stderr.len() <= 65536,
+        "oversized preparation response"
+    );
+    Ok(output)
+}
+
 /// Apply a downloaded update. Backs up current binaries, replaces with staged versions.
 pub async fn apply_update(data_dir: &Path) -> Result<()> {
     let _op = UPDATE_OP_LOCK.try_lock().map_err(|_| {
@@ -1832,6 +1913,10 @@ pub async fn apply_update(data_dir: &Path) -> Result<()> {
     // installation authority: D09 must still acquire and validate its protected
     // transaction before any mutation, including revalidating its exact bytes.
     let manifest = validate_staged_update(data_dir).await?;
+    if public_admission::selected_runtime_mode()? == public_admission::RuntimeMode::Legacy {
+        let prepared = public_admission::prepare(data_dir, &manifest).await?;
+        return public_admission::activate(&prepared).await;
+    }
     let selected = d09_release_identity(&manifest)?;
     if let Some(required) = &manifest.os_update {
         let owner = crate::d09_lifecycle::inspect().await
@@ -1926,549 +2011,76 @@ async fn validate_staged_update(data_dir: &Path) -> Result<UpdateManifest> {
     Ok(manifest)
 }
 
-// Kept as the historical supported-artifact implementation for the no-D09
-// prerequisite. It is deliberately private and has no production caller until
-// an authenticated no-D09 artifact admission route is selected.
-#[allow(dead_code)]
-async fn apply_legacy_update(data_dir: &Path) -> Result<()> {
-    let _op = UPDATE_OP_LOCK.try_lock().map_err(|_| {
-        anyhow::anyhow!("Update already in progress — another download or apply is already running")
-    })?;
-    validate_staged_update(data_dir).await?;
-    let staging_dir = data_dir.join("update-staging");
-
-    let backup_dir = data_dir.join("update-backup");
-    fs::create_dir_all(&backup_dir)
-        .await
-        .context("Failed to create backup dir")?;
-
-    info!(
-        staging = %staging_dir.display(),
-        backup = %backup_dir.display(),
-        "Applying staged update"
+/// Fixed root preparation entry point. It authenticates and snapshots public
+/// application bytes; it cannot activate a release or change an OS transaction.
+pub(crate) fn prepare_public_update_owner() -> Result<()> {
+    anyhow::ensure!(
+        unsafe { libc::geteuid() } == 0,
+        "root update preparation required"
     );
+    let status = std::process::Command::new("/usr/bin/python3")
+        .args([
+            "-I",
+            "-c",
+            include_str!("../../../scripts/public_update_prepare.py"),
+        ])
+        .env_clear()
+        .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+        .env("HOME", "/nonexistent")
+        .env("LANG", "C")
+        .status()?;
+    anyhow::ensure!(status.success(), "public update preparation refused");
+    Ok(())
+}
 
-    // Back up current backend binary
-    let current_binary = Path::new("/usr/local/bin/archipelago");
-    if current_binary.exists() {
-        let backup_path = backup_dir.join("archipelago");
-        // A leftover backup from an earlier rollback can be root-owned
-        // (rollback used to chown it in place), and fs::copy O_TRUNCs the
-        // existing file — EACCES as the service user, wedging every apply
-        // (seen on .116, v1.7.86 OTA). Unlink first; the dir is
-        // service-owned so unlink works even when the file isn't ours.
-        if backup_path.exists() {
-            if let Err(e) = fs::remove_file(&backup_path).await {
-                tracing::warn!(error = %e, "unlink of stale binary backup failed, retrying via host_sudo");
-                let _ = host_sudo(&["rm", "-f", &backup_path.to_string_lossy()]).await;
-            }
-        }
-        fs::copy(current_binary, &backup_path)
-            .await
-            .context("Failed to backup current binary")?;
-        info!("Current binary backed up");
-    }
-
-    // Apply staged components in a DETERMINISTIC order, binary LAST.
-    // read_dir order is filesystem-arbitrary, and each component used to be
-    // consumed destructively — so a mid-apply failure could leave staging
-    // half-emptied and un-reappliable (Gate 2 re-verifies EVERY manifest
-    // component against staging, so a missing one wedges every retry:
-    // "doesn't apply, still says install, can never apply again"). Two
-    // guards against that now: (a) nothing is removed from staging here —
-    // the binary is copied, not moved (see its block) — so a failed apply
-    // is always retryable from the same staged files; (b) the binary, the
-    // one component whose swap changes what runs after restart, is applied
-    // only after the frontend/runtime succeed, so a frontend failure never
-    // leaves a new binary staged to run against an old frontend on the next
-    // restart.
-    let mut names: Vec<String> = Vec::new();
-    {
-        let mut entries = fs::read_dir(&staging_dir)
-            .await
-            .context("Failed to read staging dir")?;
-        while let Some(entry) = entries.next_entry().await? {
-            names.push(entry.file_name().to_string_lossy().to_string());
-        }
-    }
-    names.sort_by_key(|n| match n.as_str() {
-        "archipelago" => 2, // binary last
-        n if n.contains("runtime") && n.ends_with(".tar.gz") => 1,
-        _ => 0, // frontend and everything else first
-    });
-
-    for name in &names {
-        let name = name.as_str();
-        let src = staging_dir.join(name);
-
-        match name {
-            "archipelago" => {
-                // Three constraints this block works around:
-                //   1. We're running FROM /usr/local/bin/archipelago, so
-                //      `install`/`cp` (O_TRUNC + write) fail with ETXTBSY.
-                //      rename() over a busy destination is fine.
-                //   2. archipelago.service sets ProtectSystem=strict, so
-                //      even `sudo mv` into /usr/local/bin/ fails EROFS —
-                //      sudo inherits the service's mount namespace. Route
-                //      through host_sudo (systemd-run transient unit with
-                //      default protections).
-                //   3. The staged binary must SURVIVE this so a later
-                //      component's failure leaves the apply retryable. So we
-                //      COPY the staged file to a sibling temp in the target
-                //      dir, then atomic-rename the temp over the target —
-                //      the staging copy is never moved. (mv'ing the staged
-                //      file itself was the wedging bug: binary applied, then
-                //      frontend fails, staging now missing the binary, every
-                //      retry fails re-verification forever.)
-                let staged = src.to_string_lossy().to_string();
-                let tmp = format!(
-                    "/usr/local/bin/.archipelago.new.{}",
-                    chrono::Utc::now().timestamp_millis()
-                );
-                let cp = host_sudo(&["cp", "-f", &staged, &tmp])
-                    .await
-                    .with_context(|| format!("Failed to copy staged binary for {}", name))?;
-                if !cp.success() {
-                    let _ = host_sudo(&["rm", "-f", &tmp]).await;
-                    anyhow::bail!("copy of staged binary failed for {}", name);
-                }
-                let _ = host_sudo(&["chmod", "0755", &tmp]).await;
-                let _ = host_sudo(&["chown", "root:root", &tmp]).await;
-                let status = host_sudo(&["mv", &tmp, "/usr/local/bin/archipelago"])
-                    .await
-                    .with_context(|| format!("Failed to spawn mv for {}", name))?;
-                if !status.success() {
-                    let _ = host_sudo(&["rm", "-f", &tmp]).await;
-                    anyhow::bail!(
-                        "mv into /usr/local/bin failed for {} (exit {:?})",
-                        name,
-                        status.code()
-                    );
-                }
-                info!(name = %name, "Backend binary applied (staging preserved)");
-            }
-            _ if name.contains("frontend") && name.ends_with(".tar.gz") => {
-                // Tarball contents are the *inside* of web-ui/ (root entries
-                // `./test-aiui.html`, `./assets/`, ...). Extract into a
-                // uniquely-named staging dir, then mv into place. No `rm
-                // -rf` pre-cleanup — that's what hit transient EROFS on
-                // .198 and aborted the apply mid-flight.
-                let ts = chrono::Utc::now().timestamp_millis();
-                let staging_new = format!("/opt/archipelago/web-ui.new.{}", ts);
-                let staging_old = format!("/opt/archipelago/web-ui.old.{}", ts);
-                let web_ui = "/opt/archipelago/web-ui";
-                let backup_path = "/opt/archipelago/web-ui.bak";
-
-                // All sudo calls that touch /opt/archipelago go through
-                // host_sudo so they see a normal root mount namespace.
-                let mk = host_sudo(&["mkdir", "-p", &staging_new])
-                    .await
-                    .context("Failed to create frontend staging dir")?;
-                if !mk.success() {
-                    anyhow::bail!("mkdir {} failed", staging_new);
-                }
-                // Idle-priority IO: extracting a 200MB tarball at normal
-                // priority starved small nodes so badly during the v1.7.118
-                // rollout that podman/status calls timed out for minutes and
-                // the update looked broken. The extraction can take as long
-                // as it likes — the node staying responsive matters more.
-                let extract = host_sudo(&[
-                    "ionice",
-                    "-c3",
-                    "nice",
-                    "-n10",
-                    "tar",
-                    "-xzf",
-                    &src.to_string_lossy(),
-                    "-C",
-                    &staging_new,
-                ])
-                .await
-                .with_context(|| format!("Failed to extract {}", name))?;
-                if !extract.success() {
-                    let _ = host_sudo(&["rm", "-rf", &staging_new]).await;
-                    anyhow::bail!("tar extraction failed for {}", name);
-                }
-                let _ = host_sudo(&["chown", "-R", "archipelago:archipelago", &staging_new]).await;
-
-                // Set world-readable perms so nginx (runs as www-data)
-                // can stat + serve the files. Without this, the tar
-                // extraction inherits the staging-dir's 700 mode and
-                // nginx returns 403/500 for every request after the
-                // swap — exactly what bit .116 on the v1.7.38 rollout.
-                let _ = host_sudo(&["chmod", "755", &staging_new]).await;
-                let _ = host_sudo(&[
-                    "find",
-                    &staging_new,
-                    "-type",
-                    "d",
-                    "-exec",
-                    "chmod",
-                    "755",
-                    "{}",
-                    "+",
-                ])
-                .await;
-                let _ = host_sudo(&[
-                    "find",
-                    &staging_new,
-                    "-type",
-                    "f",
-                    "-exec",
-                    "chmod",
-                    "644",
-                    "{}",
-                    "+",
-                ])
-                .await;
-
-                // Preserve paths that are installed outside the Vue build
-                // (baked in by the ISO or sibling installers) and so
-                // aren't in the new tarball. Without this copy, every OTA
-                // wipes them — notably aiui/ (Claude Code sidebar) and
-                // the companion APK. `cp -a` preserves mode/ownership.
-                for preserved in ["aiui", "archipelago-companion.apk"] {
-                    let src = format!("{}/{}", web_ui, preserved);
-                    let dst = format!("{}/{}", staging_new, preserved);
-                    // Only preserve the old copy if the new tarball
-                    // doesn't already ship a fresher one.
-                    if Path::new(&src).exists() && !Path::new(&dst).exists() {
-                        let _ = host_sudo(&["cp", "-a", &src, &dst]).await;
-                    }
-                }
-
-                // Swap: mv current web-ui aside, then mv new into place.
-                if Path::new(web_ui).exists() {
-                    let mv_old = host_sudo(&["mv", web_ui, &staging_old])
-                        .await
-                        .context("Failed to rotate old web-ui")?;
-                    if !mv_old.success() {
-                        anyhow::bail!("failed to move old web-ui aside");
-                    }
-                }
-                let mv_new = host_sudo(&["mv", &staging_new, web_ui])
-                    .await
-                    .context("Failed to swap new web-ui into place")?;
-                if !mv_new.success() {
-                    if Path::new(&staging_old).exists() {
-                        let _ = host_sudo(&["mv", &staging_old, web_ui]).await;
-                    }
-                    anyhow::bail!("failed to move new web-ui into place");
-                }
-
-                // Rotate previous rollback aside and install this apply's
-                // old copy as the new rollback.
-                if Path::new(&staging_old).exists() {
-                    if Path::new(backup_path).exists() {
-                        let _ = host_sudo(&["mv", backup_path, &format!("{}.{}", backup_path, ts)])
-                            .await;
-                    }
-                    let _ = host_sudo(&["mv", &staging_old, backup_path]).await;
-                }
-                info!(name = %name, "Frontend archive extracted to /opt/archipelago/web-ui");
-            }
-            _ if name.contains("runtime") && name.ends_with(".tar.gz") => {
-                let ts = chrono::Utc::now().timestamp_millis();
-                let staging_new = format!("/opt/archipelago/runtime.new.{}", ts);
-                let archive = src.to_string_lossy().to_string();
-
-                let mk = host_sudo(&["mkdir", "-p", &staging_new])
-                    .await
-                    .context("Failed to create runtime staging dir")?;
-                if !mk.success() {
-                    anyhow::bail!("mkdir {} failed", staging_new);
-                }
-
-                // Idle-priority IO — same reasoning as the frontend tarball.
-                let extract = host_sudo(&[
-                    "ionice",
-                    "-c3",
-                    "nice",
-                    "-n10",
-                    "tar",
-                    "-xzf",
-                    &archive,
-                    "-C",
-                    &staging_new,
-                ])
-                .await
-                .with_context(|| format!("Failed to extract {}", name))?;
-                if !extract.success() {
-                    let _ = host_sudo(&["rm", "-rf", &staging_new]).await;
-                    anyhow::bail!("tar extraction failed for {}", name);
-                }
-
-                let runtime_paths = [
-                    ("apps", "apps"),
-                    ("scripts", "scripts"),
-                    ("docker", "docker"),
-                    (
-                        "image-recipe/configs/archipelago-doctor.service",
-                        "archipelago-doctor.service",
-                    ),
-                    (
-                        "image-recipe/configs/archipelago-doctor.timer",
-                        "archipelago-doctor.timer",
-                    ),
-                ];
-
-                for (relative, label) in runtime_paths {
-                    let staged_path = format!("{}/{}", staging_new, relative);
-                    if !Path::new(&staged_path).exists() {
-                        tracing::debug!(path = %relative, "Runtime artifact path absent, skipping");
-                        continue;
-                    }
-
-                    match label {
-                        "apps" | "scripts" | "docker" => {
-                            let dest = format!("/opt/archipelago/{}", label);
-                            let tmp_dest =
-                                format!("{}.new.{}", dest, chrono::Utc::now().timestamp_millis());
-                            let _ = host_sudo(&["mkdir", "-p", &tmp_dest]).await;
-                            let staged_dot = format!("{}/.", staged_path);
-                            let copy = host_sudo(&["cp", "-a", &staged_dot, &tmp_dest])
-                                .await
-                                .with_context(|| format!("Failed to copy runtime {}", label))?;
-                            if !copy.success() {
-                                let _ = host_sudo(&["rm", "-rf", &tmp_dest]).await;
-                                anyhow::bail!("runtime copy failed for {}", label);
-                            }
-                            let _ = host_sudo(&["mkdir", "-p", &dest]).await;
-                            let clean = host_sudo(&[
-                                "find",
-                                &dest,
-                                "-mindepth",
-                                "1",
-                                "-maxdepth",
-                                "1",
-                                "-exec",
-                                "rm",
-                                "-rf",
-                                "{}",
-                                "+",
-                            ])
-                            .await
-                            .with_context(|| format!("Failed to clean runtime {}", label))?;
-                            if !clean.success() {
-                                let _ = host_sudo(&["rm", "-rf", &tmp_dest]).await;
-                                anyhow::bail!("runtime clean failed for {}", label);
-                            }
-                            let tmp_dot = format!("{}/.", tmp_dest);
-                            let promote = host_sudo(&["cp", "-a", &tmp_dot, &dest])
-                                .await
-                                .with_context(|| format!("Failed to promote runtime {}", label))?;
-                            let _ = host_sudo(&["rm", "-rf", &tmp_dest]).await;
-                            if !promote.success() {
-                                anyhow::bail!("runtime promote failed for {}", label);
-                            }
-                            if label == "scripts" {
-                                let _ = host_sudo(&[
-                                    "find", &dest, "-type", "f", "-name", "*.sh", "-exec", "chmod",
-                                    "755", "{}", "+",
-                                ])
-                                .await;
-                            }
-                        }
-                        "archipelago-doctor.service" | "archipelago-doctor.timer" => {
-                            let dest = format!("/etc/systemd/system/{}", label);
-                            let install = host_sudo(&["install", "-m", "644", &staged_path, &dest])
-                                .await
-                                .with_context(|| format!("Failed to install {}", label))?;
-                            if !install.success() {
-                                anyhow::bail!("runtime unit install failed for {}", label);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-
-                if Path::new(&format!("{}/scripts/image-versions.sh", staging_new)).exists() {
-                    let _ = host_sudo(&[
-                        "cp",
-                        &format!("{}/scripts/image-versions.sh", staging_new),
-                        "/opt/archipelago/image-versions.sh",
-                    ])
-                    .await;
-                }
-
-                // Install the OTA crash-loop guard as a drop-in on existing
-                // nodes (fresh ISOs carry it in the unit file itself). The
-                // guard restores the update-backup binary when a freshly
-                // applied binary SEGVs before it can run its own post-OTA
-                // verification — the .198 v1.7.103 truncated-binary loop.
-                // Best-effort: `+-` in the drop-in means a missing script can
-                // never block the service, and a failed install here must not
-                // abort the apply.
-                if Path::new("/opt/archipelago/scripts/ota-crash-guard.sh").exists() {
-                    let dropin_dir = "/etc/systemd/system/archipelago.service.d";
-                    let _ = host_sudo(&["mkdir", "-p", dropin_dir]).await;
-                    let _ = host_sudo(&[
-                        "bash",
-                        "-c",
-                        &format!(
-                            "printf '%s\\n' '[Service]' \
-                             'ExecStartPre=+-/opt/archipelago/scripts/ota-crash-guard.sh' \
-                             > {}/ota-crash-guard.conf",
-                            dropin_dir
-                        ),
-                    ])
-                    .await;
-                }
-
-                let _ = host_sudo(&["systemctl", "daemon-reload"]).await;
-                let _ =
-                    host_sudo(&["systemctl", "enable", "--now", "archipelago-doctor.timer"]).await;
-                let _ = host_sudo(&["rm", "-rf", &staging_new]).await;
-                info!(name = %name, "Runtime assets applied to /opt/archipelago");
-            }
-            _ => {
-                debug!(name = %name, "Unknown component, skipping");
-            }
-        }
-    }
-
-    // Update state
-    let previous_version = {
-        let state = load_state(data_dir).await?;
-        state.current_version.clone()
-    };
-    let mut state = load_state(data_dir).await?;
-    let new_version = if let Some(manifest) = &state.available_update {
-        state.current_version = manifest.version.clone();
-        manifest.version.clone()
-    } else {
-        state.current_version.clone()
-    };
-    state.available_update = None;
-    state.update_in_progress = false;
-    state.rollback_available = true;
-    save_state(data_dir, &state).await?;
-
-    // Write the post-OTA verification marker BEFORE we schedule the
-    // restart. The new binary will read it on startup, probe the
-    // frontend, and auto-rollback if nginx is serving 5xx. Covers the
-    // class of failure where "apply succeeds, restart succeeds, but
-    // the UI is dead" (v1.7.38/39 tarball-perms bug). Best-effort —
-    // a failed marker write shouldn't abort the apply.
-    let marker = PendingVerification {
-        applied_at: chrono::Utc::now().to_rfc3339(),
-        new_version,
-        previous_version,
-        deadline_ts: chrono::Utc::now().timestamp() + PENDING_VERIFY_WINDOW_SECS as i64 + 60,
-    };
-    if let Err(e) = write_pending_verification(data_dir, &marker).await {
-        tracing::warn!(error = %e, "Failed to write post-OTA verify marker — rollback disabled for this OTA");
-    } else {
-        info!("Post-OTA verify marker written; new binary will probe on boot");
-    }
-
-    // Clean staging
-    let _ = fs::remove_dir_all(&staging_dir).await;
-
-    info!("Update applied — scheduling service restart in 2s so the RPC reply lands first");
-
-    // Restart asynchronously so the JSON-RPC response actually reaches the
-    // UI before systemd kills us. --no-block makes sure systemctl doesn't
-    // try to wait for the current service (us) to exit cleanly before
-    // starting the new process — it would deadlock otherwise.
-    // PID1-owned timer transient: submit NOW (synchronously, while we are
-    // definitely alive), fire in 2s from systemd itself. The old approach —
-    // tokio sleep + `systemd-run --wait -- systemctl --no-block restart` —
-    // ran as a child of the process being stopped; on v1.7.114->115 the
-    // stop landed but the start never fired and the node sat dead all
-    // night. A timer unit owned by PID1 cannot be killed by our own death,
-    // and Restart=always on the unit is the second net.
-    anyhow::bail!("legacy activation requires supported-artifact admission");
+/// The installed binary supplies the worker source. Candidate archives never
+/// supply root-executed activation or recovery code.
+pub(crate) fn public_update_owner(args: &[String]) -> Result<()> {
+    anyhow::ensure!(
+        unsafe { libc::geteuid() } == 0,
+        "root public update owner required"
+    );
+    anyhow::ensure!(
+        matches!(args, [mode] if mode == "status" || mode == "request-recovery" || mode == "adopt")
+            || matches!(args, [mode, identity] if mode == "submit" && identity.len() == 64
+            && identity.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))),
+        "invalid public update owner command"
+    );
+    let preparation = include_str!("../../../scripts/public_update_prepare.py")
+        .rsplit_once("\nif __name__ == '__main__':")
+        .context("preparation entry point missing")?
+        .0;
+    let bundle = format!(
+        "{}\n{}\n{}\n{}",
+        preparation,
+        include_str!("../../../scripts/public_update_runtime.py"),
+        include_str!("../../../scripts/public_update_adopt.py"),
+        include_str!("../../../scripts/public_update_worker.py")
+    );
+    let code = format!("BUNDLE = {}\n{}", serde_json::to_string(&bundle)?, bundle);
+    let status = std::process::Command::new("/usr/bin/python3")
+        .args(["-I", "-c", &code])
+        .args(args)
+        .env_clear()
+        .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+        .env("HOME", "/nonexistent")
+        .env("LANG", "C")
+        .status()?;
+    anyhow::ensure!(
+        status.success(),
+        "public application owner refused or failed; protected evidence retained"
+    );
+    Ok(())
 }
 
 /// Rollback to the previous version from backup.
 pub async fn rollback_update(_data_dir: &Path) -> Result<()> {
+    if public_admission::selected_runtime_mode()? == public_admission::RuntimeMode::Legacy {
+        return public_admission::request_recovery().await;
+    }
     crate::d09_lifecycle::recover("manual")
         .await
         .context("D09 manual recovery")?;
-    Ok(())
-}
-
-#[allow(dead_code)]
-async fn rollback_update_with_recovery(
-    data_dir: &Path,
-    recovery: &crate::d09_lifecycle::Status,
-) -> Result<()> {
-    anyhow::ensure!(
-        recovery.recovery_complete(),
-        "D09 configuration recovery is incomplete"
-    );
-    let backup_dir = data_dir.join("update-backup");
-    if !backup_dir.exists() {
-        anyhow::bail!("No rollback backup available");
-    }
-
-    let backup_binary = backup_dir.join("archipelago");
-    if backup_binary.exists() {
-        // The restored frontend can contain a pre-guard runtime template. An
-        // older binary copies that template verbatim on startup, undoing live
-        // containment. Protect it before permitting the binary downgrade.
-        let template = "/opt/archipelago/web-ui/archipelago-runtime/image-recipe/configs/nginx-archipelago.conf";
-        if Path::new(template).exists() {
-            let protected = host_sudo(&[
-                "python3",
-                "-c",
-                include_str!("../../../scripts/dashboard-public-guard.py"),
-                "--protect-template",
-                template,
-            ])
-            .await
-            .context("protect nginx runtime template before rollback")?;
-            anyhow::ensure!(
-                protected.success(),
-                "unsafe nginx rollback template; previous binary not restored"
-            );
-        }
-        // Same two namespace gotchas as apply_update()'s binary swap:
-        // `cp` straight onto the running binary is O_TRUNC and fails
-        // ETXTBSY (exit 1 — exactly what broke the .116 rollback), and
-        // plain sudo inherits ProtectSystem=strict, so everything goes
-        // through host_sudo. Copy to a temp name on the same filesystem,
-        // fix ownership on the TEMP file (never the stored backup — an
-        // in-place chown is what later wedged apply_update), then mv,
-        // which is an atomic rename and tolerates a busy destination.
-        let backup_str = backup_binary.to_string_lossy().to_string();
-        let tmp = format!(
-            "/usr/local/bin/.archipelago.rollback.{}",
-            chrono::Utc::now().timestamp_millis()
-        );
-        let copy = host_sudo(&["cp", &backup_str, &tmp])
-            .await
-            .context("Failed to stage backup binary via host_sudo")?;
-        if !copy.success() {
-            anyhow::bail!(
-                "cp backup binary to {} failed (exit {:?})",
-                tmp,
-                copy.code()
-            );
-        }
-        let _ = host_sudo(&["chmod", "0755", &tmp]).await;
-        let _ = host_sudo(&["chown", "root:root", &tmp]).await;
-        let status = host_sudo(&["mv", &tmp, "/usr/local/bin/archipelago"])
-            .await
-            .context("Failed to restore backup binary via host_sudo")?;
-        if !status.success() {
-            let _ = host_sudo(&["rm", "-f", &tmp]).await;
-            anyhow::bail!(
-                "mv backup binary into /usr/local/bin failed (exit {:?})",
-                status.code()
-            );
-        }
-        info!("Binary rolled back to previous version");
-    }
-
-    let mut state = load_state(data_dir).await?;
-    state.rollback_available = false;
-    save_state(data_dir, &state).await?;
-
-    let _ = fs::remove_dir_all(&backup_dir).await;
-
-    info!("Rollback complete. Restart service to take effect.");
     Ok(())
 }
 

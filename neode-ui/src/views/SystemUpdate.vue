@@ -1,6 +1,6 @@
 <template>
   <div class="pb-6">
-    <BackButton label="Back to Settings" desktop-margin="mb-6" @click="$router.push('/dashboard/settings')" />
+    <BackButton label="Back to Settings" desktop-margin="mb-6" @click="$router.push('/dashboard/settings?tab=system')" />
     <div class="mb-6">
       <h1 class="text-3xl font-bold text-white mb-2">{{ t('systemUpdate.title') }}</h1>
       <p class="text-white/70">{{ t('systemUpdate.subtitle') }}</p>
@@ -34,6 +34,27 @@
             <p class="text-sm font-medium" :class="statusTextColor">{{ statusLabel }}</p>
           </div>
         </div>
+      </div>
+    </div>
+
+    <!-- Actions row -->
+    <div class="glass-card p-6 mb-6">
+      <h2 class="text-lg font-semibold text-white mb-4">{{ t('systemUpdate.actions') }}</h2>
+      <div class="flex flex-col gap-3 sm:flex-row sm:flex-wrap">
+        <button
+          @click="checkForUpdates"
+          :disabled="loading"
+          class="glass-button w-full rounded-lg px-5 py-2 text-sm font-medium disabled:opacity-40 sm:w-auto"
+        >
+          {{ loading ? t('systemUpdate.checking') : t('systemUpdate.checkForUpdates') }}
+        </button>
+        <button
+          v-if="rollbackAvailable"
+          @click="requestRollback"
+          class="glass-button w-full rounded-lg px-5 py-2 text-sm font-medium bg-red-500/10 border-red-400/20 sm:w-auto"
+        >
+          Recover application
+        </button>
       </div>
     </div>
 
@@ -340,27 +361,6 @@
           </div>
         </li>
       </ul>
-    </div>
-
-    <!-- Actions row -->
-    <div class="glass-card p-6">
-      <h2 class="text-lg font-semibold text-white mb-4">{{ t('systemUpdate.actions') }}</h2>
-      <div class="flex flex-col gap-3 sm:flex-row sm:flex-wrap">
-        <button
-          @click="checkForUpdates"
-          :disabled="loading"
-          class="glass-button w-full rounded-lg px-5 py-2 text-sm font-medium disabled:opacity-40 sm:w-auto"
-        >
-          {{ loading ? t('systemUpdate.checking') : t('systemUpdate.checkForUpdates') }}
-        </button>
-        <button
-          v-if="rollbackAvailable"
-          @click="requestRollback"
-          class="glass-button w-full rounded-lg px-5 py-2 text-sm font-medium bg-red-500/10 border-red-400/20 sm:w-auto"
-        >
-          Recover application
-        </button>
-      </div>
     </div>
 
     <!-- Install progress overlay — covers the UI while the backend

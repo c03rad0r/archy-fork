@@ -29,3 +29,13 @@ if (!HTMLDialogElement.prototype.close) {
     this.dispatchEvent(new Event('close'))
   }
 }
+
+// jsdom has no layout engine or ResizeObserver. Layout-specific suites install
+// their own callback-driving observer; other mounted screens need its lifecycle.
+if (!globalThis.ResizeObserver) {
+  globalThis.ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+}

@@ -1,17 +1,26 @@
 <template>
   <Teleport to="body">
   <div v-if="node" class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-md" @click.self="handleClose">
-    <div class="glass-card p-6 w-full max-w-lg max-h-[80vh] overflow-y-auto">
+    <div class="glass-card p-6 w-full max-w-lg max-h-[80vh] overflow-y-auto" role="dialog" aria-label="Node Details">
       <div class="flex items-center justify-between mb-6">
         <h2 class="text-xl font-semibold text-white">Node Details</h2>
-        <button @click="handleClose" class="text-white/40 hover:text-white/70 transition-colors">
+        <button @click="handleClose" aria-label="Close node details" class="text-white/40 hover:text-white/70 transition-colors">
           <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
           </svg>
         </button>
       </div>
 
-      <div class="space-y-4">
+      <div v-if="removed" class="space-y-4" role="status">
+        <h3 class="text-lg text-green-400">{{ isObserver ? 'Removed from observing' : 'Removed from federation' }}</h3>
+        <p class="text-sm text-white/70 break-all">{{ node.did }}</p>
+        <button class="glass-button w-full px-4 py-2 rounded-lg" @click="handleClose">Done</button>
+      </div>
+      <div v-else class="space-y-4">
+        <div class="bg-white/5 rounded-lg p-3">
+          <p class="text-xs text-white/40 mb-1">Name / hostname</p>
+          <p class="text-sm text-white/80 break-words">{{ node.name || node.hostname || 'Not provided' }}</p>
+        </div>
         <div class="bg-white/5 rounded-lg p-3">
           <p class="text-xs text-white/40 mb-1">DID</p>
           <p class="text-sm text-white/80 font-mono break-all">{{ node.did }}</p>
@@ -111,20 +120,20 @@
             @click="confirmRemove = true"
             class="w-full mt-4 px-4 py-2 rounded text-sm glass-button glass-button-danger transition-colors"
           >
-            Remove from Federation
+            {{ isObserver ? 'Remove from observing' : 'Remove from federation' }}
           </button>
         </div>
         <div v-else class="mt-4 p-3 bg-red-400/10 rounded-lg border border-red-400/20">
-          <p class="text-sm text-red-400 mb-3">Are you sure? This node will be removed from your federation.</p>
+          <p class="text-sm text-red-400 mb-3">{{ isObserver ? 'Stop observing this node?' : 'Remove this node from your federation?' }}</p>
           <div class="flex gap-3">
             <button
-              @click="confirmRemove = false"
+              @click="confirmRemove = false" :disabled="removing"
               class="flex-1 px-3 py-1.5 glass-button rounded text-sm text-white/70"
             >Cancel</button>
             <button
-              @click="emit('remove-node', node!.did)"
+              @click="emit('remove-node', node!.did)" :disabled="removing"
               class="flex-1 px-3 py-1.5 rounded text-sm glass-button glass-button-danger transition-colors font-medium"
-            >Confirm Remove</button>
+            >{{ removing ? 'Removing…' : 'Confirm remove' }}</button>
           </div>
         </div>
       </div>
@@ -134,7 +143,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import type { FederatedNode } from './types'
 import { formatBytes, formatUptime } from './utils'
 
@@ -152,6 +161,8 @@ const props = defineProps<{
    *  which sits behind this modal — so a failed trust change looked like
    *  nothing happening at all. */
   actionError?: string
+  removing?: boolean
+  removed?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -164,6 +175,11 @@ const emit = defineEmits<{
 
 const confirmRemove = ref(false)
 const deployAppId = ref('')
+const isObserver = computed(() => props.node?.trust_level === 'observer')
+watch(() => props.node?.did, () => {
+  confirmRemove.value = false
+  deployAppId.value = ''
+})
 
 const TRUST_SOURCE_LABELS: Record<string, string> = {
   invite: 'An invite you minted',

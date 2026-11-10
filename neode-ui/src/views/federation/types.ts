@@ -23,6 +23,7 @@ export interface FederatedNode {
   trust_level: string
   added_at: string
   name?: string
+  hostname?: string
   last_seen?: string
   last_state?: NodeState
   /** bech32 FIPS npub this peer advertised (when known). */

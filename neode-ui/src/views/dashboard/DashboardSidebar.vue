@@ -22,7 +22,7 @@
             :to="item.path"
             aria-current-value="page"
             class="sidebar-nav-item flex items-center gap-3 px-4 py-3 rounded-lg text-white/80 hover:bg-white/10 hover:text-white transition-colors"
-            :class="{ 'nav-tab-active': item.isCombined && (route.path.includes('/apps') || route.path.includes('/marketplace') || route.path.includes('/discover') || route.path.includes('/app-session') || (item.path === '/dashboard/apps' && !!appLauncher.panelAppId)) }"
+            :class="{ 'nav-tab-active': navigationTabForRoute(route.path) === item.path || (item.path === '/dashboard/apps' && !!appLauncher.panelAppId) }"
             :exact-active-class="item.isCombined ? undefined : 'nav-tab-active'"
             @click="appLauncher.closePanel()"
             :style="{ '--nav-stagger': idx }"
@@ -98,6 +98,7 @@
 </template>
 
 <script setup lang="ts">
+import { navigationTabForRoute } from './useRouteTransitions'
 import { computed } from 'vue'
 import { RouterLink, useRouter, useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'

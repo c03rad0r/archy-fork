@@ -4,22 +4,11 @@
     <!-- Skip-to-content handled by controller nav sidebar→main transition -->
     <!-- Background container with 3D perspective - full width to avoid letterboxing -->
     <div class="bg-perspective-container">
-      <!-- Background - primary layer (visible for all routes, transitions out only for detail pages) -->
+      <!-- Detail routes retain their owning tab's background. -->
       <div
-        ref="bgDefault"
         class="bg-layer bg-fullwidth"
-        :class="[
-          { 'bg-transitioning-out': showAltBackground },
-          { 'zoom-reveal-bg': showZoomIn }
-        ]"
+        :class="{ 'zoom-reveal-bg': showZoomIn }"
         :style="{ backgroundImage: `url(/assets/img/${backgroundImage})` }"
-      />
-      <!-- Background - detail layer (only visible during app/marketplace detail 3D transition) -->
-      <div
-        ref="bgAlt"
-        class="bg-layer bg-fullwidth"
-        :class="{ 'bg-transitioning-in': showAltBackground }"
-        style="background-image: url(/assets/img/bg-intro-3.jpg)"
       />
       <!-- Glitch overlays - trigger on background change -->
       <div
@@ -36,6 +25,14 @@
         class="bg-glitch-scan"
         :class="{ 'glitch-active': isGlitching }"
       />
+      <!-- Background overlay. The Web5 backdrop is a much lighter image
+           than the others, so it gets a heavier scrim for text contrast. -->
+      <div
+        class="absolute inset-0 pointer-events-none bg-black dashboard-image-overlay transition-opacity duration-500"
+        :class="route.path === '/dashboard/settings' || route.path.startsWith('/dashboard/settings/') ? 'opacity-80' : isWeb5Bg ? 'opacity-50' : 'opacity-20'"
+        style="z-index: 10;"
+      />
+
       <!-- Glitch overlays removed — only intro glitch plays (via isGlitching) -->
     </div>
 
@@ -50,14 +47,6 @@
       v-if="showZoomIn"
       class="fixed inset-0 pointer-events-none z-[99] reveal-flash-glitch"
       aria-hidden="true"
-    />
-
-    <!-- Background overlay. The web5/server backdrop is a much lighter image
-         than the others, so it gets a heavier scrim for text contrast. -->
-    <div
-      class="fixed inset-0 pointer-events-none bg-black transition-opacity duration-500"
-      :class="isWeb5Bg ? 'opacity-[0.45]' : 'opacity-20'"
-      style="z-index: -5;"
     />
 
     <!-- Sidebar - Desktop Only -->
@@ -123,6 +112,7 @@
 </template>
 
 <script setup lang="ts">
+import { SETTINGS_TABS, settingsTab } from './settings/settingsTabs'
 import { computed, ref, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useAppStore } from '../stores/app'
@@ -161,7 +151,6 @@ function scheduledTimeout(fn: () => void, ms: number) {
   return id
 }
 
-const showAltBackground = ref(false)
 const isHomeRoute = computed(() => route.path === '/dashboard' || route.path === '/dashboard/')
 const isGlitching = ref(false)
 
@@ -214,14 +203,15 @@ function activateMainScroll() {
 }
 
 // ── Swipe left/right to move between the mobile top tabs ──────────────────
-// Apps screen:  My Apps ⇄ App Store ⇄ Services
+// Apps screen:  My Apps ⇄ App Store ⇄ Goals ⇄ Web
 // Web5 screen:  Web5 ⇄ Cloud ⇄ Network ⇄ Mesh
 // Only active while the matching tab strip is actually showing (mobile).
 type TabTarget = { key: string; to: { path: string; query: Record<string, string> } }
 const APPS_TABS: TabTarget[] = [
   { key: 'myapps', to: { path: '/dashboard/apps', query: {} } },
   { key: 'store', to: { path: '/dashboard/discover', query: {} } },
-  { key: 'services', to: { path: '/dashboard/apps', query: { tab: 'services' } } },
+  { key: 'goals', to: { path: '/dashboard/apps', query: { tab: 'goals' } } },
+  { key: 'services', to: { path: '/dashboard/apps', query: { tab: 'web' } } },
 ]
 const NET_TABS: TabTarget[] = [
   { key: 'web5', to: { path: '/dashboard/web5', query: {} } },
@@ -231,7 +221,8 @@ const NET_TABS: TabTarget[] = [
 ]
 
 function activeAppsKey(): string {
-  if (route.query.tab === 'services' || route.query.tab === 'websites') return 'services'
+  if (route.query.tab === 'goals') return 'goals'
+  if (route.query.tab === 'web' || route.query.tab === 'services' || route.query.tab === 'websites') return 'services'
   if (route.path.includes('/marketplace') || route.path.includes('/discover')) return 'store'
   if (route.path === '/dashboard/apps' || route.path.startsWith('/dashboard/apps')) return 'myapps'
   return ''
@@ -279,6 +270,7 @@ function onContentTouchEnd(e: TouchEvent) {
   let activeKey = ''
   if (nav.showAppsTabs) { tabs = APPS_TABS; activeKey = activeAppsKey() }
   else if (nav.showNetworkTabs) { tabs = NET_TABS; activeKey = activeNetKey() }
+  else if (nav.showSettingsTabs) { tabs = SETTINGS_TABS.map(tab => ({ key: tab.id, to: { path: '/dashboard/settings', query: { tab: tab.id } } })); activeKey = settingsTab(route.query.tab) }
   if (!tabs) return
 
   const idx = tabs.findIndex(tb => tb.key === activeKey)
@@ -290,19 +282,6 @@ function onContentTouchEnd(e: TouchEvent) {
   router.push(target.to).catch(() => {})
 }
 
-watch(() => route.path, (newPath) => {
-  const isAppDetails = isDetailRoute(newPath)
-  const wasAppDetails = showAltBackground.value
-
-  showAltBackground.value = isAppDetails
-
-  if (isAppDetails && !wasAppDetails) {
-    scheduledTimeout(() => {
-      isGlitching.value = true
-      scheduledTimeout(() => { isGlitching.value = false }, 375)
-    }, 500)
-  }
-})
 
 onMounted(() => {
   document.body.classList.add('dashboard-active')

@@ -4,8 +4,7 @@
  * First-install vs returning-user gate: the synthwave loop, welcome
  * voice, pop/whoosh/oomph transitions exist for the first-boot cinematic
  * moment. After the user has completed onboarding we silence all of
- * them — every subsequent login should be quiet. Typing sounds are
- * exempt and continue to play regardless.
+ * them — every subsequent login should be quiet. Typing animations are silent.
  */
 
 /** One-way, per-page-load override: when App.vue decides to run the intro
@@ -173,32 +172,10 @@ export function playLoginSuccessWhoosh() {
   woosh.play().catch(() => {})
 }
 
-/** Typing sound - plays once when welcome typing starts (typing.mp3) */
-export function playTypingSound() {
-  const audio = new Audio('/assets/audio/typing.mp3')
-  audio.volume = 0.6
-  audio.play().catch(() => {})
-}
-
-/** Intro typing - ONE sound per sentence: play when sentence starts, stop when it ends (intro-typing.mp3 from archy assets) */
-let introTypingAudio: HTMLAudioElement | null = null
-const INTRO_TYPING_URL = '/assets/audio/intro-typing.mp3'
-
-export function playIntroTyping() {
-  stopIntroTyping()
-  introTypingAudio = new Audio(INTRO_TYPING_URL)
-  introTypingAudio.volume = 0.5
-  introTypingAudio.loop = true
-  introTypingAudio.play().catch(() => {})
-}
-
-export function stopIntroTyping() {
-  if (introTypingAudio) {
-    introTypingAudio.pause()
-    introTypingAudio.currentTime = 0
-    introTypingAudio = null
-  }
-}
+/** Compatibility exports: typing is always silent. */
+export function playTypingSound() {}
+export function playIntroTyping() {}
+export function stopIntroTyping() {}
 
 const WELCOME_SPEECH_URL = '/assets/audio/welcome-noderunner.mp3'
 
@@ -213,55 +190,10 @@ export function playWelcomeNoderunnerSpeech() {
   audio.play().catch(() => {})
 }
 
-/** Typing tick - for dashboard welcome typing (typing.mp3) */
-let typingTickPool: HTMLAudioElement[] = []
-const TYPING_TICK_POOL_SIZE = 5
+/** Compatibility exports for older animation consumers. */
+export function playTypingTick() {}
+export function playKeyboardTypingSound() {}
 
-function getTypingTick(): HTMLAudioElement {
-  if (typingTickPool.length === 0) {
-    for (let i = 0; i < TYPING_TICK_POOL_SIZE; i++) {
-      const a = new Audio('/assets/audio/typing.mp3')
-      a.volume = 0.4
-      typingTickPool.push(a)
-    }
-  }
-  const a = typingTickPool.shift()!
-  typingTickPool.push(a)
-  return a
-}
-
-export function playTypingTick() {
-  const a = getTypingTick()
-  a.currentTime = 0
-  a.play().catch(() => {})
-}
-
-/** Keyboard input sound - short synthesized click per key. Does NOT use typing.mp3 or intro-typing.mp3. */
-export function playKeyboardTypingSound() {
-  const ctx = getContext()
-  if (!ctx) return
-
-  try {
-    if (ctx.state === 'suspended') ctx.resume()
-  } catch {
-    return
-  }
-
-  const t = ctx.currentTime
-  const osc = ctx.createOscillator()
-  const gain = ctx.createGain()
-
-  osc.type = 'sine'
-  osc.frequency.setValueAtTime(1200, t)
-  gain.gain.setValueAtTime(0, t)
-  gain.gain.linearRampToValueAtTime(0.06, t + 0.002)
-  gain.gain.exponentialRampToValueAtTime(0.001, t + 0.04)
-
-  osc.connect(gain)
-  gain.connect(ctx.destination)
-  osc.start(t)
-  osc.stop(t + 0.04)
-}
 
 /** Gaming-style boot thud - soft impact when dashboard loads */
 /**

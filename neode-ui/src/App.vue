@@ -120,7 +120,6 @@ import LightningRequiredModal from './components/LightningRequiredModal.vue'
 import { useMeshStore } from './stores/mesh'
 
 import { useControllerNav } from '@/composables/useControllerNav'
-import { playKeyboardTypingSound } from '@/composables/useLoginSounds'
 import { useSpotlightStore } from '@/stores/spotlight'
 import { useCLIStore } from '@/stores/cli'
 import { useMessageToast } from '@/composables/useMessageToast'
@@ -241,10 +240,7 @@ function onKeyDown(e: KeyboardEvent) {
       screensaverStore.activate()
     }
   }
-  // Keyboard typing sound - plays on any character typed in inputs (global)
-  if (isInput && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
-    playKeyboardTypingSound()
-  }
+
 }
 
 const route = useRoute()

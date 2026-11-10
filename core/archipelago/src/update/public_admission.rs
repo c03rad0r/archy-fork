@@ -1,0 +1,694 @@
+//! Authentication boundary for public application-only releases.
+//!
+//! This is distinct from a target's protected OS transaction. Cached UI state
+//! and its `manifest_signed` boolean never authorize legacy file replacement.
+
+use anyhow::{ensure, Context, Result};
+use serde_json::{json, Value};
+use std::io::Read;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+
+use super::UpdateManifest;
+
+const SNAPSHOTS: &str = "/var/lib/archipelago-public-updates";
+const MAX_DOCUMENT: u64 = 65536;
+static MANAGED_RUNTIME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn managed_runtime() -> bool {
+    MANAGED_RUNTIME.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// A root-owned transaction record binds startup to the executing inode. The
+/// manager must not race its independent owner by promoting runtime/config files
+/// or starting host repair/package jobs during this managed generation.
+pub(crate) fn initialize_runtime() -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let path = Path::new("/etc/archipelago/public-update-runtime.json");
+    match std::fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+        Ok(_) => {}
+    }
+    ensure!(
+        selected_runtime_mode()? == RuntimeMode::Legacy,
+        "public runtime record conflicts with protected installation"
+    );
+    for directory in path.parent().unwrap().ancestors() {
+        let meta = std::fs::symlink_metadata(directory)?;
+        ensure!(
+            meta.is_dir()
+                && !meta.file_type().is_symlink()
+                && meta.uid() == 0
+                && meta.mode() & 0o022 == 0,
+            "public runtime record ancestry is mutable"
+        );
+    }
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let meta = file.metadata()?;
+    ensure!(
+        meta.is_file() && meta.uid() == 0 && meta.mode() & 0o022 == 0 && meta.len() <= MAX_DOCUMENT,
+        "invalid public runtime record custody"
+    );
+    let record: Value = serde_json::from_reader(file.take(MAX_DOCUMENT + 1))?;
+    ensure!(
+        record.get("schema").and_then(Value::as_u64) == Some(1)
+            && record.get("version").and_then(Value::as_str) == Some(env!("CARGO_PKG_VERSION")),
+        "public runtime record version differs from the executing release"
+    );
+    let mut executable = std::fs::File::open("/proc/self/exe")?;
+    let mut digest = Sha256::new();
+    let mut buffer = [0u8; 65536];
+    loop {
+        let count = executable.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        digest.update(&buffer[..count]);
+    }
+    ensure!(
+        record.get("backend_sha256").and_then(Value::as_str)
+            == Some(hex::encode(digest.finalize()).as_str()),
+        "public runtime record does not bind the executing inode"
+    );
+    MANAGED_RUNTIME.store(true, std::sync::atomic::Ordering::Release);
+    Ok(())
+}
+
+/// The first invocation after an old updater's pair swap must hand off before
+/// runtime promotion or application reconciliation can change the old baseline.
+pub(crate) async fn admit_legacy_startup(data_dir: &Path) -> Result<bool> {
+    if data_dir != Path::new("/var/lib/archipelago")
+        || managed_runtime()
+        || selected_runtime_mode()? != RuntimeMode::Legacy
+    {
+        return Ok(false);
+    }
+    let path = data_dir.join("update-pending-verify.json");
+    match std::fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+        Ok(_) => {}
+    }
+    let raw = read_document(&path, false)?;
+    let marker: Value = serde_json::from_slice(&raw)?;
+    // A stale marker from another release is retained as evidence. It is not
+    // authority to migrate, downgrade or restore an arbitrary backup.
+    if marker.get("new_version").and_then(Value::as_str) != Some(env!("CARGO_PKG_VERSION")) {
+        return Ok(false);
+    }
+    let command = [
+        "/usr/local/bin/archipelago",
+        "public-update-owner-v1",
+        "adopt",
+    ];
+    let handoff = super::host_sudo_output_with_input(&command, b"");
+    tokio::pin!(handoff);
+    let deadline = tokio::time::sleep(std::time::Duration::from_secs(900));
+    tokio::pin!(deadline);
+    let mut interval = tokio::time::interval(std::time::Duration::from_secs(20));
+    let result = loop {
+        tokio::select! {
+            result = &mut handoff => break result?,
+            _ = &mut deadline => anyhow::bail!("public upgrade handoff exceeded its startup deadline"),
+            _ = interval.tick() => {
+                // Extend Type=notify startup without claiming a ready API.
+                let _ = sd_notify::notify(false, &[sd_notify::NotifyState::ExtendTimeoutUsec(120_000_000)]);
+            }
+        }
+    };
+    ensure!(
+        result.status.success(),
+        "public upgrade handoff refused; original data and recovery evidence retained"
+    );
+    Ok(true)
+}
+
+pub(super) async fn activate(prepared: &Path) -> Result<()> {
+    ensure!(
+        selected_runtime_mode()? == RuntimeMode::Legacy,
+        "protected owner appeared before activation"
+    );
+    ensure!(
+        prepared.parent() == Some(Path::new(SNAPSHOTS)),
+        "unexpected prepared root"
+    );
+    let identity = prepared
+        .file_name()
+        .and_then(|s| s.to_str())
+        .context("invalid prepared identity")?;
+    let output = super::host_sudo_output_with_input(
+        &[
+            "/usr/local/bin/archipelago",
+            "public-update-owner-v1",
+            "submit",
+            identity,
+        ],
+        b"",
+    )
+    .await?;
+    ensure!(
+        output.status.success(),
+        "independent public update submission refused; installed pair not acknowledged"
+    );
+    Ok(())
+}
+
+pub(super) async fn request_recovery() -> Result<()> {
+    let output = super::host_sudo_output_with_input(
+        &[
+            "/usr/local/bin/archipelago",
+            "public-update-owner-v1",
+            "request-recovery",
+        ],
+        b"",
+    )
+    .await?;
+    ensure!(
+        output.status.success(),
+        "independent public pair recovery request refused"
+    );
+    Ok(())
+}
+
+pub(super) async fn status(data_dir: &Path) -> Result<super::UpdateState> {
+    use sha2::{Digest, Sha256};
+    // Absence is ordinary before the first application transaction. Presence
+    // errors must not synthesize a successful or rolled-back disposition.
+    let present =
+        match std::fs::symlink_metadata("/var/lib/archipelago-public-transactions/current") {
+            Ok(_) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => return Err(error.into()),
+        };
+    let owner = if present {
+        let output = super::host_sudo_output_with_input(
+            &[
+                "/usr/local/bin/archipelago",
+                "public-update-owner-v1",
+                "status",
+            ],
+            b"",
+        )
+        .await?;
+        ensure!(
+            output.status.success(),
+            "public update owner status unavailable"
+        );
+        serde_json::from_slice::<Value>(&output.stdout)?
+    } else {
+        Value::Null
+    };
+    let Ok(_lock) = super::UPDATE_OP_LOCK.try_lock() else {
+        return match tokio::fs::read(data_dir.join(super::UPDATE_STATE_FILE)).await {
+            Ok(raw) => Ok(serde_json::from_slice(&raw)?),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Ok(super::UpdateState::default())
+            }
+            Err(error) => Err(error.into()),
+        };
+    };
+    let mut state = super::load_state(data_dir).await?;
+    if let Some(phase) = owner.get("phase").and_then(Value::as_str) {
+        let terminal = matches!(phase, "committed" | "restored" | "aborted");
+        state.rollback_available = phase == "committed";
+        if !terminal {
+            state.update_in_progress = true;
+        } else if let Some(marker) =
+            super::completed_staging_generation(&data_dir.join("update-staging")).await
+        {
+            let selected = hex::encode(Sha256::digest(marker.release_identity.as_bytes()));
+            if owner.get("release").and_then(Value::as_str) == Some(selected.as_str()) {
+                state.update_in_progress = false;
+                if phase == "committed"
+                    && state.available_update.as_ref().is_some_and(|manifest| {
+                        super::d09_release_identity(manifest).ok().as_deref()
+                            == Some(marker.release_identity.as_str())
+                    })
+                {
+                    state.available_update = None;
+                }
+            }
+        }
+        super::save_state(data_dir, &state).await?;
+    }
+    Ok(state)
+}
+
+fn read_document(path: &Path, root_owned: bool) -> Result<Vec<u8>> {
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let metadata = file.metadata()?;
+    ensure!(
+        metadata.is_file() && metadata.len() <= MAX_DOCUMENT,
+        "invalid signed manifest file"
+    );
+    if root_owned {
+        ensure!(
+            metadata.uid() == 0 && metadata.mode() & 0o222 == 0,
+            "mutable prepared manifest"
+        );
+    }
+    let mut raw = Vec::new();
+    file.take(MAX_DOCUMENT + 1).read_to_end(&mut raw)?;
+    ensure!(
+        raw.len() <= MAX_DOCUMENT as usize,
+        "signed manifest grew while reading"
+    );
+    Ok(raw)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Prepared {
+    version: u32,
+    path: PathBuf,
+    manifest_sha256: String,
+}
+
+/// Request a root-owned immutable copy, then independently re-check its exact
+/// signed identity. The caller must already hold the update-operation lock.
+pub(super) async fn prepare(data_dir: &Path, selected: &UpdateManifest) -> Result<PathBuf> {
+    use sha2::{Digest, Sha256};
+    ensure!(
+        selected_runtime_mode()? == RuntimeMode::Legacy,
+        "legacy preparation is not a protected-owner fallback"
+    );
+    ensure!(
+        data_dir == Path::new("/var/lib/archipelago"),
+        "public legacy preparation requires the installed data root"
+    );
+    let raw = read_document(&data_dir.join(super::SIGNED_MANIFEST_FILE), false)
+        .context("signed release document missing; check for updates again")?;
+    verify(
+        serde_json::from_slice(&raw)?,
+        selected,
+        env!("CARGO_PKG_VERSION"),
+    )?;
+    let output = super::host_sudo_output_with_input(
+        &["/usr/local/bin/archipelago", "public-update-prepare-v1"],
+        &raw,
+    )
+    .await?;
+    ensure!(
+        output.status.success(),
+        "root application-update preparation refused"
+    );
+    let prepared: Prepared = serde_json::from_slice(&output.stdout)?;
+    let identity = super::d09_release_identity(selected)?;
+    let expected = Path::new(SNAPSHOTS).join(hex::encode(Sha256::digest(identity.as_bytes())));
+    ensure!(
+        prepared.version == 1 && prepared.path == expected,
+        "prepared snapshot identity mismatch"
+    );
+    for path in prepared.path.ancestors() {
+        let metadata = std::fs::symlink_metadata(path)?;
+        ensure!(
+            metadata.is_dir()
+                && !metadata.file_type().is_symlink()
+                && metadata.uid() == 0
+                && metadata.mode() & 0o022 == 0,
+            "unprotected prepared snapshot ancestry"
+        );
+    }
+    let frozen = read_document(&prepared.path.join("signed-manifest.json"), true)?;
+    ensure!(
+        hex::encode(Sha256::digest(&frozen)) == prepared.manifest_sha256,
+        "prepared manifest digest mismatch"
+    );
+    verify(
+        serde_json::from_slice(&frozen)?,
+        selected,
+        env!("CARGO_PKG_VERSION"),
+    )?;
+    for component in &selected.components {
+        let metadata = std::fs::symlink_metadata(prepared.path.join(&component.name))?;
+        ensure!(
+            metadata.is_file()
+                && !metadata.file_type().is_symlink()
+                && metadata.uid() == 0
+                && metadata.mode() & 0o222 == 0,
+            "mutable prepared component"
+        );
+    }
+    super::verify_staged_components(&prepared.path, selected).await?;
+    Ok(prepared.path)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum RuntimeMode {
+    Protected,
+    Legacy,
+}
+
+pub(super) fn runtime_mode(
+    d09_installed: bool,
+    host_installed: bool,
+    configured_owner: bool,
+) -> Result<RuntimeMode> {
+    match (d09_installed, host_installed) {
+        (true, true) => Ok(RuntimeMode::Protected),
+        (false, false) if configured_owner => Ok(RuntimeMode::Protected),
+        (false, false) => Ok(RuntimeMode::Legacy),
+        _ => anyhow::bail!("incomplete protected updater capabilities; legacy fallback refused"),
+    }
+}
+
+pub(super) fn selected_runtime_mode() -> Result<RuntimeMode> {
+    let d09 = crate::d09_transport::installed();
+    let host = crate::host_access::installed();
+    if d09 || host {
+        return runtime_mode(d09, host, false);
+    }
+    // Ordinary D09 installations use the fixed client, without managed FDs.
+    // Missing/broken transport never turns an existing owner into legacy mode.
+    for path in [
+        "/etc/archipelago-d09",
+        "/etc/archipelago-d09/binding.json",
+        "/var/lib/archipelago-d09",
+        "/run/archipelago-d09",
+        "/etc/archipelago-c01",
+        "/etc/archipelago-c01/launch.json",
+        "/usr/libexec/archipelago-d09ctl",
+        "/usr/libexec/archipelago-d09-owner",
+        "/etc/systemd/system/archipelago-d09-lifecycle.service",
+        "/usr/lib/systemd/system/archipelago-d09-lifecycle.service",
+        "/lib/systemd/system/archipelago-d09-lifecycle.service",
+        "/etc/systemd/system/archipelago.service.d/50-d09-lifecycle.conf",
+        "/etc/systemd/system/archipelago.service.d/60-terminal-workspace.conf",
+    ] {
+        match std::fs::symlink_metadata(path) {
+            Ok(_) => return runtime_mode(false, false, true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error).context("cannot determine updater ownership"),
+        }
+    }
+    runtime_mode(false, false, false)
+}
+
+pub(super) fn verify(
+    raw: Value,
+    selected: &UpdateManifest,
+    running_version: &str,
+) -> Result<UpdateManifest> {
+    let policy = raw.get("application_update").cloned();
+    let (manifest, anchored) = super::parse_and_verify_manifest(raw)?;
+    ensure!(
+        anchored,
+        "public application update requires a verified release-root signature"
+    );
+    ensure!(
+        policy == Some(json!({"version": 1, "mode": "signed-application-only"}))
+            || policy == Some(json!({"version": 2, "mode": "signed-application-runtime"})),
+        "release does not authorize the public application-only updater"
+    );
+    ensure!(
+        manifest.os_update.is_none(),
+        "target OS transactions require the protected updater"
+    );
+    let candidate =
+        super::parse_version_triple(&manifest.version).context("invalid public release version")?;
+    let current =
+        super::parse_version_triple(running_version).context("invalid running release version")?;
+    ensure!(
+        candidate > current,
+        "public release is not newer than the running binary"
+    );
+    let mut names: Vec<_> = manifest
+        .components
+        .iter()
+        .map(|component| component.name.clone())
+        .collect();
+    names.sort();
+    let mut expected = vec![
+        "archipelago".to_owned(),
+        format!("archipelago-frontend-{}.tar.gz", manifest.version),
+    ];
+    expected.sort();
+    ensure!(
+        names == expected,
+        "public release must contain exactly the backend and frontend/runtime archive"
+    );
+    ensure!(
+        manifest
+            .components
+            .iter()
+            .all(|component| component.new_version == manifest.version),
+        "public component version differs from release"
+    );
+    ensure!(
+        super::d09_release_identity(&manifest)? == super::d09_release_identity(selected)?,
+        "selected update differs from the freshly authenticated release"
+    );
+    Ok(manifest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ed25519_dalek::SigningKey;
+
+    fn document() -> Value {
+        json!({
+            "version": "2.0.4-alpha", "release_date": "2026-11-09", "changelog": ["Public application update"],
+            "application_update": {"version": 1, "mode": "signed-application-only"},
+            "components": [
+                {"name": "archipelago", "current_version": "", "new_version": "2.0.4-alpha",
+                 "download_url": "https://releases.example/archipelago", "sha256": "a".repeat(64), "size_bytes": 10},
+                {"name": "archipelago-frontend-2.0.4-alpha.tar.gz", "current_version": "", "new_version": "2.0.4-alpha",
+                 "download_url": "https://releases.example/frontend", "sha256": "b".repeat(64), "size_bytes": 20}
+            ]
+        })
+    }
+
+    fn sign(mut value: Value, seed: u8) -> Value {
+        // Same isolated-test anchor used by the existing trust tests. Production
+        // artifacts and production signature evidence never use this test key.
+        let anchor = SigningKey::from_bytes(&[7; 32]);
+        std::env::set_var(
+            "ARCHY_RELEASE_ROOT_PUBKEY",
+            hex::encode(anchor.verifying_key().to_bytes()),
+        );
+        let (signature, signer) =
+            crate::trust::signed_doc::sign_detached(&SigningKey::from_bytes(&[seed; 32]), &value)
+                .unwrap();
+        value["signature"] = json!(signature);
+        value["signed_by"] = json!(signer);
+        value
+    }
+
+    #[test]
+    fn public_admission_authenticates_bytes_not_cached_signed_flag() {
+        let raw = sign(document(), 7);
+        let mut selected: UpdateManifest = serde_json::from_value(raw.clone()).unwrap();
+        assert!(verify(raw.clone(), &selected, "1.8.22-alpha").is_ok());
+        selected.components[0].sha256 = "c".repeat(64);
+        assert!(verify(raw, &selected, "1.8.22-alpha").is_err());
+    }
+
+    #[test]
+    fn public_admission_refuses_unsigned_tampered_and_other_signers() {
+        let selected: UpdateManifest = serde_json::from_value(document()).unwrap();
+        assert!(verify(document(), &selected, "2.0.3-alpha").is_err());
+        assert!(verify(sign(document(), 11), &selected, "2.0.3-alpha").is_err());
+        let mut tampered = sign(document(), 7);
+        tampered["components"][0]["sha256"] = json!("c".repeat(64));
+        assert!(verify(tampered, &selected, "2.0.3-alpha").is_err());
+    }
+
+    #[test]
+    fn public_admission_requires_explicit_policy_and_refuses_replay() {
+        let selected: UpdateManifest = serde_json::from_value(document()).unwrap();
+        let mut old_policy = document();
+        old_policy
+            .as_object_mut()
+            .unwrap()
+            .remove("application_update");
+        assert!(verify(sign(old_policy, 7), &selected, "2.0.3-alpha").is_err());
+        assert!(verify(sign(document(), 7), &selected, "2.0.4-alpha").is_err());
+        assert!(verify(sign(document(), 7), &selected, "2.0.5-alpha").is_err());
+    }
+
+    #[test]
+    fn public_admission_never_converts_a_signed_os_plan_to_legacy_authority() {
+        let mut value = document();
+        value["os_update"] = json!({"version": 1, "plan_sha256": "c".repeat(64)});
+        value["components"].as_array_mut().unwrap().push(json!({
+            "name": "os-update-plan.json", "current_version": "", "new_version": "2.0.4-alpha",
+            "download_url": "https://releases.example/os-update-plan.json", "sha256": "c".repeat(64), "size_bytes": 30
+        }));
+        let selected: UpdateManifest = serde_json::from_value(value.clone()).unwrap();
+        assert!(verify(sign(value, 7), &selected, "2.0.3-alpha").is_err());
+    }
+
+    #[test]
+    fn public_admission_partial_capabilities_never_select_legacy() {
+        assert_eq!(
+            runtime_mode(false, false, false).unwrap(),
+            RuntimeMode::Legacy
+        );
+        assert_eq!(
+            runtime_mode(true, true, false).unwrap(),
+            RuntimeMode::Protected
+        );
+        assert_eq!(
+            runtime_mode(false, false, true).unwrap(),
+            RuntimeMode::Protected
+        );
+        assert!(runtime_mode(true, false, false).is_err());
+        assert!(runtime_mode(false, true, false).is_err());
+        assert!(runtime_mode(false, true, true).is_err());
+    }
+
+    #[tokio::test]
+    async fn public_admission_status_during_download_is_read_only_and_nonblocking() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = super::super::UpdateState {
+            current_version: "1.0.0-alpha".into(),
+            update_in_progress: true,
+            ..super::super::UpdateState::default()
+        };
+        super::super::save_state(directory.path(), &state)
+            .await
+            .unwrap();
+        let before = std::fs::read(directory.path().join(super::super::UPDATE_STATE_FILE)).unwrap();
+        let _download = super::super::UPDATE_OP_LOCK.lock().await;
+        let observed =
+            tokio::time::timeout(std::time::Duration::from_secs(1), status(directory.path()))
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(observed.current_version, "1.0.0-alpha");
+        assert!(observed.update_in_progress);
+        assert_eq!(
+            std::fs::read(directory.path().join(super::super::UPDATE_STATE_FILE)).unwrap(),
+            before
+        );
+    }
+
+    #[test]
+    fn public_admission_root_dispatch_rejects_arbitrary_commands_and_paths() {
+        for arguments in [
+            vec![],
+            vec!["run"],
+            vec!["submit", "../other"],
+            vec!["status", "extra"],
+            vec!["request-recovery", "extra"],
+        ] {
+            let arguments = arguments.into_iter().map(str::to_owned).collect::<Vec<_>>();
+            assert!(super::super::public_update_owner(&arguments).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn public_admission_discovery_download_preserves_signed_origin_and_checks_bytes() {
+        use super::super as update;
+        use sha2::{Digest, Sha256};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        assert_eq!(std::env::var("ARCHY_TEST_ISOLATED").as_deref(), Ok("1"));
+        // Real HTTP and filesystem exercise, only inside the isolated runner.
+        // These bytes are deliberately non-executable download fixtures.
+        let backend = b"public backend download fixture".to_vec();
+        let frontend = b"public frontend download fixture".to_vec();
+        let mut value = document();
+        let (major, minor, patch) =
+            update::parse_version_triple(env!("CARGO_PKG_VERSION")).unwrap();
+        let version = format!("{major}.{minor}.{}-alpha", patch + 1);
+        value["version"] = json!(version);
+        value["components"][1]["name"] = json!(format!("archipelago-frontend-{version}.tar.gz"));
+        for (index, bytes) in [&backend, &frontend].into_iter().enumerate() {
+            value["components"][index]["new_version"] = json!(version);
+            value["components"][index]["sha256"] = json!(hex::encode(Sha256::digest(bytes)));
+            value["components"][index]["size_bytes"] = json!(bytes.len());
+        }
+        let signed = sign(value, 7);
+        let raw = serde_json::to_vec(&signed).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            for _ in 0..3 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    assert!(request.len() < 16384);
+                    request.push(socket.read_u8().await.unwrap());
+                }
+                let request = String::from_utf8(request).unwrap();
+                let body = match request.split_whitespace().nth(1).unwrap() {
+                    "/manifest.json" => &raw,
+                    "/archipelago" => &backend,
+                    "/frontend" => &frontend,
+                    path => panic!("unexpected fixture request: {path}"),
+                };
+                socket
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        )
+                        .as_bytes(),
+                    )
+                    .await
+                    .unwrap();
+                socket.write_all(body).await.unwrap();
+            }
+        });
+        struct RestoreUrl(Option<std::ffi::OsString>);
+        impl Drop for RestoreUrl {
+            fn drop(&mut self) {
+                if let Some(value) = &self.0 {
+                    std::env::set_var("ARCHIPELAGO_UPDATE_URL", value);
+                } else {
+                    std::env::remove_var("ARCHIPELAGO_UPDATE_URL");
+                }
+            }
+        }
+        let _restore = RestoreUrl(std::env::var_os("ARCHIPELAGO_UPDATE_URL"));
+        std::env::set_var("ARCHIPELAGO_UPDATE_URL", format!("{origin}/manifest.json"));
+        let directory = tempfile::tempdir().unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            let state = update::check_for_updates(directory.path()).await.unwrap();
+            assert!(state.manifest_signed);
+            let selected = state.available_update.unwrap();
+            assert!(selected.components[0].download_url.starts_with(&origin));
+            let cached =
+                read_document(&directory.path().join(update::SIGNED_MANIFEST_FILE), false).unwrap();
+            assert_eq!(serde_json::from_slice::<Value>(&cached).unwrap(), signed);
+            verify(
+                serde_json::from_slice(&cached).unwrap(),
+                &selected,
+                env!("CARGO_PKG_VERSION"),
+            )
+            .unwrap();
+            let progress = update::download_update(directory.path()).await.unwrap();
+            assert_eq!(progress.components_downloaded, 2);
+            assert_eq!(progress.total_bytes, progress.downloaded_bytes);
+            assert!(update::has_staged_update(directory.path()).await);
+            update::validate_staged_update(directory.path())
+                .await
+                .unwrap();
+            let state_before =
+                std::fs::read(directory.path().join(update::UPDATE_STATE_FILE)).unwrap();
+            let staged = directory.path().join("update-staging/archipelago");
+            let size = std::fs::metadata(&staged).unwrap().len() as usize;
+            std::fs::write(&staged, vec![b'X'; size]).unwrap();
+            assert!(update::validate_staged_update(directory.path())
+                .await
+                .is_err());
+            assert_eq!(
+                std::fs::read(directory.path().join(update::UPDATE_STATE_FILE)).unwrap(),
+                state_before
+            );
+            assert!(!directory.path().join("update-backup").exists());
+            server.await.unwrap();
+        })
+        .await
+        .expect("public discovery/download fixture timed out");
+    }
+}

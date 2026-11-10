@@ -227,19 +227,19 @@ describe('useAppLauncherStore', () => {
     vi.stubGlobal('fetch', previousFetch)
   })
 
-  it('shows unavailable launch policy with explicit retry and ignores a canceled retry', async()=>{
+  it('opens apps quietly when optional launch policy is unavailable', async () => {
     __setSignedCatalogForTests(null)
-    const previousFetch=globalThis.fetch
-    vi.stubGlobal('fetch',vi.fn(async()=>({ok:false})))
-    const launcher=useAppLauncherStore();launcher.openSession('mempool')
+    const previousFetch = globalThis.fetch
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false })))
+    const before = useToast().toasts.value.length
+    const launcher = useAppLauncherStore()
+    launcher.openSession('mempool')
+    expect(launcher.panelAppId).toBe('mempool')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(useToast().toasts.value).toHaveLength(before)
     expect(launcher.panelAppId).toBe('mempool')
     expect(launcher.mediaAppId).toBeNull()
-    expect(useToast().toasts.value[useToast().toasts.value.length - 1]?.message).toContain('Checking')
-    await new Promise(resolve=>setTimeout(resolve,0))
-    const failure=useToast().toasts.value[useToast().toasts.value.length - 1]
-    expect(failure?.message).toContain('unavailable');expect(failure?.action?.label).toBe('Retry settings');expect(launcher.panelAppId).toBe('mempool');expect(launcher.mediaAppId).toBeNull()
-    launcher.closePanel();const calls=vi.mocked(fetch).mock.calls.length;failure?.action?.onClick();expect(fetch).toHaveBeenCalledTimes(calls)
-    vi.stubGlobal('fetch',previousFetch)
+    vi.stubGlobal('fetch', previousFetch)
   })
   it.each(['close','another-app'])('does not reopen a late generic launch after %s',async(cancel)=>{
     __setSignedCatalogForTests(null);const previousFetch=globalThis.fetch

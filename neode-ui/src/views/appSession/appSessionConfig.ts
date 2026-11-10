@@ -134,6 +134,16 @@ export function resolveAppUrl(
   /** The daemon's `lan-port-auth` for `runtimeUrl`'s port. */
   runtimeAuth?: string | null,
 ): string {
+  // Local UI workspace: use the same LAN host as Archipelago on a separate
+  // origin so IndeeHub's root-relative assets work on desktop and phones.
+  const previewPort = import.meta.env.VITE_INDEEHUB_PREVIEW_PORT
+  if (import.meta.env.DEV && id === 'indeedhub' && /^\d+$/.test(previewPort || '')) {
+    const preview = new URL(window.location.origin)
+    preview.port = previewPort
+    preview.pathname = routeQueryPath?.startsWith('/') ? routeQueryPath : `/${routeQueryPath || ''}`
+    return preview.toString()
+  }
+
   // Demo: route to the app's mock UI or real external site (mempool.space,
   // indee.tx1138.com). Carry through a deep-link path (e.g. /tx/<hash> for
   // mempool). Non-demoable apps fall through to a generic notice page.

@@ -1,14 +1,15 @@
 <template>
   <div class="marketplace-container">
     <!-- Header Section -->
-    <div>
+    <div ref="stickyHeaderRef" class="apps-sticky-header" :class="{ 'apps-header-scrolled': contentUnderHeader }">
       <!-- Desktop: tabs + categories + search -->
       <div ref="marketplaceHeaderRef" class="app-header-desktop mb-4 items-center gap-4 relative">
         <div ref="marketplacePrimaryRef" class="flex-shrink-0">
           <div class="mode-switcher hidden md:inline-flex">
             <RouterLink to="/dashboard/apps" class="mode-switcher-btn">My Apps</RouterLink>
             <RouterLink to="/dashboard/discover" class="mode-switcher-btn mode-switcher-btn-active">App Store</RouterLink>
-            <RouterLink to="/dashboard/apps?tab=services" class="mode-switcher-btn">Services</RouterLink>
+            <RouterLink to="/dashboard/apps?tab=goals" class="mode-switcher-btn">Goals</RouterLink>
+            <RouterLink to="/dashboard/apps?tab=web" class="mode-switcher-btn">Web</RouterLink>
           </div>
         </div>
         <div v-show="!collapseCategories" class="mode-switcher category-tabs-wide hidden md:inline-flex">
@@ -63,7 +64,8 @@
         <div class="app-header-inline-tabs mode-switcher mode-switcher-full mb-3">
           <RouterLink to="/dashboard/apps" class="mode-switcher-btn">My Apps</RouterLink>
           <RouterLink to="/dashboard/discover" class="mode-switcher-btn mode-switcher-btn-active">App Store</RouterLink>
-          <RouterLink to="/dashboard/apps?tab=services" class="mode-switcher-btn">Services</RouterLink>
+          <RouterLink to="/dashboard/apps?tab=goals" class="mode-switcher-btn">Goals</RouterLink>
+            <RouterLink to="/dashboard/apps?tab=web" class="mode-switcher-btn">Web</RouterLink>
         </div>
         <div class="flex items-center gap-2 mb-3">
           <span class="discover-terminal-tag">discover</span>
@@ -164,6 +166,7 @@ let marketplaceAnimationDone = false
 </script>
 
 <script setup lang="ts">
+import { useStickyAppsHeader } from '@/composables/useStickyAppsHeader'
 import { normalizeStoreApps } from './apps/serviceNames'
 import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useRouter, useRoute, RouterLink } from 'vue-router'
@@ -192,6 +195,9 @@ import {
 import { fetchAppCatalog } from './discover/curatedApps'
 import { isServiceContainer } from './apps/serviceNames'
 
+const stickyHeaderRef = ref<HTMLElement | null>(null)
+const { contentUnderHeader } = useStickyAppsHeader(stickyHeaderRef)
+
 const router = useRouter()
 const route = useRoute()
 const store = useAppStore()
@@ -218,7 +224,7 @@ const electrumxArchiveWarning = 'You need a full archival bitcoin node before do
 function installToast(app: MarketplaceApp) {
   const service = isServiceContainer(app.id)
   const tab = service ? 'services' : 'apps'
-  const destination = service ? 'Services' : 'My Apps'
+  const destination = service ? 'Web' : 'My Apps'
   toast.action(
     `Installing ${app.title ?? app.id} — it will appear in ${destination}`,
     { label: `View ${destination}`, onClick: () => router.push({ path: '/dashboard/apps', query: service ? { tab } : {} }) },

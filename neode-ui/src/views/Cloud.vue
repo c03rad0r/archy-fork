@@ -2,7 +2,7 @@
   <div class="apps-view pb-6">
 
     <!-- Nav header — tabs + categories + search, matching the Apps layout -->
-    <div class="mb-4">
+    <div ref="stickyHeaderRef" class="mb-4 apps-sticky-header" :class="{ 'apps-header-scrolled': contentUnderHeader }">
       <!-- Desktop: page tabs + category tabs + search on one row -->
       <div class="app-header-desktop items-center gap-4">
         <div class="flex-shrink-0">
@@ -440,6 +440,7 @@
 </template>
 
 <script setup lang="ts">
+import { useStickyAppsHeader } from '@/composables/useStickyAppsHeader'
 import { computed, ref, watch, onActivated, onMounted, onUnmounted } from 'vue'
 import { useRouter, useRoute, RouterLink } from 'vue-router'
 import { cloudSelection } from './federation/connectionNavigation'
@@ -456,6 +457,9 @@ import FileCard from '../components/cloud/FileCard.vue'
 import SourceLibraries from '../components/cloud/SourceLibraries.vue'
 import ShareModal from '../components/cloud/ShareModal.vue'
 import MediaLightbox from '../components/cloud/MediaLightbox.vue'
+
+const stickyHeaderRef = ref<HTMLElement | null>(null)
+const { contentUnderHeader } = useStickyAppsHeader(stickyHeaderRef)
 
 const router = useRouter()
 const route = useRoute()

@@ -25,6 +25,8 @@ const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
 
 const execPromise = promisify(exec)
+// Throwaway mock-only key; never a node identity or production credential.
+const mockIdentitySigningKey = crypto.generateKeyPairSync('ed25519').privateKey
 
 // DEMO mode: public, multi-visitor sandbox. Each visitor gets an isolated,
 // ephemeral copy of all mutable state (see per-session store below), real
@@ -84,6 +86,14 @@ if (DEMO) {
 const app = express()
 // MOCK_BACKEND_PORT lets a harness (scripts/mock-rpc-parity.mjs) bind an
 // ephemeral port instead of colliding with a running dev preview on 5959.
+// Development-only publishing state. No listener or public access is created.
+const mockPublishingState = sessionBucketProxy('publishingState')
+function mockPublishingStatus() {
+  return { state: mockPublishingState, fips_address: null, publication_enabled: false,
+    public_archive_enabled: false, notice: 'Development preview: drafts are held in memory; public publishing requires a real node.',
+    listeners: [], onions: [], gateway: { configured: false, routes: [] }, nostr_relays: [], apps: [], grants: [] }
+}
+
 const PORT = Number(process.env.MOCK_BACKEND_PORT) || 5959
 
 // Dev mode from environment (setup, onboarding, existing, boot, or default)
@@ -346,9 +356,9 @@ function seedMockState() {
       backend: 'ollama',
       allowed_contacts: [],
     },
-    // Discovery starts OFF, matching the production default — enabling it in
-    // the UI walks through the presence-signing overlay.
-    nostrDiscovery: false,
+    // Demo previews include discoverable peers for UI design. The regular
+    // development mock retains the production opt-in default.
+    nostrDiscovery: DEMO,
     pendingPeerRequests: [
       {
         id: 'preq-demo-1',
@@ -880,7 +890,7 @@ const SEED_MOCKDATA = {
     id: 'archipelago-demo',
     version: APP_VERSION,
     name: 'Archipelago',
-    pubkey: 'a1b2c3d4e5f6789012345678901234567890abcdef1234567890abcdef123456',
+    pubkey: '79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798',
     'status-info': {
       restarting: false,
       'shutting-down': false,
@@ -1848,6 +1858,56 @@ app.post('/rpc/v1', async (req, res) => {
 
   try {
     switch (method) {
+      case 'publishing.status':
+        return res.json({ result: mockPublishingStatus() })
+      case 'publishing.update': {
+        const { version, change } = params || {}
+        if (version !== mockPublishingState.version) throw new Error('Publishing settings changed. Reload and try again.')
+        if (!change || typeof change.action !== 'string') throw new Error('Missing publishing change')
+        const routes = () => {
+          if (!Array.isArray(change.routes) || change.routes.some(r => !['fips', 'public-web', 'tor', 'nostr'].includes(r))) throw new Error('Invalid publishing routes')
+          return [...new Set(change.routes)]
+        }
+        let projectId = null
+        switch (change.action) {
+          case 'connections': mockPublishingState.connections = routes(); break
+          case 'create': {
+            projectId = crypto.randomUUID()
+            mockPublishingState.projects[projectId] = { id: projectId, name: change.name || 'My website', routes: [...mockPublishingState.connections], domain: null, draft: '', revisions: [] }
+            break
+          }
+          case 'save': {
+            const project = mockPublishingState.projects[change.id]
+            if (!project) throw new Error('Website project not found')
+            const selected = routes()
+            if (typeof change.html !== 'string') throw new Error('Missing website HTML')
+            Object.assign(project, { name: change.name || project.name, routes: selected, domain: change.domain || null, draft: change.html })
+            project.revisions.push({ id: crypto.randomUUID(), created_at: new Date().toISOString(), html: change.html })
+            break
+          }
+          case 'restore': {
+            const project = mockPublishingState.projects[change.id]
+            const revision = project?.revisions.find(r => r.id === change.revision)
+            if (!revision) throw new Error('Website revision not found')
+            project.draft = revision.html
+            break
+          }
+          default: throw new Error('Public publishing is unavailable in the development preview. Use a real node to publish.')
+        }
+        mockPublishingState.version++
+        return res.json({ result: { state: mockPublishingState, project_id: projectId } })
+      }
+      case 'publishing.dns':
+        return res.json({ result: { records: [], verified: false, notes: ['DNS verification requires a real node.'], instructions_url: '' } })
+      case 'publishing.generate':
+      case 'publishing.verify-https':
+      case 'publishing.gateway-configure':
+      case 'publishing.gateway-route':
+      case 'publishing.gateway-app-route':
+      case 'publishing.access-create':
+      case 'publishing.access-revoke':
+        throw new Error('This operation requires a real node; the development preview does not publish content or grant access.')
+
       // Authentication endpoints
       case 'auth.setup': {
         const { password } = params
@@ -1897,7 +1957,7 @@ app.post('/rpc/v1', async (req, res) => {
       }
       case 'node.did': {
         const mockDid = 'did:key:z6MkpTHR8VNsBxYAAWHut2Geadd9jSwuBV8xRoAnwWsdvktH'
-        const mockPubkey = 'a1b2c3d4e5f6789012345678901234567890abcdef1234567890abcdef123456'
+        const mockPubkey = '79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798'
         return res.json({ result: { did: mockDid, pubkey: mockPubkey } })
       }
       case 'node.nostr-publish': {
@@ -1955,7 +2015,7 @@ app.post('/rpc/v1', async (req, res) => {
           return res.json({ error: { code: -32602, message: 'Missing passphrase' } })
         }
         const mockDid = 'did:key:z6MkpTHR8VNsBxYAAWHut2Geadd9jSwuBV8xRoAnwWsdvktH'
-        const mockPubkey = 'a1b2c3d4e5f6789012345678901234567890abcdef1234567890abcdef123456'
+        const mockPubkey = '79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798'
         return res.json({
           result: {
             version: 1,
@@ -2400,6 +2460,23 @@ app.post('/rpc/v1', async (req, res) => {
         })
       }
 
+      case 'auth.session-policy.get':
+      case 'auth.session-policy.set': {
+        const current = userState.sessionPolicy || {
+          idle_timeout_secs: 86400,
+          absolute_timeout_secs: 2592000,
+          reauth_for_funds: true,
+        }
+        if (method === 'auth.session-policy.set') {
+          userState.sessionPolicy = {
+            idle_timeout_secs: Number.isFinite(params?.idle_timeout_secs) ? params.idle_timeout_secs : current.idle_timeout_secs,
+            absolute_timeout_secs: params?.absolute_timeout_secs === null || Number.isFinite(params?.absolute_timeout_secs) ? params.absolute_timeout_secs : current.absolute_timeout_secs,
+            reauth_for_funds: typeof params?.reauth_for_funds === 'boolean' ? params.reauth_for_funds : current.reauth_for_funds,
+          }
+        }
+        return res.json({ result: userState.sessionPolicy || current })
+      }
+
       case 'auth.totp.disable': {
         return res.json({ result: { disabled: true } })
       }
@@ -2459,11 +2536,11 @@ app.post('/rpc/v1', async (req, res) => {
                 id: 'id-primary',
                 name: 'Primary',
                 purpose: 'Main node identity',
-                pubkey: 'a1b2c3d4e5f6789012345678901234567890abcdef1234567890abcdef123456',
+                pubkey: '79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798',
                 did: 'did:key:z6MkpTHR8VNsBxYAAWHut2Geadd9jSwuBV8xRoAnwWsdvktH',
                 created_at: '2026-01-10T08:00:00Z',
                 is_default: true,
-                nostr_pubkey: 'a1b2c3d4e5f6789012345678901234567890abcdef1234567890abcdef123456',
+                nostr_pubkey: '79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798',
                 nostr_npub: 'npub1mockprimaryidentitypubkeyvalue0000000000000000000000000abc',
                 profile: {
                   display_name: 'Archipelago Node',
@@ -2503,6 +2580,10 @@ app.post('/rpc/v1', async (req, res) => {
         })
       }
 
+      case 'identity.sign': {
+        if (typeof params?.message !== 'string') return res.json({ error: { code: -32602, message: 'Message required' } })
+        return res.json({ result: { signature: crypto.sign(null, Buffer.from(params.message), mockIdentitySigningKey).toString('hex') } })
+      }
       case 'identity.get': {
         const id = params?.id || 'id-primary'
         return res.json({
@@ -2510,11 +2591,11 @@ app.post('/rpc/v1', async (req, res) => {
             id,
             name: 'Primary',
             purpose: 'Main node identity',
-            pubkey: 'a1b2c3d4e5f6789012345678901234567890abcdef1234567890abcdef123456',
+            pubkey: '79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798',
             did: 'did:key:z6MkpTHR8VNsBxYAAWHut2Geadd9jSwuBV8xRoAnwWsdvktH',
             created_at: '2026-01-10T08:00:00Z',
             is_default: true,
-            nostr_pubkey: 'a1b2c3d4e5f6789012345678901234567890abcdef1234567890abcdef123456',
+            nostr_pubkey: '79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798',
             nostr_npub: 'npub1mockprimaryidentitypubkeyvalue0000000000000000000000000abc',
             profile: {
               display_name: 'Archipelago Node',
@@ -2551,11 +2632,11 @@ app.post('/rpc/v1', async (req, res) => {
                 id: 'id-primary',
                 name: 'Primary',
                 purpose: 'personal',
-                pubkey: 'a1b2c3d4e5f6789012345678901234567890abcdef1234567890abcdef123456',
+                pubkey: '79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798',
                 did: 'did:key:z6MkpTHR8VNsBxYAAWHut2Geadd9jSwuBV8xRoAnwWsdvktH',
                 created_at: '2026-01-10T08:00:00Z',
                 is_default: true,
-                nostr_pubkey: 'a1b2c3d4e5f6789012345678901234567890abcdef1234567890abcdef123456',
+                nostr_pubkey: '79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798',
                 nostr_npub: 'npub1598eg0y7m08htfzjfmzv6zjvf5u7p00dr9w0yfamaxqhkwlryckq5dh9ee',
                 profile: {
                   display_name: 'Satoshi',
@@ -2601,9 +2682,9 @@ app.post('/rpc/v1', async (req, res) => {
         const identities = {
           'id-primary': {
             id: 'id-primary', name: 'Primary', purpose: 'personal',
-            pubkey: 'a1b2c3d4e5f6789012345678901234567890abcdef1234567890abcdef123456',
+            pubkey: '79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798',
             did: 'did:key:z6MkpTHR8VNsBxYAAWHut2Geadd9jSwuBV8xRoAnwWsdvktH',
-            nostr_pubkey: 'a1b2c3d4e5f6789012345678901234567890abcdef1234567890abcdef123456',
+            nostr_pubkey: '79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798',
             nostr_npub: 'npub1598eg0y7m08htfzjfmzv6zjvf5u7p00dr9w0yfamaxqhkwlryckq5dh9ee',
             is_default: true, created_at: '2026-01-10T08:00:00Z',
             profile: { display_name: 'Satoshi', about: 'Running a sovereign Bitcoin node', picture: '/demo-avatars/satoshi.svg' },
@@ -3741,7 +3822,7 @@ app.post('/rpc/v1', async (req, res) => {
             relayed: true,
             pending_count: 0,
             status: 'confirmed',
-            txid: 'a1b2c3d4e5f6789012345678901234567890abcdef1234567890abcdef123456',
+            txid: '79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798',
           },
         })
       }
@@ -3875,7 +3956,7 @@ app.post('/rpc/v1', async (req, res) => {
             synced_to_chain: true,
             synced_to_graph: true,
             version: '0.17.4-beta',
-            identity_pubkey: '03a1b2c3d4e5f6789012345678901234567890abcdef1234567890abcdef123456',
+            identity_pubkey: '0379be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798',
             chains: [{ chain: 'bitcoin', network: 'signet' }],
             balance_sats: walletState.onchain_sats,
             channel_balance_sats: walletState.channel_sats,
@@ -3894,7 +3975,7 @@ app.post('/rpc/v1', async (req, res) => {
             installed: true,
             admin_macaroon_sha256: '52219e90aeba8ac6a98fdac1cc754fe0a2e8407ae6758ffe2cf92039503f5575',
             issued_at: '2026-08-08 06:03:11',
-            identity_pubkey: '03a1b2c3d4e5f6789012345678901234567890abcdef1234567890abcdef123456',
+            identity_pubkey: '0379be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798',
             channels_open: 5,
             channels_pending: 1,
             lnd_error: null,
@@ -4052,7 +4133,7 @@ app.post('/rpc/v1', async (req, res) => {
       case 'lnd.decodepayreq': {
         return res.json({
           result: {
-            destination: '03a1b2c3d4e5f6789012345678901234567890abcdef1234567890abcdef123456',
+            destination: '0379be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798',
             num_satoshis: params?.pay_req?.match(/lnsb(\d+)/)?.[1] || '1000',
             description: 'Mock decoded invoice',
             expiry: 3600,
@@ -4146,18 +4227,35 @@ app.post('/rpc/v1', async (req, res) => {
         })
       }
 
+      case 'lnd.lightning-history': {
+        const now = Math.floor(Date.now() / 1000)
+        const samples = [
+          ['1', 'incoming', 21000, 0, 45, 'Film rental payment from a community screening'],
+          ['2', 'outgoing', 12500, 8, 90, 'Paid for remote storage and backup — monthly subscription'],
+          ['3', 'incoming', 500, 0, 150, 'Thank you for hosting this film'],
+          ['4', 'outgoing', 3200, 2, 240, 'Coffee and breakfast'],
+          ['5', 'outgoing', 100000, 24, 3600, 'Liquidity service payment'],
+        ]
+        return res.json({ result: { transactions: samples.map(([hash, direction, amount, fee, age, label]) => ({
+          tx_hash: String(hash).repeat(64), amount_sats: amount, direction,
+          num_confirmations: 1, time_stamp: now - Number(age), total_fees: fee,
+          dest_addresses: [], label, block_height: 0, kind: 'lightning',
+        })) } })
+      }
       case 'wallet.ecash-history': {
-        return res.json({
-          result: {
-            transactions: [
-              { type: 'receive', amount_sats: 50000, timestamp: new Date(Date.now() - 86400000).toISOString(), note: 'Minted from Lightning' },
-              { type: 'send', amount_sats: 5000, timestamp: new Date(Date.now() - 43200000).toISOString(), note: 'Sent ecash token' },
-              { type: 'receive', amount_sats: 10000, timestamp: new Date(Date.now() - 3600000).toISOString(), note: 'Redeemed token' },
-              // Ark movement in the unified history shape (see wallet.ark-history / load_ark_txs)
-              { id: 'ark-1', tx_type: 'receive', type: 'receive', amount_sats: 75000, timestamp: new Date(Date.now() - 7200000).toISOString(), description: 'Received via Ark', note: 'Received via Ark', mint_url: '', peer: '', kind: 'ark' },
-            ],
-          },
-        })
+        const now = Date.now()
+        const samples = [
+          ['cashu-receive-001', 'receive', 5000, 60, 'Cashu payment for a film rental', 'cashu', 'https://mint.example.com', 'Rivertown cinema'],
+          ['cashu-send-002', 'send', 1500, 120, 'Paid for a community workshop using ecash', 'cashu', 'https://mint.example.com', 'Harbour makerspace'],
+          ['fedimint-receive-003', 'receive', 10000, 180, 'Community federation contribution', 'fedimint', '', 'Community federation'],
+          ['fedimint-send-004', 'send', 2500, 220, 'Shared server costs', 'fedimint', '', 'Highland community'],
+          ['ark-receive-005', 'receive', 75000, 100, 'Received via Ark', 'ark', '', ''],
+          ['ark-send-006', 'send', 12000, 200, 'Ark transfer to a collaborator', 'ark', '', 'Garden studio'],
+          ['cashu-receive-007', 'receive', 2100, 7200, 'A longer description to check wrapping: payment for independent film distribution, storage and a public screening at the community centre', 'cashu', 'https://community-mint.example.com', 'Community screening collective'],
+        ]
+        return res.json({ result: { transactions: samples.map(([id, tx_type, amount_sats, age, description, kind, mint_url, peer]) => ({
+          id, tx_type, amount_sats, timestamp: new Date(now - Number(age) * 1000).toISOString(), description, kind, mint_url, peer,
+        })) } })
       }
 
       case 'wallet.networking-profits': {
@@ -4720,16 +4818,14 @@ app.post('/rpc/v1', async (req, res) => {
         return res.json({ result: { enabled: mockState.nostrDiscovery } })
       }
       case 'handshake.discover': {
-        return res.json({
-          result: {
-            nodes: [
-              { nostr_pubkey: '8f1c9a2b7d4e6f0a3c5b8d1e4f7a0c3b6e9d2f5a8b1c4e7d0a3f6c9b2e5d8a1f', nostr_npub: 'npub13uwf52m04893s79hxc7fmz57jd60jz4kd3nk28h5t2rr3l2xkq0qte0mfz', did: 'did:key:z6MkfV2sQpXm4d8YtR1nWc7uHb3eKj9gLa5xPzD6oTiN8rEw', version: '1.7.99' },
-              { nostr_pubkey: '2a4c6e8f0b1d3f5a7c9e1b3d5f7a9c1e3b5d7f9a1c3e5b7d9f1a3c5e7b9d1f3a', nostr_npub: 'npub1z5jvknq0k8f7am7wp0946fmdxu2yjkzr8mfw2n0lqv4tksz3xy8s5c9m2d', did: 'did:key:z6MkrJ8pWx2yNc5vT9qLb4eHu7dKf1gMa3sPzE6oXiQ8nRvw', version: '1.7.99' },
-              { nostr_pubkey: '5b7d9f1a3c5e7b9d1f3a5c7e9b1d3f5a7c9e1b3d5f7a9c1e3b5d7f9a1c3e5b7d', nostr_npub: 'npub1t9k2vfmq7x8n3a5wj0c4bz6y1d8s2e7r5m9p0l3q6u4i8o2h7g1f5x9c3vk', did: 'did:key:z6MkhT4wQn8xPc2vL6sRb9eYu3dJf7gKa1mNzD5oWiE8tXvq', version: '1.7.98' },
-              { nostr_pubkey: '9c1e3b5d7f9a1c3e5b7d9f1a3c5e7b9d1f3a5c7e9b1d3f5a7c9e1b3d5f7a9c1e', nostr_npub: 'npub1w3e8rkmq2x7n9a4vj5c0bz1y6d3s8e2r7m4p9l0q5u8i3o6h2g7f1x4c9vs', did: 'did:key:z6MkgS9wPm3xNc7vK2sQb5eTu8dHf4gJa6mLzD1oXiR8nEvw', version: '1.7.99' },
-            ],
-          },
-        })
+        const names = ['Rivertown community', 'Highland relay', 'Northside film archive and community cinema', '', 'Garden studio', 'Harbour makerspace', 'Mountain mesh', 'Neighbourhood library']
+        return res.json({ result: { nodes: names.map((name, index) => ({
+          name,
+          nostr_pubkey: crypto.createHash('sha256').update(`demo-discovery-${index}`).digest('hex'),
+          nostr_npub: `npub1demodiscovery${String(index + 1).padStart(4, '0')}localpreviewonly`,
+          did: `did:key:zDemoDiscoveryNode${index + 1}`,
+          version: index % 3 === 0 ? '2.1.0-beta' : '2.0.3',
+        })) } })
       }
       case 'handshake.connect': {
         const reqId = `preq-${Date.now()}`
@@ -5944,7 +6040,7 @@ const MOCK_LND_DATA = {
   info: {
     alias: 'archy-signet',
     color: '#f7931a',
-    public_key: '03a1b2c3d4e5f6789012345678901234567890abcdef1234567890abcdef123456',
+    public_key: '0379be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798',
     num_active_channels: 4,
     num_inactive_channels: 1,
     num_pending_channels: 1,
@@ -6296,6 +6392,7 @@ function makeSessionStore() {
   md['package-data'] = structuredClone(staticDevApps)
   return {
     mockData: md,
+    publishingState: { schema: 1, version: 0, connections: [], projects: {} },
     walletState: structuredClone(SEED_WALLET),
     userState: seedUserState(),
     mockState: seedMockState(),
@@ -6466,7 +6563,7 @@ function macaroonRotationSnapshot() {
       return { key, label, state, detail: state === 'done' ? detail : null }
     }),
     backup_path: started ? '/var/lib/archipelago/lnd/macaroon-rotation-20260808T120000Z' : null,
-    identity_pubkey: started ? '03a1b2c3d4e5f6789012345678901234567890abcdef1234567890abcdef123456' : null,
+    identity_pubkey: started ? '0379be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798' : null,
     channels_before: started ? 5 : null,
     channels_after: macaroonRotation.ok ? 5 : null,
     new_admin_macaroon_sha256: macaroonRotation.ok

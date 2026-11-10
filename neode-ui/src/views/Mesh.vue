@@ -6,6 +6,8 @@ import { useMeshStore } from '@/stores/mesh'
 import { useTransportStore } from '@/stores/transport'
 import type { MeshMessage, MeshPeer, SessionStatus } from '@/stores/mesh'
 import AnimatedLogo from '@/components/AnimatedLogo.vue'
+import MeshLoraShop from '@/views/mesh/MeshLoraShop.vue'
+import DeviceModel from '@/components/DeviceModel.vue'
 import MeshMap from '@/components/MeshMap.vue'
 import MeshBitcoinPanel from '@/views/mesh/MeshBitcoinPanel.vue'
 import MeshDeadmanPanel from '@/views/mesh/MeshDeadmanPanel.vue'
@@ -60,6 +62,7 @@ function handleResize() {
 }
 
 // Active chat: either a peer or a channel
+const loraShopActive = ref(false)
 const activeChatPeer = ref<MeshPeer | null>(null)
 const activeChatChannel = ref<{ index: number; name: string } | null>(null)
 const messageText = ref('')
@@ -171,6 +174,7 @@ async function refreshSelfDid() {
 }
 
 async function openArchChannel() {
+  loraShopActive.value = false
   activeChatPeer.value = null
   activeChatChannel.value = null
   archChannelActive.value = true
@@ -672,7 +676,19 @@ const activeChatSub = computed(() => {
   return ''
 })
 
-const hasActiveChat = computed(() => !!activeChatPeer.value || !!activeChatChannel.value || archChannelActive.value)
+const hasActiveChat = computed(() => loraShopActive.value || !!activeChatPeer.value || !!activeChatChannel.value || archChannelActive.value)
+
+function openLoraShop() {
+  closeChat()
+  loraShopActive.value = true
+  activeTab.value = 'chat'
+  mobileTab.value = 'chat'
+  mobileShowChat.value = true
+}
+watch(() => mesh.status?.device_connected, connected => {
+  if (connected === false && !hasActiveChat.value && !route.query.peer && !route.query.contact) openLoraShop()
+  else if (connected === true && loraShopActive.value) closeChat()
+}, { immediate: true })
 
 // Messages filtered to the active chat
 const chatMessages = computed(() => {
@@ -1112,6 +1128,7 @@ async function commitRename() {
 }
 
 function openChat(peer: MeshPeer) {
+  loraShopActive.value = false
   activeChatPeer.value = peer
   activeChatChannel.value = null
   archChannelActive.value = false
@@ -1130,6 +1147,7 @@ function openChat(peer: MeshPeer) {
 }
 
 function openChannelChat(channel: { index: number; name: string }) {
+  loraShopActive.value = false
   activeChatChannel.value = channel
   activeChatPeer.value = null
   archChannelActive.value = false
@@ -1145,6 +1163,7 @@ function openChannelChat(channel: { index: number; name: string }) {
 }
 
 function closeChat() {
+  loraShopActive.value = false
   activeChatPeer.value = null
   activeChatChannel.value = null
   archChannelActive.value = false
@@ -2246,11 +2265,11 @@ async function downloadAttachment(payload: MeshAttachmentPayload) {
           <!-- Only claim "no peers" when the MERGED list (radio + federation)
                is truly empty — with no radio attached the federation rows and
                the two channel rows must still render. -->
-          <div v-if="displayedPeers.length === 0 && !mesh.status?.device_connected" class="mesh-empty">
-            No peers discovered yet.
-          </div>
-
-          <div v-else class="mesh-peer-list">
+          <div class="mesh-peer-list">
+            <button v-if="mesh.status && !mesh.status.device_connected" type="button" class="mesh-peer-row is-channel w-full text-left" :class="{ active: loraShopActive }" @click="openLoraShop">
+              <div class="mesh-peer-avatar channel"><svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 5a7 7 0 0 0 0 14M16 5a7 7 0 0 1 0 14M10 8a4 4 0 0 0 0 8M14 8a4 4 0 0 1 0 8"/><circle cx="12" cy="12" r="1"/></svg></div>
+              <div class="mesh-peer-info"><div class="mesh-peer-name">Need a LoRa device</div><div class="mesh-peer-sub">Explore radios for your mesh</div></div>
+            </button>
             <!-- Archipelago Channel -->
             <div
               class="mesh-peer-row is-channel"
@@ -2329,7 +2348,7 @@ async function downloadAttachment(payload: MeshAttachmentPayload) {
         <!-- Tab bar (medium desktop only) -->
         <div v-if="showTabBar" class="mesh-tab-bar">
           <button class="mesh-tab" :class="{ active: activeTab === 'chat' }" @click="activeTab = 'chat'">Chat</button>
-          <button class="mesh-tab" :class="{ active: activeTab === 'bitcoin' }" @click="activeTab = 'bitcoin'">Bitcoin</button>
+          <button class="mesh-tab" :class="{ active: activeTab === 'bitcoin' }" @click="activeTab = 'bitcoin'">BTC</button>
           <button class="mesh-tab" :class="{ active: activeTab === 'deadman' }" @click="activeTab = 'deadman'">
             Dead Man
             <span v-if="mesh.deadmanStatus?.triggered" class="mesh-tab-badge mesh-tab-badge-alert">!</span>
@@ -2347,8 +2366,14 @@ async function downloadAttachment(payload: MeshAttachmentPayload) {
 
         <!-- Chat Panel -->
         <div v-if="showChatPanel" data-controller-container tabindex="0" class="glass-card mesh-chat-card" :class="{ 'mesh-chat-card-active': hasActiveChat }">
-          <div v-if="!hasActiveChat" class="mesh-chat-empty">
-            <div class="mesh-chat-empty-icon">&#x1F4E1;</div>
+          <template v-if="loraShopActive">
+            <MeshLoraShop />
+            <Teleport v-if="isViewActive" to="body">
+              <button type="button" class="mesh-chat-mobile-back mobile-back-btn back-button-glass px-6 py-3 rounded-xl font-medium items-center justify-center gap-2" @click="closeChat">Back to conversations</button>
+            </Teleport>
+          </template>
+          <div v-else-if="!hasActiveChat" class="mesh-chat-empty">
+            <DeviceModel class="mesh-chat-empty-device" model="t-echo" label="LILYGO T-Echo · LoRa handheld" :controls="false" />
             <p>Select a peer or channel to chat</p>
             <p class="mesh-chat-empty-sub">Messages are sent over LoRa mesh radio</p>
           </div>
@@ -2714,7 +2739,7 @@ async function downloadAttachment(payload: MeshAttachmentPayload) {
         <!-- Tools panels (3rd column on wide screens) -->
         <div class="mesh-tools-wrapper" data-controller-zone="mesh-tools">
           <div v-if="isWideDesktop" class="mesh-tools-tab-bar">
-            <button class="mesh-tab" :class="{ active: toolsTab === 'bitcoin' }" @click="toolsTab = 'bitcoin'">Bitcoin</button>
+            <button class="mesh-tab" :class="{ active: toolsTab === 'bitcoin' }" @click="toolsTab = 'bitcoin'">BTC</button>
             <button class="mesh-tab" :class="{ active: toolsTab === 'deadman' }" @click="toolsTab = 'deadman'">
               Dead Man
               <span v-if="mesh.deadmanStatus?.triggered" class="mesh-tab-badge mesh-tab-badge-alert">!</span>

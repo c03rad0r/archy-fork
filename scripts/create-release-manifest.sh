@@ -20,6 +20,7 @@ BACKEND_BINARY=""
 FRONTEND_ARCHIVE=""
 OS_PLAN=""
 TARGET_SPECIFIC=0
+APPLICATION_ONLY=0
 BASE_URL="https://source.archipelago-foundation.org/lfg2025/archy/releases/download"
 
 usage() {
@@ -31,7 +32,8 @@ usage() {
     echo "  --output FILE        Output manifest path [default: manifest.json]"
     echo "  --backend PATH       Path to backend binary [default: auto-detect]"
     echo "  --frontend PATH      Path to frontend archive [default: auto-detect]"
-    echo "  --os-plan PATH       Exact release-bound os-update-plan.json [required]"
+    echo "  --os-plan PATH       Exact release-bound OS plan [required unless --application-only]"
+    echo "  --application-only   Public application OTA; no target-bound OS transaction"
     echo "  --target-specific    Use a content-addressed OS-plan asset (shared app artifacts)"
     echo "  --base-url URL       Base download URL [default: Gitea release attachments]"
     exit 1
@@ -47,6 +49,7 @@ while [[ $# -gt 0 ]]; do
         --frontend) FRONTEND_ARCHIVE="$2"; shift 2 ;;
         --os-plan) OS_PLAN="$2"; shift 2 ;;
         --target-specific) TARGET_SPECIFIC=1; shift ;;
+        --application-only) APPLICATION_ONLY=1; shift ;;
         --base-url) BASE_URL="$2"; shift 2 ;;
         -h|--help) usage ;;
         *) echo "Unknown option: $1"; usage ;;
@@ -58,10 +61,17 @@ if [ -z "$VERSION" ]; then
     usage
 fi
 
-[ -n "$OS_PLAN" ] && [ -f "$OS_PLAN" ] && [ ! -L "$OS_PLAN" ] || {
-    echo 'Error: --os-plan requires the reviewed exact OS transaction; a package helper alone is not an OS release input' >&2
-    exit 1
-}
+if [ "$APPLICATION_ONLY" = 1 ]; then
+    [ -z "$OS_PLAN" ] && [ "$TARGET_SPECIFIC" = 0 ] || {
+        echo 'Error: application-only and target OS transaction modes are mutually exclusive' >&2
+        exit 1
+    }
+else
+    [ -n "$OS_PLAN" ] && [ -f "$OS_PLAN" ] && [ ! -L "$OS_PLAN" ] || {
+        echo 'Error: --os-plan requires the reviewed exact OS transaction; a package helper alone is not an OS release input' >&2
+        exit 1
+    }
+fi
 
 if [ -z "$RELEASE_DATE" ]; then
     RELEASE_DATE=$(date +%Y-%m-%d)
@@ -350,12 +360,13 @@ else
 fi
 
 # Read changelog from CHANGELOG.md if available
-COMPONENTS=$(python3 - "$COMPONENTS" "$OS_PLAN" "$VERSION" "$BASE_URL" "$SCRIPT_DIR" "$TARGET_SPECIFIC" <<'PY'
+COMPONENTS=$(python3 - "$COMPONENTS" "$OS_PLAN" "$VERSION" "$BASE_URL" "$SCRIPT_DIR" "$TARGET_SPECIFIC" "$APPLICATION_ONLY" <<'PY'
 import json, pathlib, sys
 sys.path.insert(0, sys.argv[5])
 from release_payload import os_component
 components = json.loads(sys.argv[1])
-components.append(os_component(pathlib.Path(sys.argv[2]), sys.argv[3], sys.argv[4], content_addressed=sys.argv[6] == '1'))
+if sys.argv[7] != '1':
+    components.append(os_component(pathlib.Path(sys.argv[2]), sys.argv[3], sys.argv[4], content_addressed=sys.argv[6] == '1'))
 print(json.dumps(components))
 PY
 )
@@ -405,7 +416,10 @@ manifest = {
     'changelog': $CHANGELOG,
     'components': $COMPONENTS
 }
-manifest['os_update'] = {'version': 1, 'plan_sha256': next(c['sha256'] for c in manifest['components'] if c['name'] == 'os-update-plan.json')}
+if '$APPLICATION_ONLY' == '1':
+    manifest['application_update'] = {'version': 2, 'mode': 'signed-application-runtime'}
+else:
+    manifest['os_update'] = {'version': 1, 'plan_sha256': next(c['sha256'] for c in manifest['components'] if c['name'] == 'os-update-plan.json')}
 print(json.dumps(manifest, indent=2))
 " > "$OUTPUT_FILE"
 
