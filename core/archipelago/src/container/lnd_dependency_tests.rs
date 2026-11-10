@@ -442,10 +442,15 @@ async fn lnd_dependency_synthetic_admission_pull_failure_and_repeat_preserve_par
                         *rt.fail_pull.lock().unwrap() = Some("synthetic pull failure".into());
                     }
                     let parent = orch.loaded("lnd").await.unwrap();
-                    let error = orch
-                        .ensure_running_with_mode(&parent, ReconcileMode::ExistingOnly)
-                        .await
-                        .unwrap_err();
+                    for _ in 0..2 {
+                        assert!(matches!(orch.ensure_running_with_mode(&parent, ReconcileMode::ExistingOnly).await.unwrap(),
+                            ReconcileAction::Left(reason) if reason == "dependency-missing-explicit-install"));
+                    }
+                    assert_lnd_dependency_read_only(&rt);
+                    assert!(!orch.data_dir.join("installed-apps.json").exists());
+                    // Explicit dependency acquisition still enforces qualified
+                    // pull, immutable identity and no parent-wallet replacement.
+                    let error = orch.ensure_lnd_tor(&parent).await.unwrap_err();
                     if fail {
                         assert!(format!("{error:#}").contains("synthetic pull failure"));
                         assert!(!orch.data_dir.join("installed-apps.json").exists());
@@ -461,7 +466,7 @@ async fn lnd_dependency_synthetic_admission_pull_failure_and_repeat_preserve_par
                             .await
                             .contains("lnd-tor"));
                         assert!(orch
-                            .ensure_running_with_mode(&parent, ReconcileMode::ExistingOnly)
+                            .ensure_lnd_tor(&parent)
                             .await
                             .is_err());
                         assert_eq!(

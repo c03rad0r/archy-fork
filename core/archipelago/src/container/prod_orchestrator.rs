@@ -2596,7 +2596,14 @@ impl ProdContainerOrchestrator {
             }
             // Neither a saved container nor a saved unit exists. A catalog
             // manifest alone cannot reconstruct the operator's installed recipe.
-            return Ok(ReconcileAction::Left("missing-saved-runtime".into()));
+            return Ok(ReconcileAction::Left(
+                if super::companion::is_companion_app(app_id) {
+                    "absent"
+                } else {
+                    "missing-saved-runtime"
+                }
+                .into(),
+            ));
         }
         if !self.should_attempt_repair(&name).await {
             return Ok(ReconcileAction::Left("repair-attempts-exhausted".into()));
@@ -2624,6 +2631,16 @@ impl ProdContainerOrchestrator {
         // A manager restart/OTA is not an app update. This boundary precedes
         // secret rotation, hooks, migration, unit rendering and drift repair.
         if mode == ReconcileMode::ExistingOnly {
+            if app_id == "lnd"
+                && manifest_dependency_app_ids(&lm.manifest)
+                    .iter()
+                    .any(|id| id == "lnd-tor")
+            {
+                let observed = self.observe_lnd_parent(lm).await?;
+                if observed != ReconcileAction::NoOp {
+                    return Ok(observed);
+                }
+            }
             return self.recover_existing_runtime(lm).await;
         }
 
