@@ -421,7 +421,7 @@ async fn security_identity_app_http_auth_binds_installed_app_session_without_gen
     let package: crate::data_model::PackageDataEntry = serde_json::from_value(json!({
         "state":"running","static-files":{"license":"","instructions":"","icon":""},
         "manifest":{"id":"indeedhub","title":"IndeeHub","version":"fixture","description":{"short":"","long":""},"release-notes":"","license":"","wrapper-repo":"","upstream-repo":"","support-site":"","marketing-site":""},
-        "installed":{"current-dependents":{},"current-dependencies":{},"interface-addresses":{"main":{"tor-address":"","lan-address":"http://localhost:7778"}},"status":"running"}
+        "installed":{"current-dependents":{},"current-dependencies":{},"interface-addresses":{"main":{"tor-address":format!("{}.onion", "a".repeat(56)),"lan-address":"http://localhost:7778"}},"status":"running"}
     })).unwrap();
     state.package_data.insert("indeedhub".into(), package);
     handler.state_manager.update_data(state).await;
@@ -467,6 +467,12 @@ async fn security_identity_app_http_auth_binds_installed_app_session_without_gen
     let signed: nostr_sdk::Event = serde_json::from_value(body["result"].clone()).unwrap();
     signed.verify().unwrap();
     assert_eq!(signed.pubkey.to_hex(), pubkey);
+    for (host, allowed) in [("a".repeat(56), true), ("b".repeat(56), false)] {
+        let mut tor = params.clone();
+        tor["event"]["tags"][0][1] = json!(format!("http://{host}.onion/api/auth/nostr/session"));
+        let (_, result) = call(&handler, "identity.app-http-auth", tor, Some(&token), Some(&csrf), Some("http://node.example")).await;
+        assert_eq!(result["error"].is_null(), allowed, "{result}");
+    }
     assert!(handler
         .dispatch(
             "identity.app-http-auth",

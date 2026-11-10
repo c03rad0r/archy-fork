@@ -28,6 +28,7 @@ fn session_event(
     event: &HttpAuthEvent,
     origin: &str,
     installed_port: u16,
+    installed_tor: &str,
     pubkey: &str,
     now: u64,
 ) -> Result<Value> {
@@ -71,13 +72,45 @@ fn session_event(
     expected.set_path("/api/auth/nostr/session");
     // Exact string comparison rejects aliases, encoded traversal, queries,
     // credentials, fragments, extra slashes and a different app's port.
+    let tor_endpoint = trusted_tor_session(installed_tor);
     ensure!(
-        urls[0][1] == expected.as_str(),
+        urls[0][1] == expected.as_str() || tor_endpoint.as_deref() == Some(urls[0][1].as_str()),
         "App session endpoint does not match the installed app"
     );
     Ok(
         json!({"kind":27235,"created_at":event.created_at,"tags":event.tags,"content":"","pubkey":pubkey}),
     )
+}
+
+// Scanner-owned Tor interfaces are normally bare v3 onion names. Also accept
+// a fully specified trusted interface URL, retaining its configured port.
+fn trusted_tor_session(address: &str) -> Option<String> {
+    if address.is_empty() {
+        return None;
+    }
+    let raw = if address.contains("://") {
+        address.to_owned()
+    } else {
+        format!("http://{address}")
+    };
+    let mut url = reqwest::Url::parse(&raw).ok()?;
+    let host = url.host_str()?;
+    let label = host.strip_suffix(".onion")?;
+    if label.len() != 56
+        || !label
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || (b'2'..=b'7').contains(&b))
+        || !matches!(url.scheme(), "http" | "https")
+        || url.path() != "/"
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return None;
+    }
+    url.set_path("/api/auth/nostr/session");
+    Some(url.to_string())
 }
 
 impl RpcHandler {
@@ -112,9 +145,12 @@ impl RpcHandler {
             .installed
             .as_ref()
             .and_then(|installed| installed.interface_addresses.get("main"))
-            .and_then(|address| address.lan_address.as_deref())
             .context("Installed IndeeHub endpoint unavailable")?;
-        let port = reqwest::Url::parse(address)?
+        let lan = address
+            .lan_address
+            .as_deref()
+            .context("Installed IndeeHub LAN endpoint unavailable")?;
+        let port = reqwest::Url::parse(lan)?
             .port_or_known_default()
             .context("Installed IndeeHub port unavailable")?;
         let manager = IdentityManager::new(&self.config.data_dir).await?;
@@ -135,6 +171,7 @@ impl RpcHandler {
             &request.event,
             origin,
             port,
+            &address.tor_address,
             pubkey,
             chrono::Utc::now().timestamp() as u64,
         )?;
@@ -151,11 +188,49 @@ mod tests {
     }
     #[test]
     fn app_http_auth_exact_session_is_reconstructed() {
-        let signed =
-            session_event(&event(), "http://node.example", 7778, "chosen-key", 1000).unwrap();
+        let signed = session_event(
+            &event(),
+            "http://node.example",
+            7778,
+            "",
+            "chosen-key",
+            1000,
+        )
+        .unwrap();
         assert_eq!(signed["pubkey"], "chosen-key");
         assert_eq!(signed["content"], "");
         assert_eq!(signed["created_at"], 1000);
+    }
+    #[test]
+    fn app_http_auth_only_exact_installed_tor_endpoint_is_allowed() {
+        let onion = format!("{}.onion", "a".repeat(56));
+        let mut e = event();
+        e.tags[0][1] = format!("http://{onion}/api/auth/nostr/session");
+        assert!(session_event(&e, "http://node.example", 7778, &onion, "chosen-key", 1000).is_ok());
+        assert!(session_event(
+            &e,
+            "http://node.example",
+            7778,
+            &format!("{}.onion", "b".repeat(56)),
+            "chosen-key",
+            1000
+        )
+        .is_err());
+        let configured = format!("http://{onion}:8080");
+        e.tags[0][1] = format!("{configured}/api/auth/nostr/session");
+        assert!(session_event(
+            &e,
+            "http://node.example",
+            7778,
+            &configured,
+            "chosen-key",
+            1000
+        )
+        .is_ok());
+        assert!(
+            session_event(&e, "http://node.example", 7778, &onion, "chosen-key", 1000).is_err()
+        );
+        assert!(trusted_tor_session("http://attacker.example").is_none());
     }
     #[test]
     fn app_http_auth_rejects_cross_origin_port_path_method_body_and_replay() {
@@ -170,7 +245,9 @@ mod tests {
         ] {
             let mut e = event();
             e.tags[0][1] = url.into();
-            assert!(session_event(&e, "http://node.example", 7778, "chosen-key", 1000).is_err());
+            assert!(
+                session_event(&e, "http://node.example", 7778, "", "chosen-key", 1000).is_err()
+            );
         }
         for change in 0..8 {
             let mut e = event();
@@ -184,7 +261,9 @@ mod tests {
                 6 => e.tags.push(vec!["payload".into(), "hash".into()]),
                 _ => e.tags[1] = e.tags[0].clone(),
             };
-            assert!(session_event(&e, "http://node.example", 7778, "chosen-key", 1000).is_err());
+            assert!(
+                session_event(&e, "http://node.example", 7778, "", "chosen-key", 1000).is_err()
+            );
         }
     }
 }
