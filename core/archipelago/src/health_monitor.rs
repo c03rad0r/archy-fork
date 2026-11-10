@@ -1583,6 +1583,7 @@ mod tests {
 
     #[tokio::test]
     async fn lifecycle_guard_covers_name_app_id_and_legacy_underscores() {
+        let _test_lease = crate::app_ops::LND_TEST_LEASE.lock().await;
         assert!(!lifecycle_op_covers_container(
             "hm-guard-app",
             "hm-guard-app"
