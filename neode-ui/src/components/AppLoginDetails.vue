@@ -7,7 +7,7 @@
         <button type="button" class="glass-button px-3 py-2 text-sm" @click="hide">Hide login details</button>
       </template>
     </div>
-    <div v-if="open" :class="toolbar ? 'absolute right-3 top-full mt-2 w-[min(32rem,calc(100vw-2rem))] rounded-xl border border-white/20 bg-[#171521] p-4 shadow-2xl' : 'mt-3'" aria-live="polite">
+    <div v-if="open" :class="toolbar ? 'absolute right-3 top-full mt-2 w-[calc(100%-1.5rem)] max-w-lg rounded-xl border border-white/20 bg-[#171521] p-4 shadow-2xl' : 'mt-3'" aria-live="polite">
       <p v-if="loading" class="text-sm text-white/60">Waiting for authorization…</p>
       <p v-else-if="error" role="alert" class="text-sm text-red-300">{{ error }}</p>
       <template v-else>
