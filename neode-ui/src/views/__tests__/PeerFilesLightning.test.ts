@@ -108,7 +108,7 @@ describe('Lightning file delivery recovery', () => {
       return {state:'unknown',error:'private seller Lightning provider diagnostic'}
     })
     const {wrapper,vm}=await open();await vm.payWithInvoice()
-    expect(vm.invoiceError).toContain(mode==='rejection'?'Could not check the Lightning payment':'original invoice')
+    expect(vm.invoiceError).toContain(mode==='rejection'?'Could not check the Lightning payment':'Your invoice is not available yet')
     expect(vm.invoiceError).not.toContain('private seller')
     expect(nativePay).not.toHaveBeenCalled()
     wrapper.unmount()
@@ -540,7 +540,7 @@ describe('Durable node Cashu purchases', () => {
     })
     const {wrapper,vm}=await open();await vm.prepareEcashPay();await vm.cancelCashuPurchase()
     expect(vm.hasBlockingCashuPurchase).toBe(true)
-    expect(vm.purchaseError).toContain('Cancellation has not been confirmed')
+    expect(vm.purchaseError).toContain('Waiting for cancellation confirmation')
     expect(vm.purchaseError).not.toContain('private seller')
     await vm.payWithLightning();expect(nativePay).not.toHaveBeenCalled()
     await vm.cancelCashuPurchase();expect(vm.hasBlockingCashuPurchase).toBe(false)
@@ -704,6 +704,8 @@ describe('Damaged supplemental invoice receipt',()=>{
 
 
 it('recovers a saved incomplete invoice request without paying or exposing its BOLT11',async()=>{
+  vi.useFakeTimers()
+  try {
   let recovered=false
   const operation='11111111-1111-4111-8111-111111111111'
   const original=vi.mocked(rpcClient.call).getMockImplementation()!
@@ -713,12 +715,13 @@ it('recovers a saved incomplete invoice request without paying or exposing its B
     return original(args)
   })
   const {wrapper,vm}=await open();expect(vm.lnReceiptReadError).toBe(true)
-  await vm.recoverOriginalInvoice()
+  await vi.advanceTimersByTimeAsync(5000);await flushPromises()
   expect(vm.lnReceiptReadError).toBe(false)
   expect(vi.mocked(rpcClient.call).mock.calls.find(([call])=>call.method==='content.invoice-create')![0].params).toEqual({onion:'peer.onion',content_id:item.id,operation_id:operation,external_exposure:false})
   expect(nativePay).not.toHaveBeenCalled();expect(vm.invoiceData).toBeNull()
   expect(vm.lnReceipt).toMatchObject({operation_id:operation,state:'pending',external_exposure:false})
   wrapper.unmount()
+  } finally { vi.useRealTimers() }
 })
 
 describe('Explicit retry of a confirmed native-only failure',()=>{
@@ -952,6 +955,22 @@ describe('Rejected Cashu quote', () => {
 })
 
 describe('Automatic saved payment delivery', () => {
+  it('holds payment choices until saved purchases have been checked', async () => {
+    let finish!: (value: unknown) => void
+    vi.mocked(rpcClient.call).mockImplementation(async ({method}) => {
+      if (method === 'content.payment-status') return await new Promise(resolve => { finish = resolve })
+      return {items:[],attempts:[],attempt:null}
+    })
+    const {wrapper,vm}=await open()
+    expect(wrapper.text()).toContain('Checking payment…')
+    expect(wrapper.text()).not.toContain('Pay with my Lightning node')
+    expect(nativePay).not.toHaveBeenCalled()
+    finish({attempts:[]});await flushPromises()
+    expect(wrapper.text()).toContain('Pay with my Lightning node')
+    expect(vm.paymentLookupPending).toBe(false)
+    wrapper.unmount()
+  })
+
   it('resumes a settled Cashu purchase without consent or another payment', async () => {
     vi.useFakeTimers()
     try {
@@ -961,7 +980,9 @@ describe('Automatic saved payment delivery', () => {
         return {items:[],attempts:[],attempt:null}
       })
       const {wrapper,vm}=await open()
-      await vi.advanceTimersByTimeAsync(5000);await flushPromises()
+      expect(wrapper.text()).toContain('Opening your file…')
+      expect(wrapper.text()).not.toContain('Pay with my Lightning node')
+      await vi.advanceTimersByTimeAsync(0);await flushPromises()
       expect(vm.viewerUrl).toContain('/paid-file')
       const calls=vi.mocked(rpcClient.call).mock.calls.filter(([call])=>call.method==='content.purchase')
       expect(calls).toHaveLength(1);expect(calls[0]?.[0].params).not.toHaveProperty('consent')
