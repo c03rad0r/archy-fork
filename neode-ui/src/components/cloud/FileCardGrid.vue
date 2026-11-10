@@ -1,5 +1,5 @@
 <template>
-  <div class="cloud-grid-card group" data-controller-container>
+  <div ref="thumbnailHost" class="cloud-grid-card group" data-controller-container>
     <!-- Cover / Thumbnail area -->
     <div class="cloud-grid-card-cover">
       <!-- Image thumbnail -->
@@ -113,7 +113,8 @@ const ext = computed(() => props.item.extension)
 const isDir = computed(() => props.item.isDir)
 const { category, isImage, isAudio, isVideo, iconPaths, iconColor, badgeLabel, badgeClass } = useFileType(ext, isDir)
 
-const sourceThumbnail = useSourceThumbnail(toRef(props, 'item'))
+const thumbnailHost = ref<HTMLElement | null>(null)
+const sourceThumbnail = useSourceThumbnail(toRef(props, 'item'), thumbnailHost)
 const thumbnailUrl = computed(() => {
   if (props.item.source) return sourceThumbnail.value
   if (imgFailed.value) return null

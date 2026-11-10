@@ -132,6 +132,11 @@ export const useCloudStore = defineStore('cloud', () => {
           if (seq !== navSeq) return
           uploadAllowed.value = result.upload === true
           sourceStore.register(result.items); resultItems.push(...result.items.map(sourceFile))
+          // Immich libraries can span many pages. Show each completed page so
+          // a later page failure cannot turn already loaded files into an
+          // apparently empty connected app.
+          apply(path, [...resultItems])
+          loading.value = false
           page = result.next_page
         }
         apply(path, resultItems)
@@ -165,8 +170,21 @@ export const useCloudStore = defineStore('cloud', () => {
     } catch (e) {
       // Keep showing the cached listing on a failed revalidate.
       if (seq !== navSeq) return
-      if (path.startsWith('/@sources/')) { items.value = []; pathCache.delete(path) }
-      if (!cached || path.startsWith('/@sources/')) error.value = e instanceof Error ? e.message : 'Failed to load files'
+      // The Cloud home screen may already have indexed this Immich library.
+      // Use those verified results when a fresh root-page request fails.
+      if (path.startsWith('/@sources/') && !items.value.length) {
+        const [, , encodedId, ...segments] = path.split('/')
+        if (!segments.length) {
+          const sourceStore = useCloudSourcesStore()
+          const id = decodeURIComponent(encodedId!)
+          const isImmich = sourceStore.sources.some(source => source.connection_id === id && source.identity?.kind === 'immich')
+          const indexed = isImmich ? sourceStore.filesBySource[id] ?? [] : []
+          if (indexed.length) apply(path, indexed.map(sourceFile))
+        }
+      }
+      const loadedSourceFiles = path.startsWith('/@sources/') && currentPath.value === path && items.value.length > 0
+      if (path.startsWith('/@sources/') && !loadedSourceFiles) { items.value = []; pathCache.delete(path) }
+      if ((!cached || path.startsWith('/@sources/')) && !loadedSourceFiles) error.value = e instanceof Error ? e.message : 'Failed to load files'
     } finally {
       if (seq === navSeq) loading.value = false
     }
