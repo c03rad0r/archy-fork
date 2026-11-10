@@ -801,7 +801,6 @@ function schedulePaymentResume(delay = 5000) {
   }, delay)
 }
 const CASHU_RECOVERY_ERROR = 'Could not connect to the seller. Please try again.'
-const CASHU_CANCELLATION_ERROR = 'Waiting for cancellation confirmation.'
 const INVOICE_RECOVERY_ERROR = 'Could not check the Lightning payment. Please try again.'
 const ONCHAIN_RECOVERY_ERROR = 'Could not connect to the seller. Please try again.'
 async function customerPaymentRpc<T>(options: Parameters<typeof rpcClient.call>[0], message: string): Promise<T> {
@@ -1405,7 +1404,6 @@ async function cancelOriginalOnchain() {
 async function loadOnchainQr() {
   const item=payItem.value,onion=props.peerId || currentPeer.value?.onion
   if(!item || !onion) return
-  const generation = paymentGeneration.value
   onchainWaiting.value = true; onchainError.value = ''
   if(!onchainAttempt.value && getItemPrice(item.access)<546){onchainWaiting.value=false;onchainError.value='On-chain payment requires at least 546 sats.';return}
   const operation=paymentOperations.begin('onchain-qr',onion,item.id);if(!operation){onchainWaiting.value=false;onchainError.value='Another payment action is finishing. Please try again.';return}
@@ -1638,30 +1636,6 @@ async function selectEcashBackend(backend: EcashBackend) {
   ecashPlan.value.chosen = backend
   if (backend === 'cashu') await prepareEcashPay()
 }
-async function cancelCashuPurchase() {
-  const item = payItem.value
-  const onion = props.peerId || currentPeer.value?.onion
-  const quote = cashuQuote.value
-  if (!item || !onion || !quote || paymentActionBusy.value) return
-  const generation = paymentGeneration.value
-  await cashuLookup
-  if (paymentGeneration.value !== generation || !activePaymentMatches(onion,item.id)) return
-  const operation = paymentOperations.begin('cashu-cancel', onion, item.id)
-  if (!operation) return
-  try {
-    const result = await cashuCustomerRpc<{state?: string;operation_id?: string}>({ method:'content.cancel-purchase',
-      params:{onion,operation_id:quote.operation_id}, timeout:60000,maxRetries:1 }, CASHU_CANCELLATION_ERROR)
-    if (result?.state !== 'cancelled_unspent' || result.operation_id !== quote.operation_id) throw new Error('Waiting for cancellation confirmation.')
-    clearCashuAttempt(onion,item.id)
-    if (paymentOperations.selected(operation)) {
-      cashuQuote.value=null;cashuRecoveryRequired.value=false;cashuRecoveryError.value=false
-      purchaseError.value=null;payMode.value='choose'
-    }
-  } catch (error) {
-    if (paymentOperations.selected(operation)) purchaseError.value=error instanceof Error?error.message:'Could not confirm cancellation'
-  } finally { paymentOperations.finish(operation) }
-}
-
 /** Confirm the reviewed Cashu quote; other ecash rails are not recoverable yet. */
 async function confirmEcashPay() {
   const item = payItem.value
@@ -1689,7 +1663,6 @@ async function payWithInvoice() {
   const item = payItem.value
   const onion = props.peerId || currentPeer.value?.onion
   if (!item || !onion) return
-  const generation = paymentGeneration.value
   invoiceWaiting.value = true; invoiceError.value = ''
   const operation = paymentOperations.begin('invoice', onion, item.id)
   if (!operation) { invoiceWaiting.value = false; invoiceError.value = 'Another payment action is finishing. Please try again.'; return }
@@ -1751,26 +1724,6 @@ async function retryNativeLightning() {
 }
 
 /** Only authenticated seller terminal evidence releases an externally payable invoice. */
-async function cancelExternalInvoice() {
-  const item=payItem.value,onion=props.peerId||currentPeer.value?.onion,receipt=lnReceipt.value
-  const id=receipt?.operation_id || invoiceOperationId.value
-  if(!item||!onion||!id||receipt?.state==='succeeded'||paymentActionBusy.value)return
-  const operation=paymentOperations.begin('invoice-cancel',onion,item.id);if(!operation)return
-  const selected=()=>paymentOperations.selected(operation)
-  try {
-    const result=await invoiceCustomerRpc<InvoiceLifecycle & {operation_id?:string}>({method:'content.invoice-cancel',params:{onion,content_id:item.id,operation_id:id},timeout:45000,maxRetries:1}, 'Could not cancel payment. Please try again.')
-    if (!receipt) {
-      if(result.operation_id!==id || result.paid!==false || result.state!=='canceled' || result.can_switch_method!==true) throw Error('Cancellation is still pending.')
-      if(selected()){invoiceOperationId.value=null;lnReceiptReadError.value=false;invoiceData.value=null;invoiceQr.value='';lnError.value='';payMode.value='choose'}
-      return
-    }
-    if(keepCanceledInvoice(onion,item.id,receipt,result,selected)){if(selected()){invoiceData.value=null;invoiceQr.value='';payMode.value='choose'}}
-    else if(result.paid===true){keepReceipt(onion,item.id,{...receipt,state:'succeeded'},selected);if(selected())lnError.value='Payment received. Opening your file…'}
-    else if(selected())lnError.value='Waiting for cancellation confirmation.'
-  }catch(error){if(selected())lnError.value=error instanceof Error?error.message:'Could not confirm invoice cancellation'}
-  finally{paymentOperations.finish(operation)}
-}
-
 /**
  * Pay the seller's invoice straight from THIS node's Lightning wallet, then
  * release the file. Keep the invoice before payment so uncertain outcomes can
