@@ -378,13 +378,13 @@
 
               <p v-if="purchaseError" class="text-sm text-red-400">{{ purchaseError }}</p>
 
-              <button v-if="cashuQuote" class="w-full glass-button px-4 py-2.5 rounded-xl text-sm text-white/70" :disabled="paymentActionBusy" @click="cancelCashuPurchase">Cancel payment</button>
               <div class="flex gap-2 pt-1">
                 <button
                   class="flex-1 glass-button px-4 py-2.5 rounded-xl text-sm text-white/70"
                   :disabled="paymentActionBusy"
                   @click="payMode = 'choose'"
                 >Back</button>
+                <button v-if="cashuQuote" class="flex-1 glass-button px-4 py-2.5 rounded-xl text-sm text-white/70" :disabled="paymentActionBusy" @click="cancelCashuPurchase">Cancel</button>
                 <button
                   class="flex-1 px-4 py-2.5 rounded-xl text-sm font-semibold text-black bg-green-400 hover:bg-green-300 transition-colors disabled:opacity-50"
                   :disabled="!ecashPlan.chosen || paymentActionBusy"
