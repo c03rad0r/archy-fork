@@ -6,9 +6,10 @@ mod cloud_purchase;
 mod cloud_sources;
 mod content;
 mod dwn;
+mod film_playback;
 pub(crate) mod lightning_purchase;
-mod model_proxy;
 mod metered_film;
+mod model_proxy;
 mod node_message;
 pub(crate) mod onchain_purchase;
 mod proxy;
@@ -17,7 +18,6 @@ mod registered_media;
 mod remote_input;
 mod remote_relay;
 mod rental_playback;
-mod film_playback;
 pub(crate) mod routstr_gateway;
 mod routstr_proxy;
 mod terminal;
@@ -298,6 +298,82 @@ impl ApiHandler {
         ))
     }
 
+    /// Serve only the current catalog poster for a published project. The
+    /// caller supplies an identity, never a storage key or remote URL.
+    async fn handle_indeehub_public_poster(&self, path: &str) -> Result<Response<hyper::Body>> {
+        let id = path
+            .strip_prefix("/api/public-indeehub-poster/")
+            .unwrap_or("");
+        if crate::indeehub_media_transport::poster_id(id).is_err() {
+            return Ok(build_response(
+                StatusCode::BAD_REQUEST,
+                "text/plain",
+                hyper::Body::from("invalid poster identity"),
+            ));
+        }
+        let client = crate::indeehub_media_transport::local_client()?;
+        let catalog = client
+            .get("http://127.0.0.1:7778/api/projects/public-catalog")
+            .timeout(std::time::Duration::from_secs(10))
+            .send()
+            .await?;
+        if !catalog.status().is_success() {
+            return Ok(build_response(
+                StatusCode::BAD_GATEWAY,
+                "text/plain",
+                hyper::Body::from("catalog unavailable"),
+            ));
+        }
+        let bytes = crate::indeehub_media_transport::bounded_body(
+            catalog,
+            crate::indeehub_media_transport::MAX_CATALOG_BYTES,
+        )
+        .await?;
+        let listings: serde_json::Value = serde_json::from_slice(&bytes)?;
+        let poster_path = listings.as_array().and_then(|items| {
+            items
+                .iter()
+                .find_map(|item| crate::indeehub_media_transport::poster_listing(item, id).ok())
+        });
+        let Some(poster_path) = poster_path else {
+            return Ok(build_response(
+                StatusCode::NOT_FOUND,
+                "text/plain",
+                hyper::Body::from("poster unavailable"),
+            ));
+        };
+        let upstream = client
+            .get(format!("http://127.0.0.1:7778{poster_path}"))
+            .timeout(std::time::Duration::from_secs(10))
+            .send()
+            .await?;
+        if !upstream.status().is_success() {
+            return Ok(build_response(
+                StatusCode::NOT_FOUND,
+                "text/plain",
+                hyper::Body::from("poster unavailable"),
+            ));
+        }
+        let mime = crate::indeehub_media_transport::poster_type(
+            upstream
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or(""),
+        )?;
+        let bytes = crate::indeehub_media_transport::bounded_body(
+            upstream,
+            crate::indeehub_media_transport::MAX_POSTER_BYTES,
+        )
+        .await?;
+        Ok(Response::builder()
+            .status(StatusCode::OK)
+            .header("Content-Type", mime)
+            .header("X-Content-Type-Options", "nosniff")
+            .header("Cache-Control", "public, max-age=300")
+            .body(hyper::Body::from(bytes))?)
+    }
+
     /// Resolve a free IndeeHub title to its local HLS manifest. IndeeHub's
     /// optional-auth guard remains the authority: paid content returns 403.
     async fn handle_indeehub_public_stream(&self, path: &str) -> Result<Response<hyper::Body>> {
@@ -543,6 +619,54 @@ impl ApiHandler {
             .header("Content-Type", "application/json")
             .header("Cache-Control", "no-store")
             .body(hyper::Body::from(serde_json::to_vec(&value)?))?)
+    }
+
+    async fn handle_indeehub_peer_poster(&self, path: &str) -> Result<Response<hyper::Body>> {
+        let tail = path
+            .strip_prefix("/api/peer-indeehub-poster/")
+            .unwrap_or("");
+        let Some((onion, id)) = tail.split_once('/') else {
+            return Ok(build_response(
+                StatusCode::BAD_REQUEST,
+                "text/plain",
+                hyper::Body::from("invalid peer poster"),
+            ));
+        };
+        if crate::indeehub_media_transport::poster_id(id).is_err() {
+            return Ok(build_response(
+                StatusCode::BAD_REQUEST,
+                "text/plain",
+                hyper::Body::from("invalid poster identity"),
+            ));
+        }
+        let upstream = self
+            .request_indeehub_peer(onion, &format!("/api/public-indeehub-poster/{id}"))
+            .await?;
+        if !upstream.status().is_success() {
+            return Ok(build_response(
+                StatusCode::NOT_FOUND,
+                "text/plain",
+                hyper::Body::from("poster unavailable"),
+            ));
+        }
+        let mime = crate::indeehub_media_transport::poster_type(
+            upstream
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or(""),
+        )?;
+        let bytes = crate::indeehub_media_transport::bounded_body(
+            upstream,
+            crate::indeehub_media_transport::MAX_POSTER_BYTES,
+        )
+        .await?;
+        Ok(Response::builder()
+            .status(StatusCode::OK)
+            .header("Content-Type", mime)
+            .header("X-Content-Type-Options", "nosniff")
+            .header("Cache-Control", "private, max-age=300")
+            .body(hyper::Body::from(bytes))?)
     }
 
     async fn handle_indeehub_peer_media(&self, path: &str) -> Result<Response<hyper::Body>> {
@@ -978,8 +1102,11 @@ impl ApiHandler {
         if metered_film::is_path(&path) {
             return match self.handle_metered_film(req).await {
                 Ok(response) => Ok(response),
-                Err(_) => Ok(build_response(StatusCode::SERVICE_UNAVAILABLE, "application/json",
-                    hyper::Body::from("{\"error\":\"Film delivery unavailable.\"}"))),
+                Err(_) => Ok(build_response(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "application/json",
+                    hyper::Body::from("{\"error\":\"Film delivery unavailable.\"}"),
+                )),
             };
         }
         // Purchase routes bound the original body before the generic buffer.
@@ -1281,6 +1408,9 @@ impl ApiHandler {
             (Method::GET, "/api/public-catalog/indeedhub") => {
                 self.handle_indeehub_public_catalog().await
             }
+            (Method::GET, p) if p.starts_with("/api/public-indeehub-poster/") => {
+                self.handle_indeehub_public_poster(p).await
+            }
             (Method::GET, p) if p.starts_with("/api/public-indeehub-stream/") => {
                 self.handle_indeehub_public_stream(p).await
             }
@@ -1295,6 +1425,12 @@ impl ApiHandler {
                     return Ok(Self::unauthorized());
                 }
                 self.handle_indeehub_peer_stream(p).await
+            }
+            (Method::GET, p) if p.starts_with("/api/peer-indeehub-poster/") => {
+                if !self.is_authenticated(&headers).await {
+                    return Ok(Self::unauthorized());
+                }
+                self.handle_indeehub_peer_poster(p).await
             }
             (Method::GET, p) if p.starts_with("/api/peer-indeehub-media/") => {
                 if !self.is_authenticated(&headers).await {
