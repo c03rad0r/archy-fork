@@ -816,7 +816,9 @@ impl Journal {
             .seller(binding)?
             .context("Original invoice preparation missing")?;
         anyhow::ensure!(
-            record.phase == Phase::Prepared
+            binding.rental.is_none()
+                && !binding.content_id.starts_with("registered_")
+                && record.phase == Phase::Prepared
                 && record.cashu_receive.is_none()
                 && record.bolt11.is_none()
                 && record.source.is_some()
