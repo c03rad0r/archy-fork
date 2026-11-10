@@ -33,17 +33,15 @@
       <Web5Federation />
     </div>
 
-    <section class="glass-card p-6 mb-6" aria-label="Networking Profits preview">
-      <div class="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-5">
-        <div><h2 class="text-xl font-semibold">Networking Profits</h2><p class="text-sm text-white/60 mt-1">Earnings from content and routing.</p></div>
-        <RouterLink to="/dashboard/web5/networking-profits" class="glass-button px-4 py-2 rounded-lg text-sm text-center">View earnings</RouterLink>
-      </div>
-      <p v-if="profitsRes.error.value && !profitsBreakdown" class="text-white/60">Earnings are temporarily unavailable.</p>
-      <dl v-else class="grid grid-cols-1 md:grid-cols-3 gap-5">
+    <section class="glass-card p-6 mb-6 grid grid-cols-1 md:grid-cols-[1fr_auto] gap-5" aria-label="Networking Profits preview">
+      <div><h2 class="text-xl font-semibold">Networking Profits</h2><p class="text-sm text-white/60 mt-1">Earnings from content and routing.</p></div>
+      <p v-if="profitsRes.error.value && !profitsBreakdown" class="text-white/60 md:row-start-2 md:col-span-2">Earnings are temporarily unavailable.</p>
+      <dl v-else class="grid grid-cols-1 md:grid-cols-3 gap-5 md:row-start-2 md:col-span-2">
         <div><dt class="text-sm text-white/60">Total earned</dt><dd class="text-2xl text-orange-400 mt-1">{{ networkingProfitsDisplay }}</dd></div>
         <div><dt class="text-sm text-white/60">Content sales</dt><dd class="text-xl mt-1">{{ profitsBreakdown ? profitsBreakdown.content_sales_sats.toLocaleString() + ' sats' : '…' }}</dd></div>
         <div><dt class="text-sm text-white/60">Routing fees</dt><dd class="text-xl mt-1">{{ profitsBreakdown ? profitsBreakdown.routing_fees_sats.toLocaleString() + ' sats' : '…' }}</dd></div>
       </dl>
+      <RouterLink to="/dashboard/web5/networking-profits" class="glass-button px-4 py-2 rounded-lg text-sm text-center md:col-start-2 md:row-start-1 md:self-center">View earnings</RouterLink>
     </section>
 
     <!-- Send/Receive Modals hidden — wallet card removed -->

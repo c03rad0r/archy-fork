@@ -196,13 +196,14 @@
 
 /* Floating mobile mesh tab strip (Teleported to body). Hidden on desktop; the
    ≤1279px block flips it to flex and the placement mirrors the mobile back
-   button (pinned above the global tab bar + audio player). */
+   button (pinned above the global tab bar + audio player). Include the
+   companion safe-area inset: the measured tab-bar height excludes it. */
 .mesh-mobile-tabbar {
   display: none;
   position: fixed;
   left: 12px;
   right: 12px;
-  bottom: calc(var(--mobile-tab-bar-height, 72px) + var(--audio-player-height, 0px) + 8px);
+  bottom: calc(var(--mobile-tab-bar-height, 72px) + var(--safe-area-bottom, env(safe-area-inset-bottom, 0px)) + var(--audio-player-height, 0px) + 8px);
   z-index: 40;
   gap: 4px;
   padding: 4px;
@@ -259,7 +260,7 @@
     box-sizing: border-box;
     top: calc(var(--safe-area-top, env(safe-area-inset-top, 0px)) + 96px);
     /* Just above the floating mesh tab bar (tabs sit at +8, ~48px tall). */
-    bottom: calc(var(--mobile-tab-bar-height, 72px) + var(--audio-player-height, 0px) + 72px);
+    bottom: calc(var(--mobile-tab-bar-height, 72px) + var(--safe-area-bottom, env(safe-area-inset-bottom, 0px)) + var(--audio-player-height, 0px) + 72px);
     height: auto;
     min-height: 0;
     max-height: none;
@@ -273,7 +274,7 @@
      keyboard is up it covers the tab bar, so anchor to whichever is taller — the
      bottom controls or the keyboard — so the window sits right above both. */
   .mesh-chat-card.mesh-chat-card-active {
-    bottom: calc(max(var(--mobile-tab-bar-height, 72px) + var(--audio-player-height, 0px), var(--keyboard-inset, 0px)) + 68px);
+    bottom: calc(max(var(--mobile-tab-bar-height, 72px) + var(--safe-area-bottom, env(safe-area-inset-bottom, 0px)) + var(--audio-player-height, 0px), var(--keyboard-inset, 0px)) + 68px);
     overflow: hidden; /* the messages list inside does the scrolling */
   }
   .mesh-tools-wrapper { display: none !important; }
@@ -290,7 +291,7 @@
      tab bar — or above the keyboard when it's up, whichever is taller. */
   .mesh-chat-mobile-back { display: flex; }
   .mesh-chat-mobile-back.mobile-back-btn {
-    bottom: calc(max(var(--mobile-tab-bar-height, 72px) + var(--audio-player-height, 0px), var(--keyboard-inset, 0px)) + 8px);
+    bottom: calc(max(var(--mobile-tab-bar-height, 72px) + var(--safe-area-bottom, env(safe-area-inset-bottom, 0px)) + var(--audio-player-height, 0px), var(--keyboard-inset, 0px)) + 8px);
   }
   /* Floating mesh tab strip — same placement logic as the mobile back button. */
   .mesh-mobile-tabbar { display: flex; }
