@@ -1,5 +1,5 @@
 <template>
-  <div class="apps-view pb-6">
+  <div ref="cloudScrollRoot" class="apps-view pb-6">
 
     <!-- Nav header — tabs + categories + search, matching the Apps layout -->
     <div ref="stickyHeaderRef" class="mb-4 apps-sticky-header" :class="{ 'apps-header-scrolled': contentUnderHeader }">
@@ -474,7 +474,7 @@
     />
 
     <!-- Media viewer for own files -->
-    <MediaLightbox
+    <MediaLightbox track-recent
       v-if="lightboxIndex !== null"
       :items="lightboxItems"
       :start-index="lightboxIndex"
@@ -504,6 +504,8 @@
 </template>
 
 <script setup lang="ts">
+import { rememberRecentFile } from '@/composables/useRecentFiles'
+import { useCloudScrollMemory } from '@/composables/useCloudScrollMemory'
 import { useStickyAppsHeader } from '@/composables/useStickyAppsHeader'
 import { computed, ref, watch, onActivated, onMounted, onUnmounted } from 'vue'
 import { useRouter, useRoute, RouterLink } from 'vue-router'
@@ -528,6 +530,8 @@ import MediaLightbox from '../components/cloud/MediaLightbox.vue'
 const stickyHeaderRef = ref<HTMLElement | null>(null)
 const { contentUnderHeader } = useStickyAppsHeader(stickyHeaderRef)
 
+const cloudScrollRoot = ref<HTMLElement | null>(null)
+useCloudScrollMemory(cloudScrollRoot)
 const router = useRouter()
 const route = useRoute()
 const store = useAppStore()
@@ -811,6 +815,8 @@ function handleShare(path: string, name: string, isDir: boolean) {
 async function handlePlay(path: string, name: string) {
   const url = await cloudStore.streamUrl(path)
   audioPlayer.play(url, name)
+  const item = cloudStore.items.find(item => item.path === path)
+  if (item) rememberRecentFile(item)
 }
 
 function handlePreview(path: string, context: FileBrowserItem[]) {

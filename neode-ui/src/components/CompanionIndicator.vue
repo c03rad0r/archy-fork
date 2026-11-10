@@ -22,12 +22,12 @@
         <circle cx="14" cy="13.5" r="1.2" fill="currentColor" />
       </svg>
       <span
-        class="text-xs hidden sm:inline transition-colors duration-200"
+        class="text-xs hidden sm:inline truncate transition-colors duration-200"
         :class="companionActive ? 'text-orange-400/80' : 'text-white/30'"
       >{{ companionActive ? 'Companion' : 'Relay' }}</span>
       <span
         v-if="companionInputActive"
-        class="ml-auto w-1.5 h-1.5 rounded-full bg-orange-400 animate-pulse"
+        class="shrink-0 w-1.5 h-1.5 rounded-full bg-orange-400 animate-pulse"
       />
     </div>
   </Transition>

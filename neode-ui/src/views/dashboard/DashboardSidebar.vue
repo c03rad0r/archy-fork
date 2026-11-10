@@ -77,14 +77,14 @@
         <div class="sidebar-bottom shrink-0">
           <div class="sidebar-controller px-6 pb-2">
             <ControllerIndicator />
-            <CompanionIndicator />
           </div>
 
-          <!-- Online status -->
-          <div class="px-6 pb-2">
-            <div class="rounded-lg bg-white/5 border border-white/10 px-4 py-2.5">
-              <OnlineStatusPill />
+          <!-- Connection status -->
+          <div class="sidebar-connection-status flex items-stretch gap-2 px-6 pb-2">
+            <div class="flex flex-auto items-center rounded-lg bg-white/5 border border-white/10 px-2 py-2.5">
+              <OnlineStatusPill class="justify-center" />
             </div>
+            <CompanionIndicator class="flex-auto min-w-0 justify-center" />
           </div>
 
           <!-- Mode switcher -->

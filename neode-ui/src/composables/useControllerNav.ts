@@ -109,7 +109,7 @@ function isInZone(el: HTMLElement | null, zone: 'sidebar' | 'main'): boolean {
 function getOpenModal(): HTMLElement | null {
   const dialogs = Array.from(
     document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]'),
-  ).filter(el => el.offsetParent !== null)
+  ).filter(el => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden')
   return dialogs[dialogs.length - 1] ?? null
 }
 
@@ -265,6 +265,8 @@ export function useControllerNav(containerRef?: { value: HTMLElement | null }) {
     // modal's own close handling. Standard mapping, no per-modal code.
     const modal = getOpenModal()
     if (modal) {
+      // Viewers with their own arrow/Enter handling must not also move focus.
+      if (modal.dataset.controllerKeyboard === 'native') return
       if (e.key === 'Escape') return
       const focusables = getFocusableElements(modal)
       if (!focusables.length) return

@@ -1598,8 +1598,7 @@ app.get('/app/justworks/setup', (_req, res) => res.sendFile(path.join(DOCKER_UI,
 for (const [prefixes, dir] of [
   [['/app/bitcoin-core', '/app/bitcoin-knots', '/app/bitcoin-ui'], 'bitcoin-ui'],
   [['/app/electrumx', '/app/electrs', '/app/archy-electrs-ui'], 'electrs-ui'],
-  // lnd deliberately NOT here: the real lnd-ui shell reads poorly in the demo
-  // iframe, so /app/lnd/ gets a DEMO_APP_PAGES placeholder dashboard instead.
+  [['/app/lnd', '/app/lnd-ui'], 'lnd-ui'],
   [['/app/fedimint', '/app/fedimintd'], 'fedimint-ui'],
 ]) {
   for (const p of prefixes) app.use(p, express.static(path.join(DOCKER_UI, dir)))
@@ -1633,7 +1632,7 @@ app.get(/^\/app\/[^/]+\/assets\/(.*)$/, (req, res) => res.redirect(302, '/assets
 // Dummy status for both the electrs-ui shell and the in-app ElectrumX sync screen.
 app.get('/electrs-status', (_req, res) => {
   res.json({
-    status: 'ready',
+    status: 'synced',
     synced: true,
     stale: false,
     error: null,
@@ -1642,7 +1641,7 @@ app.get('/electrs-status', (_req, res) => {
     indexed_height: 902418,
     progress_pct: 100,
     index_size: '58.2 GB',
-    tor_onion: 'electrumx' + randomHex(20) + '.onion',
+    tor_onion: 'example-demo-only.onion',
   })
 })
 
@@ -1670,26 +1669,41 @@ app.get('/app/bitcoin-knots/bitcoin-status', (_req, res) => res.json(bitcoinStat
 // ── LND: the endpoints the lnd-ui shell polls (shell served statically) ──────
 function lndGetinfo() {
   return {
-    alias: 'archipelago-lnd', identity_pubkey: '02' + randomHex(32),
-    num_active_channels: 4, num_inactive_channels: 0, num_pending_channels: 0, num_peers: 11,
+    alias: 'archipelago-demo', identity_pubkey: '02' + '11'.repeat(32),
+    num_active_channels: 4, num_inactive_channels: 0, num_pending_channels: 1, num_peers: 4,
     block_height: 902418, block_hash: randomHex(32),
     synced_to_chain: true, synced_to_graph: true, version: '0.18.3-beta',
     chains: [{ chain: 'bitcoin', network: 'signet' }],
   }
 }
 function lndChannels() {
-  const peers = [['ACINQ', 5_000_000, 2_450_000], ['Wallet of Satoshi', 2_000_000, 1_200_000],
-    ['Voltage', 10_000_000, 4_500_000], ['Kraken', 3_000_000, 1_800_000]]
   return {
-    channels: peers.map(([alias, cap, local]) => ({
-      active: true, remote_pubkey: '02' + randomHex(32), peer_alias: alias,
-      capacity: String(cap), local_balance: String(local), remote_balance: String(cap - local),
-      total_satoshis_sent: '12840', total_satoshis_received: '9120', private: false,
+    channels: MOCK_LND_DATA.channels.filter(channel => channel.active).map((channel, index) => ({
+      ...channel, remote_pubkey: '02' + String(index + 2).repeat(64), private: false,
     })),
   }
 }
+app.get('/proxy/lnd/archy-status', (_req, res) => res.json({ state: 'ready', message: 'Demo Lightning node ready' }))
 app.get('/proxy/lnd/v1/getinfo', (_req, res) => res.json(lndGetinfo()))
 app.get('/proxy/lnd/v1/channels', (_req, res) => res.json(lndChannels()))
+app.get('/proxy/lnd/v1/channels/pending', (_req, res) => res.json(MOCK_LND_DATA.pendingChannels))
+app.get('/proxy/lnd/v1/peers', (_req, res) => res.json({
+  peers: lndChannels().channels.map((channel, index) => ({
+    pub_key: channel.remote_pubkey, address: `192.0.2.${index + 10}:9735`,
+    inbound: index % 2 === 0, ping_time: 12000 + index * 4500,
+    bytes_sent: 1200000 + index * 240000, bytes_recv: 2100000 + index * 360000,
+  })),
+}))
+app.get('/proxy/lnd/v1/fees', (_req, res) => res.json({ day_fee_sum: '245', week_fee_sum: '1840', month_fee_sum: '8250' }))
+app.get('/proxy/lnd/v1/graph/info', (_req, res) => res.json({
+  num_nodes: 12480, num_channels: 36720, total_network_capacity: '425000000000', avg_channel_size: 11574074,
+}))
+app.get('/proxy/lnd/v1/payments', (_req, res) => res.json({ payments: MOCK_LND_DATA.payments }))
+app.get('/proxy/lnd/v1/invoices', (_req, res) => res.json({ invoices: MOCK_LND_DATA.invoices }))
+app.get('/proxy/lnd/v1/transactions', (_req, res) => res.json({ transactions: [
+  { amount: '250000', total_fees: '240', time_stamp: Math.floor(Date.now() / 1000) - 172800, num_confirmations: 288, label: 'Demo deposit' },
+  { amount: '-50000', total_fees: '180', time_stamp: Math.floor(Date.now() / 1000) - 86400, num_confirmations: 144, label: 'Demo withdrawal' },
+] }))
 // Balances polled by the lnd-ui shell's stat cards (LND REST shapes).
 app.get('/proxy/lnd/v1/balance/blockchain', (_req, res) => res.json({
   total_balance: '2450000', confirmed_balance: '2350000', unconfirmed_balance: '100000',
@@ -1710,12 +1724,31 @@ app.get('/lnd-connect-info', (_req, res) => res.json({
   grpcReachable: true, restReachable: true,
   tor_onion: 'lnd' + randomHex(16) + '.onion', error: null,
 }))
-// App catalog (the discover page tries this first, then /catalog.json).
+// Mirror the production catalog shape; screenshot bytes belong to the registry,
+// not the frontend bundle. Local previews serve those same files from this server.
+const catalogRoot = path.resolve(__dirname, '../app-catalog')
+const screenshotOrigin = 'https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/'
+app.use('/api/app-catalog/screenshots', express.static(path.join(catalogRoot, 'screenshots'), {
+  fallthrough: false, immutable: true, maxAge: '1y', dotfiles: 'deny',
+}))
 app.get('/api/app-catalog', async (_req, res) => {
   try {
-    const json = await fs.readFile(path.join(__dirname, 'public', 'catalog.json'), 'utf8')
-    res.type('application/json').send(json)
-  } catch { res.status(404).json({ error: 'not found' }) }
+    const catalog = JSON.parse(await fs.readFile(path.join(catalogRoot, 'catalog.json'), 'utf8'))
+    const baseline = JSON.parse(await fs.readFile(path.resolve(__dirname, '../releases/app-catalog.json'), 'utf8'))
+    const apps = Object.fromEntries(catalog.apps.map(item => {
+      const entry = baseline.apps[item.id] || { version: item.version, image: item.dockerImage }
+      const manifest = entry.manifest || { app: { id: item.id, name: item.title, version: item.version, description: item.description, category: item.category } }
+      manifest.app.metadata = { ...manifest.app.metadata, icon: item.icon, author: item.author, repo: item.repoUrl,
+        screenshots: (item.screenshots || []).map(screenshot => ({ ...screenshot,
+          src: screenshot.src.startsWith(screenshotOrigin)
+            ? '/api/app-catalog/screenshots/' + screenshot.src.slice(screenshotOrigin.length) : screenshot.src,
+        })),
+      }
+      return [item.id, { ...entry, manifest }]
+    }))
+    // Mock data is intentionally unsigned; production uses daemon verification.
+    res.json({ schema: 1, updated: catalog.updated, featured: catalog.featured, storefront: catalog.storefront, apps })
+  } catch { res.status(404).json({ error: 'catalog unavailable' }) }
 })
 // Mesh attachment upload (Tor/content-ref path) — mirrors the real node's
 // blob endpoint: raw bytes in, {cid} out. Bytes stay in the visitor's
@@ -6206,34 +6239,6 @@ app.get('/app/thunderhub/api/forwards', (req, res) => res.json(MOCK_LND_DATA.for
 // something plausible in the in-app iframe. Registered before the generic
 // /app/:id notice handler so these win.
 const DEMO_APP_PAGES = {
-  // Placeholder LND dashboard — the real lnd-ui shell reads poorly inside the
-  // demo iframe. Numbers stay consistent with the /proxy/lnd/v1/* mocks.
-  lnd: () => demoAppShell('Lightning Network Daemon', 'archipelago-lnd · v0.18.3-beta · signet', '/assets/img/app-icons/lnd.png', `
-    <div class="grid">
-      <div class="card"><div class="k">Status</div><div class="v"><span class="badge">Running · synced</span></div></div>
-      <div class="card"><div class="k">On-chain</div><div class="v">2,450,000 sats</div></div>
-      <div class="card"><div class="k">Lightning (local)</div><div class="v">8,250,000 sats</div></div>
-      <div class="card"><div class="k">Inbound capacity</div><div class="v">11,750,000 sats</div></div>
-    </div>
-    <div class="grid">
-      <div class="card"><div class="k">Channels</div><div class="v">4 active</div></div>
-      <div class="card"><div class="k">Peers</div><div class="v">11</div></div>
-      <div class="card"><div class="k">Block height</div><div class="v">902,418</div></div>
-    </div>
-    <div class="card">
-      <div class="k" style="margin-bottom:6px">Channels</div>
-      <table>
-        <tr><th>Peer</th><th>Capacity</th><th>Local / Remote</th><th style="width:30%">Balance</th></tr>
-        <tr><td>ACINQ</td><td>5,000,000</td><td>2,450,000 / 2,550,000</td><td><div class="bar"><i style="width:49%"></i></div></td></tr>
-        <tr><td>Voltage</td><td>10,000,000</td><td>4,500,000 / 5,500,000</td><td><div class="bar"><i style="width:45%"></i></div></td></tr>
-        <tr><td>Kraken</td><td>3,000,000</td><td>1,800,000 / 1,200,000</td><td><div class="bar"><i style="width:60%"></i></div></td></tr>
-        <tr><td>Wallet of Satoshi</td><td>2,000,000</td><td>1,200,000 / 800,000</td><td><div class="bar"><i style="width:60%"></i></div></td></tr>
-      </table>
-    </div>
-    <div class="card" style="margin-top:14px">
-      <div class="k" style="margin-bottom:6px">Node URI</div>
-      <div class="v mono">02c9f0a1…e47b@lnd7f3a2c9d1b4e8f6.onion:9735</div>
-    </div>`),
   'btcpay-server': () => demoAppShell('BTCPay Server', 'Self-hosted payment processor · signet', '/assets/img/app-icons/btcpay-server.png', `
     <div class="grid">
       <div class="card"><div class="k">Store</div><div class="v">Archipelago Shop</div></div>
@@ -6650,7 +6655,25 @@ if (DEMO) {
 
 // WebSocket endpoint
 const server = http.createServer(app)
-const wss = new WebSocketServer({ server, path: '/ws/db' })
+const wss = new WebSocketServer({ noServer: true })
+const remoteRelayWss = new WebSocketServer({ noServer: true })
+server.on('upgrade', (req, socket, head) => {
+  const pathname = new URL(req.url, 'http://localhost').pathname
+  const endpoint = pathname === '/ws/db' ? wss
+    : pathname === '/ws/remote-relay' ? remoteRelayWss : null
+  if (!endpoint) { socket.destroy(); return }
+  endpoint.handleUpgrade(req, socket, head, ws => endpoint.emit('connection', ws, req))
+})
+
+// An idle demo relay makes the connection indicator available in local UX.
+// No companion input is fabricated or forwarded between demo visitors.
+remoteRelayWss.on('connection', ws => {
+  const heartbeat = setInterval(() => {
+    if (ws.readyState === 1) ws.ping()
+  }, 25000)
+  ws.on('close', () => clearInterval(heartbeat))
+  ws.on('error', () => ws.close())
+})
 
 wss.on('connection', (ws, req) => {
   console.log('[WebSocket] Client connected from', req.socket.remoteAddress)

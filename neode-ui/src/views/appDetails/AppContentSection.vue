@@ -1,26 +1,9 @@
 <template>
-  <div class="lg:col-span-2 space-y-6">
+  <div class="lg:col-span-2 min-w-0 space-y-6">
     <!-- Screenshots Gallery -->
     <div class="glass-card p-6">
       <h2 class="text-2xl font-bold text-white mb-4">{{ t('appDetails.screenshots') }}</h2>
-      <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <img
-          v-for="screenshot in screenshots"
-          :key="screenshot.src"
-          :src="screenshot.src"
-          :alt="screenshot.alt"
-          class="aspect-video w-full rounded-xl border border-white/10 object-cover"
-          loading="lazy"
-        />
-        <template v-if="screenshots.length === 0">
-          <div v-for="index in 2" :key="index" class="screenshot-placeholder aspect-video rounded-xl border border-white/10 bg-white/5 flex items-center justify-center" aria-hidden="true">
-            <svg class="w-12 h-12 text-white/20" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M4 3h16a1 1 0 011 1v16a1 1 0 01-1 1H4a1 1 0 01-1-1V4a1 1 0 011-1zm-1 13l5-5 4 4 3-3 6 6M16 7h.01" />
-            </svg>
-          </div>
-        </template>
-      </div>
-      <p v-if="screenshots.length === 0" class="text-sm text-white/40 mt-4">{{ t('appDetails.screenshotPlaceholder') }}</p>
+      <AppScreenshotGallery :screenshots="screenshots" :label="t('appDetails.screenshots')" :empty-label="t('appDetails.screenshotPlaceholder')" />
     </div>
 
     <!-- Bitcoin Sync Warning (for dependent apps) -->
@@ -76,7 +59,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import AppScreenshotGallery from '@/components/AppScreenshotGallery.vue'
+import { computed, ref, watch, onBeforeUnmount } from 'vue'
+import { fetchAppCatalog } from '../discover/curatedApps'
 import { useI18n } from 'vue-i18n'
 import type { AppScreenshot } from '@/types/api'
 
@@ -91,7 +76,21 @@ const props = defineProps<{
   bitcoinBlockHeight: number
 }>()
 
+const catalogScreenshots = ref<AppScreenshot[]>([])
+let screenshotRequest = 0
+onBeforeUnmount(() => { ++screenshotRequest })
+watch(() => props.pkg.manifest?.id, async (id) => {
+  const request = ++screenshotRequest
+  catalogScreenshots.value = []
+  if (!id) return
+  try {
+    const catalog = await fetchAppCatalog()
+    if (request === screenshotRequest) catalogScreenshots.value = catalog?.apps.find(app => app.id === id)?.screenshots ?? []
+  } catch { /* Keep installed manifest screenshots when the registry is unavailable. */ }
+}, { immediate: true })
+
 const screenshots = computed(() => {
+  if (catalogScreenshots.value.length) return normalizeScreenshots(catalogScreenshots.value)
   const manifestScreenshots = props.pkg.manifest?.screenshots
   const staticScreenshots = props.pkg['static-files']?.screenshots
   return normalizeScreenshots(Array.isArray(staticScreenshots) ? staticScreenshots : manifestScreenshots)

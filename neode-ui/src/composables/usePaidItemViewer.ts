@@ -1,3 +1,4 @@
+import { rememberReceivedFile } from './useRecentFiles'
 import { ref, getCurrentScope, onScopeDispose } from 'vue'
 import { rpcClient } from '@/api/rpc-client'
 import type { FileBrowserItem } from '@/api/filebrowser-client'
@@ -72,6 +73,7 @@ export function usePaidItemViewer() {
           error.value = res.error || "Couldn't open this file — its cached copy is unavailable."
           return
         }
+        rememberReceivedFile(it, 'opened')
         const mime = res.mime_type || it.mime_type
         const url = b64 === undefined
           ? `/api/peer-content/${encodeURIComponent(it.onion)}/${encodeURIComponent(it.content_id)}`

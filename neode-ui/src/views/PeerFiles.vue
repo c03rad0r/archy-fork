@@ -475,6 +475,7 @@
 </template>
 
 <script setup lang="ts">
+import { rememberReceivedFile } from '@/composables/useRecentFiles'
 import { parseOnchainAttempt, type OnchainAttempt } from '@/composables/peerOnchainPurchase'
 import { parseCashuQuote, readCashuAttempt, keepCashuAttempt, keepAuthoritativeCashuQuote, archiveMalformedCashuAttempt, clearCashuAttempt, type CashuQuote } from '@/composables/peerCashuPurchase'
 import { usePeerPaymentOperations } from '@/composables/peerPaymentOperations'
@@ -611,6 +612,7 @@ async function viewOwned(item: CatalogItem) {
       timeout: 60000,
     })
     if (res?.data === undefined && res?.owned !== true) { purchaseError.value = res?.error || 'Could not open your purchased file'; return }
+    rememberReceivedFile({ onion, content_id: res.owned_content_id || item.id, filename: item.filename, mime_type: res.mime_type || item.mime_type, size_bytes: item.size_bytes }, 'opened')
     const mime = res.mime_type || item.mime_type
     const url = res.data !== undefined ? URL.createObjectURL(base64ToBlob(res.data, mime))
       : `/api/peer-content/${encodeURIComponent(onion)}/${encodeURIComponent(res.owned_content_id || item.id)}`
@@ -1421,6 +1423,7 @@ function openPurchased(item: CatalogItem, base64Data: string | undefined, mimeTy
     lnReceipt.value = null
   }
   if (onion) ownedKeys.value = new Set(ownedKeys.value).add(ownKey(onion, item.id))
+  if (onion) rememberReceivedFile({ onion, content_id: cachedId || item.id, filename: item.filename, mime_type: mimeType || item.mime_type, size_bytes: item.size_bytes })
   const mime = mimeType || item.mime_type
   if (mime.startsWith('audio/')) {
     // Straight to the bottom-bar player — the blob URL intentionally stays
