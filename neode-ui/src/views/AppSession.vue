@@ -126,6 +126,7 @@
 </template>
 
 <script setup lang="ts">
+import { sameOriginFrameDocument } from '@/utils/frameDocument'
 import { ref, computed, nextTick, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAppLauncherStore } from '@/stores/appLauncher'
@@ -489,7 +490,7 @@ function onLoad() {
   iframeCheckId = setTimeout(() => {
     try {
       const iframe = frameRef.value?.iframeRef
-      const doc = iframe?.contentDocument
+      const doc = sameOriginFrameDocument(iframe)
       if (doc) {
         const body = doc.body
         if (!body || (body.children.length === 0 && body.innerText.trim() === '')) {

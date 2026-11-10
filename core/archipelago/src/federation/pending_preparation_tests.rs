@@ -3,6 +3,7 @@
 use super::tests::{command, fixture};
 use super::*;
 use nostr_sdk::prelude::*;
+use anyhow::Result;
 use protected_owner::fixture as service_fixture;
 use storage_bridge::PreparationFault;
 

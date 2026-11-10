@@ -343,6 +343,35 @@ pub async fn load_wallet(data_dir: &Path) -> Result<WalletState> {
     Ok(wallet)
 }
 
+/// Caller holds the wallet mutation guard. External checkout must not bypass
+/// this node's proof reservations, including those on the inactive network.
+pub(crate) async fn check_external_funding(data_dir: &Path, encoded: &str) -> Result<()> {
+    let token = CashuToken::deserialize(encoded)?;
+    for network in [EcashNetwork::Mainnet, EcashNetwork::Testnet] {
+        let bytes = match fs::read(data_dir.join(network.wallet_file())).await {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        };
+        let wallet: WalletState =
+            serde_json::from_slice(&bytes).context("Node wallet could not be checked")?;
+        anyhow::ensure!(
+            !wallet.proofs.iter().any(|stored| !stored.spent
+                && token
+                    .token
+                    .iter()
+                    .any(|entry| entry.mint.trim_end_matches('/')
+                        == stored.mint_url.trim_end_matches('/')
+                        && entry
+                            .proofs
+                            .iter()
+                            .any(|proof| proof.secret == stored.proof.secret))),
+            "Use node-wallet checkout for proofs held by this node"
+        );
+    }
+    Ok(())
+}
+
 /// Write `content` to `path` without ever leaving a half-written file there.
 ///
 /// Writes a sibling temp file, flushes it to the platter, then renames over

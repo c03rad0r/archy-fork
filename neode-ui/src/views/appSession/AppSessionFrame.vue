@@ -126,6 +126,7 @@
 </template>
 
 <script setup lang="ts">
+import { sameOriginFrameDocument } from '@/utils/frameDocument'
 import AppSlowLoadNotice from '@/components/AppSlowLoadNotice.vue'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import type { ElectrsSyncStatus } from '@/composables/useElectrsSync'
@@ -245,7 +246,7 @@ async function handleIframeLoad(event: Event) {
   const frame = event.currentTarget
   if (!isCurrentFrame(frame)) return
   try {
-    const doc = frame.contentDocument
+    const doc = sameOriginFrameDocument(frame)
     if (doc?.head && !doc.getElementById('archy-frame-scrollbars')) {
       const style = doc.createElement('style')
       style.id = 'archy-frame-scrollbars'

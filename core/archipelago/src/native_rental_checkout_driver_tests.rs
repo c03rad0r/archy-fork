@@ -402,6 +402,7 @@ async fn authorized_creation_lost_invoice_reply_restart_unknown_payment_and_orig
     assert_eq!(node.adds.load(Ordering::SeqCst), 1);
     let publication = serde_json::from_value(result["admission"]["publication"].clone()).unwrap();
     let selection = checkout::BuyerSelection {
+        external: false,
         publication,
         metadata: checkout::Metadata {
             receipt: f.receipt.clone(),
@@ -603,6 +604,7 @@ async fn resource_refusal_or_lost_admission_cannot_be_replayed_into_invoice_crea
 async fn invoice_checks_reject_wrong_network_amount_payee_and_expiry_without_payment() {
     let (f, journal, _, _, _, result) = prepared().await;
     let selection = checkout::BuyerSelection {
+        external: false,
         publication: serde_json::from_value(result["admission"]["publication"].clone()).unwrap(),
         metadata: checkout::Metadata {
             receipt: f.receipt.clone(),
@@ -643,4 +645,76 @@ async fn invoice_checks_reject_wrong_network_amount_payee_and_expiry_without_pay
     checkout::validate_invoice(&selection, &buyer, Some(1001)).unwrap();
     assert!(checkout::validate_invoice(&selection, &buyer, Some(4600)).is_err());
     checkout::validate_invoice(&selection, &buyer, None).unwrap();
+    buyer.external_exposure = true;
+    assert!(checkout::validate_invoice(&selection, &buyer, None).is_err());
+    let mut external = selection.clone();
+    external.external = true;
+    external.fee_limit_sats = 0;
+    external.payer.clear();
+    checkout::validate_invoice(&external, &buyer, Some(1001)).unwrap();
+    buyer.last.as_mut().unwrap().bolt11 = Some(bolt(&hash, 42, lightning_invoice::Currency::Bitcoin, 7));
+    assert!(checkout::validate_invoice(&external, &buyer, Some(1001)).is_err());
+}
+
+#[tokio::test]
+async fn external_checkout_retains_network_and_never_dispatches_native_payment() {
+    let (f, journal, _, _, _, result) = prepared().await;
+    let selection = checkout::BuyerSelection {
+        external: true,
+        publication: serde_json::from_value(result["admission"]["publication"].clone()).unwrap(),
+        metadata: checkout::Metadata {
+            receipt: f.receipt.clone(),
+            network: "regtest".into(),
+            payee: payee(),
+        },
+        binding: f.request.binding.clone(),
+        fee_limit_sats: 0,
+        payer: String::new(),
+    };
+    journal.retain_checkout_buyer(&selection).unwrap();
+    let buyer = ln::BuyerRecord {
+        binding: selection.binding.clone(),
+        seller_onion: "fixture.onion".into(),
+        external_exposure: false,
+        native_retired: false,
+        native_replacement: None,
+        native_dispatched: false,
+        native_result: None,
+        last: None,
+    };
+    journal
+        .prepare_buyer_rental_external_network(&buyer, &selection)
+        .unwrap();
+    let mut changed = selection.clone();
+    changed.external = false;
+    changed.payer = payee();
+    assert!(journal.retain_checkout_buyer(&changed).is_err());
+    drop(journal);
+    let payer = Payer {
+        sends: Arc::new(AtomicUsize::new(0)),
+        lookups: AtomicUsize::new(0),
+    };
+    assert!(checkout::pay(
+        f._root.path(),
+        &selection.binding.id,
+        Some("approval"),
+        &payer,
+        1001
+    )
+    .await
+    .is_err());
+    assert_eq!(payer.sends.load(Ordering::SeqCst), 0);
+    assert_eq!(payer.lookups.load(Ordering::SeqCst), 0);
+    let reopened = Journal::inspect(f._root.path()).await.unwrap().unwrap();
+    assert!(
+        reopened
+            .checkout_buyer(&selection.binding.id)
+            .unwrap()
+            .unwrap()
+            .external
+    );
+    assert_eq!(
+        reopened.buyer_rental_currency(&selection.binding).unwrap(),
+        Some(lightning_invoice::Currency::Regtest)
+    );
 }

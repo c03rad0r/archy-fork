@@ -112,6 +112,7 @@ const rentalBridge = useRentalPurchaseBridge({
   consentBusy: (): boolean => bridge.showConsent.value || showIdentityPicker.value || registrationBridge.isBusy(),
   appId: () => appId.value, appUrl: () => appOrigin.value, frameWindow: () => window.parent,
 })
+watch(rentalBridge.filmRequest, request => { if (request) showSigner(); else hideSigner() })
 watch(rentalBridge.request, request => { if (request) showSigner(); else hideSigner() })
 watch(registrationBridge.request, request => { if (request) showSigner(); else hideSigner() })
 watch([appId, appOrigin], () => { registrationBridge.cancel(); rentalBridge.cancel() }, { flush: 'sync' })

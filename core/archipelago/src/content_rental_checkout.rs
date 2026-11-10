@@ -66,9 +66,15 @@ pub(crate) fn native_payee(info: &serde_json::Value) -> Result<String> {
     Ok(key.into())
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct BuyerSelection {
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub external: bool,
     pub publication: Publication,
     pub metadata: Metadata,
     pub binding: Binding,
@@ -87,7 +93,14 @@ struct SellerPin {
 impl Journal {
     pub(crate) fn retain_checkout_buyer(&self, selection: &BuyerSelection) -> Result<()> {
         selection.metadata.verify(&selection.publication)?;
-        validate_payee(&selection.payer)?;
+        if selection.external {
+            anyhow::ensure!(
+                selection.payer.is_empty() && selection.fee_limit_sats == 0,
+                "External checkout cannot authorize a native payer"
+            );
+        } else {
+            validate_payee(&selection.payer)?;
+        }
         anyhow::ensure!(
             selection.binding
                 == selection.metadata.binding(
@@ -177,7 +190,9 @@ pub(crate) fn validate_invoice(
     now: Option<u64>,
 ) -> Result<()> {
     anyhow::ensure!(
-        record.binding == selection.binding && !record.external_exposure && !record.native_retired,
+        record.binding == selection.binding
+            && (!record.external_exposure || selection.external)
+            && !record.native_retired,
         "Original native checkout changed"
     );
     let status = record
@@ -242,6 +257,10 @@ pub(crate) async fn pay<N: NativeInvoiceNode>(
     let selection = journal
         .checkout_buyer(id)?
         .context("Original signed checkout missing")?;
+    anyhow::ensure!(
+        !selection.external,
+        "External invoice cannot dispatch a native payment"
+    );
     validate_invoice(&selection, &buyer, None)?;
     let status = buyer.last.as_ref().unwrap();
     if status.state == Phase::Settled {

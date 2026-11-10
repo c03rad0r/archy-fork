@@ -62,6 +62,7 @@ impl Quote {
             .parse::<bitcoin::Address<bitcoin::address::NetworkUnchecked>>()?
             .require_network(self.network.bitcoin())?;
         self.source.validate()?;
+        crate::content_onchain_rental::verify_source(&self.binding, &self.source)?;
         Ok(())
     }
     pub(crate) fn script(&self) -> Result<bitcoin::ScriptBuf> {
@@ -168,6 +169,14 @@ pub(crate) enum ChangeAddress {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Record {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rental_selection: Option<crate::content_onchain_rental::Selection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rental_authority: Option<crate::content_onchain_rental::Authority>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rental_expiry: Option<(u64, u64)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rental_settled_at: Option<u64>,
     pub binding: Binding,
     pub seller_onion: String,
     pub quote: Option<Quote>,
@@ -203,6 +212,10 @@ impl Record {
         let mut lock_id = [0u8; 32];
         rand::rngs::OsRng.fill_bytes(&mut lock_id);
         Ok(Self {
+            rental_selection: None,
+            rental_authority: None,
+            rental_expiry: None,
+            rental_settled_at: None,
             binding,
             seller_onion,
             quote: None,
@@ -243,6 +256,44 @@ impl Record {
     }
     fn validate(&self) -> Result<()> {
         self.binding.validate()?;
+        anyhow::ensure!(
+            self.rental_settled_at
+                .is_none_or(|t| t > 0 && self.settled && self.rental_authority.is_some()),
+            "Invalid original settlement time"
+        );
+        if let Some(selected) = &self.rental_selection {
+            selected.verify(&self.binding)?;
+            anyhow::ensure!(
+                self.network()
+                    .is_none_or(|n| n == selected.metadata.network),
+                "Original rental network changed"
+            );
+        } else {
+            anyhow::ensure!(
+                self.binding.rental.is_none(),
+                "Registered rental selection missing"
+            );
+        }
+        if let Some(authority) = &self.rental_authority {
+            anyhow::ensure!(self.settled, "Unsettled rental grant");
+            authority.validate(
+                &self.binding,
+                self.quote.as_ref().context("Original address missing")?,
+            )?;
+        }
+        if let Some((start, end)) = self.rental_expiry {
+            anyhow::ensure!(
+                self.rental_authority.is_some()
+                    && start > 0
+                    && self
+                        .binding
+                        .rental
+                        .as_ref()
+                        .is_some_and(|terms| start.checked_add(terms.viewing_seconds) == Some(end)),
+                "Original expiry changed"
+            );
+        }
+
         if let Some(ack) = &self.retirement {
             ack.validate(&self.binding)?;
             anyhow::ensure!(
@@ -464,7 +515,7 @@ impl Record {
             .or_else(|| self.offer.as_ref().map(|o| o.network))
     }
     pub fn blocks_other_rails(&self) -> bool {
-        self.retirement.is_none()
+        self.retirement.is_none() && self.rental_expiry.is_none()
     }
 }
 #[derive(Serialize, Deserialize)]
@@ -528,6 +579,63 @@ impl Journal {
             })
         })
         .await?
+    }
+    pub(crate) fn rental_history(
+        data: &Path,
+        buyer: &str,
+    ) -> Result<Vec<crate::rental_history::Entry>> {
+        let directory = data.join("content-onchain");
+        let entries = match fs::read_dir(&directory) {
+            Ok(v) => v,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+            Err(e) => return Err(e.into()),
+        };
+        anyhow::ensure!(
+            fs::symlink_metadata(&directory)?.is_dir(),
+            "Invalid recovery directory"
+        );
+        let mut rows = Vec::new();
+        let mut count = 0;
+        for entry in entries {
+            let name = entry?.file_name();
+            let Some(id) = name.to_str().and_then(|s| s.strip_suffix(".json")) else {
+                continue;
+            };
+            count += 1;
+            anyhow::ensure!(count <= 10000, "Rental history requires maintenance");
+            let record = Self::read_existing(data, id)?.context("Original rental disappeared")?;
+            if record.binding.buyer_did != buyer || !record.settled {
+                continue;
+            }
+            if let (Some(selected), Some(rented_at)) =
+                (record.rental_selection, record.rental_settled_at)
+            {
+                record
+                    .rental_authority
+                    .context("Original rental grant missing")?;
+                rows.push(crate::rental_history::Entry {
+                    operation_id: id.into(),
+                    publication: selected.publication,
+                    rented_at,
+                    ended: record.rental_expiry.is_some(),
+                    payment_method: "onchain",
+                });
+            }
+        }
+        Ok(rows)
+    }
+    pub(crate) fn read_existing(data: &Path, id: &str) -> Result<Option<Record>> {
+        anyhow::ensure!(
+            uuid::Uuid::parse_str(id)?.to_string() == id,
+            "Invalid rental operation"
+        );
+        let directory = data.join("content-onchain");
+        match fs::symlink_metadata(&directory) {
+            Ok(meta) => anyhow::ensure!(meta.is_dir(), "Invalid on-chain recovery directory"),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        }
+        read_record(&directory, id)
     }
     pub fn load(&self) -> Result<Option<Record>> {
         read_record(&self.directory, &self.id)
@@ -594,7 +702,18 @@ impl Journal {
             anyhow::ensure!(
                 old.binding == record.binding
                     && old.seller_onion == record.seller_onion
-                    && old.lock_id == record.lock_id,
+                    && old.lock_id == record.lock_id
+                    && old
+                        .rental_settled_at
+                        .is_none_or(|t| record.rental_settled_at == Some(t))
+                    && old.rental_selection == record.rental_selection
+                    && old
+                        .rental_authority
+                        .as_ref()
+                        .is_none_or(|a| record.rental_authority.as_ref() == Some(a))
+                    && old
+                        .rental_expiry
+                        .is_none_or(|expiry| record.rental_expiry == Some(expiry)),
                 "Original payment binding changed"
             );
             anyhow::ensure!(

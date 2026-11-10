@@ -245,7 +245,7 @@ fn validate(
             && methods.len() <= 4
             && methods.iter().all(|m| matches!(
                 m.as_str(),
-                "cashu" | "fedimint" | "lightning" | "lightning-cashu"
+                "cashu" | "fedimint" | "lightning" | "lightning-cashu" | "onchain"
             ))
             && methods.windows(2).all(|m| m[0] < m[1]),
         "Invalid receiving methods"

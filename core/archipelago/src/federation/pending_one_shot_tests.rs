@@ -2,6 +2,7 @@
 //! otherwise qualified sample; it never supplies time or positive authority.
 use super::*;
 use nostr_sdk::prelude::*;
+use anyhow::Result;
 use protected_owner::fixture as service;
 use std::sync::{
     atomic::{AtomicUsize, Ordering},

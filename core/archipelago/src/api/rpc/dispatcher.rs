@@ -446,12 +446,17 @@ impl RpcHandler {
             "content.indeehub-projects" => self.handle_content_indeehub_projects().await,
             "content.browse-all-peers" => self.handle_content_browse_all_peers().await,
             "content.browse-indeehub-peers" => self.handle_content_browse_indeehub_peers().await,
+            "film.quote" => self.handle_film("quote",params,session_token).await,
+            "film.approve" => self.handle_film("approve",params,session_token).await,
+            "film.stop" => self.handle_film("stop",params,session_token).await,
+            "film.status" => self.handle_film("status",params,session_token).await,
             "content.playback-handle" => self.handle_playback_handle(params, session_token).await,
             "content.playback-prepare" => self.handle_playback_prepare(params, session_token).await,
             "content.playback-start" => self.handle_playback_start(params, session_token).await,
             "content.playback-status" => self.handle_playback_status(params, session_token).await,
             "content.rental-purchase" => self.handle_content_rental_purchase(params).await,
             "content.native-rental-checkout" => self.handle_native_rental_checkout(params).await,
+            "content.native-rental-history" => self.handle_native_rental_history(params, session_token).await,
             "content.native-rental-inspect" => {
                 self.handle_native_rental_inspect(params, session_token)
                     .await
@@ -484,6 +489,7 @@ impl RpcHandler {
                 self.handle_app_master_resolve(params.unwrap_or_default())
                     .await
             },
+            "media.stream.prepare" => self.handle_metered_master_prepare(params.unwrap_or_default()).await,
             "media.master.prepare" => {
                 self.handle_app_master_registration(params.unwrap_or_default(), false)
                     .await

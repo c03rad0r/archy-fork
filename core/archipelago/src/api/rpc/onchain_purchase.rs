@@ -51,6 +51,11 @@ impl RpcHandler {
         let operation = crate::api::handler::onchain_purchase::Operation {
             binding: record.binding.clone(),
             action: "allocate".into(),
+            publication: record
+                .rental_selection
+                .as_ref()
+                .map(|s| s.publication.clone()),
+            network: record.rental_selection.as_ref().map(|s| s.metadata.network),
         };
         let (mut response, _) = crate::fips::dial::PeerRequest::new(
             Some(fips),
@@ -80,6 +85,7 @@ impl RpcHandler {
             bytes.extend_from_slice(&chunk);
         }
         let saved: crate::content_onchain_seller::Record = serde_json::from_slice(&bytes)?;
+        saved.validate()?;
         anyhow::ensure!(
             saved.binding == record.binding,
             "Seller changed original purchase"
@@ -106,9 +112,18 @@ impl RpcHandler {
         params: Option<Value>,
         action: &str,
     ) -> Result<Value> {
+        self.handle_onchain_operation_bound(params, action, None)
+            .await
+    }
+    pub(super) async fn handle_onchain_operation_bound(
+        &self,
+        params: Option<Value>,
+        action: &str,
+        selection: Option<crate::content_onchain_rental::Selection>,
+    ) -> Result<Value> {
         let params: Params = serde_json::from_value(params.context("Missing on-chain operation")?)?;
         anyhow::ensure!(
-            !params.content_id.starts_with("registered_"),
+            params.content_id.starts_with("registered_") == selection.is_some(),
             "Registered rentals require their native purchase contract"
         );
         let peer =
@@ -168,18 +183,33 @@ impl RpcHandler {
                     .all(|r| r.phase == crate::content_purchase::BuyerPhase::Cancelled),
                 "Recover or cancel original Cashu purchase first"
             );
-            Record::new(
+            let binding = if let Some(selected) = &selection {
+                selected.binding(uuid::Uuid::new_v4().to_string(), buyer.clone())?
+            } else {
                 Binding {
                     id: uuid::Uuid::new_v4().to_string(),
-                    buyer_did: buyer,
+                    buyer_did: buyer.clone(),
                     seller_did: peer.did.clone(),
                     content_id: params.content_id.clone(),
                     price_sats: params.price_sats.context("Expected price required")?,
                     rental: None,
-                },
-                params.onion.clone(),
-            )?
+                }
+            };
+            let mut prepared = Record::new(binding, params.onion.clone())?;
+            prepared.rental_selection = selection.clone();
+            prepared
         };
+        anyhow::ensure!(
+            record.rental_selection == selection
+                && record.binding.buyer_did == buyer
+                && record.binding.seller_did == peer.did
+                && record.binding.content_id == params.content_id,
+            "Original native rental selection changed"
+        );
+        anyhow::ensure!(
+            selection.is_none() || action != "download",
+            "Use timed rental playback"
+        );
         anyhow::ensure!(
             record.seller_onion == params.onion
                 && params
@@ -340,6 +370,11 @@ impl RpcHandler {
         let operation = crate::api::handler::onchain_purchase::Operation {
             binding: record.binding.clone(),
             action: remote_action.into(),
+            publication: record
+                .rental_selection
+                .as_ref()
+                .map(|s| s.publication.clone()),
+            network: record.rental_selection.as_ref().map(|s| s.metadata.network),
         };
         let route = crate::api::handler::onchain_purchase::ROUTE;
         let remote = crate::fips::dial::PeerRequest::new(Some(&fips), &params.onion, route)
@@ -423,6 +458,7 @@ impl RpcHandler {
             "Seller did not acknowledge unallocated retirement; preserve original operation"
         );
         let status: crate::content_onchain_seller::Record = serde_json::from_value(body)?;
+        status.validate()?;
         anyhow::ensure!(
             status.binding == record.binding,
             "Seller changed original purchase"
@@ -438,6 +474,22 @@ impl RpcHandler {
             "Paid purchase lacks original address"
         );
         record.settled |= status.paid;
+        if record.binding.rental.is_some() && status.paid {
+            let grant = status
+                .rental_authority
+                .context("Original on-chain grant missing")?;
+            grant.validate(
+                &record.binding,
+                record.quote.as_ref().context("Original address missing")?,
+            )?;
+            if let Some(old) = &record.rental_authority {
+                anyhow::ensure!(old == &grant, "Original rental grant changed");
+            }
+            record.rental_authority = Some(grant);
+            if record.rental_settled_at.is_none() {
+                record.rental_settled_at = Some(u64::try_from(chrono::Utc::now().timestamp())?);
+            }
+        }
         journal.save(&record)?;
         if action == "expose" && !record.settled {
             if record.quote.is_none() {

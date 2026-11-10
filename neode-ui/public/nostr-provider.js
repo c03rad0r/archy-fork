@@ -443,6 +443,7 @@
       function fail(message) {
         var pending = rentalPending[id]; if (!pending) return;
         delete rentalPending[id]; clearTimeout(pending.timer); cleanup();
+        if (action === 'film-request') postToSigner({type:'archipelago-rental-request',id:id,action:'film-cancel',playbackProtocol:2});
         if (action === 'request') postToSigner({type:'archipelago-rental-request',id:id,action:'cancel',playbackProtocol:2});
         reject(new Error(message));
       }
@@ -464,7 +465,19 @@
       } else send();
     });
   }
+  window.archipelagoFilm = {
+    request: function(publication, options) { return rentalRequest('film-request',{publication:publication},600000,options && options.signal); },
+    status: function(handle) { return rentalRequest('film-status',{handle:handle},35000); },
+    stop: function(handle) { return rentalRequest('film-stop',{handle:handle},35000); }
+  };
   window.archipelagoRental = {
+    history: function (options) {
+      options = options || {};
+      return rentalRequest('capabilities', {}, 5000, options.signal).then(function (capabilities) {
+        if (!capabilities || capabilities.historyProtocol !== 1) throw new Error('Update your node to load rental history.');
+        return rentalRequest('history', {offset:options.offset || 0,limit:options.limit || 30},35000,options.signal);
+      });
+    },
     inspect: function (offer, options) {
       return rentalRequest('capabilities', {}, 5000, options && options.signal).then(function (capabilities) {
         if (!capabilities || capabilities.inspectionProtocol !== 1) throw new Error('Update the node connection to inspect the original purchase.');
@@ -477,10 +490,12 @@
     request: function (offer, options) {
       if (!options || options.playbackProtocol !== 2) return Promise.reject(new Error('Playback protocol 2 is required before requesting a rental.'));
       if (options.renewExpired !== undefined && typeof options.renewExpired !== 'boolean') return Promise.reject(new Error('Invalid rental renewal request.'));
-      function send() { return rentalRequest('request', { offer: offer, renewExpired: options.renewExpired === true }, 600000, options.signal, typeof options.onProgress === 'function' ? options.onProgress : null); }
-      if (!options.renewExpired) return send();
+      function send() { return rentalRequest('request', { offer: offer, paymentMethod: options.paymentMethod, renewExpired: options.renewExpired === true }, 600000, options.signal, typeof options.onProgress === 'function' ? options.onProgress : null); }
+      if (options.paymentMethod !== undefined && ['cashu', 'lightning', 'external-lightning', 'external-cashu', 'onchain', 'external-onchain'].indexOf(options.paymentMethod) === -1) return Promise.reject(new Error('This rental payment method is not supported.'));
+      if (!options.renewExpired && options.paymentMethod === undefined) return send();
       return rentalRequest('capabilities', {}, 5000, options.signal).then(function (capabilities) {
         if (!capabilities || capabilities.inspectionProtocol !== 1) throw new Error('Update the node connection before renewing.');
+        if (options.paymentMethod !== undefined && (capabilities.paymentSelectionProtocol !== 1 || !Array.isArray(capabilities.paymentMethods) || capabilities.paymentMethods.indexOf(options.paymentMethod) === -1)) throw new Error('Update the node connection to use this payment method.');
         return send();
       });
     }
@@ -489,7 +504,7 @@
 
   window.archipelagoMediaRegistration = {
     request: function (action, payload) {
-      if (['select', 'resume', 'submit', 'complete', 'resolve', 'resolve-submit', 'master-capabilities', 'master-resolve', 'master-approve', 'master-submit', 'master-complete', 'master-recover', 'master-recover-submit'].indexOf(action) === -1 || !payload || typeof payload !== 'object') {
+      if (['select', 'resume', 'submit', 'complete', 'resolve', 'resolve-submit', 'master-capabilities', 'master-resolve', 'master-approve', 'master-submit', 'master-complete', 'master-recover', 'master-recover-submit', 'metered-prepare'].indexOf(action) === -1 || !payload || typeof payload !== 'object') {
         return Promise.reject(new Error('Invalid native media registration request'));
       }
       return new Promise(function (resolve, reject) {

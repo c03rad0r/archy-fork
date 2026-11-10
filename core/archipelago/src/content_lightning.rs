@@ -11,6 +11,8 @@ pub(crate) mod published_preparation;
 #[path = "content_published_reservation.rs"]
 pub(crate) mod published_reservation;
 
+#[path = "content_lightning_renewal.rs"]
+mod renewal;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -473,6 +475,39 @@ pub(crate) struct Journal {
     _lock: fs::File,
 }
 impl Journal {
+    /// Inspect existing invoice state without creating a wallet or journal.
+    pub async fn inspect(data_dir: &Path) -> Result<Option<Self>> {
+        let data = data_dir.to_path_buf();
+        tokio::task::spawn_blocking(move || {
+            use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
+            let directory = data.join("content-lightning");
+            let metadata = match fs::symlink_metadata(&directory) {
+                Ok(value) => value,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(error) => return Err(error.into()),
+            };
+            anyhow::ensure!(metadata.is_dir(), "Invoice journal is not a directory");
+            let lock = fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(directory.join(".lock"))?;
+            anyhow::ensure!(lock.metadata()?.is_file(), "Invalid invoice lock");
+            loop {
+                if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_SH) } == 0 {
+                    break;
+                }
+                let error = std::io::Error::last_os_error();
+                if error.kind() != std::io::ErrorKind::Interrupted {
+                    return Err(error.into());
+                }
+            }
+            Ok(Some(Self {
+                directory,
+                _lock: lock,
+            }))
+        })
+        .await?
+    }
     pub async fn open(data_dir: &Path) -> Result<Self> {
         let data = data_dir.to_path_buf();
         tokio::task::spawn_blocking(move || {
@@ -528,6 +563,7 @@ impl Journal {
                     | "checkout-buyer"
                     | "checkout-payee"
                     | "published-dispatch"
+                    | "rental-expiry"
             ) && uuid::Uuid::parse_str(id)?.to_string() == id,
             "Invalid invoice journal key"
         );
@@ -838,6 +874,28 @@ impl Journal {
         prepared: &BuyerRecord,
         native_info: &serde_json::Value,
     ) -> Result<()> {
+        let network = native_rental_network(native_info)?;
+        self.prepare_buyer_rental_network(prepared, network)
+    }
+    /// External payment pins the network of the verified, signed registration;
+    /// it grants no local-wallet debit authority.
+    pub fn prepare_buyer_rental_external_network(
+        &self,
+        prepared: &BuyerRecord,
+        selection: &checkout::BuyerSelection,
+    ) -> Result<()> {
+        selection.metadata.verify(&selection.publication)?;
+        anyhow::ensure!(
+            selection.external
+                && selection.binding == prepared.binding
+                && selection.payer.is_empty()
+                && selection.fee_limit_sats == 0,
+            "External checkout terms changed"
+        );
+        rental_currency(&selection.metadata.network)?;
+        self.prepare_buyer_rental_network(prepared, &selection.metadata.network)
+    }
+    fn prepare_buyer_rental_network(&self, prepared: &BuyerRecord, network: &str) -> Result<()> {
         let binding = &prepared.binding;
         binding.validate()?;
         anyhow::ensure!(
@@ -850,7 +908,6 @@ impl Journal {
                 && prepared.last.is_none(),
             "Expected pristine timed buyer intent"
         );
-        let network = native_rental_network(native_info)?;
         let buyer = self.buyer(&binding.id)?;
         let mut expected = BuyerRentalNetwork {
             version: 3,
@@ -1185,6 +1242,7 @@ impl Journal {
                 false
             };
             if record.binding.buyer_did == buyer
+                && self.rental_expiry(&record.binding)?.is_none()
                 && record.binding.seller_did == seller
                 && record.binding.content_id == content
                 && (!record.native_retired || unfinished_replacement)
@@ -1546,6 +1604,21 @@ mod tests {
         atomic::{AtomicUsize, Ordering},
         Mutex,
     };
+    #[tokio::test]
+    async fn inspection_does_not_create_missing_journals_or_repair_damaged_ones() {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("absent");
+        assert!(Journal::inspect(&data).await.unwrap().is_none());
+        assert!(!data.exists());
+        drop(Journal::open(&data).await.unwrap());
+        let lock = data.join("content-lightning/.lock");
+        let before = fs::metadata(&lock).unwrap().modified().unwrap();
+        drop(Journal::inspect(&data).await.unwrap().unwrap());
+        assert_eq!(before, fs::metadata(&lock).unwrap().modified().unwrap());
+        fs::remove_file(&lock).unwrap();
+        assert!(Journal::inspect(&data).await.is_err());
+        assert!(!lock.exists());
+    }
     struct Node {
         invoice: Mutex<Option<Invoice>>,
         adds: AtomicUsize,

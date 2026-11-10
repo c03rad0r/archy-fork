@@ -88,7 +88,14 @@ fn checked(op: &Operation, pin: &InstallationPin) -> Result<()> {
             && b.node_did == i.node_did
             && b.producer == i.producer
             && b.asset.project_id == i.project_id
-            && op.payment_methods == vec!["cashu".to_owned()],
+            && !op.payment_methods.is_empty()
+            && op.payment_methods.len() <= 3
+            && op
+                .payment_methods
+                .iter()
+                .all(|method| matches!(method.as_str(), "cashu" | "lightning" | "onchain"))
+            && (!op.payment_methods.iter().any(|m| m == "onchain") || i.price_sats >= 546)
+            && op.payment_methods.windows(2).all(|pair| pair[0] < pair[1]),
         "Master approval binding changed"
     );
     Ok(())
@@ -456,6 +463,31 @@ mod tests {
             }
         });
         (root, identity, pin, op, task)
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn receiving_methods_are_canonical_and_pending_selection_is_immutable() {
+        let (root, _identity, pin, mut op, task) = fixture(false, false).await;
+        op.payment_methods = vec!["lightning".into()];
+        checked(&op, &pin).unwrap();
+        let cancelled = AtomicBool::new(false);
+        let limits = Limits {
+            max_bytes: 1024,
+            cancelled: &cancelled,
+        };
+        drop(operation_dir(root.path(), &op, &limits).unwrap());
+        op.payment_methods = vec!["cashu".into(), "lightning".into()];
+        checked(&op, &pin).unwrap();
+        assert!(operation_dir(root.path(), &op, &limits).is_err());
+        for methods in [
+            vec![],
+            vec!["onchain"],
+            vec!["cashu", "cashu"],
+            vec!["lightning", "cashu"],
+        ] {
+            op.payment_methods = methods.into_iter().map(str::to_owned).collect();
+            assert!(checked(&op, &pin).is_err());
+        }
+        task.abort();
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn exact_source_prepares_durable_bound_receipt_reopens_and_rejects_substitution() {

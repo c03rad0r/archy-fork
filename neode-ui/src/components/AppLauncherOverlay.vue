@@ -182,7 +182,7 @@
               </div>
             </Transition>
 
-            <RentalPurchaseConsent v-if="!store.showConsent && !showIdentityPicker && !store.registrationRequest" :request="store.rentalRequest" :quote="store.rentalQuote" :phase="store.rentalPhase" :progress="store.rentalProgress" :error="store.rentalError" @cancel-unpaid="store.cancelUnpaidRental" @review="store.reviewRental" @approve="store.approveRental" @cancel="store.cancelRental" />
+            <RentalPurchaseConsent v-if="!store.showConsent && !showIdentityPicker && !store.registrationRequest" :request="store.rentalRequest" :quote="store.rentalQuote" :phase="store.rentalPhase" :payment-method="store.rentalPaymentMethod" :fee-limit="store.rentalFeeLimit" :selection-locked="store.rentalSelectionLocked" @select-method="store.selectRentalMethod" @set-fee-limit="store.setRentalFeeLimit" :progress="store.rentalProgress" :error="store.rentalError" @cancel-unpaid="store.cancelUnpaidRental" @review="store.reviewRental" @approve="store.approveRental" @cancel="store.cancelRental" />
             <MediaRegistrationConsent v-if="!store.showConsent"
               :request="store.registrationRequest" :phase="store.registrationPhase" :error="store.registrationError"
               @approve="store.approveRegistration" @resolve="store.approveRegistrationResolution" @cancel="store.cancelRegistration" />
@@ -215,6 +215,7 @@
 </template>
 
 <script setup lang="ts">
+import { sameOriginFrameDocument } from '@/utils/frameDocument'
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useAppLauncherStore } from '@/stores/appLauncher'
 import NostrSignConsent from '@/components/NostrSignConsent.vue'
@@ -462,7 +463,7 @@ function onIframeError(event: Event) {
 /** Check if the iframe loaded meaningful content (same-origin only) */
 function checkIframeContent(iframe: HTMLIFrameElement) {
   try {
-    const doc = iframe.contentDocument
+    const doc = sameOriginFrameDocument(iframe)
     if (!doc) return // Cross-origin — can't check, assume OK
     const body = doc.body
     if (!body || (body.children.length === 0 && body.innerText.trim() === '')) {
@@ -500,7 +501,7 @@ async function sendIdentityIfSupported() {
 
 function injectScrollbarHideIfSameOrigin() {
   try {
-    const doc = iframeRef.value?.contentDocument
+    const doc = sameOriginFrameDocument(iframeRef.value)
     if (!doc) return
     const style = doc.createElement('style')
     style.textContent = `

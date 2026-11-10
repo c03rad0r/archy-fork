@@ -178,7 +178,7 @@ impl ApiHandler {
                 .status(StatusCode::NO_CONTENT)
                 .body(Body::empty())?
         } else {
-            self.handle_local_rental(path, headers).await?
+            if path.starts_with("/api/film-playback/") { self.handle_local_film(path,headers).await? } else { self.handle_local_rental(path, headers).await? }
         };
         response
             .headers_mut()

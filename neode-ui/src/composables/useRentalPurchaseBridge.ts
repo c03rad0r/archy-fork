@@ -1,3 +1,4 @@
+import { useFilmBridge } from './useFilmBridge'
 import { ref, shallowRef } from 'vue'
 import { validCashuIdentity } from './peerCashuPurchase'
 import { rpcClient } from '@/api/rpc-client'
@@ -22,7 +23,9 @@ async function rentalRpc<T>(options: Parameters<typeof rpcClient.call>[0]): Prom
   }
 }
 interface FrameContext { appId: () => string; appUrl: () => string; frameWindow: () => Window | null; consentBusy?: () => boolean }
-interface Quote { rail?: 'cashu' | 'lightning'; fee_limit_sats?: number; payee?: string; network: string; mint_url: string; state: string; operation_id: string; envelope_sha256: string; wallet_debit_sats: number; gross_token_sats: number; seller_net_sats: number; expires_at: number; seller_onion: string }
+type RentalMethod = 'cashu' | 'lightning' | 'external-lightning' | 'external-cashu' | 'onchain' | 'external-onchain'
+const signedRail = (method: RentalMethod) => method === 'external-onchain' ? 'onchain' : method === 'external-lightning' ? 'lightning' : method === 'external-cashu' ? 'cashu' : method
+interface Quote { redemption_fee_sats?: number; payment_origin?: 'node'|'external'; invoice?: string; price_sats?: number; address?: string; network_fee_sats?: number; rail?: 'cashu' | 'lightning' | 'onchain'; fee_limit_sats?: number; payee?: string; network: string; mint_url: string; state: string; operation_id: string; envelope_sha256: string; wallet_debit_sats: number; gross_token_sats: number; seller_net_sats: number; expires_at: number | null; seller_onion: string }
 interface Pending { source: Window; origin: string; id: string; offer: RentalOffer; renewExpired: boolean; quote?: Quote }
 type PlaybackAction = 'status' | 'prepare' | 'start'
 interface PlaybackBinding { duration?: number; startedAt?: number; expiresAt?: number }
@@ -76,17 +79,22 @@ export function supportsRentalPlaybackOrigin(appOrigin: string, dashboardOrigin:
 }
 export function useRentalPurchaseBridge(context: FrameContext) {
   const request = shallowRef<RentalOffer | null>(null), quote = shallowRef<Quote | null>(null)
-  const phase = ref<'review' | 'loading' | 'preparing' | 'confirm' | 'paying'>('review'), error = ref('')
+  const phase = ref<'review' | 'loading' | 'preparing' | 'confirm' | 'paying' | 'external'>('review'), error = ref('')
   const progress = ref('')
-  const paymentMethod = ref<'cashu' | 'lightning'>('cashu'), feeLimit = ref('')
+  const paymentMethod = ref<RentalMethod>('cashu'), feeLimit = ref('')
   const selectionLocked = ref(false)
-  function selectMethod(value: 'cashu' | 'lightning') {
-    if (!selectionLocked.value && phase.value === 'review' && pending?.offer.terms.paymentMethods.includes(value)) paymentMethod.value = value
+  function selectMethod(value: RentalMethod) {
+    if (!selectionLocked.value && phase.value === 'review' && pending?.offer.terms.paymentMethods.includes(signedRail(value))) {
+      paymentMethod.value = value; quote.value = null; pending.quote = undefined; externalToken = ''
+    }
   }
-  function setFeeLimit(value: string) { if (!selectionLocked.value && phase.value === 'review') feeLimit.value = value }
+  function setFeeLimit(value: string) { if (phase.value === 'review' && (!selectionLocked.value || paymentMethod.value === 'onchain' && !pending?.quote)) feeLimit.value = value }
   const playbackBindings = new Map<string, PlaybackBinding>()
+  const originalPayments = new Map<string, {method:RentalMethod;feeLimit?:number}>()
+  let externalToken = ''
   let stopWait: (() => void) | undefined
   let pending: Pending | null = null, disposed = false, generation = 0
+  const film = useFilmBridge(context, () => pending !== null)
   const frameOrigin = () => { try { return new URL(context.appUrl(), window.location.origin).origin } catch { return '' } }
   const current = (item: Pending) => !disposed && pending === item && context.appId() === 'indeedhub'
     && context.frameWindow() === item.source && frameOrigin() === item.origin
@@ -98,12 +106,13 @@ export function useRentalPurchaseBridge(context: FrameContext) {
     if (pending && current(pending)) pending.source.postMessage({ type: 'archipelago-rental-progress', id: pending.id, stage: value }, pending.origin)
   }
   function cancel() {
-    if (pending) reply(pending, undefined, phase.value === 'paying'
+    film.cancel()
+    if (pending) reply(pending, undefined, (phase.value === 'paying' || phase.value === 'external')
       ? 'Payment may be processing. Reopen this title to recover the same purchase.' : 'Rental confirmation closed. No new payment was approved.')
     stopWait?.(); stopWait = undefined; progress.value = ''
     generation++
     pending = null; request.value = null; quote.value = null; error.value = ''; phase.value = 'review'
-    selectionLocked.value = false; feeLimit.value = ''
+    selectionLocked.value = false; feeLimit.value = ''; externalToken = ''
   }
   async function installed(item: Pending) {
     const value = await rentalRpc<{ appId: string; appOrigins: string[] }>({ method: 'media.registration.context', params: {} })
@@ -111,13 +120,14 @@ export function useRentalPurchaseBridge(context: FrameContext) {
   }
   async function run(confirm: boolean) {
     const item = pending
-    if (!item || !current(item) || (confirm ? phase.value !== 'confirm' : phase.value !== 'review')) return
+    if (!item || !current(item) || (confirm ? phase.value !== 'confirm' : !['review','external'].includes(phase.value))) return
     if (!supportsRentalPlaybackOrigin(item.origin, window.location.origin)) { error.value = 'Open the app from the same node dashboard address before paying.'; return }
     if (context.consentBusy?.()) { error.value = 'Finish the other native confirmation first.'; return }
     if (paymentMethod.value === 'lightning' && (!/^(0|[1-9][0-9]*)$/.test(feeLimit.value)
       || !Number.isSafeInteger(Number(feeLimit.value)) || !Number.isSafeInteger(Number(feeLimit.value) + item.offer.terms.priceSats))) {
       error.value = 'Enter your maximum Lightning routing fee in whole sats (zero is allowed).'; return
     }
+    if (paymentMethod.value === 'onchain' && (!/^[1-9][0-9]*$/.test(feeLimit.value) || !Number.isSafeInteger(Number(feeLimit.value) + item.offer.terms.priceSats))) { error.value = 'Enter a maximum network fee in whole sats.'; return }
     selectionLocked.value = true
     phase.value = confirm ? 'paying' : 'loading'; error.value = ''; progress.value = ''
     stage(confirm ? 'paying' : 'quoting')
@@ -133,7 +143,8 @@ export function useRentalPurchaseBridge(context: FrameContext) {
       result = await rentalRpc<Quote & { completed_bytes?: number; total_bytes?: number }>({ method: 'content.native-rental-checkout', params: {
         publication: item.offer.signedEvent,
         payment_method: paymentMethod.value,
-        ...(paymentMethod.value === 'lightning' ? {fee_limit_sats:Number(feeLimit.value)} : {}),
+        ...(paymentMethod.value === 'external-cashu' && externalToken ? {external_token:externalToken} : {}),
+        ...(['lightning','onchain'].includes(paymentMethod.value) ? {fee_limit_sats:Number(feeLimit.value)} : {}),
         seller_did: terms.nodeDid, content_id: terms.contentId, expected_sha256: terms.sha256,
         expected_price_sats: terms.priceSats, expected_viewing_seconds: terms.viewingSeconds,
         renew_expired: item.renewExpired,
@@ -155,8 +166,29 @@ export function useRentalPurchaseBridge(context: FrameContext) {
       if (!current(item)) return
       }
       progress.value = ''
+      if (result.state === 'external_token_required') {
+        if (paymentMethod.value !== 'external-cashu' || result.payment_origin !== 'external'
+          || result.rail !== 'cashu' || result.seller_net_sats !== terms.priceSats || !validCashuIdentity(result)) throw new Error('External ecash terms could not be verified.')
+        request.value = item.offer; quote.value = {...result,wallet_debit_sats:0}; phase.value = 'review'; selectionLocked.value = false; stage('awaiting-approval'); return
+      }
+      if (result.state === 'onchain_pending') {
+        if (paymentMethod.value !== 'onchain' || result.rail !== 'onchain' || !readyPattern.test(result.operation_id)) throw new Error('Original transaction could not be verified.')
+        request.value = item.offer; quote.value = result; phase.value = 'external'; stage('awaiting-approval'); return
+      }
+      if (result.state === 'external_payment_required') {
+        const externalValid = paymentMethod.value === 'external-lightning'
+          ? result.rail === 'lightning' && typeof result.invoice === 'string' && /^ln[a-z0-9]+$/.test(result.invoice) && result.invoice.length <= 8192
+          : paymentMethod.value === 'external-onchain' && result.rail === 'onchain' && typeof result.address === 'string' && /^(bc1|tb1|bcrt1)[a-z0-9]{20,90}$/.test(result.address)
+        if (!externalValid || result.price_sats !== terms.priceSats || !readyPattern.test(result.operation_id)
+          || !['mainnet','testnet','regtest','signet','simnet'].includes(result.network)) throw new Error('Original external payment could not be verified.')
+        request.value = item.offer; quote.value = {...result,wallet_debit_sats:0}; phase.value = 'external'; stage('awaiting-approval'); return
+      }
       if (result.state === 'confirmation_required') {
-        const validRail = paymentMethod.value === 'cashu' ? result.rail !== 'lightning' && validCashuIdentity(result)
+        const validRail = signedRail(paymentMethod.value) === 'cashu' ? result.rail !== 'lightning' && result.rail !== 'onchain' && validCashuIdentity(result) && (paymentMethod.value === 'external-cashu' ? result.payment_origin === 'external' && result.wallet_debit_sats === result.gross_token_sats && Number.isSafeInteger(result.redemption_fee_sats) && result.redemption_fee_sats! >= 0 && result.redemption_fee_sats! <= result.gross_token_sats - result.seller_net_sats : result.payment_origin !== 'external')
+          : paymentMethod.value === 'onchain' ? result.rail === 'onchain' && ['mainnet','testnet','regtest','signet'].includes(result.network)
+            && Number.isSafeInteger(result.network_fee_sats) && result.network_fee_sats! >= 0
+            && result.fee_limit_sats === Number(feeLimit.value) && result.network_fee_sats! <= result.fee_limit_sats!
+            && result.wallet_debit_sats === terms.priceSats + result.network_fee_sats!
           : result.rail === 'lightning' && ['mainnet','testnet','regtest','signet','simnet'].includes(result.network)
             && typeof result.payee === 'string' && /^(02|03)[0-9a-f]{64}$/.test(result.payee)
             && result.fee_limit_sats === Number(feeLimit.value)
@@ -164,9 +196,9 @@ export function useRentalPurchaseBridge(context: FrameContext) {
         if (!validRail || !Number.isSafeInteger(result.wallet_debit_sats)
           || result.seller_net_sats !== terms.priceSats || !Number.isSafeInteger(result.gross_token_sats)
           || result.gross_token_sats < result.seller_net_sats || result.wallet_debit_sats < result.gross_token_sats
-          || !positiveInteger(result.expires_at)
+          || !(result.rail === 'onchain' ? result.expires_at === null : positiveInteger(result.expires_at))
           || !/^[0-9a-f]{64}$/.test(result.envelope_sha256) || !readyPattern.test(result.operation_id)) throw new Error('Invalid payment confirmation. No payment approved.')
-        item.quote = result; quote.value = result; phase.value = 'confirm'; stage('awaiting-approval'); return
+        externalToken = ''; request.value = item.offer; item.quote = result; quote.value = result; phase.value = 'confirm'; stage('awaiting-approval'); return
       }
       if (result.state !== 'entitled') throw new Error(result.state === 'cancelled_unspent' ? 'This purchase was cancelled without spending.' : 'Purchase has not completed. Reopen this title to recover it.')
       if (!readyPattern.test(result.operation_id)) throw new Error('Invalid original purchase identifier. Recover the original payment.')
@@ -177,7 +209,7 @@ export function useRentalPurchaseBridge(context: FrameContext) {
       reply(item, { playbackProtocol: 2, handle: playback.handle, expires_at: playback.expires_at, operation_id: result.operation_id })
       pending = null; request.value = null; quote.value = null
     } catch (cause) {
-      if (current(item)) { error.value = cause instanceof Error ? cause.message : 'Could not complete this purchase. Retry to recover its original result.'; phase.value = 'review' }
+      if (current(item)) { error.value = cause instanceof Error ? cause.message : 'Could not complete this purchase.'; phase.value = 'review'; if (!request.value) { reply(item, undefined, error.value); pending = null } }
     }
   }
   async function cancelUnpaid() {
@@ -191,18 +223,43 @@ export function useRentalPurchaseBridge(context: FrameContext) {
         params: { onion: item.quote.seller_onion, operation_id: item.quote.operation_id }, timeout: 120000 })
       if (!current(item)) return
       if (result.state !== 'cancelled_unspent') throw new Error('Cancellation has not been confirmed. Recover this original purchase before trying another payment.')
-      item.quote = undefined; quote.value = null; phase.value = 'review'
+      item.quote = undefined; quote.value = null; phase.value = 'review'; selectionLocked.value = false; externalToken = ''; originalPayments.delete(item.offer.eventId)
       error.value = 'The unpaid quote was cancelled. Check purchase to request fresh terms.'
     } catch (cause) { if (current(item)) { error.value = String(cause); phase.value = 'review' } }
   }
   async function handle(event: MessageEvent) {
+    if (String(event.data?.action).startsWith('film-')) { await film.handle(event); return }
     if (disposed || context.appId() !== 'indeedhub' || event.source !== context.frameWindow()
       || event.origin !== frameOrigin() || event.data?.type !== 'archipelago-rental-request') return
     const { id, offer } = event.data
     if (typeof id !== 'string' || !/^[0-9a-f-]{36}$/.test(id)) return
     if (event.data.action === 'cancel') { if (pending?.id === id && event.data.playbackProtocol === 2) cancel(); return }
     if (event.data.action === 'capabilities') {
-      (event.source as Window).postMessage({type:'archipelago-rental-response',id,result:{inspectionProtocol:1}}, event.origin); return
+      (event.source as Window).postMessage({type:'archipelago-rental-response',id,result:{inspectionProtocol:1,historyProtocol:1,paymentSelectionProtocol:1,paymentMethods:['cashu','lightning','external-lightning','external-cashu','onchain','external-onchain']}}, event.origin); return
+    }
+    if (event.data.action === 'history') {
+      const source = event.source as Window, origin = event.origin, scope = generation
+      const currentFrame = () => !disposed && generation === scope && source === context.frameWindow() && frameOrigin() === origin
+      try {
+        const {offset,limit} = event.data
+        if (!Number.isSafeInteger(offset) || offset < 0 || offset > 20000 || !Number.isSafeInteger(limit) || limit < 1 || limit > 30) throw new Error('Invalid history page.')
+        const installed = await rentalRpc<{appId:string;appOrigins:string[]}>({method:'media.registration.context',params:{}})
+        if (!currentFrame()) return
+        if (installed.appId !== 'indeedhub' || !installed.appOrigins.some(value => installedOriginMatches(origin,value))) throw new Error('Installed app changed.')
+        const result = await rentalRpc<{items:Array<{operation_id:string;publication:RentalOffer['signedEvent'];rented_at:number;ended:boolean;payment_method:string}>;has_more:boolean}>({method:'content.native-rental-history',params:{offset,limit},timeout:30000,maxRetries:0})
+        if (!currentFrame()) return
+        if (!Array.isArray(result.items) || result.items.length > limit || typeof result.has_more !== 'boolean') throw new Error('Invalid history page.')
+        const items = result.items.map(row => {
+          const wire = row.publication
+          const title = wire?.tags?.find(tag => tag[0] === 'title')?.[1]
+          const terms = JSON.parse(wire?.tags?.find(tag => tag[0] === 'rental')?.[1] ?? 'null')
+          const offer = checkedRentalOffer({signedEvent:wire,eventId:wire?.id,producer:wire?.pubkey,title,terms})
+          if (!readyPattern.test(row.operation_id) || !positiveInteger(row.rented_at) || typeof row.ended !== 'boolean' || !offer.terms.paymentMethods.includes(row.payment_method)) throw new Error('Invalid original rental.')
+          return {operation_id:row.operation_id,publication:offer.signedEvent,rented_at:row.rented_at,ended:row.ended,payment_method:row.payment_method}
+        })
+        source.postMessage({type:'archipelago-rental-response',id,result:{items,has_more:result.has_more}},origin)
+      } catch { if (currentFrame()) source.postMessage({type:'archipelago-rental-response',id,error:'Could not load rental history.'},origin) }
+      return
     }
     if (event.data.action === 'inspect') {
       const source = event.source as Window, origin = event.origin, scope = generation
@@ -223,6 +280,19 @@ export function useRentalPurchaseBridge(context: FrameContext) {
           if (!(result.state === 'active' && start === null && end === null)
             && !(positiveInteger(start) && positiveInteger(end) && end - start === signed.terms.viewingSeconds)) throw new Error('Original window changed.')
           safe = {...safe, operation_id:result.operation_id,started_at:start,expires_at:end}
+        }
+        originalPayments.delete(signed.eventId)
+        if (result.payment_method !== undefined) {
+          if (!['active','expired','recovery'].includes(result.state as string)) throw new Error('Unexpected original payment.')
+          const method = result.payment_method
+          if (!['cashu','lightning','onchain'].includes(method as string) || !signed.terms.paymentMethods.includes(method as string)) throw new Error('Original payment method changed.')
+          const fee = result.fee_limit_sats
+          if (method === 'lightning' && (!Number.isSafeInteger(fee) || (fee as number) < 0 || !Number.isSafeInteger((fee as number) + signed.terms.priceSats))) throw new Error('Original fee limit changed.')
+          if (result.payment_origin !== undefined && !['node','external'].includes(result.payment_origin as string)) throw new Error('Original payment origin changed.')
+          const originalMethod:RentalMethod = result.payment_origin === 'external' ? (method === 'onchain' ? 'external-onchain' : method === 'lightning' ? 'external-lightning' : 'external-cashu') : method as 'cashu'|'lightning'|'onchain'
+          originalPayments.set(signed.eventId, {method:originalMethod,...(['lightning','onchain'].includes(method as string) && Number.isSafeInteger(fee) ? {feeLimit:fee as number} : {})})
+          safe.payment_method = method
+          safe.payment_origin = result.payment_origin
         }
         source.postMessage({type:'archipelago-rental-response',id,result:safe},origin)
       } catch {
@@ -272,10 +342,17 @@ export function useRentalPurchaseBridge(context: FrameContext) {
     let signed: RentalOffer
     try { signed = checkedRentalOffer(offer) }
     catch { (event.source as Window).postMessage({ type: 'archipelago-rental-response', id, error: 'A valid signed native rental offer is required. Not offered.' }, event.origin); return }
+    const requestedMethod = event.data.paymentMethod
+    if (requestedMethod !== undefined && (!['cashu', 'lightning','external-lightning','external-cashu','onchain','external-onchain'].includes(requestedMethod) || !signed.terms.paymentMethods.includes(signedRail(requestedMethod)))) {
+      (event.source as Window).postMessage({type:'archipelago-rental-response',id,error:'This payment method is not offered for this rental.'},event.origin); return
+    }
     const item: Pending = { source: event.source as Window, origin: event.origin, id, offer: signed, renewExpired: event.data.renewExpired === true }
     pending = item
-    paymentMethod.value = signed.terms.paymentMethods.includes('cashu') ? 'cashu' : 'lightning'
-    feeLimit.value = ''; selectionLocked.value = false
+    paymentMethod.value = requestedMethod ?? (signed.terms.paymentMethods.includes('cashu') ? 'cashu' : signed.terms.paymentMethods.includes('lightning') ? 'lightning' : 'onchain')
+    const originalPayment = originalPayments.get(signed.eventId)
+    if (originalPayment) paymentMethod.value = originalPayment.method
+    feeLimit.value = originalPayment?.feeLimit === undefined ? '' : String(originalPayment.feeLimit)
+    selectionLocked.value = !!originalPayment
     stage('connecting')
     try {
       await installed(item)
@@ -289,12 +366,12 @@ export function useRentalPurchaseBridge(context: FrameContext) {
       if (typeof document.createElement('dialog').showModal !== 'function') throw new Error('This host cannot display trusted rental confirmation. Open the app in a supported node dashboard browser.')
       if (document.fullscreenElement) await document.exitFullscreen()
       if (!current(item)) return
-      request.value = item.offer; phase.value = 'review'
+      request.value = originalPayment ? null : item.offer; phase.value = 'review'
       stage('awaiting-approval')
-      if (signed.terms.paymentMethods.length === 1 && paymentMethod.value === 'cashu') await run(false)
+      if (originalPayment || (paymentMethod.value === 'cashu' && (requestedMethod === 'cashu' || signed.terms.paymentMethods.length === 1))) await run(false)
     }
     catch (cause) { reply(item, undefined, String(cause)); if (pending === item) pending = null }
   }
-  return { isBusy: () => pending !== null, request, quote, phase, error, progress, paymentMethod, feeLimit, selectionLocked, selectMethod, setFeeLimit, handle, cancelUnpaid, review: () => run(false), approve: () => run(true), cancel,
-    dispose: () => { cancel(); disposed = true } }
+  return { filmRequest: film.request, isBusy: () => pending !== null || film.isBusy(), request, quote, phase, error, progress, paymentMethod, feeLimit, selectionLocked, selectMethod, setFeeLimit, handle, cancelUnpaid, review: (token?: string) => { if (typeof token === 'string') { if (token.length > 512 * 1024) { error.value = 'The ecash token is too large.'; return } externalToken = token.trim() } return run(false) }, approve: () => run(true), cancel,
+    dispose: () => { film.dispose(); cancel(); disposed = true } }
 }

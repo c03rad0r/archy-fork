@@ -1,8 +1,9 @@
 //! Narrow authenticated FIPS checkout transport. No automatic delivery retry.
 use anyhow::{Context, Result};
 pub(crate) const METADATA: &str = "/content/purchase/v2/rental-metadata";
+pub(crate) const ONCHAIN_METADATA: &str = "/content/purchase/v2/onchain-rental-metadata";
 pub(crate) fn is_path(path: &str) -> bool {
-    if path == METADATA {
+    if path == METADATA || path == ONCHAIN_METADATA {
         return true;
     }
     for suffix in ["lightning-prepare", "lightning-create"] {

@@ -26,6 +26,7 @@ impl Offer {
     pub fn validate(&self) -> Result<()> {
         self.binding.validate()?;
         self.source.validate()?;
+        crate::content_onchain_rental::verify_source(&self.binding,&self.source)?;
         anyhow::ensure!(
             (546..=MAX_SATS).contains(&self.binding.price_sats)
                 && self.recipient_script_type == "p2wpkh",

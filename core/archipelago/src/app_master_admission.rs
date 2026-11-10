@@ -235,7 +235,7 @@ struct Request<'a> {
     signature: String,
     proof_versions: Vec<u8>,
 }
-fn request(
+pub(crate) fn request(
     identity: &NodeIdentity,
     pin: &InstallationPin,
     owner: &str,

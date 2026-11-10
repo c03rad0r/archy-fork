@@ -79,13 +79,27 @@ impl AdmissionConfig {
         Ok(())
     }
     pub(crate) async fn admit(&self, request: &[u8]) -> Result<Vec<u8>> {
+        self.admit_path(
+            crate::native_publication_admission::Action::Admit.path(),
+            request,
+        )
+        .await
+    }
+    pub(crate) async fn onchain_admit(&self, request: &[u8]) -> Result<Vec<u8>> {
+        self.admit_path("/archipelago/native/onchain-admissions/admit", request)
+            .await
+    }
+    pub(crate) async fn metered_admit(&self, request: &[u8]) -> Result<Vec<u8>> {
+        anyhow::ensure!(request.len() <= 48 * 1024, "Film admission request too large");
+        self.admit_path("/archipelago/native/metered-admissions/admit", request).await
+    }
+    async fn admit_path(&self, path: &str, request: &[u8]) -> Result<Vec<u8>> {
         let client = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(std::time::Duration::from_secs(15))
             .build()?;
-        let url = reqwest::Url::parse(&self.base_url)?
-            .join(crate::native_publication_admission::Action::Admit.path())?;
+        let url = reqwest::Url::parse(&self.base_url)?.join(path)?;
         let mut response = client
             .post(url)
             .header("Content-Type", "application/json")
@@ -107,6 +121,35 @@ impl AdmissionConfig {
             bytes.extend_from_slice(&chunk);
         }
         Ok(bytes)
+    }
+    pub(crate) async fn metered_master_request(
+        &self,
+        segment: bool,
+        request: &[u8],
+    ) -> Result<reqwest::Response> {
+        anyhow::ensure!(request.len() <= 20 * 1024, "Master request too large");
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(std::time::Duration::from_secs(5))
+            .timeout(std::time::Duration::from_secs(600))
+            .build()?;
+        let path = if segment {
+            "/archipelago/native/metered-master/segment"
+        } else {
+            "/archipelago/native/metered-master/descriptor"
+        };
+        let response = client
+            .post(reqwest::Url::parse(&self.base_url)?.join(path)?)
+            .header("Content-Type", "application/json")
+            .body(request.to_vec())
+            .send()
+            .await?;
+        anyhow::ensure!(
+            response.status() == reqwest::StatusCode::CREATED,
+            "Original metered master unavailable"
+        );
+        Ok(response)
     }
     pub(crate) async fn master_request(
         &self,

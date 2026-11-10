@@ -8,6 +8,7 @@ mod content;
 mod dwn;
 pub(crate) mod lightning_purchase;
 mod model_proxy;
+mod metered_film;
 mod node_message;
 pub(crate) mod onchain_purchase;
 mod proxy;
@@ -16,6 +17,7 @@ mod registered_media;
 mod remote_input;
 mod remote_relay;
 mod rental_playback;
+mod film_playback;
 pub(crate) mod routstr_gateway;
 mod routstr_proxy;
 mod terminal;
@@ -858,7 +860,7 @@ impl ApiHandler {
             return self.handle_routstr_gateway(operation, req).await;
         }
 
-        if path.starts_with("/api/rental-playback/") {
+        if path.starts_with("/api/rental-playback/") || path.starts_with("/api/film-playback/") {
             return self
                 .handle_local_rental_request(&method, &path, req.headers())
                 .await;
@@ -972,6 +974,13 @@ impl ApiHandler {
         }
         if method == Method::POST && path == lightning_purchase::ROUTE {
             return self.handle_lightning_purchase(req).await;
+        }
+        if metered_film::is_path(&path) {
+            return match self.handle_metered_film(req).await {
+                Ok(response) => Ok(response),
+                Err(_) => Ok(build_response(StatusCode::SERVICE_UNAVAILABLE, "application/json",
+                    hyper::Body::from("{\"error\":\"Film delivery unavailable.\"}"))),
+            };
         }
         // Purchase routes bound the original body before the generic buffer.
         if method == Method::POST

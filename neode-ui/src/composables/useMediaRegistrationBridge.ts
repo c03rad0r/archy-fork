@@ -141,7 +141,7 @@ export function useMediaRegistrationBridge(context: FrameContext) {
     const id = event.data.id
     if (typeof id !== 'string' || !/^[0-9a-f-]{36}$/.test(id)) return
     if (context.consentBusy?.()) { source.postMessage({ type: 'archipelago-media-registration-response', id, error: 'Finish the other native confirmation first.' }, origin); return }
-    if(typeof event.data.action==='string' && event.data.action.startsWith('master-') && await master.handle(event))return
+    if(typeof event.data.action==='string' && (event.data.action.startsWith('master-') || event.data.action==='metered-prepare') && await master.handle(event))return
     if(master.isBusy()){source.postMessage({type:'archipelago-media-registration-response',id,error:'Finish the original master preparation first.'},origin);return}
     let size = Infinity
     try { size = JSON.stringify(event.data).length } catch { return }

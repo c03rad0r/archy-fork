@@ -1575,6 +1575,7 @@ async fn peer_late_bind_loop(
 ///
 /// Anything not on this list returns 404 on the peer listener.
 pub fn is_peer_allowed_path(path: &str) -> bool {
+    if crate::streaming::film_publication::is_route(path) { return true; }
     // Exact matches
     matches!(
         path,

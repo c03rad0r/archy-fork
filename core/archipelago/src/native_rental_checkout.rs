@@ -206,11 +206,11 @@ impl Publication {
         let event: nostr_sdk::Event = serde_json::from_slice(&bytes)?;
         event.verify()?;
         anyhow::ensure!(
-            self.tag("protocol")? == "archipelago-rental-v1"
+            matches!(self.tag("protocol")?, "archipelago-rental-v1" | "archipelago-film-v2")
                 && self
                     .tags
                     .iter()
-                    .any(|t| t.len() == 2 && t[0] == "t" && t[1] == "archipelago-rental-v1"),
+                    .any(|t| t.len() == 2 && t[0] == "t" && t[1] == self.tag("protocol").unwrap_or("")),
             "Unsupported rental publication"
         );
         let project = self.tag("d")?;
@@ -232,10 +232,10 @@ impl Publication {
             terms.price_sats > 0
                 && terms.price_sats <= 9_007_199_254_740_991
                 && (1..=31_536_000).contains(&terms.viewing_seconds)
-                && terms.payment_methods.len() <= 4
+                && terms.payment_methods.len() <= 5
                 && terms.payment_methods.iter().all(|r| matches!(
                     r.as_str(),
-                    "cashu" | "lightning" | "lightning-cashu" | "fedimint"
+                    "cashu" | "lightning" | "lightning-cashu" | "fedimint" | "onchain"
                 ))
                 && terms
                     .payment_methods
@@ -274,7 +274,7 @@ impl Publication {
     ) -> Result<crate::content_purchase_caller::ExpectedRental> {
         let terms = self.terms()?;
         anyhow::ensure!(
-            matches!(rail, "cashu" | "lightning")
+            matches!(rail, "cashu" | "lightning" | "onchain")
                 && terms.payment_methods.iter().any(|r| r == rail),
             "Not offered"
         );

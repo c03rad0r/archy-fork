@@ -24,7 +24,9 @@ pub(crate) mod lnd;
 mod marketplace;
 mod media_registration;
 mod onchain_purchase;
+mod onchain_rental;
 mod playback;
+mod film;
 mod purchase;
 mod reauth;
 // pub(crate): 13-10's `assistant::backends::select_backend` reuses
@@ -176,11 +178,13 @@ fn native_consent_origin_allowed(method: &str, headers: &hyper::HeaderMap, dev_m
             | "media.registration.context"
             | "media.registration.resolve"
             | "media.master.resolve"
+            | "media.stream.prepare"
             | "media.master.prepare"
             | "media.master.recover"
             | "content.rental-purchase"
             | "content.native-rental-checkout"
             | "content.native-rental-inspect"
+            | "content.native-rental-history"
             | "content.onchain-cancel"
             | "content.onchain-attempt"
             | "content.onchain-create"
@@ -1383,11 +1387,13 @@ mod nostr_signing_origin_tests {
             "media.registration.context",
             "media.registration.resolve",
             "media.master.resolve",
+            "media.stream.prepare",
             "media.master.prepare",
             "media.master.recover",
             "content.rental-purchase",
             "content.native-rental-checkout",
             "content.native-rental-inspect",
+            "content.native-rental-history",
             "content.onchain-cancel",
             "content.onchain-attempt",
             "content.onchain-create",

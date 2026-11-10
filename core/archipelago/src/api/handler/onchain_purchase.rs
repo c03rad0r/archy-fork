@@ -10,6 +10,10 @@ use tokio::io::AsyncReadExt;
 pub(crate) struct Operation {
     pub binding: Binding,
     pub action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publication: Option<crate::native_rental_checkout::Publication>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<crate::content_onchain::ChainNetwork>,
 }
 
 #[cfg(test)]
@@ -91,6 +95,8 @@ mod retained_source_tests {
             let offer = Operation {
                 binding: binding.clone(),
                 action: "offer".into(),
+                publication: None,
+                network: None,
             };
             let response = fixture
                 .handler
@@ -107,6 +113,8 @@ mod retained_source_tests {
             let allocate = Operation {
                 binding: binding.clone(),
                 action: "allocate".into(),
+                publication: None,
+                network: None,
             };
             let response = fixture
                 .handler
@@ -125,6 +133,8 @@ mod retained_source_tests {
                 let operation = Operation {
                     binding: binding.clone(),
                     action: action.into(),
+                    publication: None,
+                    network: None,
                 };
                 let response = fixture
                     .handler
@@ -163,6 +173,8 @@ mod retained_source_tests {
         let operation = Operation {
             binding: binding.clone(),
             action: "offer".into(),
+            publication: None,
+            network: None,
         };
         assert!(fixture
             .handler
@@ -259,6 +271,14 @@ impl ApiHandler {
             "Invalid on-chain purchase action"
         );
         let binding = &operation.binding;
+        anyhow::ensure!(
+            binding.content_id.starts_with("registered_") == binding.rental.is_some(),
+            "Registered rental binding required"
+        );
+        anyhow::ensure!(
+            binding.rental.is_none() || operation.action != "download",
+            "Use timed rental playback"
+        );
         let journal = Journal::open(&self.config.data_dir).await?;
         let retired = if operation.action == "cancel" {
             Some(journal.retire_unallocated(binding)?)
@@ -278,83 +298,157 @@ impl ApiHandler {
                 matches!(operation.action.as_str(), "create" | "offer"),
                 "Unknown original on-chain purchase operation"
             );
-            anyhow::ensure!(
-                !binding.content_id.starts_with("registered_"),
-                "Registered rentals use their native purchase contract"
-            );
-            let catalog = crate::content_server::load_catalog(&self.config.data_dir).await?;
-            let item = catalog
-                .items
-                .iter()
-                .find(|v| v.id == binding.content_id)
-                .context("Shared item unavailable")?;
-            let visible = match &item.availability {
-                crate::content_server::Availability::Nobody => false,
-                crate::content_server::Availability::AllPeers => true,
-                crate::content_server::Availability::Specific { peers } => peers.contains(&buyer),
-            };
-            anyhow::ensure!(visible, "Item is not shared with this buyer");
-            anyhow::ensure!(
-                matches!(&item.access,crate::content_server::AccessControl::Paid{price_sats,..} if *price_sats==binding.price_sats)
-                    && crate::content_server::method_accepted(&item.access, "onchain"),
-                "On-chain purchase price or accepted method changed"
-            );
-            let source = crate::content_server::admit_payment_source(
-                &self.config.data_dir,
-                self.config.runtime_data_dir(),
-                item,
-            )
-            .await?;
-            let data = self.config.data_dir.clone();
-            let id = binding.content_id.clone();
-            struct CancelCopy(std::sync::Arc<std::sync::atomic::AtomicBool>);
-            impl Drop for CancelCopy {
-                fn drop(&mut self) {
-                    self.0.store(true, std::sync::atomic::Ordering::SeqCst);
-                }
-            }
-            let cancel_copy = CancelCopy(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
-                false,
-            )));
-            let cancelled = cancel_copy.0.clone();
-            let snapshot = tokio::task::spawn_blocking(move || {
-                crate::content_snapshot::prepare(
-                    &data,
-                    &id,
-                    source,
-                    &crate::media_registration::Limits {
-                        max_bytes: 64 * 1024 * 1024 * 1024,
-                        cancelled: &cancelled,
-                    },
-                    64 * 1024 * 1024 * 1024,
-                    512 * 1024 * 1024,
-                    |_| Ok(()),
+            if binding.content_id.starts_with("registered_") {
+                let publication = operation
+                    .publication
+                    .as_ref()
+                    .context("Signed rental publication required")?;
+                let identity = crate::identity::NodeIdentity::load_existing(
+                    &self.config.data_dir.join("identity"),
                 )
-            })
-            .await??;
-            anyhow::ensure!(
-                snapshot.size == item.size_bytes,
-                "Shared file changed before on-chain purchase"
-            );
-            // Source metadata is private and committed before address allocation.
-            let record = crate::content_server::publish_snapshot_onchain(
-                &self.config.data_dir,
-                item,
-                &journal,
-                binding.clone(),
-                crate::content_lightning::RetainedFile {
-                    sha256: snapshot.sha256,
-                    size: snapshot.size,
-                    filename: item.filename.clone(),
-                    mime_type: item.mime_type.clone(),
-                },
-                wallet.network().await?,
-            )
-            .await?;
-            saved = Some(record);
+                .await?;
+                crate::registered_media::validate_invoice_registration(
+                    &self.config.data_dir,
+                    &identity,
+                    &buyer,
+                    binding,
+                    "onchain",
+                )?;
+                let (receipt, _) = crate::registered_media::registered_terms(
+                    &self.config.data_dir,
+                    &identity,
+                    &binding.content_id,
+                )?;
+                publication.verify_registration(&receipt)?;
+                let network = wallet.network().await?;
+                anyhow::ensure!(
+                    operation.network == Some(network),
+                    "Receiving wallet network changed"
+                );
+                let (state, _) = self.state_manager.get_snapshot().await;
+                let installed = crate::container::registration_pin::installed_context(
+                    &self.config.data_dir,
+                    &identity,
+                    &state,
+                )?;
+                let pin = crate::media_registration::InstallationPin {
+                    node_did: installed.node_did,
+                    app_audience: installed.app_audience,
+                };
+                crate::native_onchain_admission::admit(
+                    &self.config.data_dir,
+                    &pin,
+                    &identity,
+                    binding,
+                    network,
+                    publication,
+                    &receipt,
+                )
+                .await?;
+                let source = crate::content_lightning::RetainedFile {
+                    sha256: receipt.sha256.clone(),
+                    size: receipt.size_bytes.parse()?,
+                    filename: "film.mp4".into(),
+                    mime_type: "video/mp4".into(),
+                };
+                saved = Some(journal.prepare_selected(
+                    binding.clone(),
+                    source,
+                    network,
+                    Some(crate::content_onchain_rental::Selection {
+                        publication: publication.clone(),
+                        metadata: crate::content_onchain_rental::Metadata { receipt, network },
+                        external: false,
+                    }),
+                )?);
+            } else {
+                let catalog = crate::content_server::load_catalog(&self.config.data_dir).await?;
+                let item = catalog
+                    .items
+                    .iter()
+                    .find(|v| v.id == binding.content_id)
+                    .context("Shared item unavailable")?;
+                let visible = match &item.availability {
+                    crate::content_server::Availability::Nobody => false,
+                    crate::content_server::Availability::AllPeers => true,
+                    crate::content_server::Availability::Specific { peers } => {
+                        peers.contains(&buyer)
+                    }
+                };
+                anyhow::ensure!(visible, "Item is not shared with this buyer");
+                anyhow::ensure!(
+                    matches!(&item.access,crate::content_server::AccessControl::Paid{price_sats,..} if *price_sats==binding.price_sats)
+                        && crate::content_server::method_accepted(&item.access, "onchain"),
+                    "On-chain purchase price or accepted method changed"
+                );
+                let source = crate::content_server::admit_payment_source(
+                    &self.config.data_dir,
+                    self.config.runtime_data_dir(),
+                    item,
+                )
+                .await?;
+                let data = self.config.data_dir.clone();
+                let id = binding.content_id.clone();
+                struct CancelCopy(std::sync::Arc<std::sync::atomic::AtomicBool>);
+                impl Drop for CancelCopy {
+                    fn drop(&mut self) {
+                        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                }
+                let cancel_copy = CancelCopy(std::sync::Arc::new(
+                    std::sync::atomic::AtomicBool::new(false),
+                ));
+                let cancelled = cancel_copy.0.clone();
+                let snapshot = tokio::task::spawn_blocking(move || {
+                    crate::content_snapshot::prepare(
+                        &data,
+                        &id,
+                        source,
+                        &crate::media_registration::Limits {
+                            max_bytes: 64 * 1024 * 1024 * 1024,
+                            cancelled: &cancelled,
+                        },
+                        64 * 1024 * 1024 * 1024,
+                        512 * 1024 * 1024,
+                        |_| Ok(()),
+                    )
+                })
+                .await??;
+                anyhow::ensure!(
+                    snapshot.size == item.size_bytes,
+                    "Shared file changed before on-chain purchase"
+                );
+                // Source metadata is private and committed before address allocation.
+                let record = crate::content_server::publish_snapshot_onchain(
+                    &self.config.data_dir,
+                    item,
+                    &journal,
+                    binding.clone(),
+                    crate::content_lightning::RetainedFile {
+                        sha256: snapshot.sha256,
+                        size: snapshot.size,
+                        filename: item.filename.clone(),
+                        mime_type: item.mime_type.clone(),
+                    },
+                    wallet.network().await?,
+                )
+                .await?;
+                saved = Some(record);
+            }
+        }
+        if let Some(original) = &saved {
+            if let Some(selected) = &original.rental_selection {
+                anyhow::ensure!(
+                    operation.publication.as_ref() == Some(&selected.publication)
+                        && operation.network == Some(original.network),
+                    "Original on-chain rental changed"
+                );
+            }
         }
         saved.context("Missing original on-chain operation")?;
-        let status = if operation.action == "allocate" {
+        let status = if operation.action == "allocate" && binding.rental.is_some() {
+            crate::content_onchain_seller::drive(&journal, binding, true, wallet).await?
+        } else if operation.action == "allocate" {
             crate::content_server::allocate_onchain_offer(
                 &self.config.data_dir,
                 &journal,
@@ -564,6 +658,8 @@ mod tests {
             let body = serde_json::to_vec(&Operation {
                 binding: binding.clone(),
                 action: action.into(),
+                publication: None,
+                network: None,
             })
             .unwrap();
             self.send(&body, Some(&body), None).await
@@ -597,6 +693,8 @@ mod tests {
         let body = serde_json::to_vec(&Operation {
             binding: binding.clone(),
             action: "cancel".into(),
+            publication: None,
+            network: None,
         })
         .unwrap();
         assert!(!server.send(&body, None, None).await.status().is_success());
@@ -605,6 +703,8 @@ mod tests {
         let changed = serde_json::to_vec(&Operation {
             binding: changed,
             action: "cancel".into(),
+            publication: None,
+            network: None,
         })
         .unwrap();
         assert!(!server
@@ -774,11 +874,15 @@ mod tests {
         let reviewed = serde_json::to_vec(&Operation {
             binding: binding.clone(),
             action: "offer".into(),
+            publication: None,
+            network: None,
         })
         .unwrap();
         let changed = serde_json::to_vec(&Operation {
             binding: binding.clone(),
             action: "allocate".into(),
+            publication: None,
+            network: None,
         })
         .unwrap();
         assert!(!server

@@ -546,6 +546,8 @@ export const useAppLauncherStore = defineStore('appLauncher', () => {
     approveConsent,
     denyConsent,
     setNativeIdentityBusy: (busy: boolean) => { nativeIdentityBusy.value = busy },
+    rentalPaymentMethod: rentalBridge.paymentMethod, rentalFeeLimit: rentalBridge.feeLimit,
+    rentalSelectionLocked: rentalBridge.selectionLocked, selectRentalMethod: rentalBridge.selectMethod, setRentalFeeLimit: rentalBridge.setFeeLimit,
     rentalRequest: rentalBridge.request, rentalQuote: rentalBridge.quote, rentalPhase: rentalBridge.phase, rentalProgress: rentalBridge.progress,
     cancelUnpaidRental: rentalBridge.cancelUnpaid, rentalError: rentalBridge.error, reviewRental: rentalBridge.review, approveRental: rentalBridge.approve, cancelRental: rentalBridge.cancel,
     registrationRequest: registrationBridge.request,
