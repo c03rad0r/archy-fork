@@ -26,35 +26,37 @@ beforeEach(() => {
 function render() { return mount(AppCredentialInterstitial, { global: { stubs: { BaseModal: modal } } }) }
 function button(wrapper: ReturnType<typeof render>, text: string) { return wrapper.findAll('button').find(item => item.text() === text)! }
 
-describe('optional login interstitial', () => {
-  it('continues without revealing credentials or requesting authorization', async () => {
+describe('managed app login interstitial', () => {
+  it('loads copyable credentials directly and continues without another reveal step', async () => {
     const wrapper = render()
     await flushPromises()
     expect(wrapper.find('[role="dialog"]').exists()).toBe(true)
-    expect(wrapper.find('input').exists()).toBe(false)
-    expect(fetchPackageCredentials).not.toHaveBeenCalled()
+    expect(wrapper.get('input').element.value).toBe('fixture-user')
+    expect(fetchPackageCredentials).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).not.toContain('Show login details')
     await button(wrapper, 'Continue to app').trigger('click')
     expect(launch.current.continueCredentialLaunch).toHaveBeenCalledTimes(1)
-    expect(fetchPackageCredentials).not.toHaveBeenCalled()
-    expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+    expect(wrapper.find('input').exists()).toBe(false)
     wrapper.unmount()
   })
-  it.each(['Close', 'Cancel', 'logout'])('cancels without launching or revealing on %s', async reason => {
+  it.each(['Close', 'Cancel', 'logout'])('clears details without launching on %s', async reason => {
     const wrapper = render()
+    await flushPromises()
     if (reason === 'logout') { useAuthStore().sessionClosed = true; await flushPromises() }
     else await button(wrapper, reason).trigger('click')
     expect(launch.current.cancelCredentialLaunch).toHaveBeenCalledTimes(1)
     expect(launch.current.continueCredentialLaunch).not.toHaveBeenCalled()
-    expect(fetchPackageCredentials).not.toHaveBeenCalled()
+    expect(wrapper.find('input').exists()).toBe(false)
     wrapper.unmount()
   })
-  it('reveals only on explicit click and unmounts the details when continuing', async () => {
+  it('allows continuing while credentials are unavailable and aborts the read', async () => {
+    vi.mocked(fetchPackageCredentials).mockImplementationOnce(() => new Promise(() => {}))
     const wrapper = render()
-    await button(wrapper, 'Show login details').trigger('click'); await flushPromises()
-    expect(fetchPackageCredentials).toHaveBeenCalledTimes(1)
-    expect(wrapper.get('input').element.value).toBe('fixture-user')
+    await flushPromises()
+    const signal = vi.mocked(fetchPackageCredentials).mock.calls[0]![1]!.signal!
+    expect(wrapper.text()).toContain('Loading login details')
     await button(wrapper, 'Continue to app').trigger('click')
-    expect(wrapper.find('input').exists()).toBe(false)
+    expect(signal.aborted).toBe(true)
     expect(launch.current.continueCredentialLaunch).toHaveBeenCalledTimes(1)
     wrapper.unmount()
   })

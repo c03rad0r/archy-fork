@@ -71,7 +71,7 @@ describe('AppIconGrid', () => {
     expect(useAppLauncherStore(pinia).panelAppId).toBe('lnd')
   })
 
-  it('launches without inventing File Browser credentials when the backend has none', async () => {
+  it('routes File Browser through the shared login interstitial without inventing credentials', async () => {
     const wrapper = mount(AppIconGrid, {
       props: { apps: [['filebrowser', makePkg('filebrowser')]] },
       global: {
@@ -89,10 +89,15 @@ describe('AppIconGrid', () => {
     expect(wrapper.text()).not.toContain('File Browser credentials')
     expect(wrapper.text()).not.toContain('Username')
     expect(wrapper.text()).not.toContain('admin')
-    expect(useAppLauncherStore(pinia).panelAppId).toBe('filebrowser')
+    const launcher = useAppLauncherStore(pinia)
+    expect(launcher.panelAppId).toBeNull()
+    expect(launcher.credentialPrompt).toMatchObject({ show: true, appId: 'filebrowser' })
+    launcher.continueCredentialLaunch()
+    expect(launcher.panelAppId).toBe('filebrowser')
+    expect(launcher.credentialPrompt.show).toBe(false)
   })
 
-  it.each([false, true, undefined])('honours explicit launch prompt policy %s', async (prompt) => {
+  it.each([false, true, undefined])('keeps the shared launch gate independent of legacy prompt metadata %s', async (prompt) => {
     vi.mocked(fetchPackageCredentials).mockResolvedValue({
       title: 'External client credentials',
       prompt_before_launch: prompt,
@@ -106,11 +111,16 @@ describe('AppIconGrid', () => {
     await flushPromises()
     expect(wrapper.text()).not.toContain('External client credentials')
     expect(fetchPackageCredentials).not.toHaveBeenCalled()
-    expect(useAppLauncherStore(pinia).panelAppId).toBe('filebrowser')
+    const launcher = useAppLauncherStore(pinia)
+    expect(launcher.panelAppId).toBeNull()
+    expect(launcher.credentialPrompt).toMatchObject({ show: true, appId: 'filebrowser' })
+    launcher.continueCredentialLaunch()
+    expect(launcher.panelAppId).toBe('filebrowser')
+    expect(launcher.credentialPrompt.show).toBe(false)
     wrapper.unmount()
   })
 
-  it('does not request a credential card during launch', async () => {
+  it('leaves credential loading to the shared interstitial', async () => {
     vi.mocked(fetchPackageCredentials).mockResolvedValue({
       title: 'Managed File Browser credentials',
       credentials: [{ label: 'Username', value: 'synthetic-managed-user' }],
@@ -124,7 +134,12 @@ describe('AppIconGrid', () => {
     expect(wrapper.text()).not.toContain('Managed File Browser credentials')
     expect(wrapper.text()).not.toContain('synthetic-managed-user')
     expect(fetchPackageCredentials).not.toHaveBeenCalled()
-    expect(useAppLauncherStore(pinia).panelAppId).toBe('filebrowser')
+    const launcher = useAppLauncherStore(pinia)
+    expect(launcher.panelAppId).toBeNull()
+    expect(launcher.credentialPrompt).toMatchObject({ show: true, appId: 'filebrowser' })
+    launcher.continueCredentialLaunch()
+    expect(launcher.panelAppId).toBe('filebrowser')
+    expect(launcher.credentialPrompt.show).toBe(false)
   })
 
   it.each([false, true, undefined])('honours prompt_before_launch=%s from icon-grid launches', async (prompt) => {

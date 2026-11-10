@@ -100,11 +100,18 @@ describe('AppSidebar', () => {
     expect(wrapper.text()).not.toContain('Links')
   })
 
-  it('offers explicit login details without loading secrets', () => {
+  it('hides login details for apps without managed credentials', () => {
     const wrapper = mountSidebar({})
 
-    expect(wrapper.text()).toContain('Show login details')
+    expect(wrapper.text()).not.toContain('Show login details')
     expect(wrapper.text()).not.toContain('Waiting for authorization')
+  })
+
+  it('offers optional login details for a managed app', () => {
+    const wrapper = mountSidebar({ id: 'filebrowser' }, { packageKey: 'filebrowser' })
+    expect(wrapper.text()).toContain('Show login details')
+    expect(wrapper.find('input').exists()).toBe(false)
+    wrapper.unmount()
   })
 
   it('renders setup instructions when provided', () => {

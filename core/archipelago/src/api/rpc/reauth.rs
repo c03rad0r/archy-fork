@@ -210,7 +210,22 @@ impl RpcHandler {
             .as_ref()
             .and_then(|p| p.get("consent"))
             .map_or(true, Value::is_null);
-        if !protected(method, policy.reauth_for_funds) || purchase_without_consent {
+        // Managed app UI logins are part of ordinary authenticated app launch.
+        // The HTTP boundary still requires owner session, CSRF, dashboard origin
+        // and a one-use app/session-bound capability. Other exports (including
+        // Qortal's API key) retain fresh proof.
+        let managed_app_login = method == "package.credentials-authorize"
+            && matches!(
+                params
+                    .as_ref()
+                    .and_then(|p| p.get("app_id"))
+                    .and_then(Value::as_str),
+                Some("filebrowser" | "datum" | "photoprism" | "grafana" | "portainer")
+            );
+        if !protected(method, policy.reauth_for_funds)
+            || purchase_without_consent
+            || managed_app_login
+        {
             return Ok(());
         }
         let session = session.as_deref().context(REQUIRED)?;
@@ -248,6 +263,43 @@ impl RpcHandler {
 mod tests {
     use super::super::tests_support::test_rpc_handler;
     use super::*;
+
+    #[tokio::test]
+    async fn managed_app_logins_skip_fresh_proof_but_other_credentials_do_not() {
+        let (handler, _directory) = test_rpc_handler().await;
+        for app in ["filebrowser", "datum", "photoprism", "grafana", "portainer"] {
+            handler
+                .enforce_fresh_authorization(
+                    "package.credentials-authorize",
+                    &mut Some(serde_json::json!({"app_id": app})),
+                    &None,
+                )
+                .await
+                .unwrap();
+        }
+        for params in [
+            None,
+            Some(serde_json::json!({})),
+            Some(serde_json::json!({"app_id":"qortal"})),
+            Some(serde_json::json!({"app_id":"unknown"})),
+        ] {
+            assert!(handler
+                .enforce_fresh_authorization(
+                    "package.credentials-authorize",
+                    &mut params.clone(),
+                    &None
+                )
+                .await
+                .is_err());
+        }
+        for method in [
+            "identity.export-keys",
+            "security.rotate-app-admin",
+            "wallet.ecash-send",
+        ] {
+            assert!(protected(method, true));
+        }
+    }
 
     #[tokio::test]
     async fn purchase_quote_and_recovery_do_not_request_fresh_payment_authority() {
