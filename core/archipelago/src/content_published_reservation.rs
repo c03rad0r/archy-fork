@@ -91,7 +91,19 @@ impl Journal {
             &live.record.request_sha256,
             &live.record.service_public_key,
         )?;
-        node.prepare_creation().await?;
+        let prepared = self
+            .seller(request.binding())?
+            .ok_or_else(|| anyhow::anyhow!("Original seller missing"))?;
+        if let Some(pin) = &prepared.cashu_receive {
+            let invoice: lightning_invoice::Bolt11Invoice = pin.invoice().parse()?;
+            pin.validate(request.binding(), &prepared.payment_hash)?;
+            anyhow::ensure!(
+                !invoice.is_expired(),
+                "Original Cashu invoice expired before admission"
+            );
+        } else {
+            node.prepare_creation().await?;
+        }
         check_ready()?;
         let mut seller = self
             .seller(request.binding())?
@@ -105,6 +117,14 @@ impl Journal {
         self.write("published-dispatch", &request.binding().id, &reference)?;
         seller.phase = super::Phase::Dispatched;
         self.save_seller(&seller)?;
+        if let Some(pin) = &seller.cashu_receive {
+            // Exposure, not another invoice creation: the original provider
+            // hash was already committed before this admission request.
+            seller.bolt11 = Some(pin.invoice().to_owned());
+            seller.phase = super::Phase::Issued;
+            self.save_seller(&seller)?;
+            return Ok(seller.status());
+        }
         let _ = node.add(request.binding(), &seller.preimage).await;
         super::recover_invoice(self, request.binding(), node).await
     }

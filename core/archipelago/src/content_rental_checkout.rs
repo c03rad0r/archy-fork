@@ -12,6 +12,8 @@ pub(crate) struct Metadata {
     pub receipt: Receipt,
     pub network: String,
     pub payee: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cashu_receive: bool,
 }
 impl Metadata {
     pub fn verify(&self, publication: &Publication) -> Result<()> {
@@ -30,6 +32,10 @@ impl Metadata {
         );
         super::rental_currency(&self.network)?;
         validate_payee(&self.payee)?;
+        anyhow::ensure!(
+            !self.cashu_receive || self.network == "mainnet",
+            "Cashu receiver requires mainnet"
+        );
         Ok(())
     }
     pub fn binding(&self, id: String, buyer: String) -> Result<Binding> {
@@ -191,6 +197,7 @@ pub(crate) fn validate_invoice(
 ) -> Result<()> {
     anyhow::ensure!(
         record.binding == selection.binding
+            && (!selection.metadata.cashu_receive || selection.metadata.network == "mainnet")
             && (!record.external_exposure || selection.external)
             && !record.native_retired,
         "Original native checkout changed"
@@ -213,7 +220,8 @@ pub(crate) fn validate_invoice(
         invoice.payment_hash().to_string() == status.payment_hash
             && invoice.amount_milli_satoshis() == record.binding.price_sats.checked_mul(1000)
             && super::rental_network_name(&invoice.currency()) == selection.metadata.network
-            && invoice.recover_payee_pub_key().to_string() == selection.metadata.payee,
+            && (selection.metadata.cashu_receive
+                || invoice.recover_payee_pub_key().to_string() == selection.metadata.payee),
         "Original invoice amount/network/payee changed"
     );
     if let Some(now) = now {

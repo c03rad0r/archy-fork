@@ -170,10 +170,22 @@ pub(super) async fn recover_registered_original(
         authenticated_buyer,
         local_seller,
     )?;
-    let phase = journal
+    let record = journal
         .seller(binding)?
-        .context("Original seller missing")?
-        .phase;
+        .context("Original seller missing")?;
+    let phase = record.phase.clone();
+    if record.cashu_receive.is_some() && phase != content_lightning::Phase::Prepared {
+        // The private pin can only become payable after published admission.
+        // A crash after the dispatch marker recovers the same pinned invoice.
+        let data = journal.data_directory();
+        super::cashu_receive::recover(&data, journal, binding, false).await?;
+        return crate::lightning_rental_protocol::producer_response(
+            journal,
+            binding,
+            authenticated_buyer,
+            local_seller,
+        );
+    }
     if matches!(
         phase,
         content_lightning::Phase::Prepared

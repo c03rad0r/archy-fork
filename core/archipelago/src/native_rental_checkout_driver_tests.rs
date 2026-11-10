@@ -117,14 +117,32 @@ async fn prepared() -> (
     NodeIdentity,
     serde_json::Value,
 ) {
+    prepared_receiver(false).await
+}
+
+async fn prepared_receiver(
+    cashu: bool,
+) -> (
+    Fixture,
+    Journal,
+    AuthenticatedCreation,
+    SignedAdmissionRequest,
+    NodeIdentity,
+    serde_json::Value,
+) {
     let (mut f, _, bytes) = published_response(42, vec![]).await;
     let mut result: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let mut node_info = info();
+    if cashu {
+        f.request.network = "mainnet".into();
+        node_info["chains"][0]["network"] = "mainnet".into();
+    }
     let service = NodeIdentity::load_or_create(&f._root.path().join("service"))
         .await
         .unwrap();
     let p = preparation::PublishedPreparationRequest::new(
         f.request.binding.clone(),
-        "regtest".into(),
+        f.request.network.clone(),
         f.request.publication_event_id.clone(),
     )
     .unwrap();
@@ -152,10 +170,18 @@ async fn prepared() -> (
     .unwrap();
     let mut journal = Journal::open(f._root.path()).await.unwrap();
     journal
-        .pin_checkout_seller(&f.request.binding, &info(), &service.pubkey_hex())
+        .pin_checkout_seller(&f.request.binding, &node_info, &service.pubkey_hex())
         .unwrap();
     f.request.prepared_payment_hash = journal
-        .prepare_published_seller(&auth, &info())
+        .prepare_published_seller_receiver(
+            &auth,
+            &node_info,
+            if cashu {
+                Some(cashu_pin(&f.request.binding))
+            } else {
+                None
+            },
+        )
         .unwrap()
         .payment_hash;
     let original = f.authenticated();
@@ -405,6 +431,7 @@ async fn authorized_creation_lost_invoice_reply_restart_unknown_payment_and_orig
         external: false,
         publication,
         metadata: checkout::Metadata {
+            cashu_receive: false,
             receipt: f.receipt.clone(),
             network: "regtest".into(),
             payee: payee(),
@@ -607,6 +634,7 @@ async fn invoice_checks_reject_wrong_network_amount_payee_and_expiry_without_pay
         external: false,
         publication: serde_json::from_value(result["admission"]["publication"].clone()).unwrap(),
         metadata: checkout::Metadata {
+            cashu_receive: false,
             receipt: f.receipt.clone(),
             network: "regtest".into(),
             payee: payee(),
@@ -652,8 +680,28 @@ async fn invoice_checks_reject_wrong_network_amount_payee_and_expiry_without_pay
     external.fee_limit_sats = 0;
     external.payer.clear();
     checkout::validate_invoice(&external, &buyer, Some(1001)).unwrap();
-    buyer.last.as_mut().unwrap().bolt11 = Some(bolt(&hash, 42, lightning_invoice::Currency::Bitcoin, 7));
+    buyer.last.as_mut().unwrap().bolt11 =
+        Some(bolt(&hash, 42, lightning_invoice::Currency::Bitcoin, 7));
     assert!(checkout::validate_invoice(&external, &buyer, Some(1001)).is_err());
+    // Authenticated metadata explicitly selects Cashu receiving; older native
+    // records still require their exact installed LND payee.
+    let mut cashu = external.clone();
+    cashu.metadata.network = "mainnet".into();
+    buyer.last.as_mut().unwrap().bolt11 =
+        Some(bolt(&hash, 42, lightning_invoice::Currency::Bitcoin, 8));
+    assert!(checkout::validate_invoice(&cashu, &buyer, Some(1001)).is_err());
+    cashu.metadata.cashu_receive = true;
+    checkout::validate_invoice(&cashu, &buyer, Some(1001)).unwrap();
+    buyer.last.as_mut().unwrap().bolt11 = Some(bolt(
+        &"ff".repeat(32),
+        42,
+        lightning_invoice::Currency::Bitcoin,
+        8,
+    ));
+    assert!(checkout::validate_invoice(&cashu, &buyer, Some(1001)).is_err());
+    buyer.last.as_mut().unwrap().bolt11 =
+        Some(bolt(&hash, 43, lightning_invoice::Currency::Bitcoin, 8));
+    assert!(checkout::validate_invoice(&cashu, &buyer, Some(1001)).is_err());
 }
 
 #[tokio::test]
@@ -663,6 +711,7 @@ async fn external_checkout_retains_network_and_never_dispatches_native_payment()
         external: true,
         publication: serde_json::from_value(result["admission"]["publication"].clone()).unwrap(),
         metadata: checkout::Metadata {
+            cashu_receive: false,
             receipt: f.receipt.clone(),
             network: "regtest".into(),
             payee: payee(),
@@ -717,4 +766,174 @@ async fn external_checkout_retains_network_and_never_dispatches_native_payment()
         reopened.buyer_rental_currency(&selection.binding).unwrap(),
         Some(lightning_invoice::Currency::Regtest)
     );
+}
+
+fn cashu_pin(binding: &Binding) -> ln::CashuReceivePin {
+    let hash = hex::encode(Sha256::digest([9; 32]));
+    let metadata = hex::encode(Sha256::digest(b"rental fixture"));
+    let invoice = lightning_invoice::InvoiceBuilder::new(lightning_invoice::Currency::Bitcoin)
+        .description_hash(bitcoin::hashes::sha256::Hash::from_str(&metadata).unwrap())
+        .payment_hash(bitcoin::hashes::sha256::Hash::from_str(&hash).unwrap())
+        .payment_secret(lightning_invoice::PaymentSecret([42; 32]))
+        .amount_milli_satoshis(binding.price_sats * 1000)
+        .duration_since_epoch(std::time::Duration::from_secs(
+            chrono::Utc::now().timestamp() as u64,
+        ))
+        .expiry_time(std::time::Duration::from_secs(3600))
+        .min_final_cltv_expiry_delta(144)
+        .build_signed(|m| {
+            bitcoin::secp256k1::Secp256k1::new().sign_ecdsa_recoverable(
+                m,
+                &bitcoin::secp256k1::SecretKey::from_slice(&[8; 32]).unwrap(),
+            )
+        })
+        .unwrap()
+        .to_string();
+    ln::CashuReceivePin::Minibits {
+        address_sha256: "ab".repeat(32),
+        metadata_sha256: metadata,
+        description_binding: ln::CashuDescriptionBinding::MetadataHash,
+        bolt11: invoice,
+        verification_url: "https://minibits.cash/verify/rental-fixture".into(),
+    }
+}
+
+#[tokio::test]
+async fn cashu_rental_receiver_preserves_admission_hash_and_original_settlement() {
+    let (f, mut journal, original, proof, service, result) = prepared_receiver(true).await;
+    let binding = &f.request.binding;
+    let prepared = journal.seller(binding).unwrap().unwrap();
+    let pin = prepared.cashu_receive.clone().unwrap();
+    assert_eq!(prepared.phase, ln::Phase::Prepared);
+    assert!(prepared.bolt11.is_none());
+    let wire = crate::lightning_rental_protocol::producer_response(
+        &journal,
+        binding,
+        &binding.buyer_did,
+        &binding.seller_did,
+    )
+    .unwrap();
+    let wire = serde_json::to_value(wire).unwrap();
+    assert!(wire["status"]["bolt11"].is_null());
+    let paid = serde_json::json!({"status":"OK","pr":pin.invoice(),"settled":true,"preimage":"09".repeat(32)});
+    assert!(
+        journal
+            .observe_cashu_receive(binding, &paid, false)
+            .is_err(),
+        "no grant or exposure before admission"
+    );
+    let prep = preparation::PublishedPreparationRequest::new(
+        binding.clone(),
+        "mainnet".into(),
+        f.request.publication_event_id.clone(),
+    )
+    .unwrap();
+    let path = preparation::preparation_path(binding).unwrap();
+    let bytes = serde_json::to_vec(&prep).unwrap();
+    let signed = crate::content_auth::sign_request(
+        &f.buyer,
+        &f.pin.node_did,
+        &hyper::Method::POST,
+        &path,
+        &bytes,
+        1000,
+    )
+    .unwrap();
+    let mut headers = hyper::HeaderMap::new();
+    headers.insert(crate::content_auth::REQUEST_HEADER, signed.parse().unwrap());
+    let auth = preparation::authenticate_preparation(
+        &headers,
+        &hyper::Method::POST,
+        &path,
+        &bytes,
+        &f.pin.node_did,
+        1000,
+    )
+    .unwrap();
+    let recovered = journal
+        .prepare_published_seller(&auth, &serde_json::Value::Null)
+        .unwrap();
+    assert_eq!(recovered.payment_hash, prepared.payment_hash);
+    assert!(recovered.bolt11.is_none());
+    let mut changed = serde_json::to_value(&pin).unwrap();
+    changed["address_sha256"] = "cd".repeat(32).into();
+    assert!(journal
+        .prepare_published_seller_receiver(
+            &auth,
+            &serde_json::Value::Null,
+            Some(serde_json::from_value(changed).unwrap())
+        )
+        .is_err());
+    let ReservationOutcome::Fresh(live) = journal
+        .reserve_published_admission(
+            &original,
+            &proof,
+            &f.pin,
+            &f.seller,
+            &service.pubkey_hex(),
+            1000,
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    let response = fixture_signed_reply(
+        &result,
+        &proof.request_commitment(&f.pin, &f.seller).unwrap(),
+        &service,
+    );
+    let evidence = response::verify_signed_response(
+        &response,
+        &proof,
+        &f.pin,
+        &f.seller,
+        &service.pubkey_hex(),
+        1001,
+    )
+    .unwrap()
+    .unwrap();
+    let node = InvoiceNode::new();
+    let issued = journal
+        .dispatch_published_invoice(&original, live, &evidence, &node, || Ok(()), 1001)
+        .await
+        .unwrap();
+    assert_eq!(issued.payment_hash, prepared.payment_hash);
+    assert_eq!(issued.bolt11.as_deref(), Some(pin.invoice()));
+    assert_eq!(
+        node.adds.load(Ordering::SeqCst),
+        0,
+        "must never create another native invoice"
+    );
+    let mut wrong = paid.clone();
+    wrong["preimage"] = "08".repeat(32).into();
+    assert!(journal
+        .observe_cashu_receive(binding, &wrong, false)
+        .is_err());
+    journal
+        .observe_cashu_receive(binding, &paid, false)
+        .unwrap();
+    let response = crate::lightning_rental_protocol::producer_response(
+        &journal,
+        binding,
+        &binding.buyer_did,
+        &binding.seller_did,
+    )
+    .unwrap();
+    let response = serde_json::to_value(response).unwrap();
+    assert_eq!(response["status"]["state"], "settled");
+    assert!(response["capability"].is_string());
+    let capability = response["capability"].clone();
+    drop(journal);
+    let journal = Journal::open(f._root.path()).await.unwrap();
+    let repeated = crate::lightning_rental_protocol::producer_response(
+        &journal,
+        binding,
+        &binding.buyer_did,
+        &binding.seller_did,
+    )
+    .unwrap();
+    let repeated = serde_json::to_value(repeated).unwrap();
+    assert_eq!(repeated["capability"], capability);
+    assert_eq!(repeated["status"]["payment_hash"], prepared.payment_hash);
+    assert_eq!(node.adds.load(Ordering::SeqCst), 0);
 }

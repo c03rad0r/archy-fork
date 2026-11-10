@@ -51,6 +51,13 @@ pub(super) async fn create(
             && !journal.has_published_preparation(binding)?,
         "Existing invoice cannot change provider"
     );
+    let pin = prepare_pin(data_dir, binding).await?;
+    let saved = journal.pin_cashu_receive(binding, pin)?;
+    Ok(saved.status())
+}
+/// Returns a private unpaid invoice. The caller must durably bind its hash and
+/// complete rental admission before exposing the invoice to a buyer.
+pub(super) async fn prepare_pin(data_dir: &Path, binding: &Binding) -> Result<CashuReceivePin> {
     anyhow::ensure!(
         configured(data_dir).await,
         "Configure the Cashu Lightning receive address first"
@@ -138,9 +145,26 @@ pub(super) async fn create(
         .await?;
         pin.bind_verified_empty_description(binding, &proof)?;
     }
-    let saved = journal.pin_cashu_receive(binding, pin)?;
-    Ok(saved.status())
+    pin.validate(
+        binding,
+        &pin.invoice()
+            .parse::<lightning_invoice::Bolt11Invoice>()?
+            .payment_hash()
+            .to_string(),
+    )?;
+    Ok(pin)
 }
+
+pub(super) async fn rental_receiver(data_dir: &Path, info: &Value) -> Result<bool> {
+    let channels = info["num_active_channels"]
+        .as_u64()
+        .or_else(|| info["num_active_channels"].as_str()?.parse().ok())
+        .context("LND channel readiness unavailable")?;
+    Ok(channels == 0
+        && crate::content_lightning::native_rental_network(info)? == "mainnet"
+        && configured(data_dir).await)
+}
+
 pub(super) async fn recover(
     data_dir: &Path,
     journal: &Journal,

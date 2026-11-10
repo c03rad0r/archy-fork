@@ -126,7 +126,7 @@ pub(crate) enum CashuDescriptionBinding {
     ProviderVerifiedEmptyDescription,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "provider", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum CashuReceivePin {
     Minibits {
@@ -166,10 +166,7 @@ impl CashuReceivePin {
         Ok(url)
     }
     pub(crate) fn validate(&self, binding: &Binding, payment_hash: &str) -> Result<()> {
-        anyhow::ensure!(
-            binding.rental.is_none() && !binding.content_id.starts_with("registered_"),
-            "Cashu receive invoices are limited to permanent files"
-        );
+        binding.validate()?;
         let Self::Minibits {
             address_sha256,
             metadata_sha256,
@@ -475,6 +472,13 @@ pub(crate) struct Journal {
     _lock: fs::File,
 }
 impl Journal {
+    pub(crate) fn data_directory(&self) -> PathBuf {
+        self.directory
+            .parent()
+            .expect("Invoice journal has a data parent")
+            .to_path_buf()
+    }
+
     /// Inspect existing invoice state without creating a wallet or journal.
     pub async fn inspect(data_dir: &Path) -> Result<Option<Self>> {
         let data = data_dir.to_path_buf();
@@ -628,11 +632,14 @@ impl Journal {
             if let Some(pin) = &v.cashu_receive {
                 pin.validate(binding, &v.payment_hash)?;
                 anyhow::ensure!(
-                    v.bolt11.as_deref() == Some(pin.invoice())
+                    (v.bolt11.as_deref() == Some(pin.invoice())
                         && matches!(
                             v.phase,
                             Phase::Issued | Phase::CancelRequested | Phase::Settled
-                        ),
+                        ))
+                        || (v.binding.rental.is_some()
+                            && v.bolt11.is_none()
+                            && matches!(v.phase, Phase::Prepared | Phase::Dispatched)),
                     "Cashu receive journal phase or invoice changed"
                 );
                 if v.phase == Phase::Settled {
@@ -844,6 +851,19 @@ impl Journal {
             .cashu_receive
             .as_ref()
             .context("Original invoice is not Cashu receive")?;
+        if binding.rental.is_some() {
+            anyhow::ensure!(
+                record.phase != Phase::Prepared
+                    && self
+                        .read::<serde_json::Value>("published-dispatch", &binding.id)?
+                        .is_some(),
+                "Rental invoice has not passed admission"
+            );
+            if record.phase == Phase::Dispatched {
+                record.bolt11 = Some(pin.invoice().to_owned());
+                record.phase = Phase::Issued;
+            }
+        }
         if let Some(preimage) = pin.verified_preimage(binding, &record.payment_hash, response)? {
             record.preimage = preimage;
             record.phase = Phase::Settled;
