@@ -16,7 +16,7 @@
             <input :aria-label="paymentMethod === 'onchain' ? 'Maximum network fee' : 'Maximum routing fee'" inputmode="numeric" :disabled="selectionLocked && paymentMethod !== 'onchain'" :value="feeLimit" class="ml-2 w-24 rounded bg-black/40 p-2" @input="emit('setFeeLimit', ($event.target as HTMLInputElement).value)" />
           </label>
         </fieldset>
-        <div v-if="quote && !quote.invoice && !quote.address && phase === 'confirm'" class="mt-5 space-y-2 border-t border-white/10 pt-4 text-sm">
+        <div v-if="quote && !quote.approval_sent && !quote.invoice && !quote.address && phase === 'confirm'" class="mt-5 space-y-2 border-t border-white/10 pt-4 text-sm">
           <div class="flex justify-between gap-3"><span>Payment method</span><span>{{ quote.payment_origin === 'external' ? 'External wallet' : 'Node wallet' }} · {{ quote.rail === 'onchain' ? 'Bitcoin' : quote.rail === 'lightning' ? 'Lightning' : 'Ecash' }}</span></div>
           <div class="flex justify-between gap-3"><span>Network</span><span>{{ quote.network }}</span></div>
           <div class="flex justify-between gap-3 font-semibold"><span>{{ quote.payment_origin === 'external' ? 'Entire token, including fees' : quote.rail === 'lightning' ? 'Maximum wallet debit' : 'Total wallet debit, including fees' }}</span><span>{{ quote.wallet_debit_sats.toLocaleString() }} sats</span></div>
@@ -47,7 +47,7 @@
       <p class="text-sm leading-relaxed text-white/60">Your viewing time starts when you press Start viewing.</p>
       <p v-if="error" role="alert" class="mt-4 rounded-lg border border-red-400/25 bg-red-500/10 p-3 break-words text-sm text-red-200">{{ customerError }}</p>
 
-      <button type="button" v-if="quote && !quote.invoice && quote.rail !== 'lightning' && quote.rail !== 'onchain' && quote.state !== 'external_token_required'" :disabled="busy" class="mt-4 min-h-11 w-full rounded-lg border border-white/20 text-sm text-white/70 disabled:opacity-40" @click="$emit('cancelUnpaid')">Cancel payment</button>
+      <button type="button" v-if="quote && !quote.approval_sent && !quote.invoice && quote.rail !== 'lightning' && quote.rail !== 'onchain' && quote.state !== 'external_token_required'" :disabled="busy" class="mt-4 min-h-11 w-full rounded-lg border border-white/20 text-sm text-white/70 disabled:opacity-40" @click="$emit('cancelUnpaid')">Cancel payment</button>
       <footer class="mt-6 flex flex-col-reverse gap-3 sm:flex-row"><button type="button" class="glass-button min-h-11 flex-1 rounded-lg px-4" @click="$emit('cancel')">Close</button><button v-if="!quote?.invoice && !quote?.address && quote?.state !== 'onchain_pending'" type="button" :disabled="busy" class="glass-button min-h-11 flex-1 rounded-lg border border-orange-400/30 px-4 font-semibold text-orange-200 disabled:opacity-40" @click="phase === 'confirm' ? $emit('approve') : emit('review', externalToken || undefined)">{{ phase === 'confirm' ? `Pay ${quote?.wallet_debit_sats} Sats` : 'Continue' }}</button></footer>
         </template>
       <div v-else role="status" aria-live="polite" class="flex min-h-52 flex-col items-center justify-center gap-5 py-10 text-center text-sm text-white/65"><span aria-hidden="true" class="h-10 w-10 animate-spin rounded-full border-2 border-white/10 border-t-green-400 motion-reduce:animate-none"></span><p>{{ phase === 'preparing' ? 'Preparing your video…' : phase === 'paying' ? 'Confirming payment…' : 'Connecting…' }}</p></div>
@@ -60,7 +60,7 @@ import { computed, ref, watch } from 'vue'
 import QRCode from 'qrcode'
 import { useModalKeyboard } from '@/composables/useModalKeyboard'
 import type { RentalOffer } from '@/composables/useRentalPurchaseBridge'
-const props = defineProps<{ request: RentalOffer | null; quote: { redemption_fee_sats?: number; state?: string; payment_origin?: 'node'|'external'; invoice?: string; address?: string; network_fee_sats?: number; price_sats?: number; wallet_debit_sats: number; network: string; mint_url?: string; rail?: string; payee?: string; fee_limit_sats?: number } | null; phase: string; error: string; progress?: string; paymentMethod?: 'cashu' | 'lightning' | 'external-lightning' | 'external-cashu' | 'onchain' | 'external-onchain'; feeLimit?: string; selectionLocked?: boolean }>()
+const props = defineProps<{ request: RentalOffer | null; quote: { approval_sent?: boolean; redemption_fee_sats?: number; state?: string; payment_origin?: 'node'|'external'; invoice?: string; address?: string; network_fee_sats?: number; price_sats?: number; wallet_debit_sats: number; network: string; mint_url?: string; rail?: string; payee?: string; fee_limit_sats?: number } | null; phase: string; error: string; progress?: string; paymentMethod?: 'cashu' | 'lightning' | 'external-lightning' | 'external-cashu' | 'onchain' | 'external-onchain'; feeLimit?: string; selectionLocked?: boolean }>()
 const emit = defineEmits<{ review: [token?: string]; approve: []; cancel: []; cancelUnpaid: []; selectMethod: [method: 'cashu' | 'lightning' | 'external-lightning' | 'external-cashu' | 'onchain' | 'external-onchain']; setFeeLimit: [value: string] }>()
 const nativeMethods = computed(() => (['cashu','lightning','external-lightning','external-cashu','onchain','external-onchain'] as const).filter(method => props.request?.terms.paymentMethods.includes(method === 'external-onchain' ? 'onchain' : method === 'external-lightning' ? 'lightning' : method === 'external-cashu' ? 'cashu' : method)))
 const externalToken = ref('')
@@ -77,6 +77,6 @@ watch(paymentUri, async invoice => {
 }, {immediate:true})
 const modal = ref<HTMLElement | null>(null)
 useModalKeyboard(modal, computed(() => Boolean(props.request)), () => emit('cancel'))
-const customerError = computed(() => /whole|fee limit|token|insufficient|balance/i.test(props.error) && !/original|recover|identifier|binding/i.test(props.error) ? 'Check your wallet balance and payment details, then try again.' : 'We couldn’t connect. Try again.')
+const customerError = computed(() => props.error.startsWith('Video preparation timed out.') ? 'Your video is taking longer than expected. You can close this window and return to this film.' : /whole|fee limit|token|insufficient|balance/i.test(props.error) && !/original|recover|identifier|binding/i.test(props.error) ? 'Check your wallet balance and payment details, then try again.' : 'We couldn’t connect. Try again.')
 const busy = computed(() => props.phase === 'preparing' || props.phase === 'loading' || props.phase === 'paying')
 </script>

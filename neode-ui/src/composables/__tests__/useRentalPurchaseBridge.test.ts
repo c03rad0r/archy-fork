@@ -360,11 +360,48 @@ describe('strict protocol responses and approved-operation recovery',()=>{
   const f=fixture();await f.bridge.handle({data:{type:'archipelago-rental-request',playbackProtocol:2,id:'cccccccc-cccc-4ccc-8ccc-cccccccccccc',action:'unexpected',offer},origin:'https://node.test:7778',source:f.child} as unknown as MessageEvent)
   expect(rpc.call).not.toHaveBeenCalled();expect(f.bridge.request.value).toBeNull()
  })
- it('preserves approved operation when a preparing response arrives after consent',async()=>{
-  const f=fixture();await f.send();await f.bridge.review()
+ it('observes preparation after one consent with zero debit until the original entitlement is ready',async()=>{
+  vi.useFakeTimers();const f=fixture();await f.send();await f.bridge.review();let payments=0
+  rpc.call.mockImplementation(async({method})=>method==='media.registration.context'?installed:method==='content.playback-handle'?{handle:'d'.repeat(64),expires_at:null}:++payments<3?{state:'preparing',completed_bytes:payments,total_bytes:16}:{state:'entitled',operation_id:quote.operation_id})
+  const work=f.bridge.approve();await vi.advanceTimersByTimeAsync(0);expect(f.bridge.phase.value).toBe('preparing');expect(f.bridge.error.value).toBe('')
+  await f.bridge.approve();await vi.advanceTimersByTimeAsync(4000);await work
+  const calls=rpc.call.mock.calls.filter(([v])=>v.method==='content.native-rental-checkout').slice(1).map(([v])=>v)
+  expect(calls).toHaveLength(3);expect(calls.filter(v=>v.params.consent)).toHaveLength(1)
+  expect(calls[0]!.params.consent).toEqual({operation_id:quote.operation_id,envelope_sha256:quote.envelope_sha256,wallet_debit_sats:quote.wallet_debit_sats})
+  for(const call of calls.slice(1)){expect(call.params).toMatchObject({max_wallet_debit:0,renew_expired:false,publication:signedEvent,payment_method:'cashu',seller_did:terms.nodeDid,content_id:terms.contentId,expected_sha256:terms.sha256,expected_price_sats:8,expected_viewing_seconds:3600});expect(call.params.consent).toBeUndefined();expect(call.params.retry_preparation).toBeUndefined();expect(call.maxRetries).toBe(0)}
+  expect(f.child.postMessage.mock.lastCall![0].result.operation_id).toBe(quote.operation_id);expect(f.bridge.request.value).toBeNull()
+ })
+ it('closing after approval stops observation without claiming no payment or cancelling it',async()=>{
+  vi.useFakeTimers();const f=fixture();await f.send();await f.bridge.review()
+  rpc.call.mockImplementation(async({method})=>method==='media.registration.context'?installed:{state:'preparing',completed_bytes:1,total_bytes:16})
+  const work=f.bridge.approve();await vi.advanceTimersByTimeAsync(0);expect(f.bridge.quote.value?.approval_sent).toBe(true)
+  await f.bridge.cancelUnpaid();expect(rpc.call.mock.calls.some(([v])=>v.method==='content.cancel-purchase')).toBe(false)
+  f.bridge.cancel();await work;await vi.advanceTimersByTimeAsync(6000)
+  expect(f.child.postMessage.mock.lastCall![0].error).toContain('Payment may be processing')
+  expect(rpc.call.mock.calls.filter(([v])=>v.params?.consent)).toHaveLength(1)
+ })
+ it('bounds preparation waiting and retains the original approval for zero-debit retry',async()=>{
+  vi.useFakeTimers();const f=fixture();await f.send();await f.bridge.review()
   rpc.call.mockImplementation(async({method})=>method==='media.registration.context'?installed:{state:'preparing',completed_bytes:0,total_bytes:16})
-  await f.bridge.approve();expect(f.bridge.error.value).toContain('Payment was approved');expect(f.bridge.error.value).toContain('original operation');expect(f.bridge.quote.value?.operation_id).toBe(quote.operation_id)
-  const calls=rpc.call.mock.calls.length;await f.bridge.approve();expect(rpc.call).toHaveBeenCalledTimes(calls)
+  const work=f.bridge.approve();await vi.advanceTimersByTimeAsync(300000);await work
+  expect(f.bridge.error.value).toContain('timed out');expect(f.bridge.phase.value).toBe('review');expect(f.bridge.quote.value?.operation_id).toBe(quote.operation_id)
+  const calls=rpc.call.mock.calls.filter(([v])=>v.method==='content.native-rental-checkout').slice(1);expect(calls).toHaveLength(150);expect(calls.filter(([v])=>v.params.consent)).toHaveLength(1);expect(calls.slice(1).every(([v])=>v.params.max_wallet_debit===0)).toBe(true)
+  const count=rpc.call.mock.calls.length;await f.bridge.approve();expect(rpc.call).toHaveBeenCalledTimes(count)
+  rpc.call.mockImplementation(async({method})=>method==='media.registration.context'?installed:method==='content.playback-handle'?{handle:'d'.repeat(64),expires_at:null}:{state:'entitled',operation_id:quote.operation_id})
+  await f.bridge.review();const retry=rpc.call.mock.calls.filter(([v])=>v.method==='content.native-rental-checkout').at(-1)![0];expect(retry.params.max_wallet_debit).toBe(0);expect(retry.params.consent).toBeUndefined();expect(retry.params.retry_preparation).toBeUndefined()
+ })
+ it.each(['preparing','entitled'])('refuses a changed original operation during %s',async state=>{
+  vi.useFakeTimers();const f=fixture();await f.send();await f.bridge.review();let calls=0
+  rpc.call.mockImplementation(async({method})=>method==='media.registration.context'?installed:++calls===1?{state:'preparing',completed_bytes:0,total_bytes:16}:{state,operation_id:'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',completed_bytes:1,total_bytes:16})
+  const work=f.bridge.approve();await vi.advanceTimersByTimeAsync(2000);await work
+  expect(f.bridge.error.value).toContain('Original payment operation changed');expect(rpc.call.mock.calls.some(([v])=>v.method==='content.playback-handle')).toBe(false)
+  expect(rpc.call.mock.calls.filter(([v])=>v.params?.consent)).toHaveLength(1)
+ })
+ it('never turns post-approval observation into another payable confirmation',async()=>{
+  vi.useFakeTimers();const f=fixture();await f.send();await f.bridge.review();let calls=0
+  rpc.call.mockImplementation(async({method})=>method==='media.registration.context'?installed:++calls===1?{state:'preparing',completed_bytes:0,total_bytes:16}:quote)
+  const work=f.bridge.approve();await vi.advanceTimersByTimeAsync(2000);await work
+  expect(f.bridge.phase.value).toBe('review');expect(f.bridge.error.value).toContain('No further payment');await f.bridge.approve();expect(rpc.call.mock.calls.filter(([v])=>v.params?.consent)).toHaveLength(1)
  })
  it.each([
   {state:'ready',ready_id:'invalid',handle:'d'.repeat(64),viewing_seconds:60,started_at:null,expires_at:null},

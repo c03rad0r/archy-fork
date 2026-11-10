@@ -54,3 +54,11 @@ it('never offers an external or node-wallet selector after Ecash was chosen',()=
  const wrapper=mount(RentalPurchaseConsent,{props:{request:{title:'Film',terms:{priceSats:15,viewingSeconds:3600,paymentMethods:['cashu','lightning','onchain']}} as any,quote:null,phase:'loading',error:'',paymentMethod:'cashu'}})
  expect(wrapper.findAll('input[type="radio"]')).toHaveLength(0);expect(wrapper.text()).not.toContain('External');expect(wrapper.text()).toContain('Connecting');wrapper.unmount()
 })
+
+it('ends bounded preparation honestly without another Pay or unpaid-cancellation action',()=>{
+ const wrapper=mount(RentalPurchaseConsent,{props:{request:{title:'Film',terms:{priceSats:8,viewingSeconds:3600,paymentMethods:['cashu']}} as any,quote:{wallet_debit_sats:10,network:'mainnet',approval_sent:true},phase:'review',error:'Video preparation timed out. Your original purchase is retained.',paymentMethod:'cashu'}})
+ expect(wrapper.text()).toContain('Your video is taking longer than expected')
+ expect(wrapper.text()).not.toContain('We couldn’t connect');expect(wrapper.text()).not.toContain('Check purchase')
+ expect(wrapper.findAll('button').some(b=>b.text().startsWith('Pay ')||b.text()==='Cancel payment')).toBe(false)
+ expect(wrapper.find('[aria-busy]').attributes('aria-busy')).toBe('false');wrapper.unmount()
+})
