@@ -263,7 +263,7 @@
                 <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
                 <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.4 0 0 5.4 0 12h4z" />
               </svg>
-              <span class="text-sm text-white/80">{{ paymentLookupPending ? 'Checking payment…' : 'Opening your file…' }}</span>
+              <PaymentButtonProgress :label="paymentLookupPending ? 'Checking payment…' : 'Opening your file…'" :success="lnReceipt?.state === 'succeeded' || onchainAttempt?.paid === true" />
               <span v-if="automaticDeliveryPending" class="text-xs text-white/50">You can close this window and open the file again later.</span>
             </div>
             <template v-else>
@@ -297,7 +297,7 @@
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z" />
                 </svg>
                 <span>
-                  <span class="block text-base text-white">{{ lnPaying ? (hasBlockingLightningReceipt ? 'Checking payment…' : 'Paying…') : (canRetryNative ? `Retry Lightning · ${lnReceipt?.price_sats} sats` : hasBlockingLightningReceipt ? (lnReceipt?.operation_id ? 'Continue payment' : 'Continue payment') : 'Pay with my Lightning node') }}</span>
+                  <PaymentButtonProgress v-if="lnPaying" label="Paying…" /><span v-else class="block text-base text-white">{{ lnPaying ? (hasBlockingLightningReceipt ? 'Checking payment…' : 'Paying…') : (canRetryNative ? `Retry Lightning · ${lnReceipt?.price_sats} sats` : hasBlockingLightningReceipt ? (lnReceipt?.operation_id ? 'Continue payment' : 'Continue payment') : 'Pay with my Lightning node') }}</span>
                   <span class="block text-sm text-white/50">{{ canRetryNative ? 'Creates a new attempt only after the original failed' : hasBlockingLightningReceipt ? (lnReceipt?.operation_id ? 'Continue with your Lightning payment' : 'Checking payment status') : 'Pays the seller’s invoice from your node’s Lightning wallet' }}</span>
                 </span>
               </button>
@@ -327,8 +327,8 @@
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1" />
                 </svg>
                 <span>
-                  <span class="block text-base text-white">{{ onchainPaying ? 'Checking payment…' : onchainAttempt?.paid ? 'Open file' : (onchainAttempt?.plan_sha256 || onchainAttempt?.template_sha256) ? 'Continue payment' : onchainAttempt?.external_exposure ? 'Continue payment' : 'Review on-chain payment' }}</span>
-                  <span class="block text-sm text-white/50">Reviews the current Fast fee before sending the saved transaction</span>
+                  <PaymentButtonProgress v-if="onchainPaying" label="Processing payment…" /><span v-else class="block text-base text-white">{{ onchainPaying ? 'Checking payment…' : onchainAttempt?.paid ? 'Open file' : (onchainAttempt?.plan_sha256 || onchainAttempt?.template_sha256) ? 'Continue payment' : onchainAttempt?.external_exposure ? 'Continue payment' : 'Pay with my node on-chain' }}</span>
+                  <span class="block text-sm text-white/50">Pay from your Bitcoin wallet · confirm the network fee before sending</span>
                 </span>
               </button>
 
@@ -389,7 +389,7 @@
                   class="flex-1 px-4 py-2.5 rounded-xl text-sm font-semibold text-black bg-green-400 hover:bg-green-300 transition-colors disabled:opacity-50"
                   :disabled="!ecashPlan.chosen || paymentActionBusy"
                   @click="confirmEcashPay"
-                >{{ paymentActionBusy ? 'Working…' : ecashPlan.chosen === 'cashu' && !cashuQuote ? 'Try again' : 'Pay' }}</button>
+                ><PaymentButtonProgress v-if="paymentActionBusy" label="Paying…" /><span v-else>{{ ecashPlan.chosen === 'cashu' && !cashuQuote ? 'Try again' : 'Pay' }}</span></button>
               </div>
             </div>
 
@@ -414,7 +414,7 @@
                     <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
                     <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.4 0 0 5.4 0 12h4z" />
                   </svg>
-                  <span class="text-sm text-white/70">Requesting an address from the seller…</span>
+                  <PaymentButtonProgress label="Preparing your address…" />
                 </div>
                 <div v-else-if="onchainData">
                   <div v-if="onchainQr" class="bg-white rounded-xl p-3 inline-block mb-3">
@@ -446,7 +446,7 @@
                     <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
                     <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.4 0 0 5.4 0 12h4z" />
                   </svg>
-                  <span class="text-sm text-white/70">Requesting invoice from seller…</span>
+                  <PaymentButtonProgress label="Preparing your invoice…" />
                 </div>
                 <div v-else-if="invoiceData">
                   <div v-if="invoiceQr" class="bg-white rounded-xl p-3 inline-block mb-3">
@@ -501,6 +501,7 @@ import MediaLightbox from '@/components/cloud/MediaLightbox.vue'
 import type { FileBrowserItem } from '@/api/filebrowser-client'
 import { vScrollFade } from '@/directives/scrollFade'
 import BackButton from '@/components/BackButton.vue'
+import PaymentButtonProgress from '@/components/PaymentButtonProgress.vue'
 
 const props = defineProps<{
   peerId?: string
@@ -821,7 +822,11 @@ async function lookupCashuPurchase(onion: string, item: CatalogItem, generation:
     if (!Array.isArray(state?.attempts)) throw new Error('Could not check your payment. Reconnecting…')
     if (selected()) {
       // A readable node response cannot erase an unreadable local payment marker.
-      try { readCashuAttempt(onion,item.id); cashuRecoveryError.value = false } catch { cashuRecoveryError.value = true }
+      try {
+        const local = readCashuAttempt(onion,item.id)
+        cashuRecoveryError.value = false
+        cashuRecoveryRequired.value = Boolean(local) || state.attempts.some(attempt => attempt.state !== 'cancelled_unspent')
+      } catch { cashuRecoveryError.value = true }
     }
     if (selected() && state.attempts.some(attempt => attempt.state !== 'cancelled_unspent')) {
       cashuRecoveryRequired.value=true
@@ -862,7 +867,7 @@ async function permitFreshOtherRail(item: CatalogItem, onion: string, recoverInv
   await cashuLookup
   if (paymentGeneration.value!==generation || !activePaymentMatches(onion,item.id)) return false
   if (!recoverOnchain && (onchainAttempt.value || onchainLookupError.value)) { lnError.value='Your Bitcoin payment is still being checked.'; return false }
-  if (hasBlockingCashuPurchase.value) { lnError.value='Your Cashu payment is still being checked.'; return false }
+  if (hasBlockingCashuPurchase.value) { lnError.value = cashuRecoveryError.value ? 'Could not check your saved payments. Reconnecting…' : 'Finishing your existing Cashu purchase…'; return false }
   if (!recoverInvoice && hasBlockingLightningReceipt.value) {lnError.value='Your Lightning payment is still being checked.';return false}
   return true
 }
@@ -1342,9 +1347,14 @@ async function cancelOriginalOnchain() {
 }
 async function loadOnchainQr() {
   const item=payItem.value,onion=props.peerId || currentPeer.value?.onion
-  if(!item || !onion || !await permitFreshOtherRail(item,onion,false,true)) return
-  if(!onchainAttempt.value && getItemPrice(item.access)<546){onchainError.value='On-chain payment requires at least 546 sats.';return}
-  const operation=paymentOperations.begin('onchain-qr',onion,item.id);if(!operation)return
+  if(!item || !onion) return
+  const generation = paymentGeneration.value
+  onchainWaiting.value = true; onchainError.value = ''
+  const permitted = await permitFreshOtherRail(item,onion,false,true)
+  if (generation !== paymentGeneration.value) return
+  if (!permitted) { onchainWaiting.value = false; onchainError.value = lnError.value; return }
+  if(!onchainAttempt.value && getItemPrice(item.access)<546){onchainWaiting.value=false;onchainError.value='On-chain payment requires at least 546 sats.';return}
+  const operation=paymentOperations.begin('onchain-qr',onion,item.id);if(!operation){onchainWaiting.value=false;onchainError.value='Another payment action is finishing. Please try again.';return}
   onchainWaiting.value=true;onchainError.value=''
   try {
     if(onchainLookupError.value) throw Error('Checking your Bitcoin payment…')
@@ -1625,9 +1635,13 @@ async function payWithInvoice() {
   const item = payItem.value
   const onion = props.peerId || currentPeer.value?.onion
   if (!item || !onion) return
-  if (!await permitFreshOtherRail(item, onion, true)) return
+  const generation = paymentGeneration.value
+  invoiceWaiting.value = true; invoiceError.value = ''
+  const permitted = await permitFreshOtherRail(item, onion, true)
+  if (generation !== paymentGeneration.value) return
+  if (!permitted) { invoiceWaiting.value = false; invoiceError.value = lnError.value; return }
   const operation = paymentOperations.begin('invoice', onion, item.id)
-  if (!operation) return
+  if (!operation) { invoiceWaiting.value = false; invoiceError.value = 'Another payment action is finishing. Please try again.'; return }
   payMode.value = 'qr'
   invoiceError.value = ''
   invoiceWaiting.value = true

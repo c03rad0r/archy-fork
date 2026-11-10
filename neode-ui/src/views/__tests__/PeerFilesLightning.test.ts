@@ -1110,3 +1110,25 @@ it('cancels a rejected invoice with no hash through its original operation befor
   expect(calls.some(call=>['content.invoice-create','content.invoice-pay'].includes(call.method))).toBe(false)
   wrapper.unmount()
 })
+
+it('shows QR preflight loading, then a visible error without creating an invoice when payment lookup fails', async () => {
+  const { wrapper, vm } = await open()
+  vm.cashuRecoveryError = true
+  vm.openQrPay()
+  expect(vm.invoiceWaiting).toBe(true)
+  await flushPromises()
+  expect(vm.invoiceWaiting).toBe(false)
+  expect(vm.invoiceError).toBe('Could not check your saved payments. Reconnecting…')
+  expect(wrapper.text()).toContain(vm.invoiceError)
+  expect(wrapper.text()).not.toContain('Your Cashu payment is still being checked')
+  expect(vi.mocked(rpcClient.call).mock.calls.some(([v]) => v.method === 'content.invoice-create')).toBe(false)
+  wrapper.unmount()
+})
+
+it('clears a stale in-memory Cashu block after an authoritative empty lookup', async () => {
+  const { wrapper, vm } = await open()
+  vm.cashuRecoveryRequired = true
+  await vm.lookupCashuPurchase('peer.onion', item, vm.paymentGeneration)
+  expect(vm.cashuRecoveryRequired).toBe(false)
+  wrapper.unmount()
+})
