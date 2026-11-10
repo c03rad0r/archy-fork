@@ -437,14 +437,14 @@
       "repoUrl": "https://github.com/netbirdio/netbird",
       "containerConfig": {
         "ports": [
-          "8087:80",
+          "8087:443",
           "8086:80",
           "3478:3478/udp"
         ],
         "volumes": [
           "/var/lib/archipelago/netbird:/var/lib/netbird"
         ],
-        "notes": "Installed as a two-container stack: netbird dashboard on 8087 and netbird-server control plane on 8086 plus UDP 3478. For production clients, publish a DNS name over HTTPS with gRPC/WebSocket routing."
+        "notes": "Installed from the app manifests as three containers: the NetBird TLS proxy on HTTPS port 8087, its internal dashboard, and the netbird-server control plane on port 8086 plus UDP 3478. Config templates, certificates and generated secrets are managed by the app lifecycle. For production clients, publish a DNS name over HTTPS with gRPC/WebSocket routing."
       }
     },
     {
