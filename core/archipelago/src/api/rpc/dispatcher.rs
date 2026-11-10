@@ -154,7 +154,10 @@ impl RpcHandler {
             "package.set-config" => self.clone().handle_package_set_config(params).await,
             "package.credentials" => self.handle_package_credentials(params).await,
             "app.filebrowser-token" => self.handle_filebrowser_token().await,
-            "cloud.sources.list"
+            "cloud.sources.discover"
+            | "cloud.sources.delete"
+            | "cloud.sources.publish"
+            | "cloud.sources.list"
             | "cloud.sources.connect"
             | "cloud.sources.browse"
             | "cloud.sources.disconnect"

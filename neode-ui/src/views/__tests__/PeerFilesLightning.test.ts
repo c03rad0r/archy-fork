@@ -83,14 +83,14 @@ describe('Lightning file delivery recovery', () => {
     expect(vi.mocked(rpcClient.call).mock.calls.filter(([v]) => v.method === 'content.purchase')).toHaveLength(1)
     finish({ error: 'Delivery needs recovery; do not pay again' })
     await first
-    expect(vm.purchaseError).toContain('do not pay again')
+    expect(vm.purchaseError).toContain('Payment is processing')
     wrapper.unmount()
   })
   it('retries delivery after a seller rejection without paying, requesting another invoice, or showing its diagnostics', async () => {
     download.mockResolvedValue({ error: 'private seller delivery provider diagnostic' })
     const { wrapper, vm } = await open()
     await vm.payWithLightning()
-    expect(vm.lnError).toContain('Download unavailable')
+    expect(vm.lnError).toContain('Downloading your file')
     expect(vm.lnError).not.toContain('private seller')
     expect(JSON.parse(localStorage.getItem(receiptKey)!)).toMatchObject({ payment_hash: hash })
     vm.closePayModal(); vm.openPayModal(item)
@@ -108,7 +108,7 @@ describe('Lightning file delivery recovery', () => {
       return {state:'unknown',error:'private seller Lightning provider diagnostic'}
     })
     const {wrapper,vm}=await open();await vm.payWithInvoice()
-    expect(vm.invoiceError).toContain(mode==='rejection'?'Lightning outcome':'original invoice')
+    expect(vm.invoiceError).toContain(mode==='rejection'?'Could not check the Lightning payment':'original invoice')
     expect(vm.invoiceError).not.toContain('private seller')
     expect(nativePay).not.toHaveBeenCalled()
     wrapper.unmount()
@@ -553,7 +553,7 @@ describe('Durable node Cashu purchases', () => {
       return {items:[],attempts:[],attempt:null}
     })
     const {wrapper,vm}=await open();await vm.prepareEcashPay()
-    expect(vm.purchaseError).toContain('original Cashu purchase')
+    expect(vm.purchaseError).toContain('Payment is processing')
     expect(vm.purchaseError).not.toContain('private seller')
     wrapper.unmount()
   })
@@ -598,7 +598,7 @@ describe('Malformed browser Cashu marker recovery', () => {
     expect(localStorage.getItem(marker)).toBe('{original broken marker')
     expect(localStorage.getItem(`${marker}:unreadable`)).toBeNull()
     expect(vm.hasBlockingCashuPurchase).toBe(true)
-    expect(vm.purchaseError).toContain('Cashu purchase outcome could not be confirmed')
+    expect(vm.purchaseError).toContain('Could not connect to the seller')
     expect(vm.purchaseError).not.toContain('journal is unavailable')
     expect(nativePay).not.toHaveBeenCalled()
     wrapper.unmount()
@@ -817,7 +817,7 @@ describe('Unknown on-chain verification', () => {
     })
     const { wrapper, vm } = await open()
     await vm.pollOnchain('original-address')
-    expect(vm.lnError).toContain('do not pay again')
+    expect(vm.lnError).toContain('Could not connect to the seller')
     expect(vm.lnError).not.toContain('private seller')
     const calls = vi.mocked(rpcClient.call).mock.calls.map(([call]) => call.method)
     expect(calls).not.toContain('content.download-peer-onchain')
@@ -933,5 +933,139 @@ describe('Unallocated two-phase on-chain review',()=>{
     expect(calls).toContain('wallet.ecash-balance')
     for(const forbidden of ['content.onchain-pay','content.onchain-expose','lnd.sendcoins'])expect(calls).not.toContain(forbidden)
     wrapper.unmount()
+  })
+})
+
+describe('Rejected Cashu quote', () => {
+  it('shows insufficient balance without claiming a payment occurred or dispatching consent', async () => {
+    vi.mocked(rpcClient.call).mockImplementation(async ({method}) => {
+      if (method === 'content.purchase') throw new Error("No spendable balance at the seller's mint; no intent was created")
+      return {items:[],attempts:[],attempt:null}
+    })
+    const {wrapper,vm}=await open();await vm.prepareEcashPay()
+    expect(vm.purchaseError).toBe('Your Cashu wallet has no spendable balance for this seller. Choose another payment method.')
+    expect(vm.hasBlockingCashuPurchase).toBe(false)
+    const calls=vi.mocked(rpcClient.call).mock.calls.filter(([call])=>call.method==='content.purchase')
+    expect(calls).toHaveLength(1);expect(calls[0]?.[0].params).not.toHaveProperty('consent')
+    expect(nativePay).not.toHaveBeenCalled();wrapper.unmount()
+  })
+})
+
+describe('Automatic saved payment delivery', () => {
+  it('resumes a settled Cashu purchase without consent or another payment', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.mocked(rpcClient.call).mockImplementation(async ({method}) => {
+        if (method === 'content.payment-status') return {attempts:[{operation_id:cashuQuoteFixture.operation_id,state:'settled_delivery_pending'}]}
+        if (method === 'content.purchase') return {state:'delivered',owned:true,owned_content_id:item.id,mime_type:item.mime_type}
+        return {items:[],attempts:[],attempt:null}
+      })
+      const {wrapper,vm}=await open()
+      await vi.advanceTimersByTimeAsync(5000);await flushPromises()
+      expect(vm.viewerUrl).toContain('/paid-file')
+      const calls=vi.mocked(rpcClient.call).mock.calls.filter(([call])=>call.method==='content.purchase')
+      expect(calls).toHaveLength(1);expect(calls[0]?.[0].params).not.toHaveProperty('consent')
+      expect(nativePay).not.toHaveBeenCalled();wrapper.unmount()
+    } finally { vi.useRealTimers() }
+  })
+})
+
+describe('Automatic continuation isolation', () => {
+  const invoiceId = '11111111-1111-4111-8111-111111111111'
+  it('retries confirmed Lightning delivery automatically without another invoice or wallet payment', async () => {
+    vi.useFakeTimers()
+    try {
+      localStorage.setItem(receiptKey, JSON.stringify({operation_id:invoiceId,payment_hash:hash,price_sats:5,state:'succeeded',origin:'native',external_exposure:false}))
+      let downloads = 0
+      vi.mocked(rpcClient.call).mockImplementation(async ({method}) => {
+        if(method === 'content.invoice-recover') return {paid:true,state:'settled'}
+        if(method === 'content.invoice-download') {
+          if (++downloads === 1) throw Error('temporary transport failure')
+          return {owned:true,owned_content_id:item.id,mime_type:item.mime_type}
+        }
+        return {items:[],attempts:[],attempt:null}
+      })
+      const {wrapper,vm} = await open()
+      await vi.advanceTimersByTimeAsync(10000);await flushPromises()
+      expect(vm.viewerUrl).toContain('/paid-file')
+      const calls=vi.mocked(rpcClient.call).mock.calls.map(([call])=>call)
+      expect(calls.filter(call=>call.method==='content.invoice-download')).toHaveLength(2)
+      expect(calls.filter(call=>call.method==='content.invoice-recover').every(call=>(call.params as any).operation_id===invoiceId)).toBe(true)
+      expect(calls.some(call=>['content.invoice-pay','content.invoice-create','content.invoice-retry-native','lnd.payinvoice'].includes(call.method))).toBe(false)
+      wrapper.unmount()
+    } finally { vi.useRealTimers() }
+  })
+  it('reconciles a lost original invoice reply by its existing operation ID without payment', async () => {
+    vi.useFakeTimers()
+    try {
+      let reconciled = false
+      vi.mocked(rpcClient.call).mockImplementation(async ({method,params}) => {
+        if(method === 'content.invoice-create') {
+          if ((params as any).operation_id === invoiceId) { reconciled=true;return {operation_id:invoiceId,payment_hash:hash,price_sats:5} }
+          return {operation_id:invoiceId,state:'unknown'}
+        }
+        if(method === 'content.invoice-attempt' && reconciled) return {attempt:{operation_id:invoiceId,price_sats:5,external_exposure:true,status:{payment_hash:hash,bolt11:'ln-test',state:'settled',can_switch_method:false}}}
+        if(method === 'content.invoice-recover') return {paid:true,state:'settled'}
+        if(method === 'content.invoice-download') return {owned:true,owned_content_id:item.id,mime_type:item.mime_type}
+        return {items:[],attempts:[],attempt:null}
+      })
+      const {wrapper,vm}=await open();await vm.payWithLightning()
+      await vi.advanceTimersByTimeAsync(10000);await flushPromises()
+      expect(vm.viewerUrl).toContain('/paid-file')
+      const calls=vi.mocked(rpcClient.call).mock.calls.map(([call])=>call)
+      const creates=calls.filter(call=>call.method==='content.invoice-create')
+      expect(creates).toHaveLength(2);expect(creates[1]?.params).toMatchObject({operation_id:invoiceId,external_exposure:false})
+      expect(calls.some(call=>['content.invoice-pay','content.invoice-retry-native','lnd.payinvoice'].includes(call.method))).toBe(false)
+      wrapper.unmount()
+    } finally { vi.useRealTimers() }
+  })
+  it('does not automatically continue a canceled Cashu authorization', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.mocked(rpcClient.call).mockImplementation(async ({method,params})=>{
+        if(method==='content.purchase') {
+          if ((params as any).consent) throw Error('Authorization cancelled')
+          return cashuQuoteFixture
+        }
+        return {items:[],attempts:[],attempt:null}
+      })
+      const {wrapper,vm}=await open();await vm.prepareEcashPay();await vm.confirmEcashPay()
+      expect(vm.purchaseError).toBe('Payment cancelled.')
+      await vi.advanceTimersByTimeAsync(15000);await flushPromises()
+      expect(vi.mocked(rpcClient.call).mock.calls.filter(([call])=>call.method==='content.purchase')).toHaveLength(2)
+      expect(nativePay).not.toHaveBeenCalled();wrapper.unmount()
+    } finally { vi.useRealTimers() }
+  })
+  it('does not carry a pending Cashu payment into another selected file', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.mocked(rpcClient.call).mockImplementation(async ({method,params})=>{
+        if(method==='content.payment-status' && (params as any).content_id===item.id)return {attempts:[{operation_id:cashuQuoteFixture.operation_id,state:'settled_delivery_pending'}]}
+        return {items:[],attempts:[],attempt:null}
+      })
+      const {wrapper,vm}=await open();vm.openPayModal({...item,id:'other-file'});await flushPromises()
+      await vi.advanceTimersByTimeAsync(15000);await flushPromises()
+      expect(vi.mocked(rpcClient.call).mock.calls.some(([call])=>call.method==='content.purchase')).toBe(false)
+      expect(vm.payItem.id).toBe('other-file');wrapper.unmount()
+    } finally { vi.useRealTimers() }
+  })
+  it('continues the newly selected payment after an old quote reply arrives', async () => {
+    vi.useFakeTimers()
+    try {
+      let finish!:(value:unknown)=>void
+      vi.mocked(rpcClient.call).mockImplementation(async ({method,params})=>{
+        const id=(params as any)?.content_id
+        if(method==='content.purchase' && id===item.id)return await new Promise(resolve=>{finish=resolve})
+        if(method==='content.payment-status' && id==='other-file')return {attempts:[{operation_id:'87654321-1234-4234-8234-123456789abc',state:'settled_delivery_pending'}]}
+        if(method==='content.purchase' && id==='other-file')return {state:'delivered',owned:true,owned_content_id:'other-file',mime_type:item.mime_type}
+        return {items:[],attempts:[],attempt:null}
+      })
+      const {wrapper,vm}=await open();const previous=vm.prepareEcashPay();await flushPromises()
+      vm.openPayModal({...item,id:'other-file'});await flushPromises()
+      finish(cashuQuoteFixture);await previous
+      await vi.advanceTimersByTimeAsync(5000);await flushPromises()
+      expect(vm.viewerUrl).toContain('/other-file')
+      expect(nativePay).not.toHaveBeenCalled();wrapper.unmount()
+    } finally { vi.useRealTimers() }
   })
 })

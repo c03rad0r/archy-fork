@@ -200,7 +200,15 @@ impl RpcHandler {
         session: &Option<String>,
     ) -> Result<()> {
         let policy = crate::settings::session_policy::load(&self.config.data_dir).await;
-        if !protected(method, policy.reauth_for_funds) {
+        // Quotes and recovery reuse the purchase journal; only explicit consent
+        // can move a new intent into payment. Do not demand payment authority
+        // merely to inspect a quote or recover an already authorized attempt.
+        let purchase_without_consent = method == "content.purchase"
+            && params
+                .as_ref()
+                .and_then(|p| p.get("consent"))
+                .map_or(true, Value::is_null);
+        if !protected(method, policy.reauth_for_funds) || purchase_without_consent {
             return Ok(());
         }
         let session = session.as_deref().context(REQUIRED)?;
@@ -238,6 +246,36 @@ impl RpcHandler {
 mod tests {
     use super::super::tests_support::test_rpc_handler;
     use super::*;
+
+    #[tokio::test]
+    async fn purchase_quote_and_recovery_do_not_request_fresh_payment_authority() {
+        let (handler, _directory) = test_rpc_handler().await;
+        for params in [
+            None,
+            Some(serde_json::json!({})),
+            Some(serde_json::json!({"consent":null})),
+        ] {
+            handler
+                .enforce_fresh_authorization("content.purchase", &mut params.clone(), &None)
+                .await
+                .unwrap();
+        }
+        for consent in [
+            serde_json::json!({"operation_id":"fixture"}),
+            serde_json::json!(false),
+            serde_json::json!(""),
+        ] {
+            let error = handler
+                .enforce_fresh_authorization(
+                    "content.purchase",
+                    &mut Some(serde_json::json!({"consent":consent})),
+                    &None,
+                )
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains(REQUIRED));
+        }
+    }
 
     #[test]
     fn funds_preference_cannot_disable_signing_exports_or_policy_protection() {

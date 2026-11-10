@@ -104,12 +104,13 @@ describe('AppIconGrid', () => {
     })
     await wrapper.get('.app-icon-item').trigger('click')
     await flushPromises()
-    expect(wrapper.text().includes('External client credentials')).toBe(prompt !== false)
-    expect(useAppLauncherStore(pinia).panelAppId).toBe(prompt === false ? 'filebrowser' : null)
+    expect(wrapper.text()).not.toContain('External client credentials')
+    expect(fetchPackageCredentials).not.toHaveBeenCalled()
+    expect(useAppLauncherStore(pinia).panelAppId).toBe('filebrowser')
     wrapper.unmount()
   })
 
-  it('still shows an actual server-provided credential card before launch', async () => {
+  it('does not request a credential card during launch', async () => {
     vi.mocked(fetchPackageCredentials).mockResolvedValue({
       title: 'Managed File Browser credentials',
       credentials: [{ label: 'Username', value: 'synthetic-managed-user' }],
@@ -120,9 +121,10 @@ describe('AppIconGrid', () => {
     })
     await wrapper.get('.app-icon-item').trigger('click')
     await flushPromises()
-    expect(wrapper.text()).toContain('Managed File Browser credentials')
-    expect(wrapper.text()).toContain('synthetic-managed-user')
-    expect(useAppLauncherStore(pinia).panelAppId).toBeNull()
+    expect(wrapper.text()).not.toContain('Managed File Browser credentials')
+    expect(wrapper.text()).not.toContain('synthetic-managed-user')
+    expect(fetchPackageCredentials).not.toHaveBeenCalled()
+    expect(useAppLauncherStore(pinia).panelAppId).toBe('filebrowser')
   })
 
   it.each([false, true, undefined])('honours prompt_before_launch=%s from icon-grid launches', async (prompt) => {
@@ -138,8 +140,9 @@ describe('AppIconGrid', () => {
     await wrapper.get('.app-icon-item').trigger('click')
     await flushPromises()
 
-    expect(wrapper.text().includes('Connect Qortal Hub')).toBe(prompt !== false)
-    expect(useAppLauncherStore(pinia).panelAppId).toBe(prompt === false ? 'qortal' : null)
+    expect(wrapper.text()).not.toContain('Connect Qortal Hub')
+    expect(fetchPackageCredentials).not.toHaveBeenCalled()
+    expect(useAppLauncherStore(pinia).panelAppId).toBe('qortal')
     wrapper.unmount()
   })
 

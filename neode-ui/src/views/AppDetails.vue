@@ -40,8 +40,6 @@
           :lan-url="lanUrl"
           :tor-url="torUrl"
           :show-tor-address="showTorAddress"
-          :credentials="credentials"
-          :credentials-loading="credentialsLoading"
         />
       </div>
     </div>
@@ -84,9 +82,7 @@ import { useAppStore } from '../stores/app'
 import { useAppLauncherStore } from '../stores/appLauncher'
 import { dummyApps } from '../utils/dummyApps'
 import { rpcClient } from '@/api/rpc-client'
-import { fetchPackageCredentials } from '@/api/packageCredentials'
 import { useCachedResource } from '@/composables/useCachedResource'
-import type { AppCredentialsResponse } from '@/types/api'
 import BackButton from '@/components/BackButton.vue'
 import AppHeroSection from './appDetails/AppHeroSection.vue'
 import AppContentSection from './appDetails/AppContentSection.vue'
@@ -94,7 +90,6 @@ import AppSidebar from './appDetails/AppSidebar.vue'
 import LndSeedBackup from './appDetails/LndSeedBackup.vue'
 import AppsUninstallModal from './apps/AppsUninstallModal.vue'
 import { resolveAppUrl } from './appSession/appSessionConfig'
-import { resolveAppCredentials } from './apps/appCredentials'
 import { isWebsitePackage, resolveRuntimeLaunchUrl } from './apps/appsConfig'
 import {
   WEB_ONLY_APP_URLS,
@@ -186,21 +181,6 @@ const bitcoinSyncPercent = computed(() => (bitcoinSyncResource.data.value?.sync_
 const bitcoinBlockHeight = computed(() => bitcoinSyncResource.data.value?.block_height ?? 0)
 const bitcoinSynced = computed(() => bitcoinSyncPercent.value >= 99.9)
 
-// Credential material — memory-only (persist: false), never written to
-// sessionStorage (D-08 / T-02-01).
-const credentialsResource = useCachedResource<AppCredentialsResponse | null>({
-  key: `app-details:credentials:${appId.value}`,
-  fetcher: async (signal) => {
-    const result = await fetchPackageCredentials(packageKey.value, { signal, timeout: 5000 })
-    return resolveAppCredentials(packageKey.value, result)
-  },
-  ttlMs: 30_000,
-  persist: false,
-  immediate: false,
-})
-const credentials = computed(() => credentialsResource.data.value ?? resolveAppCredentials(packageKey.value, null))
-const credentialsLoading = computed(() => credentialsResource.loadState.value === 'loading')
-
 // refresh() is unconditional (force-fetch); only call it when the cached
 // entry is missing or past its TTL, so a repeat open inside the TTL paints
 // from cache with no new RPC.
@@ -211,22 +191,10 @@ function loadBitcoinSync() {
   }
 }
 
-function loadCredentials() {
-  if (!appId.value) return
-  if (credentialsResource.data.value === null || credentialsResource.isStale.value) {
-    void credentialsResource.refresh()
-  }
-}
-
 const pendingAction = ref<'start' | 'stop' | 'restart' | 'update' | 'uninstall' | null>(null)
 
-// Both loaders are independent (bitcoin sync state vs. this app's
-// credentials) and were already fire-and-forget here before this plan — do
-// not "fix" this into an awaited chain, it is already effectively parallel.
-onMounted(() => {
-  loadBitcoinSync()
-  loadCredentials()
-})
+// Loading app details never requests permission to reveal secrets.
+onMounted(loadBitcoinSync)
 
 const actionError = ref('')
 let errorTimer: ReturnType<typeof setTimeout> | undefined
@@ -356,9 +324,6 @@ async function stopApp() {
   pendingAction.value = 'stop'
   try {
     await store.stopPackage(appId.value)
-    // Stopping the app can take its admin credentials offline — invalidate
-    // rather than show a stale "healthy" credentials card (T-02-12).
-    credentialsResource.invalidate()
     await holdUntilBackendPicksUp()
   } catch (err) {
     showActionError(`Failed to stop: ${err instanceof Error ? err.message : 'Unknown error'}`)
@@ -371,9 +336,6 @@ async function restartApp() {
   pendingAction.value = 'restart'
   try {
     await store.restartPackage(appId.value)
-    // A restart can rotate credentials/admin URLs — invalidate so the next
-    // read is fresh rather than the pre-restart cache (T-02-12).
-    credentialsResource.invalidate()
     await holdUntilBackendPicksUp()
   } catch (err) {
     showActionError(`Failed to restart: ${err instanceof Error ? err.message : 'Unknown error'}`)
@@ -403,10 +365,6 @@ async function confirmUninstall(deleteAppData: boolean) {
   pendingAction.value = 'uninstall'
   try {
     await store.uninstallPackage(appId.value, { preserveData: !deleteAppData })
-    // Invalidate before navigating away — the app no longer exists, so its
-    // cached credentials must not be replayed if this screen is reopened
-    // before the TTL lapses (T-02-12).
-    credentialsResource.invalidate()
     router.push('/dashboard/apps').catch(() => {})
   } catch (err) {
     showActionError(`Failed to uninstall: ${err instanceof Error ? err.message : 'Unknown error'}`)

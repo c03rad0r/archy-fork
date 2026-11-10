@@ -28,6 +28,8 @@
         @set-mode="setMode"
       />
 
+      <AppLoginDetails v-if="!auth.sessionClosed && !props.suspended" :app-id="appId" :key="appId" compact />
+
       <AppSessionFrame
         ref="frameRef"
         :visible="!interactiveBlocked && !auth.sessionClosed"
@@ -139,6 +141,7 @@ import { useMediaRegistrationBridge } from '@/composables/useMediaRegistrationBr
 import { useRentalPurchaseBridge } from '@/composables/useRentalPurchaseBridge'
 import { isAutoTabApp, rememberAutoTabApp, forgetAutoTabApp } from '@/utils/autoTabApps'
 import AppSessionHeader from './appSession/AppSessionHeader.vue'
+import AppLoginDetails from '@/components/AppLoginDetails.vue'
 import AppSessionFrame from './appSession/AppSessionFrame.vue'
 import MobileGamepad from './appSession/MobileGamepad.vue'
 import {

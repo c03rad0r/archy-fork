@@ -1,11 +1,12 @@
 <template>
-  <div class="pb-6">
+  <div class="peer-files-page flex flex-col h-full min-h-0">
+    <div class="shrink-0">
     <!-- Header with back button — shared component so peer files match local
          files (CloudFolder) on both desktop and mobile. -->
     <div class="peer-files-navigation hidden md:flex items-center mb-4">
       <BackButton inline label="Back to Cloud" desktop-margin="mb-0" @click="goBack" />
     </div>
-    <div ref="navigationRow" class="peer-files-identity apps-sticky-header flex items-center gap-3 min-w-0 mb-4" :class="{ 'apps-header-scrolled': contentUnderHeader }">
+    <div class="peer-files-identity flex items-center gap-3 min-w-0 mb-4">
         <div class="flex-shrink-0 w-10 h-10 rounded-xl flex items-center justify-center bg-purple-500/15">
           <svg class="w-6 h-6 text-purple-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 12h14M5 12a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v4a2 2 0 01-2 2M5 12a2 2 0 00-2 2v4a2 2 0 002 2h14a2 2 0 002-2v-4a2 2 0 00-2-2" />
@@ -35,6 +36,8 @@
       </div>
     </div>
 
+    </div>
+    <div v-scroll-fade class="peer-files-scroll cloud-files-scroll flex-1 min-h-0 overflow-y-auto pb-6">
     <!-- Error -->
     <div v-if="catalogError && catalogItems.length === 0" class="glass-card p-6">
       <div class="alert-error mb-4">{{ catalogError }}</div>
@@ -215,6 +218,8 @@
       </div>
     </div>
 
+    </div>
+
     <!-- Peer previews and owned cache files use the same accessible Companion viewer. -->
     <MediaLightbox v-if="videoPlayerUrl && videoPlayerItem" :key="videoPlayerUrl"
       :items="[viewerFile(videoPlayerItem)]" :start-index="0" :show="true"
@@ -253,7 +258,7 @@
               {{ payItem.filename.split('/').pop() }} · {{ getItemPrice(payItem.access) }} sats
             </p>
 
-            <button v-if="lnReceiptReadError && invoiceOperationId" type="button" class="glass-button w-full min-h-11 rounded-xl mb-3" :disabled="paymentActionBusy" @click="recoverOriginalInvoice">Recover original invoice</button>
+            <button v-if="lnReceiptReadError && invoiceOperationId" type="button" class="glass-button w-full min-h-11 rounded-xl mb-3" :disabled="paymentActionBusy" @click="recoverOriginalInvoice">Try again</button>
             <p v-if="lnReceipt?.operation_id" class="text-xs text-white/60 mb-3">Original Lightning purchase · {{ lnReceipt.price_sats }} sats</p>
             <button v-if="lnReceipt?.operation_id && lnReceipt.state !== 'succeeded' && lnReceipt.state !== 'failed'" class="glass-button w-full min-h-11 rounded-xl mb-3" :disabled="paymentActionBusy" @click="cancelExternalInvoice">Cancel original unpaid invoice</button>
             <!-- Step 1: choose a payment method — only the methods the SELLER
@@ -285,7 +290,7 @@
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z" />
                 </svg>
                 <span>
-                  <span class="block text-base text-white">{{ lnPaying ? (hasBlockingLightningReceipt ? 'Checking payment…' : 'Paying…') : (canRetryNative ? `Retry Lightning · ${lnReceipt?.price_sats} sats` : hasBlockingLightningReceipt ? (lnReceipt?.operation_id ? 'Resume original Lightning purchase' : 'Check payment / retry download') : 'Pay with my Lightning node') }}</span>
+                  <span class="block text-base text-white">{{ lnPaying ? (hasBlockingLightningReceipt ? 'Checking payment…' : 'Paying…') : (canRetryNative ? `Retry Lightning · ${lnReceipt?.price_sats} sats` : hasBlockingLightningReceipt ? (lnReceipt?.operation_id ? 'Continue payment' : 'Continue payment') : 'Pay with my Lightning node') }}</span>
                   <span class="block text-sm text-white/50">{{ canRetryNative ? 'Creates a new attempt only after the original failed' : hasBlockingLightningReceipt ? (lnReceipt?.operation_id ? 'Recovers or completes the same purchase without creating another invoice' : 'Checks the saved attempt; does not send more sats') : 'Pays the seller’s invoice from your node’s Lightning wallet' }}</span>
                 </span>
               </button>
@@ -315,7 +320,7 @@
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1" />
                 </svg>
                 <span>
-                  <span class="block text-base text-white">{{ onchainPaying ? 'Recovering original transaction…' : onchainAttempt?.paid ? 'Recover original download' : (onchainAttempt?.plan_sha256 || onchainAttempt?.template_sha256) ? 'Confirm / resume original transaction' : onchainAttempt?.external_exposure ? 'Check original Bitcoin payment' : 'Review on-chain payment' }}</span>
+                  <span class="block text-base text-white">{{ onchainPaying ? 'Checking payment…' : onchainAttempt?.paid ? 'Open file' : (onchainAttempt?.plan_sha256 || onchainAttempt?.template_sha256) ? 'Continue payment' : onchainAttempt?.external_exposure ? 'Continue payment' : 'Review on-chain payment' }}</span>
                   <span class="block text-sm text-white/50">Reviews the current Fast fee before sending the saved transaction</span>
                 </span>
               </button>
@@ -341,7 +346,7 @@
                 <span class="block break-all">Mint: {{ cashuQuote.mint_url }}</span>
                 File: {{ cashuQuote.seller_net_sats }} sats · fees/rounding: {{ cashuQuote.wallet_debit_sats - cashuQuote.seller_net_sats }} sats
               </p>
-              <p v-if="hasBlockingCashuPurchase" class="text-xs text-white/60">The original purchase is saved on your node. Retry recovers it without starting another payment.</p>
+
               <!-- Display other balances without offering unsafe payment paths. -->
               <div class="space-y-2">
                 <button
@@ -377,7 +382,7 @@
                   class="flex-1 px-4 py-2.5 rounded-xl text-sm font-semibold text-black bg-green-400 hover:bg-green-300 transition-colors disabled:opacity-50"
                   :disabled="!ecashPlan.chosen || paymentActionBusy"
                   @click="confirmEcashPay"
-                >{{ paymentActionBusy ? 'Working…' : ecashPlan.chosen === 'cashu' && !cashuQuote ? 'Check original purchase' : 'Pay' }}</button>
+                >{{ paymentActionBusy ? 'Working…' : ecashPlan.chosen === 'cashu' && !cashuQuote ? 'Try again' : 'Pay' }}</button>
               </div>
             </div>
 
@@ -457,7 +462,7 @@
                 </div>
                 <p v-if="invoiceOperationId" class="mt-3 text-xs text-white/50">Saved request {{ invoiceOperationId.slice(0, 8) }} · recovery uses this same invoice</p>
                 <p v-if="invoiceError" class="text-sm text-red-400 mt-3">{{ invoiceError }}</p>
-                <button v-if="invoiceError && !invoiceWaiting" type="button" class="glass-button min-h-11 w-full mt-3 rounded-lg" :disabled="paymentActionBusy" @click="payWithInvoice">Recover original invoice</button>
+                <button v-if="invoiceError && !invoiceWaiting" type="button" class="glass-button min-h-11 w-full mt-3 rounded-lg" :disabled="paymentActionBusy" @click="payWithInvoice">Try again</button>
               </div>
 
               <button
@@ -486,10 +491,8 @@ import { useResourcesStore } from '@/stores/resources'
 import { useAudioPlayer } from '@/composables/useAudioPlayer'
 import MediaLightbox from '@/components/cloud/MediaLightbox.vue'
 import type { FileBrowserItem } from '@/api/filebrowser-client'
-import { useStickyAppsHeader } from '@/composables/useStickyAppsHeader'
+import { vScrollFade } from '@/directives/scrollFade'
 import BackButton from '@/components/BackButton.vue'
-const navigationRow = ref<HTMLElement | null>(null)
-const { contentUnderHeader } = useStickyAppsHeader(navigationRow)
 
 const props = defineProps<{
   peerId?: string
@@ -725,13 +728,69 @@ const cashuRecoveryRequired = ref(false)
 const cashuRecoveryError = ref(false)
 const hasBlockingCashuPurchase = computed(() => cashuRecoveryRequired.value || cashuRecoveryError.value)
 let cashuLookup: Promise<void> = Promise.resolve()
-const CASHU_RECOVERY_ERROR = 'The Cashu purchase outcome could not be confirmed. Recover the original attempt before choosing another payment method.'
+let savedCashuPayment = false
+let paymentResumeTimer: ReturnType<typeof setTimeout> | null = null
+
+function schedulePaymentResume() {
+  if (paymentResumeTimer) clearTimeout(paymentResumeTimer)
+  const item = payItem.value, onion = props.peerId || currentPeer.value?.onion
+  const generation = paymentGeneration.value
+  if (!item || !onion) return
+  paymentResumeTimer = setTimeout(async () => {
+    paymentResumeTimer = null
+    if (generation !== paymentGeneration.value || !activePaymentMatches(onion, item.id)) return
+    if (paymentActionBusy.value) { schedulePaymentResume(); return }
+    // Only resume durable operations. Never create another invoice, submit new
+    // consent, or invoke a wallet payment from this background continuation.
+    const operation = paymentOperations.begin('resume-payment', onion, item.id)
+    if (!operation) return
+    try {
+      if (savedCashuPayment) {
+        await requestCashuPurchase(item, onion, operation, false)
+      } else if (invoiceOperationId.value && lnReceiptReadError.value && !lnReceipt.value) {
+        // The buyer journal already owns this exact ID. Reconcile its original
+        // seller invoice after a lost creation reply; never choose a new ID.
+        await invoiceCustomerRpc({method:'content.invoice-create', params:{onion,content_id:item.id,operation_id:invoiceOperationId.value,external_exposure:false}, maxRetries:1, timeout:45000})
+        if (paymentOperations.selected(operation)) await lookupNodeInvoice(onion,item,generation)
+      } else if (lnReceipt.value?.operation_id && lnReceipt.value.state !== 'failed') {
+        const invoice = lnReceipt.value
+        const result = await invoiceCustomerRpc<InvoiceLifecycle>({method:'content.invoice-recover', params:{onion,content_id:item.id,operation_id:invoice.operation_id}, maxRetries:1, timeout:30000})
+        if (!paymentOperations.selected(operation)) return
+        if (keepCanceledInvoice(onion,item.id,invoice,result,()=>paymentOperations.selected(operation))) return
+        if (result.paid === true) {
+          keepReceipt(onion,item.id,{...invoice,state:'succeeded'},()=>paymentOperations.selected(operation))
+          const file = await invoiceCustomerRpc<{owned?:boolean;data?:string;mime_type?:string;owned_content_id?:string}>({method:'content.invoice-download', params:{onion,content_id:item.id,operation_id:invoice.operation_id}, maxRetries:1, timeout:960000})
+          if (paymentOperations.selected(operation) && (file.owned || file.data !== undefined)) openPurchased(item,file.data,file.mime_type,onion,file.owned_content_id)
+        }
+      } else if (onchainAttempt.value && !onchainAttempt.value.retired_unallocated) {
+        await pollOnchain(onchainAttempt.value.operation_id)
+      }
+    } catch { /* Keep the original operation and retry while this file is open. */ }
+    finally {
+      paymentOperations.finish(operation)
+      if (generation === paymentGeneration.value && activePaymentMatches(onion,item.id)
+        && (savedCashuPayment || hasBlockingLightningReceipt.value || onchainAttempt.value)) schedulePaymentResume()
+    }
+  }, 5000)
+}
+const CASHU_RECOVERY_ERROR = 'Could not connect to the seller. Please try again.'
 const CASHU_CANCELLATION_ERROR = 'Cancellation has not been confirmed. Recover the original purchase before trying another payment.'
-const INVOICE_RECOVERY_ERROR = 'The Lightning outcome could not be confirmed. Recover the original invoice before trying another payment.'
-const ONCHAIN_RECOVERY_ERROR = 'The on-chain outcome could not be confirmed. Recover the original operation; do not pay again or try another method.'
+const INVOICE_RECOVERY_ERROR = 'Could not check the Lightning payment. Please try again.'
+const ONCHAIN_RECOVERY_ERROR = 'Could not connect to the seller. Please try again.'
 async function customerPaymentRpc<T>(options: Parameters<typeof rpcClient.call>[0], message: string): Promise<T> {
   try { return await rpcClient.call<T>(options) }
-  catch { throw new Error(message) }
+  catch (cause) {
+    const reason = cause instanceof Error ? cause.message : ''
+    // Only known, fixed pre-payment failures are safe customer messages. Keep
+    // provider diagnostics private and never imply that a rejected quote paid.
+    const known: Record<string, string> = {
+      "No spendable balance at the seller's mint; no intent was created": 'Your Cashu wallet has no spendable balance for this seller. Choose another payment method.',
+      'Offer uses another wallet network; no intent was created': 'This seller uses a different Bitcoin network. Choose another payment method.',
+      'Authorization cancelled': 'Payment cancelled.',
+      'Session expired': 'Please sign in again.',
+    }
+    throw new Error(known[reason] ?? message)
+  }
 }
 function cashuCustomerRpc<T>(options: Parameters<typeof rpcClient.call>[0], message = CASHU_RECOVERY_ERROR): Promise<T> {
   return customerPaymentRpc<T>(options, message)
@@ -749,7 +808,7 @@ async function lookupCashuPurchase(onion: string, item: CatalogItem, generation:
     if (!Array.isArray(state?.attempts)) throw new Error('Could not verify saved purchases; recover the original payment before choosing another method.')
     if (selected() && state.attempts.some(attempt => attempt.state !== 'cancelled_unspent')) {
       cashuRecoveryRequired.value=true
-      lnError.value='A Cashu purchase is saved on this node. Choose ecash to recover or cancel that operation.'
+      savedCashuPayment = state.attempts.some(attempt => ['accepted_payment_unconfirmed','token_prepared_settlement_unconfirmed','settled_delivery_pending','delivered'].includes(attempt.state ?? ''))
     }
   } catch (error) {
     if (selected()) { cashuRecoveryError.value=true;lnError.value=error instanceof Error?error.message:'Could not verify saved purchases' }
@@ -764,7 +823,7 @@ async function lookupNodeInvoice(onion:string,item:CatalogItem,generation:number
     const attempt=result.attempt;if(!attempt)return
     if (!/^[a-f0-9-]{36}$/i.test(attempt.operation_id) || !Number.isSafeInteger(attempt.price_sats) || attempt.price_sats <= 0) throw Error('Saved invoice identity is invalid; do not pay again')
     invoiceOperationId.value=attempt.operation_id
-    if(!attempt.status?.payment_hash){lnReceiptReadError.value=true;lnError.value='An invoice operation is saved on this node. Open the original invoice to recover it before choosing another method.';return}
+    if(!attempt.status?.payment_hash){lnReceiptReadError.value=true;return}
     if (!/^[a-f0-9]{64}$/i.test(attempt.status.payment_hash) || !['prepared','dispatched','issued','cancel_requested','canceled_unpaid','settled'].includes(attempt.status.state)) throw Error('Saved invoice status is invalid; do not pay again')
     const state=attempt.status.state==='settled'||attempt.native_succeeded===true?'succeeded':(attempt.status.state==='canceled_unpaid'&&attempt.status.can_switch_method)||(!attempt.external_exposure&&attempt.native_failed===true)?'failed':'pending'
     const receipt:LightningReceipt={operation_id:attempt.operation_id,external_exposure:attempt.external_exposure,origin:attempt.external_exposure?'external':'native',bolt11:attempt.status.bolt11 || undefined,payment_hash:attempt.status.payment_hash,price_sats:attempt.price_sats,state}
@@ -1115,6 +1174,12 @@ async function downloadFile(item: CatalogItem) {
 }
 
 function openPayModal(item: CatalogItem) {
+  if (paymentResumeTimer) { clearTimeout(paymentResumeTimer); paymentResumeTimer = null }
+  savedCashuPayment = false
+  ecashPreparing.value = false
+  ecashPlan.value = null
+  if (invoicePollTimer) { clearTimeout(invoicePollTimer); invoicePollTimer = null }
+  if (onchainPollTimer) { clearTimeout(onchainPollTimer); onchainPollTimer = null }
   paymentGeneration.value++
   cashuQuote.value = null
   cashuRecoveryRequired.value = false
@@ -1149,9 +1214,16 @@ function openPayModal(item: CatalogItem) {
   } catch { lnReceiptReadError.value = true; lnError.value = 'Saved payment could not be read. Do not pay again.' }
   onchainPaying.value = false
   cashuLookup = Promise.all([lookupCashuPurchase(props.peerId || currentPeer.value?.onion || '', item, paymentGeneration.value),lookupNodeInvoice(props.peerId || currentPeer.value?.onion || '', item, paymentGeneration.value),lookupOnchainPurchase(props.peerId || currentPeer.value?.onion || '', item, paymentGeneration.value)]).then(()=>undefined)
+  const generation = paymentGeneration.value
+  void cashuLookup.then(() => {
+    if (generation === paymentGeneration.value && payItem.value?.id === item.id
+      && (savedCashuPayment || hasBlockingLightningReceipt.value || onchainAttempt.value)) schedulePaymentResume()
+  })
 }
 
 function closePayModal() {
+  if (paymentResumeTimer) { clearTimeout(paymentResumeTimer); paymentResumeTimer = null }
+  savedCashuPayment = false
   paymentGeneration.value++
   if (invoicePollTimer) { clearTimeout(invoicePollTimer); invoicePollTimer = null }
   if (onchainPollTimer) { clearTimeout(onchainPollTimer); onchainPollTimer = null }
@@ -1456,6 +1528,7 @@ async function requestCashuPurchase(item: CatalogItem, onion: string, operation:
     timeout: 960000, maxRetries: 1,
   })
   if (result?.state === 'confirmation_required') {
+    if (selected()) savedCashuPayment = false
     const next = parseCashuQuote(result)
     keepAuthoritativeCashuQuote(onion, item.id, next)
     if (selected()) { cashuQuote.value = next; cashuRecoveryRequired.value = true; cashuRecoveryError.value = false }
@@ -1470,10 +1543,10 @@ async function requestCashuPurchase(item: CatalogItem, onion: string, operation:
   if (result?.state === 'cancelled_unspent') {
     archiveMalformedCashuAttempt(onion, item.id)
     clearCashuAttempt(onion, item.id)
-    if (selected()) { cashuQuote.value = null; cashuRecoveryRequired.value = false; cashuRecoveryError.value = false; payMode.value = 'choose' }
+    if (selected()) { savedCashuPayment = false; cashuQuote.value = null; cashuRecoveryRequired.value = false; cashuRecoveryError.value = false; payMode.value = 'choose' }
     return
   }
-  throw new Error('The original Cashu purchase is not confirmed yet. Retry recovers it; do not pay again or choose another method.')
+  throw new Error('Payment is processing. Your file will open when it completes.')
 }
 async function selectEcashBackend(backend: EcashBackend) {
   if (!ecashPlan.value || paymentActionBusy.value) return
@@ -1518,7 +1591,10 @@ async function confirmEcashPay() {
   try {
     await requestCashuPurchase(item, onion, operation, true)
   } catch (e: unknown) {
-    if (paymentOperations.selected(operation)) purchaseError.value = e instanceof Error ? e.message : 'Download failed'
+    if (paymentOperations.selected(operation)) {
+      purchaseError.value = e instanceof Error ? e.message : 'Could not complete payment.'
+      if (!(e instanceof Error && e.message === 'Payment cancelled.')) { savedCashuPayment = true; schedulePaymentResume() }
+    }
   } finally {
     paymentOperations.finish(operation)
   }
@@ -1556,7 +1632,10 @@ async function payWithInvoice() {
   } catch (error) {
     if (paymentOperations.selected(operation)) invoiceError.value = error instanceof Error ? error.message : 'Could not request an invoice'
   } finally {
-    if (paymentOperations.finish(operation)) invoiceWaiting.value = false
+    if (paymentOperations.finish(operation)) {
+      invoiceWaiting.value = false
+      if (invoiceOperationId.value && !lnReceipt.value) { lnReceiptReadError.value = true; schedulePaymentResume() }
+    }
   }
 }
 
@@ -1645,7 +1724,11 @@ async function payWithLightning() {
       const result = await invoiceCustomerRpc<{ bolt11?: string; payment_hash?: string; operation_id?: string; external_exposure?: boolean; price_sats?: number; paid?: boolean; state?: string; error?: string }>({
         method: 'content.invoice-create', params: { onion, content_id: item.id, price_sats: getItemPrice(item.access), external_exposure:false }, timeout: 45000, maxRetries: 1,
       })
-      if (!result?.operation_id || !result.payment_hash) throw new Error('The original invoice operation needs recovery. No new payment was confirmed.')
+      if (selected() && result?.operation_id) invoiceOperationId.value = result.operation_id
+      if (!result?.operation_id || !result.payment_hash) {
+        if (selected() && result?.operation_id) lnReceiptReadError.value = true
+        throw new Error('Could not connect to the seller. Retrying…')
+      }
       if (!selected()) return
       if(result.price_sats!==undefined && result.price_sats!==getItemPrice(item.access) && result.paid!==true)throw Error('The original invoice has different terms. Review its saved price before paying.')
       inv = { operation_id: result.operation_id, origin:'native', external_exposure:result.external_exposure ?? false, payment_hash:result.payment_hash, price_sats:result.price_sats ?? getItemPrice(item.access), state:result.paid===true?'succeeded':'pending' }
@@ -1655,7 +1738,7 @@ async function payWithLightning() {
       if(!selected())return
       const pay=await rpcClient.call<{status:string;failure_reason?:string}>({method:'content.invoice-pay',params:{onion,content_id:item.id,operation_id:inv.operation_id},timeout:120000,maxRetries:1})
       if(pay.status==='failed' && inv.external_exposure===false){keepFailedLightningAttempt(onion,item.id,inv,pay.failure_reason||'Payment failed',selected);return}
-      if(pay.status!=='succeeded'){if(selected())lnError.value='The original payment is still unresolved. Retry recovers it without sending again.';return}
+      if(pay.status!=='succeeded'){if(selected())lnError.value='Payment is processing…';return}
       inv={...inv,state:'succeeded'};keepReceipt(onion,item.id,inv,selected)
     }
     const dl = await invoiceCustomerRpc<{ data?: string; owned?: boolean; owned_content_id?: string; mime_type?: string; error?: string }>({
@@ -1665,11 +1748,19 @@ async function payWithLightning() {
     })
     if (!selected()) return
     if (dl?.data !== undefined || dl?.owned === true) openPurchased(item, dl.data, dl.mime_type, onion)
-    else lnError.value = 'Download unavailable. Retry uses this payment without sending more sats.'
+    else lnError.value = 'Downloading your file…'
   } catch (e: unknown) {
+    // A lost creation response can omit the operation ID entirely. Read the
+    // buyer journal before deciding whether there is a payment to continue.
+    if (!inv && selected()) await lookupNodeInvoice(onion,item,operation.generation)
     if (inv && inv.state !== 'failed' && inv.state !== 'succeeded' && await recoverFailedLightningAttempt(onion, item.id, inv, selected) === 'failed') return
-    if (selected()) lnError.value = (e instanceof Error ? e.message : 'Payment or download could not be confirmed') + ' Retry checks the saved payment; do not pay again.'
-  } finally { if (paymentOperations.finish(operation)) lnPaying.value = false }
+    if (selected()) lnError.value = (e instanceof Error ? e.message : 'Payment or download could not be confirmed')
+  } finally {
+    if (paymentOperations.finish(operation)) {
+      lnPaying.value = false
+      if (lnReceipt.value?.state !== 'failed' && (lnReceipt.value?.operation_id || invoiceOperationId.value)) schedulePaymentResume()
+    }
+  }
 }
 
 type InvoicePollScope = { item: CatalogItem; onion: string; invoice: LightningReceipt; generation: number }
@@ -1714,7 +1805,7 @@ async function pollInvoice(scope: InvoicePollScope) {
       })
       if (!invoiceScopeSelected(scope)) return
       if (dl?.data !== undefined || dl?.owned === true) openPurchased(item, dl.data, dl.mime_type, onion, dl.owned_content_id)
-      else invoiceError.value = 'Payment is confirmed; delivery is still recoverable with this invoice.'
+      else { invoiceError.value = 'Downloading your file…'; scheduleInvoicePoll(scope) }
       return
     }
   } catch { /* A transient status failure never permits a new payment. */ }
@@ -1895,4 +1986,12 @@ defineExpose({ loadCatalog })
     font-size: 12px;
   }
 }
+</style>
+
+<style>
+/* Only the peer-files route owns its inner scroll area. Other dashboard and
+   own-file pages retain their existing layout and scroll behavior. */
+.dashboard-scroll-panel:has(> .peer-files-page) { overflow: hidden; display: flex; flex-direction: column; }
+.dashboard-scroll-panel > .peer-files-page { flex: 1 1 0%; min-height: 0; height: auto; }
+.dashboard-scroll-panel:has(> .peer-files-page) > .dashboard-bottom-spacer { display: none; }
 </style>

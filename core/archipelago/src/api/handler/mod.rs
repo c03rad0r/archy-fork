@@ -967,6 +967,9 @@ impl ApiHandler {
             };
         }
 
+        if method == Method::POST && path == onchain_purchase::ROUTE {
+            return self.handle_onchain_purchase(req).await;
+        }
         if method == Method::POST && path == lightning_purchase::ROUTE {
             return self.handle_lightning_purchase(req).await;
         }

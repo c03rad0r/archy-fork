@@ -25,6 +25,27 @@ mod retained_source_tests {
         sync::atomic::{AtomicUsize, Ordering},
     };
 
+    #[tokio::test]
+    async fn public_router_dispatches_onchain_purchase_before_generic_routes() {
+        let fixture = Fixture::new().await;
+        let request = || {
+            Request::builder()
+                .method(Method::POST)
+                .uri(ROUTE)
+                .body(Body::from("{}"))
+                .unwrap()
+        };
+        // Missing peer proof must reach the same authentication boundary as the
+        // typed handler, never the generic 404 route or a wallet operation.
+        let expected = fixture
+            .handler
+            .handle_onchain_purchase(request())
+            .await
+            .unwrap_err();
+        let actual = fixture.handler.handle_request(request()).await.unwrap_err();
+        assert_eq!(actual.to_string(), expected.to_string());
+    }
+
     struct FakeWallet {
         manager: PathBuf,
         networks: AtomicUsize,

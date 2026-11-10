@@ -97,179 +97,38 @@ function mountAppDetails(id: string, packages: Record<string, unknown>, pinia: P
   })
 }
 
-describe('AppDetails.vue — per-item cached resources (bitcoin sync + credentials)', () => {
+describe('AppDetails.vue — opening details does not reveal credentials', () => {
   beforeEach(() => {
     sessionStorage.clear()
-    vi.mocked(rpcClient.getPackageVersions).mockResolvedValue({
-      id: 'x', supportsVersions: false, default: null, installedVersion: null,
-      pinnedVersion: null, autoUpdate: false, versions: [],
-    })
+    vi.mocked(rpcClient.getPackageVersions).mockResolvedValue({ id: 'x', supportsVersions: false, default: null, installedVersion: null, pinnedVersion: null, autoUpdate: false, versions: [] })
   })
-  afterEach(() => {
-    vi.useRealTimers()
-  })
-
-  function credentialsHandler(byId: Record<string, { label: string; value: string }>) {
-    return vi.fn((req: { method: string; params?: { app_id?: string } }) => {
-      if (req.method === 'package.credentials') {
-        const appId = req.params?.app_id ?? ''
-        const cred = byId[appId]
-        return Promise.resolve(cred ? { credentials: [cred] } : { credentials: [] })
-      }
-      if (req.method === 'bitcoin.getinfo') return Promise.resolve({ block_height: 0, sync_progress: 0 })
-      return Promise.resolve({})
-    })
-  }
-
-  it('repeat mount for the same app id inside the TTL issues exactly one credentials fetch total', async () => {
+  it('does not fetch credentials on first, repeated, different-app or expired-cache mounts', async () => {
     const pinia = createPinia()
-    const handler = credentialsHandler({ 'app-alpha': { label: 'Password', value: 'alpha-secret' } })
-    vi.mocked(rpcClient.call).mockImplementation(handler as never)
-
-    const w1 = mountAppDetails('app-alpha', { 'app-alpha': makePkg() }, pinia)
-    await flushPromises()
-    w1.unmount()
-
-    const w2 = mountAppDetails('app-alpha', { 'app-alpha': makePkg() }, pinia)
-    await flushPromises()
-    w2.unmount()
-
-    const credCalls = handler.mock.calls.filter((c) => (c[0] as { method: string }).method === 'package.credentials')
-    expect(credCalls.length).toBe(1)
+    vi.mocked(rpcClient.call).mockResolvedValue({})
+    vi.mocked(fetchPackageCredentials).mockClear()
+    for (const id of ['app-alpha', 'app-alpha', 'app-beta']) {
+      const wrapper = mountAppDetails(id, { [id]: makePkg() }, pinia)
+      await flushPromises()
+      expect(fetchPackageCredentials).not.toHaveBeenCalled()
+      expect(wrapper.text()).not.toContain('alpha-secret')
+      wrapper.unmount()
+    }
   })
-
-  it('mounting for app id alpha then beta issues two credentials fetches and never renders alpha data for beta', async () => {
+  it('loads bitcoin status without requesting application credentials', async () => {
     const pinia = createPinia()
-    const handler = credentialsHandler({
-      'app-alpha': { label: 'Password', value: 'alpha-secret' },
-      'app-beta': { label: 'Password', value: 'beta-secret' },
+    const pending = deferred<{ block_height: number; sync_progress: number }>()
+    const called: string[] = []
+    vi.mocked(fetchPackageCredentials).mockClear()
+    vi.mocked(rpcClient.call).mockImplementation((request: { method: string }) => {
+      called.push(request.method)
+      return request.method === 'bitcoin.getinfo' ? pending.promise : Promise.resolve({})
     })
-    vi.mocked(rpcClient.call).mockImplementation(handler as never)
-
-    const w1 = mountAppDetails('app-alpha', { 'app-alpha': makePkg() }, pinia)
-    await flushPromises()
-    expect(w1.text()).toContain('alpha-secret')
-    w1.unmount()
-
-    const w2 = mountAppDetails('app-beta', { 'app-beta': makePkg() }, pinia)
-    await flushPromises()
-    expect(w2.text()).toContain('beta-secret')
-    expect(w2.text()).not.toContain('alpha-secret')
-    w2.unmount()
-
-    const credCalls = handler.mock.calls.filter((c) => (c[0] as { method: string }).method === 'package.credentials')
-    expect(credCalls.length).toBe(2)
-  })
-
-  it('a repeat mount after the TTL lapses shows cached data on the first frame and refetches exactly once more', async () => {
-    const pinia = createPinia()
-    vi.useFakeTimers({ shouldAdvanceTime: true })
-    let credentialCallCount = 0
-
-    vi.mocked(rpcClient.call).mockImplementation((req: { method: string }) => {
-      if (req.method === 'package.credentials') {
-        credentialCallCount++
-        return Promise.resolve({ credentials: [{ label: 'Password', value: 'alpha-secret' }] })
-      }
-      if (req.method === 'bitcoin.getinfo') return Promise.resolve({ block_height: 0, sync_progress: 0 })
-      return Promise.resolve({})
-    })
-    const w1 = mountAppDetails('app-alpha', { 'app-alpha': makePkg() }, pinia)
-    await flushPromises()
-    w1.unmount()
-
-    vi.advanceTimersByTime(31_000) // past the 30s TTL
-
-    // A deferred second fetch lets us observe the cached value on-screen
-    // before the TTL-triggered revalidate resolves.
-    const stalled = deferred<{ credentials: { label: string; value: string }[] }>()
-    vi.mocked(rpcClient.call).mockImplementation((req: { method: string }) => {
-      if (req.method === 'package.credentials') {
-        credentialCallCount++
-        return stalled.promise
-      }
-      if (req.method === 'bitcoin.getinfo') return Promise.resolve({ block_height: 0, sync_progress: 0 })
-      return Promise.resolve({})
-    })
-
-    const w2 = mountAppDetails('app-alpha', { 'app-alpha': makePkg() }, pinia)
-    await w2.vm.$nextTick()
-    // Cached value renders before the (TTL-triggered) revalidate resolves.
-    expect(w2.text()).toContain('alpha-secret')
-
-    stalled.resolve({ credentials: [{ label: 'Password', value: 'alpha-secret' }] })
-    await flushPromises()
-    w2.unmount()
-
-    expect(credentialCallCount).toBe(2)
-  })
-
-  it('keeps an external-client card visible in details when launch prompting is false', async () => {
-    const pinia = createPinia()
-    vi.mocked(rpcClient.call).mockImplementation((req: { method: string }) => Promise.resolve(
-      req.method === 'package.credentials'
-        ? { title: 'Connect Qortal Hub', prompt_before_launch: false,
-            credentials: [{ label: 'API key', value: 'synthetic-external-client-key', sensitive: true }] }
-        : {},
-    ))
-    const wrapper = mountAppDetails('qortal', { qortal: makePkg() }, pinia)
-    await flushPromises()
-    expect(wrapper.text()).toContain('synthetic-external-client-key')
-    wrapper.unmount()
-  })
-
-  it('a rejected background refresh keeps the previously rendered credentials on screen', async () => {
-    const pinia = createPinia()
-    vi.useFakeTimers({ shouldAdvanceTime: true })
-    const good = credentialsHandler({ 'app-alpha': { label: 'Password', value: 'alpha-secret' } })
-    vi.mocked(rpcClient.call).mockImplementation(good as never)
-
-    const w1 = mountAppDetails('app-alpha', { 'app-alpha': makePkg() }, pinia)
-    await flushPromises()
-    expect(w1.text()).toContain('alpha-secret')
-    w1.unmount()
-
-    vi.advanceTimersByTime(31_000)
-    vi.mocked(rpcClient.call).mockImplementation((req: { method: string }) => {
-      if (req.method === 'package.credentials') return Promise.reject(new Error('offline'))
-      if (req.method === 'bitcoin.getinfo') return Promise.resolve({ block_height: 0, sync_progress: 0 })
-      return Promise.resolve({})
-    })
-
-    const w2 = mountAppDetails('app-alpha', { 'app-alpha': makePkg() }, pinia)
-    await flushPromises()
-    // Keep-last-value (D-07): the in-memory cache still shows the previous
-    // credential even though the revalidate failed.
-    expect(w2.text()).toContain('alpha-secret')
-    w2.unmount()
-  })
-
-  it('bitcoin-sync and credentials fetchers for a single mount are issued concurrently, not one after another', async () => {
-    const pinia = createPinia()
-    const bitcoinDeferred = deferred<{ block_height: number; sync_progress: number }>()
-    const credsDeferred = deferred<{ credentials: { label: string; value: string }[] }>()
-    const calledMethods: string[] = []
-    vi.mocked(rpcClient.call).mockImplementation((req: { method: string }) => {
-      calledMethods.push(req.method)
-      if (req.method === 'bitcoin.getinfo') return bitcoinDeferred.promise
-      if (req.method === 'package.credentials') return credsDeferred.promise
-      return Promise.resolve({})
-    })
-
-    // 'mempool-electrs' is in BITCOIN_DEPENDENT_APPS and maps to itself via
-    // ROUTE_TO_PACKAGE_KEY, so this id exercises the bitcoin-sync resource.
-    const w = mountAppDetails('mempool-electrs', { 'mempool-electrs': makePkg() }, pinia)
-    await w.vm.$nextTick()
-
-    // Both fetchers must already be in flight before either resolves —
-    // proof neither loader awaited the other.
-    expect(calledMethods).toContain('bitcoin.getinfo')
-    expect(fetchPackageCredentials).toHaveBeenCalledWith('mempool-electrs', expect.any(Object))
-
-    bitcoinDeferred.resolve({ block_height: 800000, sync_progress: 1 })
-    credsDeferred.resolve({ credentials: [] })
-    await flushPromises()
-    w.unmount()
+    const wrapper = mountAppDetails('mempool-electrs', { 'mempool-electrs': makePkg() }, pinia)
+    await wrapper.vm.$nextTick()
+    expect(called).toContain('bitcoin.getinfo')
+    expect(fetchPackageCredentials).not.toHaveBeenCalled()
+    pending.resolve({ block_height: 800000, sync_progress: 1 })
+    await flushPromises(); wrapper.unmount()
   })
 })
 

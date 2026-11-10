@@ -1,7 +1,6 @@
 import { appHasMediaBridge, appHasVideoPip, appRequiresHostFrame, appLaunchPolicyLoaded, ensureAppLaunchPolicy, ensureNodeAppAvailable, nodeAppIsAvailable } from '@/views/discover/curatedApps'
 import { defineStore } from 'pinia'
 import { ref, watch, onScopeDispose } from 'vue'
-import { fetchPackageCredentials } from '@/api/packageCredentials'
 import { recordAppLaunch } from '@/utils/appUsage'
 import { requestExternalOpen } from '@/api/remote-relay'
 import { openInAppOrNewTab, isCompanionApp, type InAppLaunchMeta } from '@/utils/openExternal'
@@ -12,8 +11,6 @@ import { useAppStore } from '@/stores/app'
 import { resolveAppIcon, isAppReadyForLaunch } from '@/views/apps/appsConfig'
 import { useToast } from '@/composables/useToast'
 import { IS_DEMO, isDemoApp, isDemoExternal, demoAppUrl } from '@/composables/useDemoIntro'
-import type { AppCredential, AppCredentialsResponse } from '@/types/api'
-import { resolveAppCredentials } from '@/views/apps/appCredentials'
 import { useNostrBridge } from '@/views/appSession/useNostrBridge'
 import { useMediaRegistrationBridge } from '@/composables/useMediaRegistrationBridge'
 import { useRentalPurchaseBridge } from '@/composables/useRentalPurchaseBridge'
@@ -88,23 +85,10 @@ const NEW_TAB_APP_IDS = new Set([
   'netbird',
 ])
 
-/** Apps whose launch may require a platform-owned credential handoff. Keep
- * this list deliberately narrow so ordinary new-tab launches retain their
- * original synchronous user gesture. Portainer is dynamic (first-run only);
- * File Browser and PhotoPrism have stable fallback credentials. */
-export const CREDENTIAL_INTERSTITIAL_APPS = new Set([
-  'datum',
-  'filebrowser',
-  'photoprism',
-  'portainer',
-])
-
 interface LaunchOptions {
   /** Basic offline launch grants no optional media integration. */
   basicFrameOnly?: boolean
   path?: string
-  /** The shared interstitial already ran and the user pressed Continue. */
-  skipCredentialPrompt?: boolean
 }
 
 function mustOpenInNewTab(url: string): boolean {
@@ -207,17 +191,6 @@ export const useAppLauncherStore = defineStore('appLauncher', () => {
   const isOpen = ref(false)
   const url = ref('')
   const title = ref('')
-  const credentialPrompt = ref({
-    show: false,
-    loading: false,
-    appId: '',
-    title: '',
-    description: '',
-    credentials: [] as AppCredential[],
-    copied: '',
-  })
-  let pendingCredentialLaunch: { appId: string; opts: LaunchOptions } | null = null
-  let credentialGeneration = 0
   let previousActiveElement: HTMLElement | null = null
 
   /** Active app in the store-driven session (no route change) */
@@ -311,7 +284,6 @@ export const useAppLauncherStore = defineStore('appLauncher', () => {
    * Portainer first-run token entirely. */
   function openSession(appId: string, opts: LaunchOptions = {}, checkedPolicy = false) {
     const generation = ++launchGeneration
-    cancelCredentialLaunch()
     const installed = useAppStore().data?.['package-data']?.[appId]
     if (mediaAppId.value === appId && mediaVersion === installed?.manifest.version) {
       openSessionNow(appId, opts)
@@ -347,90 +319,11 @@ export const useAppLauncherStore = defineStore('appLauncher', () => {
       useToast().info(`${pkg.manifest?.title || appId} is still starting — try again in a moment`)
       return
     }
-    if (!opts.skipCredentialPrompt && CREDENTIAL_INTERSTITIAL_APPS.has(appId)) {
-      void prepareCredentialLaunch(appId, opts)
-      return
-    }
     openSessionNow(appId, opts)
-  }
-
-  async function prepareCredentialLaunch(appId: string, opts: LaunchOptions) {
-    const generation = ++credentialGeneration
-    const appName = useAppStore().data?.['package-data']?.[appId]?.manifest?.title || appId
-    pendingCredentialLaunch = { appId, opts }
-    credentialPrompt.value = {
-      show: true,
-      loading: true,
-      appId,
-      title: `Checking ${appName}`,
-      description: 'Checking whether this app needs a first-run token or login details…',
-      credentials: [],
-      copied: '',
-    }
-
-    let result: AppCredentialsResponse | null
-    try {
-      // Portainer's token is lifecycle-dependent, so this must be live on
-      // every launch. Caching a pre-initialisation null (or an already-used
-      // token) recreates the skipped/stale interstitial bug.
-      result = await fetchPackageCredentials(appId, { timeout: 5000 })
-    } catch {
-      result = null
-    }
-    if (generation !== credentialGeneration) return
-
-    const resolved = resolveAppCredentials(appId, result)
-    if (!resolved) {
-      credentialPrompt.value.show = false
-      credentialPrompt.value.loading = false
-      pendingCredentialLaunch = null
-      openSessionNow(appId, { ...opts, skipCredentialPrompt: true })
-      return
-    }
-    credentialPrompt.value = {
-      show: true,
-      loading: false,
-      appId,
-      title: resolved.title || `${appName} credentials`,
-      description: resolved.description || 'Use these credentials when the app asks you to sign in.',
-      credentials: resolved.credentials,
-      copied: '',
-    }
-  }
-
-  function cancelCredentialLaunch() {
-    credentialGeneration += 1
-    pendingCredentialLaunch = null
-    credentialPrompt.value.show = false
-    credentialPrompt.value.loading = false
-  }
-
-  function continueCredentialLaunch() {
-    const pending = pendingCredentialLaunch
-    credentialGeneration += 1
-    pendingCredentialLaunch = null
-    credentialPrompt.value.show = false
-    credentialPrompt.value.loading = false
-    if (pending) openSessionNow(pending.appId, { ...pending.opts, skipCredentialPrompt: true })
-  }
-
-  async function copyCredential(label: string, value: string) {
-    try {
-      await navigator.clipboard.writeText(value)
-    } catch {
-      const textarea = document.createElement('textarea')
-      textarea.value = value
-      document.body.appendChild(textarea)
-      textarea.select()
-      document.execCommand('copy')
-      document.body.removeChild(textarea)
-    }
-    credentialPrompt.value.copied = label
   }
 
   function closePanel() {
     launchGeneration += 1
-    cancelCredentialLaunch()
     panelAppId.value = null
     panelPath.value = null
   }
@@ -646,10 +539,6 @@ export const useAppLauncherStore = defineStore('appLauncher', () => {
     mediaSessionGeneration,
     retainMediaSession,
     panelPath,
-    credentialPrompt,
-    cancelCredentialLaunch,
-    continueCredentialLaunch,
-    copyCredential,
     showConsent,
     consentRequest,
     consentPhase,

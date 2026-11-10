@@ -85,47 +85,15 @@
       ></button>
     </div>
 
-    <!-- House modal (BaseModal glass-card), not a hand-rolled panel: the old
-         one painted its own rgba(8,10,18,.98) navy card, which read as blue
-         against every other modal in the app. -->
-    <BaseModal
-      :show="credentialModal.show"
-      :title="credentialModal.title"
-      max-width="max-w-lg"
-      z-index="z-[2700]"
-      @close="closeCredentialModal"
-    >
-      <p v-if="credentialModal.description" class="text-sm text-white/55 -mt-1 mb-4">
-        {{ credentialModal.description }}
-      </p>
-      <div class="space-y-3">
-        <div v-for="cred in credentialModal.credentials" :key="cred.label" class="rounded-lg border border-white/10 bg-white/[0.04] p-3">
-          <div class="flex items-center justify-between gap-3 mb-1">
-            <span class="text-white/60 text-xs uppercase tracking-wide">{{ cred.label }}</span>
-            <button type="button" class="text-xs text-orange-300 hover:text-orange-200" @click="copyModalCredential(cred.label, cred.value)">{{ credentialModal.copied === cred.label ? 'Copied' : 'Copy' }}</button>
-          </div>
-          <p class="font-mono text-sm text-white break-all">{{ cred.value }}</p>
-        </div>
-      </div>
-      <template #footer>
-        <div class="flex flex-col sm:flex-row gap-3">
-          <button type="button" class="w-full sm:flex-1 glass-button px-4 py-3 rounded-lg" @click="closeCredentialModal">Cancel</button>
-          <button type="button" class="w-full sm:flex-1 glass-button px-4 py-3 rounded-lg font-semibold" @click="continueCredentialLaunch">Continue to app</button>
-        </div>
-      </template>
-    </BaseModal>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import BaseModal from '@/components/BaseModal.vue'
 import { useServerStore } from '@/stores/server'
 import { useAppLauncherStore } from '@/stores/appLauncher'
-import type { AppCredential, PackageDataEntry } from '@/types/api'
-import { fetchPackageCredentials } from '@/api/packageCredentials'
+import type { PackageDataEntry } from '@/types/api'
 import { resolveAppUrl } from '@/views/appSession/appSessionConfig'
-import { resolveAppCredentials, shouldPromptBeforeLaunch } from './appCredentials'
 import { canLaunch, handleImageError, isWebsitePackage, opensInTab, resolveAppIcon, resolveAppTitle, resolveRuntimeLaunchUrl, WEB_ONLY_APP_URLS } from './appsConfig'
 import { getCuratedAppList } from '../discover/curatedApps'
 
@@ -135,15 +103,6 @@ const serverStore = useServerStore()
 const appLauncher = useAppLauncherStore()
 
 const curatedMap = new Map(getCuratedAppList().map(a => [a.id, a]))
-const credentialModal = ref({
-  show: false,
-  appId: '',
-  title: '',
-  description: '',
-  credentials: [] as AppCredential[],
-  copied: '',
-})
-
 const props = defineProps<{
   apps: [string, PackageDataEntry][]
 }>()
@@ -184,15 +143,13 @@ function progressLabel(id: string, pkg: PackageDataEntry): string {
   return ''
 }
 
-async function handleTap(id: string, pkg: PackageDataEntry) {
+function handleTap(id: string, pkg: PackageDataEntry) {
   if (longPressTriggered.value) {
     longPressTriggered.value = false
     return
   }
   if (canLaunch(pkg)) {
-    const shown = await maybeShowCredentialsBeforeLaunch(id, pkg)
-    if (shown) return
-    launchNow(id, pkg, true)
+    launchNow(id, pkg)
   } else {
     emit('goToApp', id)
   }
@@ -218,7 +175,7 @@ function openAppOptions(id: string) {
   emit('goToApp', id)
 }
 
-function launchNow(id: string, pkg: PackageDataEntry, credentialsChecked = false) {
+function launchNow(id: string, pkg: PackageDataEntry) {
   const isMobile = typeof window !== 'undefined' && window.innerWidth < 768
   const webOnlyUrl = WEB_ONLY_APP_URLS[id]
   if (webOnlyUrl) {
@@ -239,57 +196,7 @@ function launchNow(id: string, pkg: PackageDataEntry, credentialsChecked = false
       return
     }
   }
-  appLauncher.openSession(id, { skipCredentialPrompt: credentialsChecked })
-}
-
-async function maybeShowCredentialsBeforeLaunch(id: string, pkg: PackageDataEntry): Promise<boolean> {
-  try {
-    const result = await fetchPackageCredentials(id, { timeout: 5000 })
-    const credentials = resolveAppCredentials(id, result)
-    if (!credentials || !shouldPromptBeforeLaunch(credentials)) return false
-    credentialModal.value = {
-      show: true,
-      appId: id,
-      title: credentials.title || `${getTitle(id, pkg)} credentials`,
-      description: credentials.description || 'Use these credentials when the app asks you to sign in.',
-      credentials: credentials.credentials,
-      copied: '',
-    }
-    return true
-  } catch {
-    const credentials = resolveAppCredentials(id, null)
-    if (!credentials) return false
-    credentialModal.value = {
-      show: true,
-      appId: id,
-      title: credentials.title || `${getTitle(id, pkg)} credentials`,
-      description: credentials.description || 'Use these credentials when the app asks you to sign in.',
-      credentials: credentials.credentials,
-      copied: '',
-    }
-    return true
-  }
-}
-
-function closeCredentialModal() { credentialModal.value.show = false }
-
-function continueCredentialLaunch() {
-  const id = credentialModal.value.appId
-  const entry = props.apps.find(([appId]) => appId === id)
-  closeCredentialModal()
-  if (entry) launchNow(entry[0], entry[1], true)
-}
-
-async function copyModalCredential(label: string, value: string) {
-  try { await navigator.clipboard.writeText(value) } catch {
-    const textarea = document.createElement('textarea')
-    textarea.value = value
-    document.body.appendChild(textarea)
-    textarea.select()
-    document.execCommand('copy')
-    document.body.removeChild(textarea)
-  }
-  credentialModal.value.copied = label
+  appLauncher.openSession(id)
 }
 
 function onScroll() {

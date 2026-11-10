@@ -64,8 +64,9 @@ describe('Apps list credential launch policy', () => {
       credentials: [{ label: 'API key', value: 'synthetic-key', sensitive: true }],
     })
     const wrapper = await launch()
-    expect(wrapper.text().includes('External client credentials')).toBe(prompt !== false)
-    expect(useAppLauncherStore(pinia).panelAppId).toBe(prompt === false ? 'filebrowser' : null)
+    expect(wrapper.text()).not.toContain('External client credentials')
+    expect(fetchPackageCredentials).not.toHaveBeenCalled()
+    expect(useAppLauncherStore(pinia).panelAppId).toBe('filebrowser')
     wrapper.unmount()
   })
 
