@@ -194,6 +194,9 @@ pub(crate) struct Record {
     pub template: Option<Funded>,
     pub funded: Option<Funded>,
     pub signed: Option<Signed>,
+    /// A corrected witness for the identical transaction; the first signature remains immutable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature_correction: Option<Signed>,
     pub observed_leases: Vec<Lease>,
     pub mutations: u64,
     pub settled: bool,
@@ -229,6 +232,7 @@ impl Record {
             template: None,
             funded: None,
             signed: None,
+            signature_correction: None,
             observed_leases: vec![],
             mutations: 0,
             settled: false,
@@ -494,6 +498,17 @@ impl Record {
         }
         if let Some(signed) = &self.signed {
             validate_signed(self, signed)?;
+        }
+        if let Some(corrected) = &self.signature_correction {
+            let original = self
+                .signed
+                .as_ref()
+                .context("Missing original signature evidence")?;
+            validate_signed(self, corrected)?;
+            anyhow::ensure!(
+                corrected.txid == original.txid && corrected.raw_hex != original.raw_hex,
+                "Signature correction must retain the original transaction identifier"
+            );
         }
         if matches!(
             self.phase,
@@ -776,6 +791,12 @@ impl Journal {
                     .as_ref()
                     .is_none_or(|p| record.signed.as_ref() == Some(p)),
                 "Original signed transaction changed"
+            );
+            anyhow::ensure!(
+                old.signature_correction
+                    .as_ref()
+                    .is_none_or(|p| record.signature_correction.as_ref() == Some(p)),
+                "Original signature correction changed"
             );
             anyhow::ensure!(
                 record.phase >= old.phase,
@@ -1117,6 +1138,11 @@ pub(crate) trait Wallet {
     }
 
     async fn sign(&self, funded: &Funded) -> Result<Signed>;
+    /// Repair only a recognized signing-format defect in the saved transaction.
+    /// No input selection, funding, leases, destinations or fees may change.
+    async fn repair_signature(&self, _funded: &Funded, _signed: &Signed) -> Result<Option<Signed>> {
+        Ok(None)
+    }
     async fn publish(&self, signed: &Signed) -> Result<()>;
     async fn transaction_known(&self, txid: &str) -> Result<bool>;
 }
@@ -1433,15 +1459,29 @@ pub(crate) async fn drive<W: Wallet>(
                 ),
                 "No original signed transaction"
             );
-            let signed = record
-                .signed
+            let mut signed = record
+                .signature_correction
                 .clone()
+                .or_else(|| record.signed.clone())
                 .context("Missing original signed transaction")?;
             validate_signed(&record, &signed)?;
             if wallet.transaction_known(&signed.txid).await? {
                 record.phase = Phase::Published;
                 journal.save(&record)?;
                 return Ok(record);
+            }
+            if record.signature_correction.is_none() && record.phase != Phase::Published {
+                let funded = record.funded.as_ref().context("Missing saved PSBT")?;
+                if let Some(corrected) = wallet.repair_signature(funded, &signed).await? {
+                    validate_signed(&record, &corrected)?;
+                    anyhow::ensure!(
+                        corrected.txid == signed.txid && corrected.raw_hex != signed.raw_hex,
+                        "Signature repair changed the original transaction"
+                    );
+                    record.signature_correction = Some(corrected.clone());
+                    journal.save(&record)?;
+                    signed = corrected;
+                }
             }
             let phase = if record.phase == Phase::Published {
                 Phase::Published

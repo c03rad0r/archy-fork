@@ -15,6 +15,137 @@ use std::collections::HashSet;
 const MAX_SATS: u64 = 2_100_000_000_000_000;
 const MAX_INPUTS: usize = 32;
 const LEASE_SECONDS: u64 = 600;
+
+// Keep the reviewed PSBT immutable. WalletKit finalizes the supplied sighash
+// literally, so missing SegWit-v0 metadata must become ALL in the signing copy.
+fn signing_psbt(funded: &Funded) -> Result<Psbt> {
+    let mut psbt = engine::decode_psbt(funded)?;
+    for input in &mut psbt.inputs {
+        let script = &input
+            .witness_utxo
+            .as_ref()
+            .context("Missing original input")?
+            .script_pubkey;
+        let expected: bitcoin::psbt::PsbtSighashType = if script.is_p2wpkh() {
+            bitcoin::EcdsaSighashType::All.into()
+        } else if script.is_p2tr() {
+            bitcoin::TapSighashType::Default.into()
+        } else {
+            anyhow::bail!("Unsupported original input signing policy")
+        };
+        anyhow::ensure!(
+            input.sighash_type.is_none_or(|value| value == expected),
+            "Unexpected original signature hash policy"
+        );
+        input.sighash_type = Some(expected);
+    }
+    Ok(psbt)
+}
+
+fn verify_signed_inputs(funded: &Funded, signed: &Signed) -> Result<()> {
+    use bitcoin::{
+        hashes::Hash,
+        secp256k1::{Message, Secp256k1},
+        sighash::{Prevouts, SighashCache},
+    };
+    let psbt = signing_psbt(funded)?;
+    let tx: Transaction = consensus::deserialize(&hex::decode(&signed.raw_hex)?)?;
+    anyhow::ensure!(
+        tx.compute_txid() == psbt.unsigned_tx.compute_txid()
+            && tx.compute_txid().to_string() == signed.txid,
+        "Signer changed original transaction"
+    );
+    let outputs = psbt
+        .inputs
+        .iter()
+        .map(|i| i.witness_utxo.clone().context("Missing original input"))
+        .collect::<Result<Vec<_>>>()?;
+    anyhow::ensure!(
+        tx.input.len() == outputs.len(),
+        "Signer changed original inputs"
+    );
+    let secp = Secp256k1::verification_only();
+    let mut cache = SighashCache::new(&tx);
+    for (index, (input, output)) in tx.input.iter().zip(&outputs).enumerate() {
+        let witness: Vec<_> = input.witness.iter().collect();
+        if output.script_pubkey.is_p2wpkh() {
+            anyhow::ensure!(witness.len() == 2, "Invalid original SegWit witness");
+            let signature = bitcoin::ecdsa::Signature::from_slice(witness[0])?;
+            anyhow::ensure!(
+                signature.sighash_type == bitcoin::EcdsaSighashType::All,
+                "Signer omitted SIGHASH_ALL"
+            );
+            let key = bitcoin::PublicKey::from_slice(witness[1])?;
+            anyhow::ensure!(
+                ScriptBuf::new_p2wpkh(&key.wpubkey_hash()?) == output.script_pubkey,
+                "Signer changed original key"
+            );
+            let hash = cache.p2wpkh_signature_hash(
+                index,
+                &output.script_pubkey,
+                output.value,
+                bitcoin::EcdsaSighashType::All,
+            )?;
+            secp.verify_ecdsa(
+                &Message::from_digest(hash.to_byte_array()),
+                &signature.signature,
+                &key.inner,
+            )?;
+        } else {
+            anyhow::ensure!(
+                output.script_pubkey.is_p2tr() && witness.len() == 1 && witness[0].len() == 64,
+                "Invalid original Taproot witness"
+            );
+            let key = bitcoin::secp256k1::XOnlyPublicKey::from_slice(
+                &output.script_pubkey.as_bytes()[2..],
+            )?;
+            let signature = bitcoin::secp256k1::schnorr::Signature::from_slice(witness[0])?;
+            let hash = cache.taproot_key_spend_signature_hash(
+                index,
+                &Prevouts::All(&outputs),
+                bitcoin::TapSighashType::Default,
+            )?;
+            secp.verify_schnorr(
+                &signature,
+                &Message::from_digest(hash.to_byte_array()),
+                &key,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn missing_sighash_signature(funded: &Funded, signed: &Signed) -> Result<bool> {
+    let psbt = engine::decode_psbt(funded)?;
+    let tx: Transaction = consensus::deserialize(&hex::decode(&signed.raw_hex)?)?;
+    anyhow::ensure!(
+        tx.compute_txid() == psbt.unsigned_tx.compute_txid()
+            && tx.compute_txid().to_string() == signed.txid,
+        "Original signed transaction changed"
+    );
+    let mut found = false;
+    for (input, metadata) in tx.input.iter().zip(&psbt.inputs) {
+        let output = metadata
+            .witness_utxo
+            .as_ref()
+            .context("Missing original input")?;
+        let witness: Vec<_> = input.witness.iter().collect();
+        if output.script_pubkey.is_p2wpkh()
+            && witness.len() == 2
+            && witness[0].last() == Some(&0)
+            && metadata.sighash_type.is_none()
+        {
+            bitcoin::secp256k1::ecdsa::Signature::from_der(&witness[0][..witness[0].len() - 1])?;
+            let key = bitcoin::PublicKey::from_slice(witness[1])?;
+            anyhow::ensure!(
+                ScriptBuf::new_p2wpkh(&key.wpubkey_hash()?) == output.script_pubkey,
+                "Original signing key mismatch"
+            );
+            found = true;
+        }
+    }
+    Ok(found)
+}
 /// Change address must already be durably prepared by the caller and confirmed
 /// as a local internal address. This adapter never silently derives/reuses one.
 pub(crate) struct PlanRequest {
@@ -664,10 +795,12 @@ impl Wallet for LndPurchaseWallet {
         Ok(())
     }
     async fn sign(&self, funded: &Funded) -> Result<Signed> {
+        let signing_copy =
+            base64::engine::general_purpose::STANDARD.encode(signing_psbt(funded)?.serialize());
         let response = self
             .json(
                 "/v2/wallet/psbt/finalize",
-                Some(json!({"funded_psbt":funded.psbt_base64,"account":"default"})),
+                Some(json!({"funded_psbt":signing_copy,"account":"default"})),
             )
             .await?;
         let raw = base64::engine::general_purpose::STANDARD.decode(
@@ -676,10 +809,25 @@ impl Wallet for LndPurchaseWallet {
                 .context("Missing original signed transaction")?,
         )?;
         let tx: Transaction = consensus::deserialize(&raw)?;
-        Ok(Signed {
+        let signed = Signed {
             raw_hex: hex::encode(raw),
             txid: tx.compute_txid().to_string(),
-        })
+        };
+        verify_signed_inputs(funded, &signed)?;
+        Ok(signed)
+    }
+    async fn repair_signature(&self, funded: &Funded, signed: &Signed) -> Result<Option<Signed>> {
+        if !missing_sighash_signature(funded, signed)? {
+            return Ok(None);
+        }
+        // This only signs the saved transaction. It cannot fund, select inputs,
+        // renew leases, change the quote, or allocate a new payment.
+        let corrected = self.sign(funded).await?;
+        anyhow::ensure!(
+            corrected.txid == signed.txid,
+            "Signature correction changed payment"
+        );
+        Ok(Some(corrected))
     }
     async fn publish(&self, signed: &Signed) -> Result<()> {
         let raw = base64::engine::general_purpose::STANDARD.encode(hex::decode(&signed.raw_hex)?);
@@ -809,9 +957,46 @@ mod tests {
         },
     };
     fn script(byte: u8) -> ScriptBuf {
-        let mut bytes = vec![0, 20];
-        bytes.extend([byte; 20]);
-        ScriptBuf::from_bytes(bytes)
+        let secp = bitcoin::secp256k1::Secp256k1::new();
+        let secret = bitcoin::secp256k1::SecretKey::from_slice(&[byte; 32]).unwrap();
+        let key = bitcoin::PublicKey::new(bitcoin::secp256k1::PublicKey::from_secret_key(
+            &secp, &secret,
+        ));
+        ScriptBuf::new_p2wpkh(&key.wpubkey_hash().unwrap())
+    }
+    fn signed_mock_tx(psbt: &Psbt) -> Transaction {
+        use bitcoin::{
+            hashes::Hash,
+            secp256k1::{Message, Secp256k1, SecretKey},
+            sighash::SighashCache,
+        };
+        let mut tx = psbt.unsigned_tx.clone();
+        let secp = Secp256k1::new();
+        for (index, input) in psbt.inputs.iter().enumerate() {
+            let output = input.witness_utxo.as_ref().unwrap();
+            let byte = (1..=100)
+                .find(|byte| script(*byte) == output.script_pubkey)
+                .unwrap();
+            let secret = SecretKey::from_slice(&[byte; 32]).unwrap();
+            let key = bitcoin::PublicKey::new(bitcoin::secp256k1::PublicKey::from_secret_key(
+                &secp, &secret,
+            ));
+            let hash = SighashCache::new(&tx)
+                .p2wpkh_signature_hash(
+                    index,
+                    &output.script_pubkey,
+                    output.value,
+                    bitcoin::EcdsaSighashType::All,
+                )
+                .unwrap();
+            let mut signature = secp
+                .sign_ecdsa(&Message::from_digest(hash.to_byte_array()), &secret)
+                .serialize_der()
+                .to_vec();
+            signature.push(1);
+            tx.input[index].witness = Witness::from_slice(&[signature, key.to_bytes()]);
+        }
+        tx
     }
     fn address(byte: u8) -> String {
         bitcoin::Address::from_script(&script(byte), bitcoin::Network::Regtest)
@@ -1077,18 +1262,23 @@ mod tests {
                             }
                             "/v2/wallet/psbt/finalize" => {
                                 let saved = state.saved();
-                                assert_eq!(saved.phase, engine::Phase::SigningDispatched);
+                                assert!(matches!(
+                                    saved.phase,
+                                    engine::Phase::SigningDispatched
+                                        | engine::Phase::Signed
+                                        | engine::Phase::BroadcastDispatched
+                                ));
+                                let signing_copy =
+                                    signing_psbt(saved.funded.as_ref().unwrap()).unwrap();
                                 assert_eq!(
                                     body["funded_psbt"].as_str(),
-                                    Some(saved.funded.as_ref().unwrap().psbt_base64.as_str())
+                                    Some(
+                                        base64::engine::general_purpose::STANDARD
+                                            .encode(signing_copy.serialize())
+                                            .as_str()
+                                    )
                                 );
-                                let mut tx = engine::decode_psbt(saved.funded.as_ref().unwrap())
-                                    .unwrap()
-                                    .unsigned_tx;
-                                for input in &mut tx.input {
-                                    input.witness =
-                                        Witness::from_slice(&[vec![1; 72], vec![2; 33]]);
-                                }
+                                let tx = signed_mock_tx(&signing_copy);
                                 lost = state.lose_sign.swap(false, Ordering::SeqCst);
                                 json!({"raw_final_tx":base64::engine::general_purpose::STANDARD.encode(consensus::serialize(&tx))})
                             }
@@ -1103,7 +1293,12 @@ mod tests {
                                     .unwrap();
                                 assert_eq!(
                                     hex::encode(&raw),
-                                    saved.signed.as_ref().unwrap().raw_hex
+                                    saved
+                                        .signature_correction
+                                        .as_ref()
+                                        .or(saved.signed.as_ref())
+                                        .unwrap()
+                                        .raw_hex
                                 );
                                 *state.published.lock().unwrap() =
                                     Some(consensus::deserialize(&raw).unwrap());
@@ -1240,6 +1435,91 @@ mod tests {
         assert_eq!(state.count("/v2/wallet/tx"), after_publish);
         assert_eq!(state.count("/v2/wallet/utxos/lease"), leases);
         assert_eq!(state.count("/v2/wallet/psbt/finalize"), 1);
+        server.abort();
+    }
+    #[tokio::test]
+    async fn legacy_sighash_repair_keeps_original_payment_and_survives_lost_publish() {
+        use crate::api::rpc::onchain_purchase::resume_signed_transaction;
+        let (_data, journal, wallet, state, server) = fixture(2, 0).await;
+        wallet.prepare_exact(&journal, request()).await.unwrap();
+        let mut record = engine::drive(&journal, &wallet, engine::Action::Lease, None)
+            .await
+            .unwrap();
+        let funded = record.funded.clone().unwrap();
+        let mut tx = signed_mock_tx(&engine::decode_psbt(&funded).unwrap());
+        for input in &mut tx.input {
+            let mut witness: Vec<Vec<u8>> =
+                input.witness.iter().map(|part| part.to_vec()).collect();
+            *witness[0].last_mut().unwrap() = 0;
+            input.witness = Witness::from_slice(&witness);
+        }
+        let original = Signed {
+            txid: tx.compute_txid().to_string(),
+            raw_hex: hex::encode(consensus::serialize(&tx)),
+        };
+        assert!(missing_sighash_signature(&funded, &original).unwrap());
+        assert!(verify_signed_inputs(&funded, &original).is_err());
+        record.signed = Some(original.clone());
+        record.phase = engine::Phase::BroadcastDispatched;
+        journal.save(&record).unwrap();
+        let leases = state.count("/v2/wallet/utxos/lease");
+        state.lose_publish.store(true, Ordering::SeqCst);
+        assert!(resume_signed_transaction(&journal, &wallet).await.is_err());
+        let repaired = journal.load().unwrap().unwrap();
+        assert_eq!(repaired.signed, Some(original.clone()));
+        assert_eq!(repaired.funded, Some(funded.clone()));
+        assert_eq!(repaired.policy, record.policy);
+        assert_eq!(repaired.binding, record.binding);
+        let corrected = repaired.signature_correction.clone().unwrap();
+        assert_eq!(corrected.txid, original.txid);
+        verify_signed_inputs(&funded, &corrected).unwrap();
+        assert_eq!(state.count("/v2/wallet/utxos/lease"), leases);
+        assert_eq!(state.count("/v2/wallet/psbt/finalize"), 1);
+        let published = resume_signed_transaction(&journal, &wallet).await.unwrap();
+        assert_eq!(published.phase, engine::Phase::Published);
+        assert_eq!(published.signed, Some(original.clone()));
+        assert_eq!(published.signature_correction, Some(corrected.clone()));
+        assert_eq!(state.count("/v2/wallet/psbt/finalize"), 1);
+        let mut lost_evidence = published.clone();
+        lost_evidence.signature_correction = None;
+        assert!(journal.save(&lost_evidence).is_err());
+        let mut changed_original = published;
+        changed_original.signed = Some(corrected);
+        assert!(journal.save(&changed_original).is_err());
+        server.abort();
+    }
+    #[tokio::test]
+    async fn signing_policy_rejects_weak_sighash_and_invalid_witness_without_broadcast() {
+        let (_data, journal, wallet, state, server) = fixture(2, 0).await;
+        let prepared = wallet.prepare_exact(&journal, request()).await.unwrap();
+        let mut funded = prepared.template.unwrap();
+        let psbt = signing_psbt(&funded).unwrap();
+        assert!(psbt
+            .inputs
+            .iter()
+            .all(|input| input.sighash_type == Some(bitcoin::EcdsaSighashType::All.into())));
+        let tx = signed_mock_tx(&psbt);
+        let mut signed = Signed {
+            txid: tx.compute_txid().to_string(),
+            raw_hex: hex::encode(consensus::serialize(&tx)),
+        };
+        verify_signed_inputs(&funded, &signed).unwrap();
+        let mut damaged = tx;
+        let mut witness: Vec<Vec<u8>> = damaged.input[0]
+            .witness
+            .iter()
+            .map(|part| part.to_vec())
+            .collect();
+        witness[0][8] ^= 1;
+        damaged.input[0].witness = Witness::from_slice(&witness);
+        signed.raw_hex = hex::encode(consensus::serialize(&damaged));
+        assert!(verify_signed_inputs(&funded, &signed).is_err());
+        let mut weak = engine::decode_psbt(&funded).unwrap();
+        weak.inputs[0].sighash_type = Some(bitcoin::EcdsaSighashType::None.into());
+        funded.psbt_base64 = base64::engine::general_purpose::STANDARD.encode(weak.serialize());
+        assert!(signing_psbt(&funded).is_err());
+        assert_eq!(state.count("/v2/wallet/psbt/finalize"), 0);
+        assert!(state.published.lock().unwrap().is_none());
         server.abort();
     }
     #[tokio::test]
