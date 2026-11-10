@@ -105,7 +105,7 @@
                 <div class="flex flex-wrap items-center gap-x-2 gap-y-1 mt-1 min-w-0">
                   <p class="text-[11px] text-white/40 font-mono truncate w-full">{{ tx.tx_hash }}</p>
                   <span v-if="feeFor(tx)" class="text-[10px] text-white/35 shrink-0">fee {{ feeFor(tx).toLocaleString() }} sats</span>
-                  <span v-if="tx.label" class="text-[11px] text-white/50 min-w-0 break-words [overflow-wrap:anywhere]">{{ tx.label }}</span>
+                  <span v-if="tx.label && tx.kind !== 'lightning'" class="text-[11px] text-white/50 min-w-0 break-words [overflow-wrap:anywhere]">{{ tx.label }}</span>
                 </div>
                 <details v-if="tx.fee_bump_history?.length" class="mt-1 text-[11px] text-white/50" @click.stop>
                   <summary class="cursor-pointer">Fee history</summary>
