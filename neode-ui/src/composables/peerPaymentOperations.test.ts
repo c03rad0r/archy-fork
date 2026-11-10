@@ -14,4 +14,18 @@ describe('payment operation completion ownership', () => {
     expect(ui.finish(second)).toBe(true)
     expect(ui.busy.value).toBe(false)
   })
+  it('releases only external quote UI ownership when switching tabs', () => {
+    const ui = usePeerPaymentOperations(() => ({ peer: 'seller', item: 'file', generation: 1 }))
+    const invoice = ui.begin('invoice', 'seller', 'file')!
+    ui.releaseExternalQuote()
+    expect(ui.selected(invoice)).toBe(false)
+    const address = ui.begin('onchain-qr', 'seller', 'file')!
+    expect(ui.finish(invoice)).toBe(false)
+    expect(ui.selected(address)).toBe(true)
+    ui.finish(address)
+    const send = ui.begin('onchain-send', 'seller', 'file')!
+    ui.releaseExternalQuote()
+    expect(ui.selected(send)).toBe(true)
+    expect(ui.begin('invoice', 'seller', 'file')).toBeNull()
+  })
 })

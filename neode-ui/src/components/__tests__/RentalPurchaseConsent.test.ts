@@ -16,16 +16,22 @@ it('shows the total in a modal dialog and emits approval only from its explicit 
  expect(wrapper.emitted('approve')).toBeUndefined()
  await wrapper.findAll('button').find(b=>b.text().startsWith('Pay 10'))!.trigger('click')
  expect(wrapper.emitted('approve')).toHaveLength(1)
- await wrapper.setProps({phase:'paying'})
+ await wrapper.setProps({phase:'paying',progress:'Preparing video: 50%. Your viewing time has not started.'})
  expect(wrapper.text()).toContain('Confirming payment');expect(wrapper.findAll('button').some(b=>b.text().startsWith('Pay '))).toBe(false)
+ expect(wrapper.text()).toContain('Preparing video: 50%')
  await wrapper.setProps({request:null})
  expect(wrapper.find('[role=dialog]').exists()).toBe(false)
  wrapper.unmount()
 })
 
 it('shows the real external invoice without a node-wallet Pay button',async()=>{
+ const writeText=vi.fn().mockResolvedValue(undefined)
+ Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText}})
  const wrapper=mount(RentalPurchaseConsent,{props:{request:{title:'Film',terms:{priceSats:8,viewingSeconds:3600,paymentMethods:['lightning']}} as any,quote:{wallet_debit_sats:0,network:'mainnet',rail:'lightning',price_sats:8,invoice:'lnbcfixture'},phase:'external',error:'',paymentMethod:'external-lightning'}})
  expect(wrapper.find('textarea').element.value).toBe('lnbcfixture')
+ await wrapper.findAll('button').find(button=>button.text()==='Copy')!.trigger('click')
+ expect(writeText).toHaveBeenCalledWith('lnbcfixture')
+ expect(wrapper.text()).toContain('Copied')
  expect(wrapper.text()).not.toContain('Maximum wallet debit')
  expect(wrapper.findAll('button').some(button=>button.text().startsWith('Pay '))).toBe(false)
  expect(wrapper.text()).not.toContain('Check payment')
@@ -53,6 +59,15 @@ it('reviews an external ecash token without presenting a node-wallet charge',asy
 it('never offers an external or node-wallet selector after Ecash was chosen',()=>{
  const wrapper=mount(RentalPurchaseConsent,{props:{request:{title:'Film',terms:{priceSats:15,viewingSeconds:3600,paymentMethods:['cashu','lightning','onchain']}} as any,quote:null,phase:'loading',error:'',paymentMethod:'cashu'}})
  expect(wrapper.findAll('input[type="radio"]')).toHaveLength(0);expect(wrapper.text()).not.toContain('External');expect(wrapper.text()).toContain('Connecting');wrapper.unmount()
+})
+
+it('uses the approved external wallet rail buttons before a payment request exists', async()=>{
+ const wrapper=mount(RentalPurchaseConsent,{props:{request:{title:'Film',terms:{priceSats:546,viewingSeconds:3600,paymentMethods:['cashu','lightning','onchain']}} as any,quote:null,phase:'review',error:'',paymentMethod:'external-lightning',selectionLocked:false}})
+ expect(wrapper.findAll('input[type="radio"]')).toHaveLength(0)
+ await wrapper.findAll('button').find(button=>button.text()==='On-chain')!.trigger('click')
+ expect(wrapper.emitted('selectMethod')?.[0]).toEqual(['external-onchain'])
+ expect(wrapper.emitted('approve')).toBeUndefined()
+ wrapper.unmount()
 })
 
 it('ends bounded preparation honestly without another Pay or unpaid-cancellation action',()=>{

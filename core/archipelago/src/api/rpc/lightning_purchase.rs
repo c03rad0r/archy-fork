@@ -193,7 +193,13 @@ impl RpcHandler {
             &params.content_id,
         )
         .await?;
-        if matches!(action, "create" | "pay" | "retry") || params.external_exposure {
+        // Showing an external Cloud invoice does not spend from this node.
+        // Retain each rail's operation independently; switching checkout tabs
+        // must not require cancellation/settlement of another receive request.
+        let external_cloud_quote = !params.content_id.starts_with("registered_")
+            && params.external_exposure && matches!(action, "create" | "status");
+        if !external_cloud_quote
+            && (matches!(action, "create" | "pay" | "retry") || params.external_exposure) {
             self.ensure_onchain_allows_other_rail(&buyer, &peer.did, &params.content_id)
                 .await?;
             let cashu = crate::content_purchase::Journal::open(&self.config.data_dir).await?;

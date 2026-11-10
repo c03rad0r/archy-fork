@@ -30,9 +30,19 @@ export function usePeerPaymentOperations(selection: () => PaymentSelection) {
     if (owned) slots.delete(index)
     return wasSelected
   }
+  function releaseExternalQuote() {
+    const value = selection()
+    if (!value) return
+    const index = key(value.peer, value.item)
+    const operation = slots.get(index)
+    // A quote only displays an invoice or receive address. Releasing its UI
+    // slot lets another external tab open while its durable reply finishes.
+    // Never release a wallet send, cancellation, or delivery operation here.
+    if (operation?.generation === value.generation && (operation.kind === 'invoice' || operation.kind === 'onchain-qr')) slots.delete(index)
+  }
   const current = computed(() => {
     const value = selection()
     return value ? slots.get(key(value.peer, value.item)) : undefined
   })
-  return { begin, selected, finish, current, busy: computed(() => current.value !== undefined) }
+  return { begin, selected, finish, releaseExternalQuote, current, busy: computed(() => current.value !== undefined) }
 }

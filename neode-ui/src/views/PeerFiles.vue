@@ -390,9 +390,9 @@
                 <button
                   class="flex-1 glass-button px-4 py-2.5 rounded-xl text-sm text-white/70"
                   :disabled="paymentActionBusy"
-                  @click="payMode = 'choose'"
+                  @click="backToPaymentChoices"
                 >Back</button>
-                <button v-if="cashuQuote" class="flex-1 glass-button px-4 py-2.5 rounded-xl text-sm text-white/70" :disabled="paymentActionBusy" @click="cancelCashuPurchase">Cancel</button>
+                <button v-if="cashuQuote" class="flex-1 glass-button px-4 py-2.5 rounded-xl text-sm text-white/70" @click="closePayModal">Cancel</button>
                 <button
                   class="flex-1 px-4 py-2.5 rounded-xl text-sm font-semibold text-black bg-green-400 hover:bg-green-300 transition-colors disabled:opacity-50"
                   :disabled="!ecashPlan.chosen || paymentActionBusy"
@@ -482,11 +482,11 @@
               <div class="flex gap-2 mt-4">
                 <button
                   class="flex-1 glass-button px-4 py-2 rounded-lg text-sm"
-                  @click="payMode = 'choose'"
+                  @click="backToPaymentChoices"
                 >
                   Back
                 </button>
-                <button v-if="invoiceOperationId && lnReceipt?.state !== 'succeeded' && lnReceipt?.state !== 'failed'" class="flex-1 glass-button min-h-11 px-4 py-2 rounded-lg text-sm" :disabled="paymentActionBusy" @click="cancelExternalInvoice">Cancel</button>
+                <button class="flex-1 glass-button min-h-11 px-4 py-2 rounded-lg text-sm" @click="closePayModal">Cancel</button>
               </div>
             </div>
             </template>
@@ -1249,6 +1249,7 @@ async function downloadFile(item: CatalogItem) {
 }
 
 function openPayModal(item: CatalogItem) {
+  paymentOperations.releaseExternalQuote()
   if (paymentResumeTimer) { clearTimeout(paymentResumeTimer); paymentResumeTimer = null }
   savedCashuPayment.value = false
   ecashPreparing.value = false
@@ -1289,17 +1290,16 @@ function openPayModal(item: CatalogItem) {
     if (lnReceipt.value?.state === 'failed') lnError.value = `Previous Lightning attempt failed: ${lnReceipt.value.failure_reason || 'Payment failed'}. You can choose another method.`
   } catch { lnReceiptReadError.value = true; lnError.value = 'Could not read your payment details. Checking with your node…' }
   onchainPaying.value = false
-  paymentLookupPending.value = true
-  cashuLookup = Promise.all([lookupCashuPurchase(props.peerId || currentPeer.value?.onion || '', item, paymentGeneration.value),lookupNodeInvoice(props.peerId || currentPeer.value?.onion || '', item, paymentGeneration.value),lookupOnchainPurchase(props.peerId || currentPeer.value?.onion || '', item, paymentGeneration.value)]).then(()=>undefined)
-  const generation = paymentGeneration.value
-  void cashuLookup.then(() => {
-    if (generation !== paymentGeneration.value || payItem.value?.id !== item.id) return
-    paymentLookupPending.value = false
-    if (savedCashuPayment.value || cashuRecoveryError.value || onchainLookupError.value || hasBlockingLightningReceipt.value || onchainAttempt.value) schedulePaymentResume(automaticDeliveryPending.value ? 0 : 5000)
-  })
+  // Opening the chooser is local UI, not a request to reconcile all wallets.
+  // The selected payment endpoint resolves its own retained operation when
+  // the customer proceeds. Cancel must never wait for a payment RPC.
+  paymentLookupPending.value = false
+  cashuLookup = Promise.resolve()
+
 }
 
 function closePayModal() {
+  paymentOperations.releaseExternalQuote()
   if (paymentResumeTimer) { clearTimeout(paymentResumeTimer); paymentResumeTimer = null }
   savedCashuPayment.value = false
   paymentGeneration.value++
@@ -1318,14 +1318,19 @@ function closePayModal() {
   onchainPaying.value = false
 }
 
+function backToPaymentChoices() {
+  paymentOperations.releaseExternalQuote()
+  if (invoicePollTimer) { clearTimeout(invoicePollTimer); invoicePollTimer = null }
+  if (onchainPollTimer) { clearTimeout(onchainPollTimer); onchainPollTimer = null }
+  payMode.value = 'choose'
+}
+
 /**
  * Open the "pay from another wallet" view: tabbed QR like the wallet's
  * Send/Receive modal, defaulting to the on-chain tab (so a QR is shown
  * immediately for any external wallet).
  */
 function openQrPay() {
-  payMode.value = 'qr'
-  if (hasBlockingLightningReceipt.value) { qrTab.value = 'lightning'; void payWithInvoice(); return }
   payMode.value = 'qr'
   invoiceData.value = null
   invoiceQr.value = ''
@@ -1349,10 +1354,7 @@ function openQrPay() {
  * forth doesn't silently stop watching for payment). */
 function selectQrTab(tab: 'onchain' | 'lightning') {
   if (qrTab.value === tab) return
-  if (tab === 'onchain' && hasBlockingLightningReceipt.value) {
-    invoiceError.value = 'Your Lightning payment is still being checked.'
-    return
-  }
+  paymentOperations.releaseExternalQuote()
   qrTab.value = tab
   if (tab === 'onchain') {
     if (invoicePollTimer) { clearTimeout(invoicePollTimer); invoicePollTimer = null }
@@ -1405,9 +1407,6 @@ async function loadOnchainQr() {
   if(!item || !onion) return
   const generation = paymentGeneration.value
   onchainWaiting.value = true; onchainError.value = ''
-  const permitted = await permitFreshOtherRail(item,onion,false,true)
-  if (generation !== paymentGeneration.value) return
-  if (!permitted) { onchainWaiting.value = false; onchainError.value = lnError.value; return }
   if(!onchainAttempt.value && getItemPrice(item.access)<546){onchainWaiting.value=false;onchainError.value='On-chain payment requires at least 546 sats.';return}
   const operation=paymentOperations.begin('onchain-qr',onion,item.id);if(!operation){onchainWaiting.value=false;onchainError.value='Another payment action is finishing. Please try again.';return}
   onchainWaiting.value=true;onchainError.value=''
@@ -1692,9 +1691,6 @@ async function payWithInvoice() {
   if (!item || !onion) return
   const generation = paymentGeneration.value
   invoiceWaiting.value = true; invoiceError.value = ''
-  const permitted = await permitFreshOtherRail(item, onion, true)
-  if (generation !== paymentGeneration.value) return
-  if (!permitted) { invoiceWaiting.value = false; invoiceError.value = lnError.value; return }
   const operation = paymentOperations.begin('invoice', onion, item.id)
   if (!operation) { invoiceWaiting.value = false; invoiceError.value = 'Another payment action is finishing. Please try again.'; return }
   payMode.value = 'qr'
@@ -1784,7 +1780,24 @@ async function payWithLightning() {
   if(canRetryNative.value){await retryNativeLightning();return}
   const item = payItem.value
   const onion = props.peerId || currentPeer.value?.onion
-  if (!item || !onion || paymentActionBusy.value || lnReceiptReadError.value) return
+  if (!item || !onion || paymentActionBusy.value) return
+  // A damaged browser copy cannot authorize a fresh spend. On this explicit
+  // node-wallet action, recover its original owner-node operation first.
+  if (lnReceiptReadError.value) {
+    await lookupNodeInvoice(onion, item, paymentGeneration.value)
+    if (lnReceiptReadError.value && invoiceOperationId.value) {
+      try {
+        const id = invoiceOperationId.value
+        const result = await invoiceCustomerRpc<LightningReceipt>({method:'content.invoice-create',params:{onion,content_id:item.id,operation_id:id,external_exposure:false},timeout:45000,maxRetries:1})
+        if (result.operation_id !== id || !/^[a-f0-9]{64}$/i.test(result.payment_hash || '') || result.price_sats !== getItemPrice(item.access)) throw Error('Original invoice is not ready. No payment was sent.')
+        keepReceipt(onion,item.id,{...result,origin:result.external_exposure?'external':'native',state:'pending'})
+        lnReceiptReadError.value = false
+        lnError.value = 'Invoice ready. Press Pay again to use this node’s Lightning wallet.'
+      } catch { lnError.value = 'Original invoice is not ready. No payment was sent.' }
+      return
+    }
+    if (lnReceiptReadError.value) return
+  }
   if (!await permitFreshOtherRail(item, onion, true)) return
   const operation = paymentOperations.begin('lightning', onion, item.id)
   if (!operation) return
@@ -1797,8 +1810,19 @@ async function payWithLightning() {
     if (inv && inv.state !== 'failed') {
       const state = await recoverFailedLightningAttempt(onion, item.id, inv, selected)
       if (state === 'failed') return
-      if (state === 'pending' && (!inv.operation_id || inv.external_exposure)) {
-        if (selected()) lnError.value = 'Payment is still settling. You can close this window; check this saved attempt later without sending more sats.'
+      if (inv.external_exposure !== false) {
+        // Only a receipt explicitly bound to a native node-wallet attempt can
+        // reach the node spend path. External and legacy/unknown exposure
+        // remain pending when seller status is unavailable or ambiguous.
+        const retained = readReceipt(onion, item.id)
+        if (retained?.state !== 'succeeded') {
+          if (selected()) lnError.value = 'Payment pending.'
+          return
+        }
+        inv = retained
+      }
+      if (state === 'pending' && inv.state !== 'succeeded' && (!inv.operation_id || inv.external_exposure)) {
+        if (selected()) lnError.value = 'Payment pending.'
         return
       }
     }

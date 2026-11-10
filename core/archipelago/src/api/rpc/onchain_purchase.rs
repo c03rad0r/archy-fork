@@ -148,6 +148,7 @@ impl RpcHandler {
         selection: Option<crate::content_onchain_rental::Selection>,
     ) -> Result<Value> {
         let params: Params = serde_json::from_value(params.context("Missing on-chain operation")?)?;
+        let external_cloud_quote = action == "expose" && selection.is_none();
         anyhow::ensure!(
             params.content_id.starts_with("registered_") == selection.is_some(),
             "Registered rentals require their native purchase contract"
@@ -198,17 +199,19 @@ impl RpcHandler {
                 matches!(action, "create" | "expose") && params.operation_id.is_none(),
                 "Recover original on-chain operation first"
             );
-            self.ensure_invoice_allows_other_rail(&buyer, &peer.did, &params.content_id)
-                .await?;
-            let cashu = crate::content_purchase::Journal::open(&self.config.data_dir).await?;
-            anyhow::ensure!(
-                cashu
-                    .find_buyers(&buyer, &peer.did, &params.content_id)
-                    .await?
-                    .iter()
-                    .all(|r| r.phase == crate::content_purchase::BuyerPhase::Cancelled),
-                "Recover or cancel original Cashu purchase first"
-            );
+            if !external_cloud_quote {
+                self.ensure_invoice_allows_other_rail(&buyer, &peer.did, &params.content_id)
+                    .await?;
+                let cashu = crate::content_purchase::Journal::open(&self.config.data_dir).await?;
+                anyhow::ensure!(
+                    cashu
+                        .find_buyers(&buyer, &peer.did, &params.content_id)
+                        .await?
+                        .iter()
+                        .all(|r| r.phase == crate::content_purchase::BuyerPhase::Cancelled),
+                    "Recover or cancel original Cashu purchase first"
+                );
+            }
             let binding = if let Some(selected) = &selection {
                 selected.binding(uuid::Uuid::new_v4().to_string(), buyer.clone())?
             } else {
@@ -253,7 +256,7 @@ impl RpcHandler {
         if action == "cancel" {
             anyhow::ensure!(params.operation_id.is_some() && record.can_retire_unallocated(),"An allocated or mutated on-chain purchase cannot be canceled; recover its original payment");
         }
-        if (matches!(action, "create" | "expose" | "prepare" | "pay")
+        if !external_cloud_quote && (matches!(action, "create" | "expose" | "prepare" | "pay")
             || action == "recover" && may_resume_signed(&record))
             && !record.settled
         {
@@ -856,8 +859,6 @@ mod tests {
             ("create", false),
             ("pay", false),
             ("retry", false),
-            ("create", true),
-            ("status", true),
         ] {
             let error = handler
                 .handle_lightning_operation(
@@ -874,6 +875,22 @@ mod tests {
                 "{action}: {error:#}"
             );
         }
+        // Merely inspecting an external receive request may proceed through
+        // this cross-rail gate. It still cannot create a native wallet send.
+        let quote_lookup = handler
+            .handle_lightning_operation(
+                Some(json!({
+                    "onion": onion, "content_id": binding.content_id,
+                    "price_sats": 546, "external_exposure": true
+                })),
+                "status",
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            quote_lookup.to_string().contains("Original invoice operation is unavailable"),
+            "{quote_lookup:#}"
+        );
         // Read-only recovery lookup remains available despite the blocked rail.
         let lookup = handler
             .handle_lightning_operation(
