@@ -30,4 +30,13 @@ describe('signed native checkout selection', () => {
     expect(() => checkedRentalOffer(fixture(['fedimint']))).toThrow('Not offered')
     expect(() => checkedRentalOffer({...fixture(),signedEvent:undefined})).toThrow('signed')
   })
+  it('accepts a signed zero-price offer while rejecting a negative price', () => {
+    const free = fixture()
+    free.terms.priceSats = 0
+    free.signedEvent = finalizeEvent({kind:34235,created_at:1000,content:'',tags:[['d','project'],['title','Film'],['protocol','archipelago-rental-v1'],['t','archipelago-rental-v1'],['rental',JSON.stringify(free.terms)]]},new Uint8Array(32).fill(7))
+    free.eventId = free.signedEvent.id
+    expect(checkedRentalOffer(free).terms.priceSats).toBe(0)
+    free.terms.priceSats = -1
+    expect(() => checkedRentalOffer(free)).toThrow()
+  })
 })

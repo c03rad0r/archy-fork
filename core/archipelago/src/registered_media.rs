@@ -1265,6 +1265,54 @@ pub(crate) async fn open_paid(
     })
     .await?
 }
+/// Free signed media uses the same immutable registration and verified chunk
+/// index as a paid rental, without constructing a purchase or lease.
+pub(crate) async fn open_free(
+    data_dir: PathBuf,
+    identity: Arc<NodeIdentity>,
+    content_id: String,
+    publication: crate::native_rental_checkout::Publication,
+) -> Result<OpenedMedia> {
+    let record = metadata_record(&data_dir, &identity, &content_id)?;
+    publication.verify_free_registration(&record.receipt)?;
+    let now = u64::try_from(chrono::Utc::now().timestamp())?;
+    publication.verify_free_fresh(now)?;
+    let started = std::time::Instant::now();
+    loop {
+        match prepare_registered(data_dir.clone(), identity.clone(), &content_id, false)? {
+            crate::rental_readiness::Status::Ready { .. } => break,
+            crate::rental_readiness::Status::Unavailable => {
+                anyhow::bail!("Free media verification failed")
+            }
+            crate::rental_readiness::Status::Preparing { .. } => {
+                anyhow::ensure!(
+                    started.elapsed() < std::time::Duration::from_secs(120),
+                    "Free media is still preparing"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            }
+        }
+    }
+    let record = metadata_record(&data_dir, &identity, &content_id)?;
+    publication.verify_free_registration(&record.receipt)?;
+    let verification = crate::rental_readiness::shared().ready(
+        &readiness_key(&data_dir, &record)?,
+        &chunk_binding(&record)?,
+        None,
+    )?;
+    let file = open_snapshot_with_stamp(&data_dir, &record, false)?;
+    let now = u64::try_from(chrono::Utc::now().timestamp())?;
+    Ok(OpenedMedia {
+        file,
+        verification,
+        size_bytes: record.stamp.size,
+        mime_type: record.mime_type,
+        started_at: now,
+        expires_at: now
+            .checked_add(24 * 60 * 60)
+            .context("Free playback clock overflow")?,
+    })
+}
 fn open_started(
     data_dir: &Path,
     identity: &NodeIdentity,

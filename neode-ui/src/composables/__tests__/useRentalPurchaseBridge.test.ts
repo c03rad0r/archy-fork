@@ -20,6 +20,21 @@ afterEach(() => { disposeFixtures.splice(0).forEach(dispose => dispose()); vi.un
 beforeEach(() => { HTMLDialogElement.prototype.showModal = vi.fn() })
 beforeEach(() => { vi.stubGlobal('location', new URL('https://node.test')); vi.clearAllMocks(); rpc.call.mockImplementation(async ({ method }) => method === 'media.registration.context' ? installed : method === 'content.native-rental-checkout' ? quote : { handle: 'd'.repeat(64), expires_at: null }) })
 describe('native rental confirmation', () => {
+ it('opens a signed free film without quote, consent, or wallet call',async()=>{
+  const f=fixture()
+  const freeTerms={...terms,contentId:'registered_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',priceSats:0}
+  const freeEvent=finalizeEvent({kind:34235,created_at:1000,content:'',tags:[['d','fixture'],['title','Film'],['protocol','archipelago-rental-v1'],['t','archipelago-rental-v1'],['rental',JSON.stringify(freeTerms)]]},new Uint8Array(32).fill(7))
+  const freeOffer={title:'Film',terms:freeTerms,signedEvent:freeEvent,eventId:freeEvent.id,producer:freeEvent.pubkey}
+  rpc.call.mockImplementation(async({method})=>method==='media.registration.context'?installed:{handle:'d'.repeat(64),expires_at:null,playback_url:'/api/rental-playback/'+'d'.repeat(64)})
+  await f.bridge.handle({data:{type:'archipelago-rental-request',playbackProtocol:2,id:'cccccccc-cccc-4ccc-8ccc-cccccccccccc',offer:freeOffer,paymentMethod:'free'},origin:'https://node.test:7778',source:f.child} as unknown as MessageEvent)
+  expect(rpc.call.mock.calls.map(([v])=>v.method)).toEqual(['media.registration.context','content.free-playback-handle'])
+  expect(f.child.postMessage.mock.lastCall![0].result).toMatchObject({playbackProtocol:2,handle:'d'.repeat(64),expires_at:null,playback_url:'https://node.test/api/rental-playback/'+'d'.repeat(64)})
+  expect(f.bridge.request.value).toBeNull();expect(f.bridge.quote.value).toBeNull()
+  rpc.call.mockClear()
+  await f.bridge.handle({data:{type:'archipelago-rental-request',playbackProtocol:2,id:'cccccccc-cccc-4ccc-8ccc-cccccccccccc',offer,paymentMethod:'free'},origin:'https://node.test:7778',source:f.child} as unknown as MessageEvent)
+  expect(rpc.call).not.toHaveBeenCalled()
+  expect(f.child.postMessage.mock.lastCall![0].error).toContain('requires a payment method')
+ })
  it('binds rental calls to one local app scope and aborts it on close', async () => {
   const f=fixture(), other=fixture()
   expect(f.bridge.authorizationScope).not.toBe(other.bridge.authorizationScope)
@@ -76,6 +91,27 @@ describe('native rental confirmation', () => {
   await f.bridge.handle(message);expect(f.child.postMessage.mock.lastCall![0].error).toContain('could not be verified')
   rpc.call.mockClear();message.data.offer={...offer,terms:{...terms,priceSats:15}}
   await f.bridge.handle(message);expect(rpc.call).not.toHaveBeenCalled()
+ })
+ it.each(['recovery','expired'])('never turns an inspected %s history into a fresh checkout',async state=>{
+  const f=fixture()
+  rpc.call.mockImplementation(async({method})=>method==='media.registration.context'?installed:{state,operation_id:quote.operation_id,started_at:1000,expires_at:4600,...(state==='expired'?{payment_method:'cashu',payment_origin:'node'}:{})})
+  await f.bridge.handle({data:{type:'archipelago-rental-request',id:'cccccccc-cccc-4ccc-8ccc-cccccccccccc',action:'inspect',offer},origin:'https://node.test:7778',source:f.child} as unknown as MessageEvent)
+  rpc.call.mockClear()
+  await f.bridge.handle({data:{type:'archipelago-rental-request',playbackProtocol:2,id:'dddddddd-dddd-4ddd-8ddd-dddddddddddd',offer,paymentMethod:'cashu'},origin:'https://node.test:7778',source:f.child} as unknown as MessageEvent)
+  expect(rpc.call).not.toHaveBeenCalled()
+  expect(f.child.postMessage.mock.lastCall![0].error).toBeTruthy()
+  expect(f.bridge.request.value).toBeNull()
+ })
+ it.each(['lightning','external-cashu','external-lightning'])('never switches %s selection to a retained node Cashu attempt',async paymentMethod=>{
+  const f=fixture()
+  rpc.call.mockImplementation(async({method})=>method==='media.registration.context'?installed:{state:'recovery',operation_id:quote.operation_id,payment_method:'cashu',payment_origin:'node'})
+  await f.bridge.handle({data:{type:'archipelago-rental-request',id:'cccccccc-cccc-4ccc-8ccc-cccccccccccc',action:'inspect',offer},origin:'https://node.test:7778',source:f.child} as unknown as MessageEvent)
+  rpc.call.mockClear()
+  await f.bridge.handle({data:{type:'archipelago-rental-request',playbackProtocol:2,id:'dddddddd-dddd-4ddd-8ddd-dddddddddddd',offer,paymentMethod},origin:'https://node.test:7778',source:f.child} as unknown as MessageEvent)
+  expect(rpc.call).not.toHaveBeenCalled()
+  expect(f.child.postMessage.mock.lastCall![0].error).toContain('different wallet')
+  expect(f.bridge.request.value).toBeNull()
+  expect(f.bridge.isBusy()).toBe(false)
  })
  it('retains a valid app-selected Lightning method and still requires native fee approval',async()=>{
   const f=fixture()

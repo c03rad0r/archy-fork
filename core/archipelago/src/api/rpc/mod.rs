@@ -211,6 +211,7 @@ fn native_consent_origin_allowed(method: &str, headers: &hyper::HeaderMap, dev_m
             | "content.purchase"
             | "content.cancel-purchase"
             | "content.playback-handle"
+            | "content.free-playback-handle"
             | "content.playback-status"
             | "content.playback-prepare"
             | "content.playback-start"

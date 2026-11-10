@@ -455,6 +455,7 @@ impl RpcHandler {
             "film.stop" => self.handle_film("stop",params,session_token).await,
             "film.status" => self.handle_film("status",params,session_token).await,
             "content.playback-handle" => self.handle_playback_handle(params, session_token).await,
+            "content.free-playback-handle" => self.handle_free_playback_handle(params, session_token).await,
             "content.playback-prepare" => self.handle_playback_prepare(params, session_token).await,
             "content.playback-start" => self.handle_playback_start(params, session_token).await,
             "content.playback-status" => self.handle_playback_status(params, session_token).await,

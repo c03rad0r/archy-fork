@@ -312,29 +312,49 @@ impl ApiHandler {
             ));
         }
         let client = crate::indeehub_media_transport::local_client()?;
-        let catalog = client
-            .get("http://127.0.0.1:7778/api/projects/public-catalog")
-            .timeout(std::time::Duration::from_secs(10))
-            .send()
-            .await?;
-        if !catalog.status().is_success() {
-            return Ok(build_response(
-                StatusCode::BAD_GATEWAY,
-                "text/plain",
-                hyper::Body::from("catalog unavailable"),
-            ));
-        }
-        let bytes = crate::indeehub_media_transport::bounded_body(
-            catalog,
-            crate::indeehub_media_transport::MAX_CATALOG_BYTES,
-        )
-        .await?;
-        let listings: serde_json::Value = serde_json::from_slice(&bytes)?;
-        let poster_path = listings.as_array().and_then(|items| {
-            items
-                .iter()
-                .find_map(|item| crate::indeehub_media_transport::poster_listing(item, id).ok())
-        });
+        let lookup = async {
+            // The app exposes a bounded 100-row public catalog. Search every
+            // permitted page so older published films retain their posters.
+            for offset in (0..=2000).step_by(100) {
+                let catalog = client
+                    .get(format!(
+                        "http://127.0.0.1:7778/api/projects/public-catalog?offset={offset}"
+                    ))
+                    .timeout(std::time::Duration::from_secs(3))
+                    .send()
+                    .await?;
+                anyhow::ensure!(catalog.status().is_success(), "catalog unavailable");
+                let bytes = crate::indeehub_media_transport::bounded_body(
+                    catalog,
+                    crate::indeehub_media_transport::MAX_CATALOG_BYTES,
+                )
+                .await?;
+                let listings: serde_json::Value = serde_json::from_slice(&bytes)?;
+                let items = listings.as_array().context("invalid public catalog")?;
+                anyhow::ensure!(items.len() <= 100, "public catalog page too large");
+                if let Some(path) = items
+                    .iter()
+                    .find_map(|item| crate::indeehub_media_transport::poster_listing(item, id).ok())
+                {
+                    return Ok::<_, anyhow::Error>(Some(path));
+                }
+                if items.len() < 100 {
+                    break;
+                }
+            }
+            Ok::<_, anyhow::Error>(None)
+        };
+        let poster_path =
+            match tokio::time::timeout(std::time::Duration::from_secs(12), lookup).await {
+                Ok(Ok(path)) => path,
+                _ => {
+                    return Ok(build_response(
+                        StatusCode::BAD_GATEWAY,
+                        "text/plain",
+                        hyper::Body::from("catalog unavailable"),
+                    ))
+                }
+            };
         let Some(poster_path) = poster_path else {
             return Ok(build_response(
                 StatusCode::NOT_FOUND,
@@ -639,9 +659,21 @@ impl ApiHandler {
                 hyper::Body::from("invalid poster identity"),
             ));
         }
-        let upstream = self
-            .request_indeehub_peer(onion, &format!("/api/public-indeehub-poster/{id}"))
-            .await?;
+        let node =
+            crate::federation::load_unique_payment_peer(&self.config.data_dir, onion).await?;
+        let poster_route = format!("/api/public-indeehub-poster/{id}");
+        // Posters are public catalog metadata. Use the same FIPS-first safe
+        // fallback as discovery; protected rental media remains FIPS-only.
+        let (upstream, _) = crate::fips::dial::PeerRequest::new(
+            node.fips_npub.as_deref(),
+            &node.onion,
+            &poster_route,
+        )
+        .service(crate::settings::transport::PeerService::PeerFiles)
+        .timeout(std::time::Duration::from_secs(12))
+        .fips_timeout(std::time::Duration::from_secs(6))
+        .send_get()
+        .await?;
         if !upstream.status().is_success() {
             return Ok(build_response(
                 StatusCode::NOT_FOUND,
@@ -1334,6 +1366,9 @@ impl ApiHandler {
             }
             (Method::GET, p) if p.starts_with("/content/registered_") && p.contains("/rental/") => {
                 self.handle_registered_rental(p, &headers).await
+            }
+            (Method::GET, p) if p.starts_with("/content/registered_") && p.ends_with("/free") => {
+                self.handle_registered_free(p, &headers).await
             }
 
             // Content preview — degraded previews for paid content (no auth, no payment)

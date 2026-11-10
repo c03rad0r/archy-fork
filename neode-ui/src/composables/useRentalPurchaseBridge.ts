@@ -96,6 +96,7 @@ export function useRentalPurchaseBridge(context: FrameContext) {
   }
   function setFeeLimit(value: string) { if (phase.value === 'review' && (!selectionLocked.value || paymentMethod.value === 'onchain' && !pending?.quote)) feeLimit.value = value }
   const playbackBindings = new Map<string, PlaybackBinding>()
+  const originalStates = new Map<string,string>()
   const originalPayments = new Map<string, {method:RentalMethod;feeLimit?:number;settledOperation?:string}>()
   let externalToken = ''
   let stopWait: (() => void) | undefined
@@ -320,6 +321,7 @@ export function useRentalPurchaseBridge(context: FrameContext) {
           safe.payment_method = method
           safe.payment_origin = result.payment_origin
         }
+        originalStates.set(signed.eventId, result.state as string)
         source.postMessage({type:'archipelago-rental-response',id,result:safe},origin)
       } catch {
         if (selected()) source.postMessage({type:'archipelago-rental-response',id,error:'Original purchase could not be verified. Recover it without another payment.'},origin)
@@ -369,13 +371,58 @@ export function useRentalPurchaseBridge(context: FrameContext) {
     try { signed = checkedRentalOffer(offer) }
     catch { (event.source as Window).postMessage({ type: 'archipelago-rental-response', id, error: 'A valid signed native rental offer is required. Not offered.' }, event.origin); return }
     const requestedMethod = event.data.paymentMethod
+    if (signed.terms.priceSats === 0) {
+      if (requestedMethod !== 'free' || event.data.renewExpired === true) {
+        (event.source as Window).postMessage({type:'archipelago-rental-response',id,error:'This film is free. Open it without a payment method.'},event.origin)
+        return
+      }
+      const source = event.source as Window, origin = event.origin, scope = generation
+      const selected = () => !disposed && generation === scope && source === context.frameWindow()
+        && context.appId() === 'indeedhub' && frameOrigin() === origin
+      try {
+        const value = await rentalRpc<{appId:string;appOrigins:string[]}>({method:'media.registration.context',params:{}})
+        if (!selected()) return
+        if (value.appId !== 'indeedhub' || !value.appOrigins.some(expected => installedOriginMatches(origin,expected))) throw new Error('Installed app changed.')
+        const result = await rentalRpc<{handle:string;expires_at:null;playback_url:string}>({
+          method:'content.free-playback-handle',params:{publication:signed.signedEvent},timeout:30000,maxRetries:0,
+        })
+        if (!selected()) return
+        if (!/^[0-9a-f]{64}$/.test(result.handle) || result.expires_at !== null
+          || result.playback_url !== `/api/rental-playback/${result.handle}`) throw new Error('Invalid free playback handle.')
+        source.postMessage({type:'archipelago-rental-response',id,result:{playbackProtocol:2,
+          handle:result.handle,expires_at:null,playback_url:new URL(result.playback_url,window.location.origin).href}},origin)
+      } catch {
+        if (selected()) source.postMessage({type:'archipelago-rental-response',id,error:'Free film could not be opened. Try again.'},origin)
+      }
+      return
+    }
+    if (requestedMethod === 'free') {
+      (event.source as Window).postMessage({type:'archipelago-rental-response',id,error:'This film requires a payment method.'},event.origin)
+      return
+    }
     if (requestedMethod !== undefined && (!['cashu', 'lightning','external-lightning','external-cashu','onchain','external-onchain'].includes(requestedMethod) || !signed.terms.paymentMethods.includes(signedRail(requestedMethod)))) {
       (event.source as Window).postMessage({type:'archipelago-rental-response',id,error:'This payment method is not offered for this rental.'},event.origin); return
+    }
+    const originalPayment = originalPayments.get(signed.eventId)
+    const originalState = originalStates.get(signed.eventId)
+    if ((originalState === 'recovery' && !originalPayment)
+      || (originalState === 'active' && !originalPayment?.settledOperation)
+      || (originalState === 'expired' && event.data.renewExpired !== true)) {
+      (event.source as Window).postMessage({type:'archipelago-rental-response',id,error:originalState === 'expired'
+        ? 'Your rental has ended. A new rental requires a separate payment choice.'
+        : 'Your earlier payment could not be verified. No new payment was started.'},event.origin)
+      return
+    }
+
+    if (originalPayment && requestedMethod !== undefined && requestedMethod !== originalPayment.method
+      && (!originalPayment.settledOperation || event.data.renewExpired === true)) {
+      (event.source as Window).postMessage({type:'archipelago-rental-response',id,
+        error:'An earlier payment uses a different wallet. Check that payment before choosing another method. No new payment was started.'},event.origin)
+      return
     }
     const item: Pending = { source: event.source as Window, origin: event.origin, id, offer: signed, renewExpired: event.data.renewExpired === true }
     pending = item
     paymentMethod.value = requestedMethod ?? (signed.terms.paymentMethods.includes('cashu') ? 'cashu' : signed.terms.paymentMethods.includes('lightning') ? 'lightning' : 'onchain')
-    const originalPayment = originalPayments.get(signed.eventId)
     if (originalPayment) {
       paymentMethod.value = originalPayment.method
       // A verified paid viewing window resumes the original operation without

@@ -9,10 +9,30 @@ struct Issue {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct FreeIssue {
+    publication: crate::native_rental_checkout::Publication,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Status {
     handle: String,
 }
 impl RpcHandler {
+    pub(super) async fn handle_free_playback_handle(
+        &self,
+        params: Option<serde_json::Value>,
+        session: &Option<String>,
+    ) -> Result<serde_json::Value> {
+        let input: FreeIssue = serde_json::from_value(params.context("Missing free publication")?)?;
+        let (session, context) = self.playback_context(session).await?;
+        let handle = self
+            .playback_handles()
+            .issue_free(&self.config.data_dir, context, &session, input.publication)
+            .await?;
+        Ok(
+            serde_json::json!({"handle":handle,"expires_at":null,"playback_url":format!("/api/rental-playback/{handle}")}),
+        )
+    }
     pub(super) async fn playback_context(
         &self,
         session: &Option<String>,

@@ -93,8 +93,8 @@ pub(crate) fn poster_path(value: &str, id: &str) -> Result<String> {
             && decoded != ".."
             && decoded.len() <= 255
             && decoded
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"-_. ".contains(&byte)),
+                .chars()
+                .all(|character| character != '/' && character != '\\' && !character.is_control()),
         "Invalid poster filename"
     );
     let encoded =
@@ -473,6 +473,22 @@ mod tests {
             "content":"","sig":"0".repeat(128)});
         assert!(poster_listing(&invalid, ID).is_err());
         assert!(poster_listing(&invalid, OTHER).is_err());
+        let tags = [
+            ("d", ID),
+            ("title", "Film"),
+            ("protocol", "archipelago-rental-v1"),
+            ("t", "archipelago-rental-v1"),
+        ]
+        .into_iter()
+        .map(|(key, value)| nostr_sdk::Tag::parse(vec![key.to_owned(), value.to_owned()]).unwrap());
+        let signed = nostr_sdk::EventBuilder::new(nostr_sdk::Kind::Custom(34235), "")
+            .tags(tags)
+            .sign_with_keys(&nostr_sdk::Keys::generate())
+            .unwrap();
+        invalid["offerEvent"] = serde_json::to_value(signed).unwrap();
+        assert!(poster_listing(&invalid, ID).is_ok());
+        invalid["title"] = json!("Other title");
+        assert!(poster_listing(&invalid, ID).is_err());
     }
 
     #[tokio::test]
