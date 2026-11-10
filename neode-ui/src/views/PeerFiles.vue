@@ -267,7 +267,7 @@
               <span v-if="automaticDeliveryPending" class="text-xs text-white/50">You can close this window and open the file again later.</span>
             </div>
             <template v-else>
-            <button v-if="invoiceOperationId && lnReceipt?.state !== 'succeeded' && lnReceipt?.state !== 'failed'" class="glass-button w-full min-h-11 rounded-xl mb-3" :disabled="paymentActionBusy" @click="cancelExternalInvoice">Cancel payment</button>
+            <button v-if="payMode === 'choose' && invoiceOperationId && lnReceipt?.state !== 'succeeded' && lnReceipt?.state !== 'failed'" class="glass-button w-full min-h-11 rounded-xl mb-3" :disabled="paymentActionBusy" @click="cancelExternalInvoice">Cancel</button>
             <!-- Step 1: choose a payment method — only the methods the SELLER
                  accepts for this item are offered -->
             <div v-if="payMode === 'choose'" class="space-y-3">
@@ -471,12 +471,15 @@
                 <button v-if="invoiceError && !invoiceWaiting" type="button" class="glass-button min-h-11 w-full mt-3 rounded-lg" :disabled="paymentActionBusy" @click="payWithInvoice">Try again</button>
               </div>
 
-              <button
-                class="glass-button px-4 py-2 rounded-lg text-sm mt-4 w-full"
-                @click="payMode = 'choose'"
-              >
-                Back
-              </button>
+              <div class="flex gap-2 mt-4">
+                <button
+                  class="flex-1 glass-button px-4 py-2 rounded-lg text-sm"
+                  @click="payMode = 'choose'"
+                >
+                  Back
+                </button>
+                <button v-if="invoiceOperationId && lnReceipt?.state !== 'succeeded' && lnReceipt?.state !== 'failed'" class="flex-1 glass-button min-h-11 px-4 py-2 rounded-lg text-sm" :disabled="paymentActionBusy" @click="cancelExternalInvoice">Cancel</button>
+              </div>
             </div>
             </template>
           </div>

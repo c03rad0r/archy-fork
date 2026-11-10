@@ -1101,7 +1101,7 @@ it('cancels a rejected invoice with no hash through its original operation befor
   })
   const {wrapper,vm}=await open()
   expect(vm.hasBlockingLightningReceipt).toBe(true)
-  expect(wrapper.text()).toContain('Cancel payment')
+  expect(wrapper.findAll('button').some(button => button.text() === 'Cancel')).toBe(true)
   await vm.cancelExternalInvoice()
   expect(vm.hasBlockingLightningReceipt).toBe(false)
   expect(vm.invoiceOperationId).toBeNull()
