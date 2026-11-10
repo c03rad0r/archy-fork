@@ -273,6 +273,35 @@ impl CashuReceivePin {
     }
 }
 
+/// Custodial provider attestation, deliberately distinct from a hash preimage.
+/// Created only from the original pinned HTTPS verification endpoint. It does
+/// not assert wallet credit: the receiver independently redeems tokens.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CashuProviderAttestation {
+    binding: Binding,
+    pin: CashuReceivePin,
+    payment_hash: String,
+    response: serde_json::Value,
+}
+impl CashuProviderAttestation {
+    fn validate(&self, binding: &Binding, pin: &CashuReceivePin, hash: &str) -> Result<()> {
+        anyhow::ensure!(
+            self.binding == *binding && self.pin == *pin && self.payment_hash == hash,
+            "Cashu provider attestation binding changed"
+        );
+        pin.validate(binding, hash)?;
+        anyhow::ensure!(
+            self.response["status"] == "OK"
+                && self.response["settled"].as_bool() == Some(true)
+                && self.response["pr"].as_str() == Some(pin.invoice())
+                && self.response["preimage"].is_null(),
+            "Invalid Cashu provider settlement attestation"
+        );
+        Ok(())
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SellerRecord {
@@ -280,6 +309,8 @@ pub(crate) struct SellerRecord {
     preimage: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cashu_receive: Option<CashuReceivePin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cashu_provider_attestation: Option<CashuProviderAttestation>,
     pub payment_hash: String,
     pub phase: Phase,
     pub source: Option<RetainedFile>,
@@ -643,19 +674,28 @@ impl Journal {
                     "Cashu receive journal phase or invoice changed"
                 );
                 if v.phase == Phase::Settled {
-                    anyhow::ensure!(
-                        canonical_secret(&v.preimage)
-                            && hex::encode(Sha256::digest(hex::decode(&v.preimage)?))
-                                == v.payment_hash,
-                        "Cashu receive settled proof damaged"
-                    );
+                    if let Some(proof) = &v.cashu_provider_attestation {
+                        anyhow::ensure!(v.preimage.is_empty(), "Mixed Cashu settlement authority");
+                        proof.validate(binding, pin, &v.payment_hash)?;
+                    } else {
+                        anyhow::ensure!(
+                            canonical_secret(&v.preimage)
+                                && hex::encode(Sha256::digest(hex::decode(&v.preimage)?))
+                                    == v.payment_hash,
+                            "Cashu receive settled proof damaged"
+                        );
+                    }
                 } else {
                     anyhow::ensure!(
-                        v.preimage.is_empty(),
+                        v.preimage.is_empty() && v.cashu_provider_attestation.is_none(),
                         "Unexpected Cashu receive settlement proof"
                     );
                 }
             } else {
+                anyhow::ensure!(
+                    v.cashu_provider_attestation.is_none(),
+                    "Provider proof on native invoice"
+                );
                 let secret = hex::decode(&v.preimage)?;
                 anyhow::ensure!(
                     secret.len() == 32 && hex::encode(Sha256::digest(secret)) == v.payment_hash,
@@ -701,6 +741,7 @@ impl Journal {
             payment_hash: hex::encode(Sha256::digest(secret)),
             preimage: hex::encode(secret),
             cashu_receive: None,
+            cashu_provider_attestation: None,
             binding,
             phase: Phase::CanceledUnpaid,
             source: None,
@@ -735,6 +776,7 @@ impl Journal {
             payment_hash: hex::encode(Sha256::digest(secret)),
             preimage: hex::encode(secret),
             cashu_receive: None,
+            cashu_provider_attestation: None,
             binding,
             phase: Phase::Prepared,
             source,
@@ -866,8 +908,27 @@ impl Journal {
                 record.phase = Phase::Issued;
             }
         }
-        if let Some(preimage) = pin.verified_preimage(binding, &record.payment_hash, response)? {
+        if response["settled"].as_bool() == Some(true) && response["preimage"].is_null() {
+            // Minibits may attest its own custodial invoice without disclosing
+            // a preimage. Preserve the full original pin and exact response;
+            // never substitute a balance delta or fabricate a hash proof.
+            let proof = CashuProviderAttestation {
+                binding: binding.clone(),
+                pin: pin.clone(),
+                payment_hash: record.payment_hash.clone(),
+                response: response.clone(),
+            };
+            proof.validate(binding, pin, &record.payment_hash)?;
+            if record.phase != Phase::Settled {
+                record.cashu_provider_attestation = Some(proof);
+                record.phase = Phase::Settled;
+            }
+        } else if let Some(preimage) =
+            pin.verified_preimage(binding, &record.payment_hash, response)?
+        {
+            // A supplied preimage must always pass the original hash check.
             record.preimage = preimage;
+            record.cashu_provider_attestation = None;
             record.phase = Phase::Settled;
         } else if cancel && record.phase != Phase::Settled {
             // LUD-21's unsettled reply is not proof that an exposed invoice was
@@ -1958,6 +2019,171 @@ mod tests {
             Phase::Settled
         );
     }
+    #[tokio::test]
+    async fn cashu_provider_attestation_reloads_exact_original_and_replay_never_credits_wallet() {
+        let directory = tempfile::tempdir().unwrap();
+        let binding = binding();
+        let journal = Journal::open(directory.path()).await.unwrap();
+        journal
+            .prepare_seller_source(binding.clone(), Some(source_fixture()))
+            .unwrap();
+        let pin = cashu_pin(&binding, lightning_invoice::Currency::Bitcoin);
+        journal.pin_cashu_receive(&binding, pin.clone()).unwrap();
+        let paid =
+            serde_json::json!({"status":"OK","pr":pin.invoice(),"settled":true,"preimage":null});
+        let settled = journal
+            .observe_cashu_receive(&binding, &paid, false)
+            .unwrap();
+        assert_eq!(settled.phase, Phase::Settled);
+        assert!(settled.preimage.is_empty());
+        assert!(settled.cashu_provider_attestation.is_some());
+        let first = fs::read(journal.path("seller", &binding.id).unwrap()).unwrap();
+        for _ in 0..3 {
+            journal
+                .observe_cashu_receive(&binding, &paid, false)
+                .unwrap();
+        }
+        assert_eq!(
+            first,
+            fs::read(journal.path("seller", &binding.id).unwrap()).unwrap()
+        );
+        // Settlement itself has no wallet/claim side effects. Existing serialized
+        // receiver owns token redemption, never this replayable state transition.
+        assert!(!directory.path().join("wallet").exists());
+        drop(journal);
+        let journal = Journal::open(directory.path()).await.unwrap();
+        assert_eq!(
+            journal.seller(&binding).unwrap().unwrap().phase,
+            Phase::Settled
+        );
+        let mut missing = paid.clone();
+        missing.as_object_mut().unwrap().remove("preimage");
+        journal
+            .observe_cashu_receive(&binding, &missing, false)
+            .unwrap();
+        let mut unpaid = paid.clone();
+        unpaid["settled"] = serde_json::json!(false);
+        assert_eq!(
+            journal
+                .observe_cashu_receive(&binding, &unpaid, true)
+                .unwrap()
+                .phase,
+            Phase::Settled
+        );
+        // Wrong supplied proofs must not silently take the provider fallback.
+        for value in [
+            serde_json::json!(hex::encode([8; 32])),
+            serde_json::json!(true),
+            serde_json::json!(""),
+            serde_json::json!(7),
+        ] {
+            let mut wrong = paid.clone();
+            wrong["preimage"] = value;
+            assert!(journal
+                .observe_cashu_receive(&binding, &wrong, false)
+                .is_err());
+        }
+        // A later real preimage retains the original cryptographic proof path.
+        let mut proven = paid.clone();
+        proven["preimage"] = serde_json::json!(hex::encode([9; 32]));
+        let proven = journal
+            .observe_cashu_receive(&binding, &proven, false)
+            .unwrap();
+        assert!(proven.cashu_provider_attestation.is_none());
+        assert_eq!(proven.preimage, hex::encode([9; 32]));
+        assert!(journal.seller(&binding).is_ok());
+    }
+
+    #[tokio::test]
+    async fn cashu_provider_attestation_rejects_changed_receipts_and_durable_bindings() {
+        let directory = tempfile::tempdir().unwrap();
+        let binding = binding();
+        let journal = Journal::open(directory.path()).await.unwrap();
+        journal
+            .prepare_seller_source(binding.clone(), Some(source_fixture()))
+            .unwrap();
+        let pin = cashu_pin(&binding, lightning_invoice::Currency::Bitcoin);
+        journal.pin_cashu_receive(&binding, pin.clone()).unwrap();
+        let paid =
+            serde_json::json!({"status":"OK","pr":pin.invoice(),"settled":true,"preimage":null});
+        for (key, value) in [
+            ("status", serde_json::json!("ERROR")),
+            ("pr", serde_json::json!("other")),
+            ("settled", serde_json::json!("true")),
+        ] {
+            let mut bad = paid.clone();
+            bad[key] = value;
+            assert!(journal
+                .observe_cashu_receive(&binding, &bad, false)
+                .is_err());
+            assert_eq!(
+                journal.seller(&binding).unwrap().unwrap().phase,
+                Phase::Issued
+            );
+        }
+        let mut missing = paid.clone();
+        missing.as_object_mut().unwrap().remove("settled");
+        assert!(journal
+            .observe_cashu_receive(&binding, &missing, false)
+            .is_err());
+        let mut unpaid = paid.clone();
+        unpaid["settled"] = serde_json::json!(false);
+        assert_eq!(
+            journal
+                .observe_cashu_receive(&binding, &unpaid, false)
+                .unwrap()
+                .phase,
+            Phase::Issued
+        );
+        let settled = journal
+            .observe_cashu_receive(&binding, &paid, false)
+            .unwrap();
+        for field in ["address_sha256", "metadata_sha256", "verification_url"] {
+            let mut bad = serde_json::to_value(&settled).unwrap();
+            bad["cashu_receive"][field] = serde_json::json!(if field == "verification_url" {
+                "https://minibits.cash/different-original".to_owned()
+            } else {
+                hex::encode([7; 32])
+            });
+            let bad: SellerRecord = serde_json::from_value(bad).unwrap();
+            journal.save_seller(&bad).unwrap();
+            assert!(journal.seller(&binding).is_err(), "changed {field}");
+        }
+        for field in ["payment_hash", "response", "binding", "pin"] {
+            let mut bad = serde_json::to_value(&settled).unwrap();
+            match field {
+                "payment_hash" => {
+                    bad["cashu_provider_attestation"][field] =
+                        serde_json::json!(hex::encode([7; 32]))
+                }
+                "response" => {
+                    bad["cashu_provider_attestation"][field]["settled"] = serde_json::json!(false)
+                }
+                "binding" => {
+                    bad["cashu_provider_attestation"][field]["price_sats"] =
+                        serde_json::json!(binding.price_sats + 1)
+                }
+                _ => {
+                    bad["cashu_provider_attestation"][field]["address_sha256"] =
+                        serde_json::json!(hex::encode([7; 32]))
+                }
+            }
+            let bad: SellerRecord = serde_json::from_value(bad).unwrap();
+            journal.save_seller(&bad).unwrap();
+            assert!(journal.seller(&binding).is_err(), "changed proof {field}");
+        }
+        let mut absent = settled.clone();
+        absent.cashu_provider_attestation = None;
+        journal.save_seller(&absent).unwrap();
+        assert!(journal.seller(&binding).is_err());
+        let mut mixed = settled.clone();
+        mixed.preimage = hex::encode([9; 32]);
+        journal.save_seller(&mixed).unwrap();
+        assert!(journal.seller(&binding).is_err());
+        journal.save_seller(&settled).unwrap();
+        assert!(journal.seller(&binding).is_ok());
+    }
+
     #[tokio::test]
     async fn cashu_receive_never_replaces_dispatched_native_or_registered_invoice() {
         let directory = tempfile::tempdir().unwrap();

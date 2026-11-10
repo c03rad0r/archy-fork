@@ -822,6 +822,14 @@ async fn cashu_rental_receiver_preserves_admission_hash_and_original_settlement(
             .is_err(),
         "no grant or exposure before admission"
     );
+    let provider_paid =
+        serde_json::json!({"status":"OK","pr":pin.invoice(),"settled":true,"preimage":null});
+    assert!(
+        journal
+            .observe_cashu_receive(binding, &provider_paid, false)
+            .is_err(),
+        "custodial attestation cannot bypass rental admission"
+    );
     let prep = preparation::PublishedPreparationRequest::new(
         binding.clone(),
         "mainnet".into(),

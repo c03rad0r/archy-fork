@@ -1,5 +1,6 @@
 //! Lightning invoices delivered to the node's existing Minibits Cashu wallet.
-//! LUD-21's exact-invoice preimage proof, not wallet balance, authorizes delivery.
+//! Exact-invoice preimage proof or an explicit pinned custodial-provider
+//! attestation authorizes delivery. Wallet balance is never payment proof.
 use crate::content_lightning::{Binding, CashuReceivePin, Journal, Phase, Status};
 use anyhow::{Context, Result};
 use serde_json::Value;
