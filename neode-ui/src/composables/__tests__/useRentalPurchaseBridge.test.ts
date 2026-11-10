@@ -388,7 +388,7 @@ describe('strict protocol responses and approved-operation recovery',()=>{
   const calls=rpc.call.mock.calls.filter(([v])=>v.method==='content.native-rental-checkout').slice(1);expect(calls).toHaveLength(150);expect(calls.filter(([v])=>v.params.consent)).toHaveLength(1);expect(calls.slice(1).every(([v])=>v.params.max_wallet_debit===0)).toBe(true)
   const count=rpc.call.mock.calls.length;await f.bridge.approve();expect(rpc.call).toHaveBeenCalledTimes(count)
   rpc.call.mockImplementation(async({method})=>method==='media.registration.context'?installed:method==='content.playback-handle'?{handle:'d'.repeat(64),expires_at:null}:{state:'entitled',operation_id:quote.operation_id})
-  await f.bridge.review();const retry=rpc.call.mock.calls.filter(([v])=>v.method==='content.native-rental-checkout').at(-1)![0];expect(retry.params.max_wallet_debit).toBe(0);expect(retry.params.consent).toBeUndefined();expect(retry.params.retry_preparation).toBeUndefined()
+  await f.bridge.review();const retries=rpc.call.mock.calls.filter(([v])=>v.method==='content.native-rental-checkout');const retry=retries[retries.length-1]![0];expect(retry.params.max_wallet_debit).toBe(0);expect(retry.params.consent).toBeUndefined();expect(retry.params.retry_preparation).toBeUndefined()
  })
  it.each(['preparing','entitled'])('refuses a changed original operation during %s',async state=>{
   vi.useFakeTimers();const f=fixture();await f.send();await f.bridge.review();let calls=0
