@@ -343,49 +343,91 @@ pub(crate) async fn purchase_film_credit(
     max_wallet_debit: u64,
     consent: Option<&PurchaseConsent>,
     transport: &impl PurchaseTransport,
+    authorization: &crate::wallet::ecash::FreshPaymentAuthorization,
 ) -> Result<ReadyPurchase> {
     offer.validate()?;
-    anyhow::ensure!(offer.content_id.starts_with("metered_") && offer.viewing_seconds.is_none()
-        && offer.buyer_did == buyer && offer.seller_did == transport.seller_did()
-        && buyer != transport.seller_did(), "Original metered credit identity changed");
+    anyhow::ensure!(
+        offer.content_id.starts_with("metered_")
+            && offer.viewing_seconds.is_none()
+            && offer.buyer_did == buyer
+            && offer.seller_did == transport.seller_did()
+            && buyer != transport.seller_did(),
+        "Original metered credit identity changed"
+    );
     let original = {
         let journal = Journal::open(data_dir).await?;
         let record = journal.buyer(&offer.id).await?;
         let envelope = journal.protocol_envelope("buyer", &offer.id).await?;
         if let Some(record) = record {
             let envelope = envelope.context("Original credit payment shape missing")?;
-            anyhow::ensure!(envelope.offer == *offer && envelope.contract()? == record.contract
-                && record.external_token().is_none(), "Original credit payment changed");
-            if record.phase == BuyerPhase::Cancelled { return Ok(ReadyPurchase::Cancelled { operation_id:offer.id.clone() }); }
-            let plan = journal.buyer_plan(&offer.id).await?.context("Original credit wallet plan missing")?;
-            anyhow::ensure!(plan.wallet_debit_sats <= max_wallet_debit && plan.fee_plan == envelope.fee_plan, "Original credit exceeds allowance");
+            anyhow::ensure!(
+                envelope.offer == *offer
+                    && envelope.contract()? == record.contract
+                    && record.external_token().is_none(),
+                "Original credit payment changed"
+            );
+            if record.phase == BuyerPhase::Cancelled {
+                return Ok(ReadyPurchase::Cancelled {
+                    operation_id: offer.id.clone(),
+                });
+            }
+            let plan = journal
+                .buyer_plan(&offer.id)
+                .await?
+                .context("Original credit wallet plan missing")?;
+            anyhow::ensure!(
+                plan.wallet_debit_sats <= max_wallet_debit && plan.fee_plan == envelope.fee_plan,
+                "Original credit exceeds allowance"
+            );
             let commitment = envelope.commitment()?;
             if let Some(consent) = consent {
-                anyhow::ensure!(consent.operation_id == offer.id && consent.envelope_sha256 == commitment
-                    && consent.wallet_debit_sats == plan.wallet_debit_sats, "Original credit allowance changed");
+                anyhow::ensure!(
+                    consent.operation_id == offer.id
+                        && consent.envelope_sha256 == commitment
+                        && consent.wallet_debit_sats == plan.wallet_debit_sats,
+                    "Original credit allowance changed"
+                );
             } else {
                 // Even accepted/settled recovery first exposes the retained fee
                 // plan so the film ledger durably reserves it before dispatch.
                 return Ok(ReadyPurchase::AwaitingConfirmation {
-                    operation_id:offer.id.clone(), envelope_sha256:commitment,
-                    gross_token_sats:record.contract.gross_token_sats, seller_net_sats:record.contract.minimum_net_sats,
-                    wallet_debit_sats:plan.wallet_debit_sats, redemption_fee_sats:plan.fee_plan.fee_sats,
-                    expires_at:record.contract.expires_at, network:offer.network, mint_url:offer.mint_url.clone(),
+                    operation_id: offer.id.clone(),
+                    envelope_sha256: commitment,
+                    gross_token_sats: record.contract.gross_token_sats,
+                    seller_net_sats: record.contract.minimum_net_sats,
+                    wallet_debit_sats: plan.wallet_debit_sats,
+                    redemption_fee_sats: plan.fee_plan.fee_sats,
+                    expires_at: record.contract.expires_at,
+                    network: offer.network,
+                    mint_url: offer.mint_url.clone(),
                 });
             }
             if let Some(receipt) = record.receipt() {
-                return Ok(ReadyPurchase::Entitlement { contract:record.contract.clone(), receipt:receipt.clone() });
+                return Ok(ReadyPurchase::Entitlement {
+                    contract: record.contract.clone(),
+                    receipt: receipt.clone(),
+                });
             }
             Some(envelope)
         } else {
-            anyhow::ensure!(consent.is_none(), "Recover original credit intent before confirmation");
+            anyhow::ensure!(
+                consent.is_none(),
+                "Recover original credit intent before confirmation"
+            );
             let plan = journal.buyer_plan(&offer.id).await?;
             if let Some(plan) = plan {
                 // persist_intent writes plan, envelope, then buyer record. A
                 // crash between those writes resumes this same UUID/plan.
-                let original = envelope.unwrap_or_else(|| Envelope { offer:offer.clone(), fee_plan:plan.fee_plan.clone() });
-                anyhow::ensure!(original.offer == *offer && original.fee_plan == plan.fee_plan
-                    && plan.wallet_debit_sats <= max_wallet_debit, "Original credit preparation changed");
+                let original = envelope.unwrap_or_else(|| Envelope {
+                    offer: offer.clone(),
+                    fee_plan: plan.fee_plan.clone(),
+                });
+                anyhow::ensure!(
+                    original.offer == *offer
+                        && original.fee_plan == plan.fee_plan
+                        && plan.wallet_debit_sats <= max_wallet_debit,
+                    "Original credit preparation changed"
+                );
                 drop(journal);
                 purchase_plan::persist_metered_intent(data_dir, &original, &plan).await?;
                 Some(original)
@@ -395,13 +437,25 @@ pub(crate) async fn purchase_film_credit(
             }
         }
     };
-    let envelope = if let Some(envelope) = original { envelope } else {
-        let plan = purchase_plan::prepare(data_dir, &offer.mint_url, offer.network, offer.seller_net_sats, max_wallet_debit).await?;
-        let envelope = Envelope { offer:offer.clone(), fee_plan:plan.fee_plan.clone() };
+    let envelope = if let Some(envelope) = original {
+        envelope
+    } else {
+        let plan = purchase_plan::prepare(
+            data_dir,
+            &offer.mint_url,
+            offer.network,
+            offer.seller_net_sats,
+            max_wallet_debit,
+        )
+        .await?;
+        let envelope = Envelope {
+            offer: offer.clone(),
+            fee_plan: plan.fee_plan.clone(),
+        };
         purchase_plan::persist_metered_intent(data_dir, &envelope, &plan).await?;
         envelope
     };
-    execute_envelope(data_dir, envelope, consent, transport).await
+    execute_envelope_authorized(data_dir, envelope, consent, transport, Some(authorization)).await
 }
 
 async fn execute_envelope(
@@ -409,6 +463,16 @@ async fn execute_envelope(
     envelope: Envelope,
     consent: Option<&PurchaseConsent>,
     transport: &impl PurchaseTransport,
+) -> Result<ReadyPurchase> {
+    execute_envelope_authorized(data_dir, envelope, consent, transport, None).await
+}
+
+async fn execute_envelope_authorized(
+    data_dir: &Path,
+    envelope: Envelope,
+    consent: Option<&PurchaseConsent>,
+    transport: &impl PurchaseTransport,
+    authorization: Option<&crate::wallet::ecash::FreshPaymentAuthorization>,
 ) -> Result<ReadyPurchase> {
     let contract = envelope.contract()?;
     let (phase, plan) = {
@@ -459,6 +523,7 @@ async fn execute_envelope(
     // Replaying a prepared send journal never selects fresh wallet proofs.
     purchase_plan::persist(data_dir, &contract, &plan).await?;
     if phase == BuyerPhase::Intent {
+        crate::wallet::ecash::require_fresh_payment_authorization(authorization).await?;
         let accepted = transport.accept(&envelope).await?;
         anyhow::ensure!(
             accepted.envelope_sha256 == envelope.commitment()?,
@@ -485,10 +550,11 @@ async fn execute_envelope(
     };
     // Planned executor performs fresh-post keyset/fee validation at the wallet
     // mutation boundary; original committed/restore results recover before expiry.
-    let token = crate::content_purchase_executor::prepare_buyer_token_planned(
+    let token = crate::content_purchase_executor::prepare_buyer_token_planned_authorized(
         data_dir,
         &contract,
         &envelope.fee_plan,
+        authorization,
     )
     .await?;
     envelope.fee_plan.validate_token(&token)?;

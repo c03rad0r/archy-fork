@@ -1850,6 +1850,7 @@ async fn purchase_expiring_during_mint_preflight_never_reserves_or_posts_swap() 
         Some(2000),
         || clock.load(Ordering::SeqCst),
         None,
+        None,
     )
     .await
     .unwrap_err();
@@ -2896,54 +2897,298 @@ async fn unconfirmed_quote_can_cancel_and_requote_without_exposing_wallet_funds(
 mod process_fixture;
 
 #[tokio::test]
+async fn stopped_film_cannot_dispatch_after_mint_preflight() {
+    let mint = Mint::start(0, None).await;
+    let root = mint.wallet().await;
+    let mut wallet = load_wallet(root.path()).await.unwrap();
+    wallet.add_proofs(&mint.url, vec![proof(ACTIVE, 8)]);
+    save_wallet(root.path(), &wallet).await.unwrap();
+    let checks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let authorization = {
+        let checks = checks.clone();
+        move || -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>> {
+            checks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async { false })
+        }
+    };
+    let error = send_token_recoverable_with_deadline(
+        root.path(),
+        &uuid::Uuid::new_v4().to_string(),
+        EcashNetwork::Mainnet,
+        &mint.url,
+        4,
+        &"ab".repeat(32),
+        None,
+        || 1000,
+        None,
+        Some(&authorization),
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("Film playback stopped"));
+    assert_eq!(checks.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(
+        mint.requests.lock().unwrap().is_empty(),
+        "no fresh swap POST after stop"
+    );
+    assert!(load_wallet(root.path())
+        .await
+        .unwrap()
+        .transactions
+        .is_empty());
+}
+
+#[tokio::test]
 async fn film_credit_caller_reuses_unknown_uuid_and_allows_separate_credits_for_one_film() {
-    use crate::content_purchase_caller::{purchase_film_credit,PurchaseConsent,ReadyPurchase};
+    use crate::content_purchase_caller::{purchase_film_credit, PurchaseConsent, ReadyPurchase};
     use std::sync::atomic::AtomicBool;
-    let mint=Mint::start(0,None).await;let buyer=tempfile::tempdir().unwrap();let seller=mint.wallet().await;
-    let buyer_did=crate::identity::did_key_from_pubkey_hex(&hex::encode([1u8;32])).unwrap();
-    let seller_did=crate::identity::did_key_from_pubkey_hex(&hex::encode([2u8;32])).unwrap();
-    let mut wallet=WalletState::default();wallet.mint_url=mint.url.clone();wallet.add_proofs(&mint.url,vec![proof(ACTIVE,8)]);save_wallet(buyer.path(),&wallet).await.unwrap();
-    let mut wallet=WalletState::default();wallet.mint_url=mint.url.clone();save_wallet(seller.path(),&wallet).await.unwrap();
-    let now=chrono::Utc::now().timestamp();let content=format!("metered_{}","ab".repeat(32));
-    let mut transport=PurchaseTestTransport{seller_root:seller.path().into(),template:crate::content_purchase_protocol::Offer{
-        id:uuid::Uuid::new_v4().to_string(),buyer_did:buyer_did.clone(),seller_did:seller_did.clone(),content_id:content.clone(),
-        filename:content.clone(),mime_type:"video/mp2t".into(),content_sha256:"cd".repeat(32),content_size:16,viewing_seconds:None,
-        terms_sha256:"ef".repeat(32),network:EcashNetwork::Mainnet,mint_url:mint.url.clone(),seller_net_sats:4,offered_at:now,expires_at:now+300},
-        lose_offer:AtomicBool::new(false),lose_accept:AtomicBool::new(true),lose_settle:AtomicBool::new(true),offers:Default::default()};
-    let mut ids=Vec::new();
+    let mint = Mint::start(0, None).await;
+    let buyer = tempfile::tempdir().unwrap();
+    let seller = mint.wallet().await;
+    let buyer_did = crate::identity::did_key_from_pubkey_hex(&hex::encode([1u8; 32])).unwrap();
+    let seller_did = crate::identity::did_key_from_pubkey_hex(&hex::encode([2u8; 32])).unwrap();
+    let mut wallet = WalletState::default();
+    wallet.mint_url = mint.url.clone();
+    wallet.add_proofs(&mint.url, vec![proof(ACTIVE, 8)]);
+    save_wallet(buyer.path(), &wallet).await.unwrap();
+    let mut wallet = WalletState::default();
+    wallet.mint_url = mint.url.clone();
+    save_wallet(seller.path(), &wallet).await.unwrap();
+    let now = chrono::Utc::now().timestamp();
+    let content = format!("metered_{}", "ab".repeat(32));
+    let mut transport = PurchaseTestTransport {
+        seller_root: seller.path().into(),
+        template: crate::content_purchase_protocol::Offer {
+            id: uuid::Uuid::new_v4().to_string(),
+            buyer_did: buyer_did.clone(),
+            seller_did: seller_did.clone(),
+            content_id: content.clone(),
+            filename: content.clone(),
+            mime_type: "video/mp2t".into(),
+            content_sha256: "cd".repeat(32),
+            content_size: 16,
+            viewing_seconds: None,
+            terms_sha256: "ef".repeat(32),
+            network: EcashNetwork::Mainnet,
+            mint_url: mint.url.clone(),
+            seller_net_sats: 4,
+            offered_at: now,
+            expires_at: now + 300,
+        },
+        lose_offer: AtomicBool::new(false),
+        lose_accept: AtomicBool::new(true),
+        lose_settle: AtomicBool::new(true),
+        offers: Default::default(),
+    };
+    let active = Arc::new(AtomicBool::new(true));
+    let authorization = {
+        let active = active.clone();
+        move || -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>> {
+            let active = active.clone();
+            Box::pin(async move { active.load(std::sync::atomic::Ordering::SeqCst) })
+        }
+    };
+    let mut ids = Vec::new();
     for step in 0..2 {
-        transport.template.id=uuid::Uuid::new_v4().to_string();let offer=transport.template.clone();ids.push(offer.id.clone());
-        crate::content_purchase_protocol::save_offer(seller.path(),&offer,&buyer_did,now).await.unwrap();
-        let before=load_wallet(buyer.path()).await.unwrap().balance();
+        active.store(true, std::sync::atomic::Ordering::SeqCst);
+        transport.template.id = uuid::Uuid::new_v4().to_string();
+        let offer = transport.template.clone();
+        ids.push(offer.id.clone());
+        crate::content_purchase_protocol::save_offer(seller.path(), &offer, &buyer_did, now)
+            .await
+            .unwrap();
+        let before = load_wallet(buyer.path()).await.unwrap().balance();
         // Simulate process death between persist_intent's durable writes:
         // first credit has only its plan, second also has its envelope.
-        let plan=crate::wallet::purchase_plan::prepare(buyer.path(),&mint.url,EcashNetwork::Mainnet,4,4).await.unwrap();
+        let plan = crate::wallet::purchase_plan::prepare(
+            buyer.path(),
+            &mint.url,
+            EcashNetwork::Mainnet,
+            4,
+            4,
+        )
+        .await
+        .unwrap();
         {
-            let journal=crate::content_purchase::Journal::open(buyer.path()).await.unwrap();
-            journal.save_buyer_plan(&offer.id,&plan).await.unwrap();
-            if step==1 {journal.save_protocol_envelope("buyer",&crate::content_purchase_protocol::Envelope{offer:offer.clone(),fee_plan:plan.fee_plan.clone()}).await.unwrap();}
+            let journal = crate::content_purchase::Journal::open(buyer.path())
+                .await
+                .unwrap();
+            journal.save_buyer_plan(&offer.id, &plan).await.unwrap();
+            if step == 1 {
+                journal
+                    .save_protocol_envelope(
+                        "buyer",
+                        &crate::content_purchase_protocol::Envelope {
+                            offer: offer.clone(),
+                            fee_plan: plan.fee_plan.clone(),
+                        },
+                    )
+                    .await
+                    .unwrap();
+            }
         }
-        let quote=purchase_film_credit(buyer.path(),&buyer_did,&offer,4,None,&transport).await.unwrap();
-        let consent=match quote {ReadyPurchase::AwaitingConfirmation{operation_id,envelope_sha256,wallet_debit_sats,..}=>PurchaseConsent{operation_id,envelope_sha256,wallet_debit_sats},_=>panic!("Credit spent before allowance reservation")};
-        assert_eq!(consent.operation_id,offer.id);assert_eq!(consent.wallet_debit_sats,4);assert_eq!(load_wallet(buyer.path()).await.unwrap().balance(),before);
-        if step==0 {
-            let error=purchase_film_credit(buyer.path(),&buyer_did,&offer,4,Some(&consent),&transport).await.err().unwrap();assert!(error.to_string().contains("Lost acceptance"));
-            assert_eq!(load_wallet(buyer.path()).await.unwrap().balance(),before);
-            let error=purchase_film_credit(buyer.path(),&buyer_did,&offer,4,Some(&consent),&transport).await.err().unwrap();assert!(error.to_string().contains("after settlement"));
+        let quote = purchase_film_credit(
+            buyer.path(),
+            &buyer_did,
+            &offer,
+            4,
+            None,
+            &transport,
+            &authorization,
+        )
+        .await
+        .unwrap();
+        let consent = match quote {
+            ReadyPurchase::AwaitingConfirmation {
+                operation_id,
+                envelope_sha256,
+                wallet_debit_sats,
+                ..
+            } => PurchaseConsent {
+                operation_id,
+                envelope_sha256,
+                wallet_debit_sats,
+            },
+            _ => panic!("Credit spent before allowance reservation"),
+        };
+        assert_eq!(consent.operation_id, offer.id);
+        assert_eq!(consent.wallet_debit_sats, 4);
+        assert_eq!(load_wallet(buyer.path()).await.unwrap().balance(), before);
+        if step == 0 {
+            // A deterministic barrier lets Stop win after the quote has been
+            // retained but before seller acceptance / fresh wallet dispatch.
+            let entered = Arc::new(tokio::sync::Notify::new());
+            let release = Arc::new(tokio::sync::Notify::new());
+            let stopped_authorization = {
+                let entered = entered.clone();
+                let release = release.clone();
+                let active = active.clone();
+                move || -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>> {
+                    let entered = entered.clone();
+                    let release = release.clone();
+                    let active = active.clone();
+                    Box::pin(async move {
+                        entered.notify_one();
+                        release.notified().await;
+                        active.load(std::sync::atomic::Ordering::SeqCst)
+                    })
+                }
+            };
+            let (stopped, ()) = tokio::join!(
+                purchase_film_credit(
+                    buyer.path(),
+                    &buyer_did,
+                    &offer,
+                    4,
+                    Some(&consent),
+                    &transport,
+                    &stopped_authorization
+                ),
+                async {
+                    entered.notified().await;
+                    active.store(false, std::sync::atomic::Ordering::SeqCst);
+                    release.notify_one();
+                }
+            );
+            assert!(stopped
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("Film playback stopped"));
+            assert!(
+                transport
+                    .lose_accept
+                    .load(std::sync::atomic::Ordering::SeqCst),
+                "stopped quote must not invoke seller acceptance"
+            );
+            assert!(
+                mint.requests.lock().unwrap().is_empty(),
+                "stopped quote must not dispatch a mint payment"
+            );
+            assert_eq!(load_wallet(buyer.path()).await.unwrap().balance(), before);
+            active.store(true, std::sync::atomic::Ordering::SeqCst);
+            let error = purchase_film_credit(
+                buyer.path(),
+                &buyer_did,
+                &offer,
+                4,
+                Some(&consent),
+                &transport,
+                &authorization,
+            )
+            .await
+            .err()
+            .unwrap();
+            assert!(error.to_string().contains("Lost acceptance"));
+            assert_eq!(load_wallet(buyer.path()).await.unwrap().balance(), before);
+            let error = purchase_film_credit(
+                buyer.path(),
+                &buyer_did,
+                &offer,
+                4,
+                Some(&consent),
+                &transport,
+                &authorization,
+            )
+            .await
+            .err()
+            .unwrap();
+            assert!(error.to_string().contains("after settlement"));
+            active.store(false, std::sync::atomic::Ordering::SeqCst);
             // An unknown outcome must expose the SAME original fee reservation
             // without making another mint dispatch or selecting a fresh UUID.
-            let calls=mint.requests.lock().unwrap().len();
-            let pending=purchase_film_credit(buyer.path(),&buyer_did,&offer,4,None,&transport).await.unwrap();
-            assert!(matches!(pending,ReadyPurchase::AwaitingConfirmation{operation_id,..} if operation_id==offer.id));
-            assert_eq!(mint.requests.lock().unwrap().len(),calls);
+            let calls = mint.requests.lock().unwrap().len();
+            let pending = purchase_film_credit(
+                buyer.path(),
+                &buyer_did,
+                &offer,
+                4,
+                None,
+                &transport,
+                &authorization,
+            )
+            .await
+            .unwrap();
+            assert!(
+                matches!(pending,ReadyPurchase::AwaitingConfirmation{operation_id,..} if operation_id==offer.id)
+            );
+            assert_eq!(mint.requests.lock().unwrap().len(), calls);
         }
-        assert!(matches!(purchase_film_credit(buyer.path(),&buyer_did,&offer,4,Some(&consent),&transport).await.unwrap(),ReadyPurchase::Entitlement{contract,..} if contract.id==offer.id));
-        let calls=mint.requests.lock().unwrap().len();
-        assert!(matches!(purchase_film_credit(buyer.path(),&buyer_did,&offer,4,Some(&consent),&transport).await.unwrap(),ReadyPurchase::Entitlement{..}));
-        assert_eq!(mint.requests.lock().unwrap().len(),calls);
-        assert_eq!(load_wallet(buyer.path()).await.unwrap().balance(),before-4);
+        assert!(
+            matches!(purchase_film_credit(buyer.path(),&buyer_did,&offer,4,Some(&consent),&transport, &authorization).await.unwrap(),ReadyPurchase::Entitlement{contract,..} if contract.id==offer.id)
+        );
+        let calls = mint.requests.lock().unwrap().len();
+        assert!(matches!(
+            purchase_film_credit(
+                buyer.path(),
+                &buyer_did,
+                &offer,
+                4,
+                Some(&consent),
+                &transport,
+                &authorization
+            )
+            .await
+            .unwrap(),
+            ReadyPurchase::Entitlement { .. }
+        ));
+        assert_eq!(mint.requests.lock().unwrap().len(), calls);
+        assert_eq!(
+            load_wallet(buyer.path()).await.unwrap().balance(),
+            before - 4
+        );
     }
-    assert_ne!(ids[0],ids[1]);assert!(transport.offers.lock().unwrap().is_empty());
-    assert_eq!(crate::content_purchase::Journal::open(buyer.path()).await.unwrap().find_buyers(&buyer_did,&seller_did,&content).await.unwrap().len(),2);
-    assert_eq!(load_wallet(seller.path()).await.unwrap().balance(),8);
+    assert_ne!(ids[0], ids[1]);
+    assert!(transport.offers.lock().unwrap().is_empty());
+    assert_eq!(
+        crate::content_purchase::Journal::open(buyer.path())
+            .await
+            .unwrap()
+            .find_buyers(&buyer_did, &seller_did, &content)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(load_wallet(seller.path()).await.unwrap().balance(), 8);
 }

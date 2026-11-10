@@ -7,10 +7,7 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use hyper::{Body, HeaderMap, Response};
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc, OnceLock,
-};
+use std::sync::{atomic::Ordering, Arc, OnceLock};
 impl ApiHandler {
     pub(super) async fn handle_local_film(
         &self,
@@ -62,10 +59,28 @@ impl ApiHandler {
         let runtime = tokio::runtime::Handle::current();
         let sessions = self.session_store.clone();
         let token = session.clone();
+        let handle = handle.to_owned();
         let bytes = tokio::task::spawn_blocking(move || {
             runtime.block_on(async move {
                 let _permit = permit;
-                let cancelled = AtomicBool::new(false);
+                let authorization = {
+                    let active = e.active.clone();
+                    let context = e.context.clone();
+                    let sessions = sessions.clone();
+                    let token = token.clone();
+                    move || -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>> {
+                        let active = active.clone();
+                        let context = context.clone();
+                        let sessions = sessions.clone();
+                        let token = token.clone();
+                        let handle = handle.clone();
+                        Box::pin(async move {
+                            sessions.validate(&token).await
+                                && film_sessions::lookup(&handle, &token, &context).is_ok()
+                                && active.load(Ordering::SeqCst)
+                        })
+                    }
+                };
                 let a = &e.allowance;
                 let store = Store::open(
                     &data,
@@ -74,7 +89,7 @@ impl ApiHandler {
                     &a.receipt.manifest_sha256,
                     &Limits {
                         max_bytes: 256 * 1024 * 1024,
-                        cancelled: &cancelled,
+                        cancelled: &e.cancelled,
                     },
                 )?;
                 anyhow::ensure!(
@@ -83,7 +98,7 @@ impl ApiHandler {
                 );
                 let transport = FipsPurchaseTransport::load(data.clone(), e.onion.clone()).await?;
                 let bytes = store
-                    .fetch_segment(&data, index, &e.publication, &transport)
+                    .fetch_segment(&data, index, &e.publication, &transport, &authorization)
                     .await?;
                 anyhow::ensure!(
                     e.active.load(Ordering::SeqCst) && sessions.validate(&token).await,

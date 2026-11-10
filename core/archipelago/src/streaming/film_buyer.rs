@@ -387,6 +387,7 @@ impl Store {
         credit: Credit,
         offer: Offer,
         transport: &impl PurchaseTransport,
+        authorization: &crate::wallet::ecash::FreshPaymentAuthorization,
     ) -> Result<ReadyPurchase> {
         let mut ledger = self
             .load()?
@@ -440,6 +441,7 @@ impl Store {
             available,
             None,
             transport,
+            authorization,
         )
         .await?;
         let outcome = if let ReadyPurchase::AwaitingConfirmation {
@@ -471,6 +473,7 @@ impl Store {
                 wallet_debit_sats,
                 Some(&consent),
                 transport,
+                authorization,
             )
             .await?
         } else {
@@ -501,6 +504,7 @@ impl Store {
         index: usize,
         publication: &super::film_publication::Publication,
         transport: &crate::content_purchase_transport::FipsPurchaseTransport,
+        authorization: &crate::wallet::ecash::FreshPaymentAuthorization,
     ) -> Result<Vec<u8>> {
         let ledger = self
             .load()?
@@ -517,6 +521,7 @@ impl Store {
                     pending.credit.clone(),
                     pending.offer.clone(),
                     transport,
+                    authorization,
                 )
                 .await?;
             anyhow::ensure!(
@@ -543,7 +548,7 @@ impl Store {
             super::film_publication::Quote::Ready { .. } => {}
             super::film_publication::Quote::Payment { credit, offer, .. } => {
                 let result = self
-                    .pay_credit(data, index, credit, offer, transport)
+                    .pay_credit(data, index, credit, offer, transport, authorization)
                     .await?;
                 anyhow::ensure!(
                     matches!(result, ReadyPurchase::Entitlement { .. }),
@@ -873,6 +878,7 @@ mod tests {
         assert!(!playlist.contains("KEY"));
         sessions::stop(&handle, "original-session", &context).unwrap();
         assert!(!active.active.load(Ordering::SeqCst));
+        assert!(active.cancelled.load(Ordering::SeqCst));
     }
     #[tokio::test]
     async fn film_buyer_rejects_foreign_scope_and_changed_mint_or_manifest() {

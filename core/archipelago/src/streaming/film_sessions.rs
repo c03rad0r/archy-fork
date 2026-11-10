@@ -20,6 +20,7 @@ pub(crate) struct Entry {
     session: blake3::Hash,
     until: Instant,
     pub active: Arc<AtomicBool>,
+    pub cancelled: Arc<AtomicBool>,
     pub approved: bool,
 }
 fn entries() -> &'static Mutex<HashMap<String, Entry>> {
@@ -51,6 +52,7 @@ pub(crate) fn issue(
             session: blake3::hash(session.as_bytes()),
             until: Instant::now() + Duration::from_secs(86400),
             active: Arc::new(AtomicBool::new(false)),
+            cancelled: Arc::new(AtomicBool::new(true)),
             approved: false,
         },
     );
@@ -76,12 +78,14 @@ pub(crate) fn activate(handle: &str, session: &str, context: &InstalledAppContex
         .map_err(|_| anyhow::anyhow!("Film sessions unavailable"))?;
     let e = map.get_mut(handle).context("Film session missing")?;
     e.approved = true;
+    e.cancelled.store(false, Ordering::SeqCst);
     e.active.store(true, Ordering::SeqCst);
     Ok(())
 }
 pub(crate) fn stop(handle: &str, session: &str, context: &InstalledAppContext) -> Result<()> {
     let e = lookup(handle, session, context)?;
     e.active.store(false, Ordering::SeqCst);
+    e.cancelled.store(true, Ordering::SeqCst);
     Ok(())
 }
 pub(crate) fn playlist(e: &Entry) -> Result<String> {

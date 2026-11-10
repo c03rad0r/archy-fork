@@ -861,6 +861,7 @@ pub async fn send_token_recoverable(
         None,
         || chrono::Utc::now().timestamp(),
         None,
+        None,
     )
     .await
 }
@@ -888,6 +889,7 @@ pub async fn send_token_recoverable_before(
         Some(expires_at),
         || chrono::Utc::now().timestamp(),
         None,
+        None,
     )
     .await
 }
@@ -898,6 +900,20 @@ fn ensure_fresh_payment_allowed(expires_at: Option<i64>, now: i64) -> Result<()>
     );
     Ok(())
 }
+/// Live permission is checked only before a new wallet dispatch. Recovery of an
+/// already returned mint result must remain possible after playback stops.
+pub(crate) type FreshPaymentAuthorization =
+    dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>> + Send + Sync;
+
+pub(crate) async fn require_fresh_payment_authorization(
+    authorization: Option<&FreshPaymentAuthorization>,
+) -> Result<()> {
+    if let Some(authorization) = authorization {
+        anyhow::ensure!(authorization().await, "Film playback stopped");
+    }
+    Ok(())
+}
+
 async fn send_token_recoverable_with_deadline(
     data_dir: &Path,
     operation_id: &str,
@@ -908,6 +924,7 @@ async fn send_token_recoverable_with_deadline(
     expires_at: Option<i64>,
     now: impl Fn() -> i64 + Send + Sync,
     plan: Option<&super::purchase_fee_plan::FeePlan>,
+    authorization: Option<&FreshPaymentAuthorization>,
 ) -> Result<String> {
     use super::send_journal::{Binding, Journal, Outcome, Phase, Request};
     let held = super::mutation::guard(data_dir).await?;
@@ -999,6 +1016,7 @@ async fn send_token_recoverable_with_deadline(
                 plan.verify_mint_keysets(&MintClient::new(mint_url)?.get_keysets().await?, false)?;
             }
             ensure_fresh_payment_allowed(expires_at, now())?;
+            require_fresh_payment_authorization(authorization).await?;
             (proofs.clone(), vec![])
         }
         Request::Swap(prepared) => {
@@ -1030,7 +1048,10 @@ async fn send_token_recoverable_with_deadline(
                     plan.verify_mint_keysets(&client.get_keysets().await?, true)?;
                 }
                 ensure_fresh_payment_allowed(expires_at, now())?;
+                require_fresh_payment_authorization(authorization).await?;
                 journal.mark_dispatched(&binding).await?;
+                // Stop may arrive while the dispatch marker is being synced.
+                require_fresh_payment_authorization(authorization).await?;
                 client.execute_prepared_swap(prepared).await.map_err(|_| anyhow::anyhow!(
                     "The mint did not confirm this payment; retry this same operation to recover it"))?
             };
@@ -1076,6 +1097,15 @@ pub(crate) async fn send_token_preplanned_before(
     contract: &crate::content_purchase::Contract,
     plan: &super::purchase_fee_plan::FeePlan,
 ) -> Result<String> {
+    send_token_preplanned_authorized(data_dir, contract, plan, None).await
+}
+
+pub(crate) async fn send_token_preplanned_authorized(
+    data_dir: &Path,
+    contract: &crate::content_purchase::Contract,
+    plan: &super::purchase_fee_plan::FeePlan,
+    authorization: Option<&FreshPaymentAuthorization>,
+) -> Result<String> {
     send_token_recoverable_with_deadline(
         data_dir,
         &contract.id,
@@ -1086,6 +1116,7 @@ pub(crate) async fn send_token_preplanned_before(
         Some(contract.expires_at),
         || chrono::Utc::now().timestamp(),
         Some(plan),
+        authorization,
     )
     .await
 }
