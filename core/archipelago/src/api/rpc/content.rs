@@ -37,7 +37,7 @@ fn indeehub_peer_summary(
     }))
 }
 
-fn parse_content_access(params: &serde_json::Value) -> Result<AccessControl> {
+pub(super) fn parse_content_access(params: &serde_json::Value) -> Result<AccessControl> {
     let access_type = match params.get("access") {
         None => "free",
         Some(value) => value.as_str().context("Invalid access type")?,
@@ -82,7 +82,10 @@ fn parse_content_access(params: &serde_json::Value) -> Result<AccessControl> {
     }
 }
 
-fn parse_content_availability(params: &serde_json::Value, default: &str) -> Result<Availability> {
+pub(super) fn parse_content_availability(
+    params: &serde_json::Value,
+    default: &str,
+) -> Result<Availability> {
     let availability_type = match params.get("availability") {
         None => default,
         Some(value) => value.as_str().context("Invalid availability")?,

@@ -1,7 +1,7 @@
 <template>
   <div class="lg:col-span-2 space-y-6">
     <!-- Screenshots Gallery -->
-    <div v-if="screenshots.length > 0" class="glass-card p-6">
+    <div class="glass-card p-6">
       <h2 class="text-2xl font-bold text-white mb-4">{{ t('appDetails.screenshots') }}</h2>
       <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
         <img
@@ -12,7 +12,15 @@
           class="aspect-video w-full rounded-xl border border-white/10 object-cover"
           loading="lazy"
         />
+        <template v-if="screenshots.length === 0">
+          <div v-for="index in 2" :key="index" class="screenshot-placeholder aspect-video rounded-xl border border-white/10 bg-white/5 flex items-center justify-center" aria-hidden="true">
+            <svg class="w-12 h-12 text-white/20" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M4 3h16a1 1 0 011 1v16a1 1 0 01-1 1H4a1 1 0 01-1-1V4a1 1 0 011-1zm-1 13l5-5 4 4 3-3 6 6M16 7h.01" />
+            </svg>
+          </div>
+        </template>
       </div>
+      <p v-if="screenshots.length === 0" class="text-sm text-white/40 mt-4">{{ t('appDetails.screenshotPlaceholder') }}</p>
     </div>
 
     <!-- Bitcoin Sync Warning (for dependent apps) -->

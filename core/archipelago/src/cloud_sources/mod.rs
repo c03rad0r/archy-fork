@@ -1,8 +1,12 @@
-//! Account-scoped, read-only Cloud adapters. No File Browser dependency.
+//! Account-scoped Cloud adapters. No File Browser dependency.
 //! Connections must be resolved from an installed runtime by the authenticated
 //! caller; neither an arbitrary upstream URL nor a filesystem path is accepted.
+pub(crate) mod automatic;
 pub(crate) mod handles;
 mod immich;
+#[cfg(test)]
+mod mutation_tests;
+pub(crate) mod mutations;
 mod nextcloud;
 pub(crate) mod origin;
 mod store;
@@ -59,6 +63,8 @@ pub(crate) struct SourceItem {
     pub directory: bool,
     pub preview: bool,
     pub download: bool,
+    #[serde(default)]
+    pub deletable: bool,
 }
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct SourceAlbum {
@@ -69,6 +75,7 @@ pub(crate) struct SourceAlbum {
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct SourcePage {
     pub items: Vec<SourceItem>,
+    pub upload: bool,
     pub next_page: Option<u32>,
     /// Nextcloud full-listing fingerprint; required for subsequent pages.
     pub listing_revision: Option<String>,
@@ -206,6 +213,9 @@ pub(crate) async fn disconnect(data_dir: &Path, connection: &str) -> Result<()> 
     let _mutation = CONNECTION_MUTATION
         .try_lock()
         .context("Another Cloud connection change is in progress")?;
+    if let Ok(record) = store::load_connection(data_dir, connection).await {
+        store::set_automatic_disabled(data_dir, record.identity.kind, true).await?;
+    }
     store::remove(data_dir, connection).await
 }
 

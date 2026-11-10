@@ -36,6 +36,13 @@ class PublicationTests(unittest.TestCase):
                              signed_by=p.RELEASE_ROOT, signature='forged',
                              components=[dict(name='archipelago', sha256=p.digest(self.backend.read_bytes()),
                                               size_bytes=self.backend.stat().st_size)])
+        self.manifest['application_update'] = {'version': 2, 'mode': 'signed-application-runtime'}
+        self.manifest['components'].append(dict(
+            name=f'archipelago-frontend-{self.version}.tar.gz',
+            sha256=p.digest(b'fixture frontend'), size_bytes=len(b'fixture frontend')))
+        for component in self.manifest['components']:
+            component['new_version'] = self.version
+            component['download_url'] = f"https://release.example.invalid/v{self.version}/{component['name']}"
         self.document.write_text(json.dumps(self.manifest))
         # /usr/bin/false is an explicitly rejecting fixture authority, not a
         # production verifier. Only protected input reads are replaced in tests.

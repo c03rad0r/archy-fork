@@ -1,3 +1,5 @@
+import { useCloudStore } from './cloud'
+import { useCloudSourcesStore } from './cloudSources'
 // Authentication store — login, logout, session management
 
 import { defineStore } from 'pinia'
@@ -155,6 +157,8 @@ export const useAuthStore = defineStore('auth', () => {
       // whether the server-side logout RPC succeeded — a failed remote
       // logout must not leave a locally-cached payload behind (T-02-02).
       useResourcesStore().clearAll()
+      useCloudSourcesStore().reset()
+      useCloudStore().reset()
       --pendingLogouts
     }
   }

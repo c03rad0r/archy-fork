@@ -13,6 +13,7 @@ const i18n = createI18n({
         about: 'About {name}',
         features: 'Features',
         screenshots: 'Screenshots',
+        screenshotPlaceholder: 'Screenshot placeholders - images coming soon',
       },
     },
   },
@@ -59,10 +60,11 @@ function mountContent(pkg: PackageDataEntry) {
 }
 
 describe('AppContentSection', () => {
-  it('does not show screenshot placeholders when no screenshots exist', () => {
+  it('shows screenshot placeholders when no screenshots exist', () => {
     const wrapper = mountContent(packageData())
 
-    expect(wrapper.text()).not.toContain('Screenshots')
+    expect(wrapper.text()).toContain('Screenshots')
+    expect(wrapper.findAll('.screenshot-placeholder')).toHaveLength(2)
     expect(wrapper.findAll('img')).toHaveLength(0)
   })
 
@@ -82,6 +84,7 @@ describe('AppContentSection', () => {
 
     expect(wrapper.text()).toContain('Screenshots')
     expect(images).toHaveLength(2)
+    expect(wrapper.findAll('.screenshot-placeholder')).toHaveLength(0)
     expect(images[0]?.attributes('src')).toBe('/assets/screenshots/example-dashboard.png')
     expect(images[0]?.attributes('alt')).toBe('Example screenshot 1')
     expect(images[1]?.attributes('src')).toBe('/assets/screenshots/example-settings.png')

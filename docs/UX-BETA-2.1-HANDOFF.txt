@@ -10,7 +10,30 @@ UI pull requests must begin: Requires UI/UX UAT approval from the maintainer
 Preview
 Archipelago: http://127.0.0.1:8100 (LAN host 192.168.63.105).
 Mock backend: 127.0.0.1:5959; DEMO=1 prevents real container operations.
-Start from neode-ui:
+Preferred startup on Yaya's machine (updated 2026-11-10):
+  /home/yaya/.local/bin/archy-ux start
+Stop/restart/status/logs: archy-ux stop|restart|status|logs.
+User requested FIPS companion access EVERY time the UX preview is started.
+Use this launcher instead of ad-hoc processes or npm start (the old generic
+script kills processes by port). It runs the mock in DEMO=1 mode and checks
+both frontend and backend readiness. User services are installed locally;
+they do not automatically start the mock backend at boot.
+
+Companion entry: Archy UX preview. Existing QR remains valid:
+  /home/yaya/Downloads/archy-ux-companion-qr.png
+Mesh origin: http://[fd3e:67e3:88d6:a1e0:6499:8b6e:e999:f309]/
+The enabled system service archy-ux-mesh forwards this address's port 80 to
+127.0.0.1:8100. It starts after FIPS and retries if the interface isn't ready.
+Both UFW and /etc/fips/fips.d/archy-ux-preview.nft persist the HTTP allowance
+for the existing phone only (fd2b:a293:8d54:f587:4158:37a5:70f4:3c55).
+Local HTTP success alone does not verify phone routing: the first attempt
+missed the UFW layer, then the user confirmed access after that rule was fixed.
+The QR uses this machine's real FIPS identity, not mock fips.status data.
+Keep that identity/address stable. Mock login is entertoexit.
+Installed units: ~/.config/systemd/user/archy-ux-{backend,vite}.service and
+/etc/systemd/system/archy-ux-mesh.service. No node deployment is involved.
+
+Manual fallback from neode-ui (local proxy/firewall must already be installed):
   env -u ANTHROPIC_API_KEY DEMO=1 MOCK_BACKEND_HOST=127.0.0.1 MOCK_BACKEND_PORT=5959 VITE_DEV_SERVER_PORT=8100 node mock-backend.js
   VITE_INDEEHUB_PREVIEW_PORT=2101 BACKEND_URL=http://127.0.0.1:5959 npm run dev -- --host 0.0.0.0 --port 8100
 IndeeHub: /home/yaya/Projects/indee-archie-ux, branch ux/beta-2.1.
@@ -105,3 +128,38 @@ Final verification for review publication
 - Hardware Buy entry points, standalone viewport sizing and return navigation
   passed Chromium desktop and phone. Compact mobile product controls passed.
 - UI/UX UAT approval remains required before integrating/releasing these changes.
+
+Indeehub live workspace follow-up — 2026-11-10
+- archy-ux now manages archy-ux-indeehub.service alongside the existing demo.
+  Source remains /home/yaya/Projects/indee-archie-ux; dual-stack port 2101, mock data.
+- Existing companion FIPS host now allows port 2101 from the same phone only,
+  persisted in UFW and /etc/fips/fips.d/archy-ux-indeehub.nft.
+- Preview HTML supplies a mesh dashboard-port override (80); local remains 8100.
+- Chromium phone and Firefox desktop/phone passed native mock sign-in and
+  Backstage over the FIPS URL from this computer. Actual phone UAT remains user-run.
+  WebKit opens Backstage but reports cross-origin frame exceptions.
+- No real node deployment or production payment/publication backend was started.
+
+Cloud connected file apps — 2026-11-10
+- Connect manages account connections; it is not a second file browser. Nextcloud
+  Files and Immich Files use the normal folders, cards, viewer and sharing dialog.
+  Their indexed files join My Files and search.
+- Installed apps discover automatically after native account setup. A dedicated
+  token is created in the verified installed runtime for its sole administrator;
+  passwords remain untouched. Multiple administrators need an explicit account
+  choice through advanced setup. Immich helper is verified against 2.7.4.
+- Disconnect persists an opt-out; refreshing cannot silently reconnect it.
+  Reconnect normally requires just choosing the installed app.
+- Source uploads use the standard toolbar/drop flow and a private, CSRF-checked
+  streaming endpoint. Nextcloud refuses replacement files; Immich accepts media.
+  Delete checks account permissions/revision; Immich deletes to trash. Source
+  indexes refresh after mutations. Sharing still makes an explicit local snapshot.
+- Both authorization helpers and actual production adapters were tested against
+  disposable local Nextcloud29/Immich2.7.4 containers, then containers removed.
+  25 focused adapter tests and the persistent opt-out check passed; 38 UI tests
+  and typecheck passed. Upload/reconnect/delete/index/search passed all six
+  Chromium/Firefox/WebKit desktop/phone cases. Browser scenarios stay local.
+- Backend changes are prepared here, not deployed to shared nodes. Existing
+  shared-platform release/integration ownership remains with the other agent.
+- Final full cargo check passed with existing warnings. No commit, push, shared-node
+  deployment, release or public film publication was performed in this continuation.

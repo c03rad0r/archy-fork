@@ -1,5 +1,6 @@
 <template>
-  <div class="flex-1 min-h-0 overflow-y-auto">
+  <div v-scroll-fade class="cloud-files-scroll flex-1 min-h-0 overflow-y-auto">
+    <div>
     <!-- Loading skeleton -->
     <div v-if="loading" :class="viewMode === 'grid' ? 'cloud-card-grid' : 'cloud-file-list'">
       <div
@@ -58,10 +59,12 @@
         @preview="$emit('preview', $event)"
       />
     </div>
+    </div>
   </div>
 </template>
 
 <script setup lang="ts">
+import { vScrollFade } from '@/directives/scrollFade'
 import type { FileBrowserItem } from '@/api/filebrowser-client'
 import FileCard from './FileCard.vue'
 import FileCardGrid from './FileCardGrid.vue'

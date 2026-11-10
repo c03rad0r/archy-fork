@@ -1,7 +1,7 @@
 import type { LocationQuery, RouteLocationRaw } from 'vue-router'
 
 export function cloudSelection(query: LocationQuery) {
-  const tab = typeof query.tab === 'string' && ['folders', 'mine', 'peers', 'paid'].includes(query.tab) ? query.tab : 'folders'
+  const tab = typeof query.tab === 'string' && ['folders', 'mine', 'peers', 'paid', 'libraries'].includes(query.tab) ? query.tab : 'folders'
   const category = typeof query.category === 'string' && ['all', 'photos', 'music', 'documents'].includes(query.category) ? query.category : 'all'
   return { tab, category }
 }

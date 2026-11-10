@@ -11,8 +11,8 @@
       v-for="(goal, idx) in goals"
       :key="goal.id"
       :to="goal.route || `/dashboard/goals/${goal.id}`"
-      class="goal-card glass-card p-6 block"
-      :class="{ 'home-card-animate': animate }"
+      class="goal-card glass-button p-6 !block text-left"
+      :class="{ 'home-card-animate': animate, 'goal-card-darker': darker }"
       :style="{ '--card-stagger': idx }"
     >
       <div class="flex items-start justify-between mb-4">
@@ -61,6 +61,7 @@ import type { GoalDefinition } from '@/types/goals'
 const props = defineProps<{
   show: boolean
   animate: boolean
+  darker?: boolean
   goalIds?: string[]
   category?: string
   search?: string
@@ -127,3 +128,8 @@ function statusBadgeClass(goalId: string): string {
   return 'goal-status-badge-not-started'
 }
 </script>
+
+<style scoped>
+.goal-card-darker { background-color: rgba(0, 0, 0, 0.72); }
+.goal-card-darker:hover { background-color: rgba(0, 0, 0, 0.55); }
+</style>

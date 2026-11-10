@@ -36,6 +36,21 @@ describe('authenticated download wiring', () => {
 
 describe('visible file actions', () => {
  for (const card of [FileCard, FileCardGrid]) {
+  it(`${card.__name} keeps its whole action column separate from playback`, async () => {
+   const item = { name: 'song.mp3', path: '/song.mp3', extension: 'mp3', isDir: false, size: 123, modified: '2026-11-10' }
+   const w = render(card, { item })
+   await w.find('.cloud-card-action-zone').trigger('click')
+   expect(w.emitted('play')).toBeUndefined()
+   await w.find('.file-actions-trigger').trigger('click'); await flushPromises()
+   expect(document.querySelector('.file-actions-panel')).toBeTruthy()
+   expect(w.emitted('play')).toBeUndefined()
+   action('Close menu').click(); await flushPromises()
+   await w.find('.cloud-file-primary').trigger('click')
+   expect(w.emitted('play')).toEqual([['/song.mp3', 'song.mp3']])
+  })
+ }
+
+ for (const card of [FileCard, FileCardGrid]) {
   it(`${card.__name} document modal explicitly starts a cancellable authenticated download without navigation`, async () => {
    let signal!: AbortSignal
    downloadFile.mockImplementation((_path, s) => { signal = s; return new Promise<void>((_resolve, reject) => s.addEventListener('abort', () => reject(new DOMException('Cancelled', 'AbortError')))) })
@@ -52,7 +67,7 @@ describe('visible file actions', () => {
     ])
    } })
    const w = render(Harness, {}).findComponent(card)
-   await w.trigger('click'); await flushPromises()
+   await w.get('.cloud-file-primary').trigger('click'); await flushPromises()
    expect(w.emitted('preview')).toEqual([['/report.pdf']])
    expect(document.querySelector('[role="dialog"][aria-label="File viewer"]')).not.toBeNull()
    expect(document.querySelector('.lightbox-file-name')?.textContent).toBe('report.pdf')

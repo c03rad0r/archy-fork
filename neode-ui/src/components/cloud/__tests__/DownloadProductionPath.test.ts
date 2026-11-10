@@ -37,7 +37,7 @@ async function start(kind: string) {
  wrappers.push(w); await flushPromises()
  if (kind.endsWith('document')) {
   const cardView = w.findComponent(card)
-  await cardView.trigger('click'); await flushPromises()
+  await cardView.get('.cloud-file-primary').trigger('click'); await flushPromises()
   expect(cardView.emitted('preview')).toEqual([['/folder/report.pdf']])
   expect(cardView.emitted('navigate')).toBeUndefined()
   expect(document.querySelector('[role="dialog"][aria-label="File viewer"]')).not.toBeNull()

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Web5CardIcon from './Web5CardIcon.vue'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { rpcClient } from '@/api/rpc-client'
@@ -335,7 +336,8 @@ onUnmounted(() => {
 
     </DetailNavigation>
 
-    <div class="mb-4">
+    <div class="mb-4 flex items-center gap-3">
+      <Web5CardIcon kind="profits" />
       <h1 class="text-3xl font-bold text-white">Networking Profits</h1>
     </div>
 

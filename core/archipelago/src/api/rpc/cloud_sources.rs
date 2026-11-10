@@ -22,6 +22,27 @@ impl RpcHandler {
             "Cloud sources require owner access"
         );
         match method {
+            "cloud.sources.discover" => {
+                #[derive(Deserialize, Default)]
+                #[serde(deny_unknown_fields)]
+                struct Discover {
+                    kind: Option<cloud_sources::SourceKind>,
+                }
+                let input: Discover =
+                    serde_json::from_value(params.unwrap_or_else(|| json!({})))
+                        .map_err(|_| anyhow::anyhow!("Invalid app discovery request"))?;
+                let orchestrator = self
+                    .orchestrator
+                    .as_deref()
+                    .context("Installed app services unavailable")?;
+                let (sources, setup_issues) = cloud_sources::automatic::discover(
+                    &self.config.data_dir,
+                    orchestrator,
+                    input.kind,
+                )
+                .await?;
+                Ok(json!({"sources": sources, "setup_issues": setup_issues}))
+            }
             "cloud.sources.list" => {
                 Ok(json!({"sources": cloud_sources::configured(&self.config.data_dir).await?}))
             }
@@ -43,6 +64,84 @@ impl RpcHandler {
                     cloud_sources::connect(&self.config.data_dir, orchestrator, input.credential)
                         .await?;
                 Ok(json!({"source": identity}))
+            }
+            "cloud.sources.delete" => {
+                let request = serde_json::from_value(params.context("Missing source item")?)
+                    .map_err(|_| anyhow::anyhow!("Invalid source item"))?;
+                let orchestrator = self
+                    .orchestrator
+                    .as_deref()
+                    .context("Installed app services unavailable")?;
+                cloud_sources::mutations::delete(&self.config.data_dir, orchestrator, request)
+                    .await?;
+                Ok(json!({"deleted": true}))
+            }
+            "cloud.sources.publish" => {
+                use hyper::body::HttpBody;
+                use tokio::io::AsyncWriteExt;
+                let mut input = params.context("Missing Cloud sharing request")?;
+                let request: cloud_sources::handles::StreamRequest = serde_json::from_value(
+                    input
+                        .get("source")
+                        .cloned()
+                        .context("Missing source item")?,
+                )
+                .map_err(|_| anyhow::anyhow!("Invalid source item"))?;
+                let filename = validate_share_snapshot(&input, &request)?;
+                let session = session_token.as_deref().context("Owner session required")?;
+                ensure!(
+                    self.session_store.validate(session).await,
+                    "Owner session required"
+                );
+                let handle =
+                    cloud_sources::prepare_stream(&self.config.data_dir, session, request).await?;
+                let response = self
+                    .open_cloud_stream(&handle, session, &hyper::HeaderMap::new())
+                    .await;
+                cloud_sources::handles::release(&self.config.data_dir, session, &handle).await?;
+                let response = response?;
+                ensure!(response.status().is_success(), "Source file unavailable");
+                let expected = response
+                    .headers()
+                    .get(hyper::header::CONTENT_LENGTH)
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(|value| value.parse::<u64>().ok())
+                    .context("Source file size unavailable")?;
+                let root = self.config.data_dir.join("content/files");
+                tokio::fs::create_dir_all(&root).await?;
+                let root = tokio::fs::canonicalize(root).await?;
+                let destination = root.join(&filename);
+                let parent = destination.parent().context("Invalid shared destination")?;
+                tokio::fs::create_dir_all(parent).await?;
+                ensure!(
+                    tokio::fs::canonicalize(parent).await?.starts_with(&root),
+                    "Invalid shared destination"
+                );
+                // A private temporary file is dropped on cancellation/failure. Only
+                // a fully transferred snapshot is renamed and explicitly published.
+                let temporary = tempfile::NamedTempFile::new_in(parent)?;
+                let mut output = tokio::fs::File::from_std(temporary.reopen()?);
+                let mut body = response.into_body();
+                let mut received = 0u64;
+                while let Some(chunk) = body.data().await {
+                    let chunk = chunk.context("Source file transfer failed")?;
+                    received = received
+                        .checked_add(chunk.len() as u64)
+                        .context("Source file too large")?;
+                    ensure!(received <= expected, "Source file size changed");
+                    output.write_all(&chunk).await?;
+                }
+                ensure!(received == expected, "Source file transfer incomplete");
+                output.sync_all().await?;
+                drop(output);
+                temporary
+                    .persist(&destination)
+                    .map_err(|_| anyhow::anyhow!("Unable to save shared snapshot"))?;
+                input
+                    .as_object_mut()
+                    .context("Invalid sharing request")?
+                    .remove("source");
+                self.handle_content_publish(Some(input)).await
             }
             "cloud.sources.browse" => {
                 let input: cloud_sources::BrowseRequest =
@@ -102,6 +201,30 @@ impl RpcHandler {
             _ => anyhow::bail!("Unknown Cloud source method"),
         }
     }
+    pub(crate) async fn upload_cloud_source(
+        &self,
+        session: &str,
+        request: cloud_sources::mutations::UploadRequest,
+        length: u64,
+        body: hyper::Body,
+    ) -> Result<()> {
+        ensure!(
+            self.session_store.validate(session).await,
+            "Owner session required"
+        );
+        let user = self
+            .auth_manager
+            .get_user()
+            .await?
+            .context("Owner required")?;
+        ensure!(user.role == crate::auth::UserRole::Admin, "Owner required");
+        let orchestrator = self
+            .orchestrator
+            .as_deref()
+            .context("Installed app services unavailable")?;
+        cloud_sources::mutations::upload(&self.config.data_dir, orchestrator, request, length, body)
+            .await
+    }
     pub(crate) async fn open_cloud_stream(
         &self,
         handle: &str,
@@ -158,4 +281,30 @@ mod tests {
             assert!(UserRole::Admin.can_access(method));
         }
     }
+}
+
+// A revision gets its own snapshot path so updating a private source never
+// replaces the bytes of a previously shared revision under an older policy.
+fn validate_share_snapshot(
+    input: &Value,
+    request: &cloud_sources::handles::StreamRequest,
+) -> Result<String> {
+    ensure!(request.download, "Sharing requires the original file");
+    let filename = input
+        .get("filename")
+        .and_then(Value::as_str)
+        .context("Missing shared filename")?;
+    super::cloud_source_snapshot::validate_filename(
+        filename,
+        &request.connection_id,
+        &request.upstream_id,
+        &request.revision,
+    )?;
+    ensure!(
+        input.get("access").is_some() && input.get("availability").is_some(),
+        "A complete sharing policy is required"
+    );
+    super::content::parse_content_access(input)?;
+    super::content::parse_content_availability(input, "nobody")?;
+    Ok(filename.to_owned())
 }
