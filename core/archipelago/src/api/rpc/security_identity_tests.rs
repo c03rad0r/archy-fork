@@ -298,3 +298,106 @@ async fn security_identity_unauthenticated_telemetry_is_bounded_at_rpc_and_store
         StatusCode::PAYLOAD_TOO_LARGE
     );
 }
+
+#[tokio::test]
+async fn app_login_proof_is_dashboard_bound_and_never_signs_caller_messages() {
+    let (handler, dir) = tests_support::test_rpc_handler().await;
+    handler.auth_manager.complete_onboarding().await.unwrap();
+    let manager = crate::identity_manager::IdentityManager::new(dir.path())
+        .await
+        .unwrap();
+    let identity = manager
+        .create(
+            "App profile".into(),
+            crate::identity_manager::IdentityPurpose::Personal,
+        )
+        .await
+        .unwrap();
+    let token = handler.session_store.create().await;
+    let csrf = derive_csrf_token(&token).await.unwrap();
+    let params = json!({"id":identity.id,"app_id":"indeedhub"});
+    for (session, proof, origin) in [
+        (None, None, Some("http://node.example")),
+        (Some(token.as_str()), None, Some("http://node.example")),
+        (Some(token.as_str()), Some(csrf.as_str()), None),
+        (
+            Some(token.as_str()),
+            Some(csrf.as_str()),
+            Some("http://node.example:3333"),
+        ),
+        (
+            Some(token.as_str()),
+            Some(csrf.as_str()),
+            Some("https://attacker.example"),
+        ),
+    ] {
+        let (_, body) = call(
+            &handler,
+            "identity.app-login",
+            params.clone(),
+            session,
+            proof,
+            origin,
+        )
+        .await;
+        assert!(body["result"].is_null(), "{body}");
+    }
+    let (_, body) = call(
+        &handler,
+        "identity.app-login",
+        params.clone(),
+        Some(&token),
+        Some(&csrf),
+        Some("http://node.example"),
+    )
+    .await;
+    let result = &body["result"];
+    let challenge = result["challenge"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{body}"));
+    let timestamp: i64 = challenge
+        .strip_prefix("archipelago-identity:")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((chrono::Utc::now().timestamp_millis() - timestamp).abs() < 5000);
+    assert!(manager
+        .verify(
+            &identity.did,
+            challenge.as_bytes(),
+            result["signature"].as_str().unwrap()
+        )
+        .await
+        .unwrap());
+    for bad in [
+        json!({"id":identity.id,"app_id":"indeedhub","message":"pay arbitrary recipient"}),
+        json!({"id":identity.id,"app_id":"other-app"}),
+        json!({"id":"../node_key","app_id":"indeedhub"}),
+    ] {
+        let (_, body) = call(
+            &handler,
+            "identity.app-login",
+            bad,
+            Some(&token),
+            Some(&csrf),
+            Some("http://node.example"),
+        )
+        .await;
+        assert!(body["result"].is_null(), "{body}");
+    }
+    let (mut state, _) = handler.state_manager.get_snapshot().await;
+    state.server_info.pubkey = identity.pubkey_hex;
+    handler.state_manager.update_data(state).await;
+    let (_, body) = call(
+        &handler,
+        "identity.app-login",
+        params,
+        Some(&token),
+        Some(&csrf),
+        Some("http://node.example"),
+    )
+    .await;
+    assert!(body["result"].is_null(), "{body}");
+    assert!(reauth::protected("identity.sign", false));
+    assert!(reauth::protected("identity.nostr-sign", false));
+}

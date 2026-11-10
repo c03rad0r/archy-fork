@@ -159,7 +159,10 @@ fn credential_dashboard_origin_allowed(headers: &hyper::HeaderMap, dev_mode: boo
 }
 
 fn native_consent_origin_allowed(method: &str, headers: &hyper::HeaderMap, dev_mode: bool) -> bool {
-    if method == "package.credentials-authorize" {
+    if matches!(
+        method,
+        "package.credentials-authorize" | "identity.app-login"
+    ) {
         return credential_dashboard_origin_allowed(headers, dev_mode);
     }
     if method == "lnd.connectpeer" {

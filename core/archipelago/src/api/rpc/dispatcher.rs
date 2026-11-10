@@ -269,6 +269,7 @@ impl RpcHandler {
             "identity.delete" => self.handle_identity_delete(params).await,
             "identity.set-default" => self.handle_identity_set_default(params).await,
             "identity.sign" => self.handle_identity_sign(params).await,
+            "identity.app-login" => self.handle_identity_app_login(params).await,
             "identity.verify" => self.handle_identity_verify(params).await,
             "identity.resolve-did" => self.handle_identity_resolve_did(params).await,
             "identity.resolve-remote-did" => self.handle_identity_resolve_remote_did(params).await,
