@@ -93,6 +93,7 @@ impl Journal {
         anyhow::ensure!(
             payment_hash == original.prepared_payment_hash()
                 && seller.payment_hash == payment_hash
+                && seller.cashu_receive == record.cashu_receive
                 && seller.phase == Phase::Prepared
                 && seller.bolt11.is_none()
                 && seller.source.is_none()
