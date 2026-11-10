@@ -1,5 +1,5 @@
 /**
- * Lazy KaTeX math rendering for markdown content.
+ * Lazy KaTeX MathML rendering (no active HTML or inline layout styles) for markdown content.
  * Detects $...$ (inline) and $$...$$ (block) LaTeX.
  * Falls back to raw <code> on invalid LaTeX.
  */
@@ -12,14 +12,6 @@ async function loadKaTeX() {
   if (katexLoading) return katexLoading
   katexLoading = import('katex').then((m) => {
     katexModule = m
-    // Inject KaTeX CSS
-    if (!document.getElementById('katex-css')) {
-      const link = document.createElement('link')
-      link.id = 'katex-css'
-      link.rel = 'stylesheet'
-      link.href = new URL('katex/dist/katex.min.css', import.meta.url).toString()
-      document.head.appendChild(link)
-    }
     return m
   })
   return katexLoading
@@ -34,7 +26,8 @@ function renderKaTeX(latex: string, displayMode: boolean): string {
     return katexModule.default.renderToString(latex, {
       displayMode,
       throwOnError: false,
-      output: 'html',
+      output: 'mathml',
+      trust: false,
     })
   } catch {
     return `<code>${escapeForHtml(latex)}</code>`

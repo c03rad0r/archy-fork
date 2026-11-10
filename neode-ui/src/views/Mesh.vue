@@ -2901,6 +2901,7 @@ async function downloadAttachment(payload: MeshAttachmentPayload) {
       :start-index="0"
       :show="lightboxOpen"
       :fetch-blob-url="lightboxFetchBlobUrl"
+      :revoke-blob-urls="false"
       @close="lightboxOpen = false"
     />
 

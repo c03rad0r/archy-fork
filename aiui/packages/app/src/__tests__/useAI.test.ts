@@ -2,38 +2,38 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { setActivePinia, createPinia } from 'pinia'
 
 // Mock web search before importing useAI
-vi.mock('@/composables/useWebSearch', () => ({
+vi.mock('@aiui/app/composables/useWebSearch', () => ({
   searchWeb: vi.fn().mockResolvedValue([]),
 }))
 
 // Mock mock data to avoid importing large fixture files
-vi.mock('@/mocks/films', () => ({
+vi.mock('@aiui/app/mocks/films', () => ({
   mockFilms: [
     { id: 'f1', title: 'Test Film', year: 2020, director: 'Test Dir', genres: ['Drama'], rating: 8, sources: [{ type: 'stream' }] },
   ],
 }))
-vi.mock('@/mocks/songs', () => ({
+vi.mock('@aiui/app/mocks/songs', () => ({
   mockSongs: [
     { id: 's1', title: 'Test Song', artist: 'Test Artist', album: 'Test Album', year: 2020, genres: ['Rock'], sources: [{ type: 'jamendo' }] },
   ],
 }))
-vi.mock('@/mocks/podcasts', () => ({
+vi.mock('@aiui/app/mocks/podcasts', () => ({
   mockPodcasts: [
     { id: 'p1', title: 'Test Podcast', host: 'Test Host', year: 2020, genres: ['Tech'], sources: [{ type: 'rss' }] },
   ],
 }))
 
 // Mock idb-storage to avoid IndexedDB access in tests
-vi.mock('@/utils/idb-storage', () => ({
+vi.mock('@aiui/app/utils/idb-storage', () => ({
   saveConversation: vi.fn().mockResolvedValue(undefined),
   loadAllConversations: vi.fn().mockResolvedValue(new Map()),
   deleteConversation: vi.fn().mockResolvedValue(undefined),
   isIDBAvailable: vi.fn().mockReturnValue(false),
 }))
 
-import { useAI } from '@/composables/useAI'
-import { useChatStore } from '@/stores/chat'
-import { searchWeb } from '@/composables/useWebSearch'
+import { useAI } from '@aiui/app/composables/useAI'
+import { useChatStore } from '@aiui/app/stores/chat'
+import { searchWeb } from '@aiui/app/composables/useWebSearch'
 
 const originalFetch = globalThis.fetch
 

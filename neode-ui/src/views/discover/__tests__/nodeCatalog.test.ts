@@ -87,7 +87,7 @@ describe('node-scoped demo catalog', () => {
     const first = await fetchAppCatalog()
     expect(first?.apps.map(app => app.id)).toEqual(['mempool', 'node-demo-v4v'])
     expect(first?.storefront?.promotions[0]?.headline).toBe('Sovereign Music')
-    expect(localStorage.getItem('archy_catalog')).not.toContain('node-demo-v4v')
+    expect(localStorage.getItem('archy_catalog')).toBeNull()
     expect(portIsGateFronted('node-demo-v4v', 7475)).toBe(true)
     available = false
     const second = await fetchAppCatalog()

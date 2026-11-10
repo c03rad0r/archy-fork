@@ -9,7 +9,7 @@ if [ ! -d .venv ]; then
     python3 -m venv .venv
 fi
 .venv/bin/pip install -q -r requirements.txt -r requirements-build.txt
-.venv/bin/pip install -q 'esptool==4.8.1'
+.venv/bin/pip install -q 'esptool==5.6.0'
 
 rm -rf build dist archy-reticulum-daemon.spec archy-rnodeconf.spec
 
@@ -53,7 +53,7 @@ if [ -n "$RNODECONF_SRC" ] && [ -f "$RNODECONF_SRC" ]; then
     .venv/bin/pyinstaller --onefile --name archy-rnodeconf --clean --noconfirm \
         --collect-submodules RNS \
         --collect-data RNS \
-        --collect-all esptool --copy-metadata esptool \
+        --collect-all esptool --copy-metadata esptool --collect-all esp_pylib --copy-metadata esp-pylib \
         --runtime-hook pyi_rthook_exit_builtins.py \
         -d noarchive \
         archy_rnodeconf.py

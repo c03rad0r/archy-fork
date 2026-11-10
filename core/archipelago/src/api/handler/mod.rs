@@ -46,10 +46,30 @@ pub(super) fn build_response(
     body: hyper::Body,
 ) -> Response<hyper::Body> {
     Response::builder()
-        .status(status)
+        .status(status.as_u16())
         .header("Content-Type", content_type)
         .body(body)
         .unwrap_or_else(|_| Response::new(hyper::Body::from("Internal error")))
+}
+
+/// Health remains available without reading attacker-controlled request bodies.
+fn public_health_response(method: &Method, path: &str) -> Option<Response<hyper::Body>> {
+    if method != Method::GET || path != "/health" {
+        return None;
+    }
+    let recovery_complete = crate::crash_recovery::is_recovery_complete();
+    let status = serde_json::json!({
+        "status": if recovery_complete { "ok" } else { "degraded" },
+        "crash_recovery_complete": recovery_complete,
+        "uptime_seconds": crate::crash_recovery::uptime_seconds(),
+        "version": env!("CARGO_PKG_VERSION"),
+        "services": { "rpc": true, "sessions": true },
+    });
+    Some(build_response(
+        StatusCode::OK,
+        "application/json",
+        hyper::Body::from(status.to_string()),
+    ))
 }
 
 fn zero_sats(value: Option<&serde_json::Value>) -> bool {
@@ -204,88 +224,33 @@ impl ApiHandler {
         }
     }
 
-    /// Server-side fetch of the upstream app catalog so the browser can
-    /// load it without fighting CORS (upstream Gitea emits no ACAO) or
-    /// CSP (the fallback IP-port URL isn't in `connect-src`). The upstream
-    /// list is derived from the operator's configured container registries
-    /// so switching mirrors in Settings changes the App Store source too —
-    /// each active registry contributes one Gitea `raw/branch/main/catalog.json`
-    /// URL (http or https per `tls_verify`), tried in priority order.
-    /// If registry config can't be loaded, falls back to the hardcoded OVH
-    /// URL so the App Store still renders on nodes that haven't persisted
-    /// a registry config yet. 15s total timeout.
+    /// Serve only the release-root-authenticated catalog. A cache miss may
+    /// refresh through the same verified mirror path used for installation.
     async fn handle_app_catalog_proxy(&self) -> Result<Response<hyper::Body>> {
-        // The daemon already refreshes and verifies releases/app-catalog.json.
-        // Serve that release-root-anchored cache first so a newly published app
-        // appears immediately, without a frontend release. The old external UI
-        // catalog below is emergency compatibility only; it must never override
-        // a healthy signed catalog (Cuprate was invisible for exactly that reason).
-        if let Ok(body) =
-            crate::container::app_catalog::verified_catalog_body(&self.config.data_dir).await
-        {
-            return Ok(Response::builder()
+        use crate::container::app_catalog::{refresh_catalog, verified_catalog_body};
+        let cached = verified_catalog_body(&self.config.data_dir).await;
+        let body = match cached {
+            Ok(body) => Ok(body),
+            Err(_) => match refresh_catalog(&self.config.data_dir).await {
+                Ok(_) => verified_catalog_body(&self.config.data_dir).await,
+                Err(error) => Err(error),
+            },
+        };
+        match body {
+            Ok(body) => Ok(Response::builder()
                 .status(hyper::StatusCode::OK)
                 .header("Content-Type", "application/json")
                 .header("Cache-Control", "no-cache")
-                .body(hyper::Body::from(body))?);
-        }
-
-        let mut upstreams: Vec<String> = Vec::new();
-        if let Ok(config) = crate::container::registry::load_registries(&self.config.data_dir).await
-        {
-            for reg in config.active_registries() {
-                let scheme = if reg.tls_verify { "https" } else { "http" };
-                // Gitea raw URL: <scheme>://<host>/<namespace>/app-catalog/raw/branch/main/catalog.json.
-                // reg.url already includes the namespace (e.g. "host/lfg2025"),
-                // so we just tack on the repo + raw path.
-                upstreams.push(format!(
-                    "{}://{}/app-catalog/raw/branch/main/catalog.json",
-                    scheme, reg.url
-                ));
-            }
-        }
-        if upstreams.is_empty() {
-            upstreams.push(
-                "https://source.archipelago-foundation.org/lfg2025/app-catalog/raw/branch/main/catalog.json"
-                    .to_string(),
-            );
-        }
-
-        let client = match reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(15))
-            .build()
-        {
-            Ok(c) => c,
-            Err(e) => {
-                return Ok(build_response(
-                    hyper::StatusCode::INTERNAL_SERVER_ERROR,
+                .body(hyper::Body::from(body))?),
+            Err(error) => {
+                tracing::warn!(%error, "No authenticated app catalog is available");
+                Ok(build_response(
+                    hyper::StatusCode::BAD_GATEWAY,
                     "text/plain",
-                    hyper::Body::from(format!("client build failed: {}", e)),
-                ));
-            }
-        };
-        for url in &upstreams {
-            match client.get(url).send().await {
-                Ok(resp) if resp.status().is_success() => {
-                    if let Ok(bytes) = resp.bytes().await {
-                        return Ok(Response::builder()
-                            .status(hyper::StatusCode::OK)
-                            .header("Content-Type", "application/json")
-                            .header("Cache-Control", "public, max-age=3600")
-                            .body(hyper::Body::from(bytes))
-                            .unwrap_or_else(|_| {
-                                Response::new(hyper::Body::from("proxy response build failed"))
-                            }));
-                    }
-                }
-                _ => continue,
+                    hyper::Body::from("No authenticated app catalog is available"),
+                ))
             }
         }
-        Ok(build_response(
-            hyper::StatusCode::BAD_GATEWAY,
-            "text/plain",
-            hyper::Body::from("all upstream catalog URLs failed"),
-        ))
     }
 
     /// Serve IndeeHub's sanitized public project catalog on the FIPS peer
@@ -401,7 +366,7 @@ impl ApiHandler {
             serde_json::json!({"error": "stream unavailable"})
         };
         Ok(Response::builder()
-            .status(status)
+            .status(status.as_u16())
             .header("Content-Type", "application/json")
             .header("Cache-Control", "no-store")
             .header("Access-Control-Allow-Origin", "*")
@@ -466,7 +431,7 @@ impl ApiHandler {
             hyper::Body::wrap_stream(upstream.bytes_stream())
         };
         Ok(Response::builder()
-            .status(status)
+            .status(status.as_u16())
             .header("Content-Type", content_type)
             .header("X-Content-Type-Options", "nosniff")
             .header(
@@ -514,7 +479,7 @@ impl ApiHandler {
             b"key unavailable".to_vec()
         };
         Ok(Response::builder()
-            .status(status)
+            .status(status.as_u16())
             .header("Content-Type", "application/octet-stream")
             .header("X-Content-Type-Options", "nosniff")
             .header("Cache-Control", "no-store")
@@ -572,7 +537,7 @@ impl ApiHandler {
             value = serde_json::json!({"error": "stream unavailable"});
         }
         Ok(Response::builder()
-            .status(status)
+            .status(status.as_u16())
             .header("Content-Type", "application/json")
             .header("Cache-Control", "no-store")
             .body(hyper::Body::from(serde_json::to_vec(&value)?))?)
@@ -627,7 +592,7 @@ impl ApiHandler {
             hyper::Body::wrap_stream(upstream.bytes_stream())
         };
         Ok(Response::builder()
-            .status(status)
+            .status(status.as_u16())
             .header("Content-Type", content_type)
             .header("X-Content-Type-Options", "nosniff")
             .header(
@@ -669,7 +634,7 @@ impl ApiHandler {
             b"key unavailable".to_vec()
         };
         Ok(Response::builder()
-            .status(status)
+            .status(status.as_u16())
             .header("Content-Type", "application/octet-stream")
             .header("X-Content-Type-Options", "nosniff")
             .header("Cache-Control", "no-store")
@@ -875,6 +840,15 @@ impl ApiHandler {
     pub async fn handle_request(&self, req: Request<hyper::Body>) -> Result<Response<hyper::Body>> {
         let path = req.uri().path().to_string();
         let method = req.method().clone();
+        if let Some(response) = public_health_response(&method, &path) {
+            return Ok(response);
+        }
+
+        // Legacy public DWN had no message authorization. Refuse before
+        // buffering or opening the store; owner DWN RPCs remain session gated.
+        if path == "/dwn" || path.starts_with("/dwn/") {
+            return Ok(Self::dwn_disabled());
+        }
 
         // Routstr seller gateway (FIPS peers only; refused in the handler
         // unless the operator opted in).
@@ -1021,39 +995,67 @@ impl ApiHandler {
             return self.handle_rental_control(req).await;
         }
 
+        if method == Method::POST && path == "/rpc/v1" {
+            let origin = self.app_cors_origin(req.headers());
+            let mut response = self.rpc_handler.clone().handle(req).await?;
+            if !origin.is_empty() {
+                response.headers_mut().insert(
+                    "access-control-allow-origin",
+                    hyper::header::HeaderValue::from_str(&origin)?,
+                );
+                response.headers_mut().insert(
+                    "access-control-allow-credentials",
+                    hyper::header::HeaderValue::from_static("true"),
+                );
+                response.headers_mut().insert(
+                    hyper::header::VARY,
+                    hyper::header::HeaderValue::from_static("Origin"),
+                );
+            }
+            return Ok(response);
+        }
+
+        if method == Method::PUT && path == "/api/blob/cloud-source-upload" {
+            return self.handle_cloud_source_upload(req).await;
+        }
+
         // Convert body to bytes for non-WS routes
         let headers = req.headers().clone();
         let query_string = req.uri().query().map(|s| s.to_string()).unwrap_or_default();
+        let upload =
+            method == Method::POST && matches!(path.as_str(), "/api/blob" | "/api/share-to-mesh");
+        if upload && !self.is_authenticated(&headers).await {
+            return Ok(Self::unauthorized());
+        }
+        let limit = if upload {
+            crate::blobs::MAX_BLOB_SIZE as usize
+        } else {
+            crate::api::body_limits::PEER_LIMIT
+        };
         let (parts, body) = req.into_parts();
-        let body_bytes = hyper::body::to_bytes(body)
-            .await
-            .map_err(|e| anyhow::anyhow!("Failed to read body: {}", e))?;
+        let bounded_body = match crate::api::body_limits::read_with_session(
+            body,
+            &headers,
+            limit,
+            &self.session_store,
+        )
+        .await
+        {
+            Ok(body) => body,
+            Err(status) => {
+                return Ok(build_response(
+                    status,
+                    "application/json",
+                    hyper::Body::from(r#"{"error":"Request body rejected"}"#),
+                ))
+            }
+        };
+        let body_bytes = bounded_body.bytes.clone();
         let req_with_bytes = Request::from_parts(parts, hyper::Body::from(body_bytes.clone()));
 
         debug!("{} {}", method, path);
 
         match (method, path.as_str()) {
-            // RPC — auth is handled inside rpc handler per-method
-            (Method::POST, "/rpc/v1") => {
-                let origin = self.app_cors_origin(&headers);
-                let mut response = self.rpc_handler.clone().handle(req_with_bytes).await?;
-                if !origin.is_empty() {
-                    response.headers_mut().insert(
-                        "access-control-allow-origin",
-                        hyper::header::HeaderValue::from_str(&origin)?,
-                    );
-                    response.headers_mut().insert(
-                        "access-control-allow-credentials",
-                        hyper::header::HeaderValue::from_static("true"),
-                    );
-                    response.headers_mut().insert(
-                        hyper::header::VARY,
-                        hyper::header::HeaderValue::from_static("Origin"),
-                    );
-                }
-                Ok(response)
-            }
-
             // AIUI model proxy — session-gated forwarder to Claude/Ollama,
             // replacing the unauthenticated claude-api-proxy.py sidecar and
             // the /aiui/api/openrouter/ open relay (13-02-PLAN.md,
@@ -1075,30 +1077,6 @@ impl ApiHandler {
             // requests are refused unless the operator has armed a budget.
             (_, p) if p.starts_with("/aiui/api/routstr/") => {
                 self.handle_routstr_proxy(req_with_bytes, p).await
-            }
-
-            // Health — unauthenticated, returns JSON with service status
-            (Method::GET, "/health") => {
-                let recovery_complete = crate::crash_recovery::is_recovery_complete();
-                let uptime = crate::crash_recovery::uptime_seconds();
-                let health_status = if recovery_complete { "ok" } else { "degraded" };
-                let status = serde_json::json!({
-                    "status": health_status,
-                    "crash_recovery_complete": recovery_complete,
-                    "uptime_seconds": uptime,
-                    "version": env!("CARGO_PKG_VERSION"),
-                    "services": {
-                        "rpc": true,
-                        "sessions": true,
-                    }
-                });
-                Ok(Response::builder()
-                    .status(StatusCode::OK)
-                    .header("Content-Type", "application/json")
-                    .body(hyper::Body::from(
-                        serde_json::to_vec(&status).unwrap_or_default(),
-                    ))
-                    .unwrap())
             }
 
             (Method::GET, "/api/terminal/sessions") => {
@@ -1130,7 +1108,7 @@ impl ApiHandler {
 
             // Node message — P2P endpoint (authenticated by source validation, not cookie)
             (Method::POST, "/archipelago/node-message") => {
-                Self::handle_node_message(body_bytes).await
+                self.handle_node_message(body_bytes).await
             }
 
             // Mesh typed envelope relay over federation — peers POST
@@ -1280,7 +1258,7 @@ impl ApiHandler {
                     }
                 };
                 Ok(Response::builder()
-                    .status(status)
+                    .status(status.as_u16())
                     .header("Content-Type", "application/json")
                     .header("Cache-Control", "private, no-store")
                     .body(hyper::Body::from(body))?)
@@ -1436,12 +1414,6 @@ impl ApiHandler {
                 Self::handle_lnd_proxy(self.rpc_handler.clone(), path, &origin).await
             }
 
-            // DWN health — unauthenticated
-            (Method::GET, "/dwn/health") => Self::handle_dwn_health(&self.config).await,
-
-            // DWN message processing — peers access over Tor for sync (no session auth)
-            (Method::POST, "/dwn") => Self::handle_dwn_message(body_bytes, &self.config).await,
-
             _ => Ok(Response::builder()
                 .status(StatusCode::NOT_FOUND)
                 .body(hyper::Body::from("Not Found"))
@@ -1534,6 +1506,21 @@ mod terminal_origin_tests {
             Some("https://evil.example"),
             Some("same-origin")
         ));
+    }
+}
+
+#[cfg(test)]
+mod security_health_tests {
+    use super::*;
+    #[tokio::test]
+    async fn security_health_response_never_needs_a_body_or_credentials() {
+        let response = public_health_response(&Method::GET, "/health").unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = hyper::body::to_bytes(response.into_body()).await.unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert!(value["crash_recovery_complete"].is_boolean());
+        assert!(public_health_response(&Method::POST, "/health").is_none());
+        assert!(public_health_response(&Method::GET, "/api/terminal/sessions").is_none());
     }
 }
 

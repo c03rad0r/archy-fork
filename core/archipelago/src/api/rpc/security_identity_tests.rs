@@ -1,0 +1,300 @@
+//! Exercise the real RPC boundary; only run through the isolated backend runner.
+use super::*;
+use serde_json::{json, Value};
+
+async fn call(
+    handler: &Arc<RpcHandler>,
+    method: &str,
+    params: Value,
+    token: Option<&str>,
+    csrf: Option<&str>,
+    origin: Option<&str>,
+) -> (StatusCode, Value) {
+    let mut request = Request::builder()
+        .method("POST")
+        .uri("/rpc/v1")
+        .header("host", "node.example");
+    if let Some(token) = token {
+        request = request.header("cookie", format!("session={token}"));
+    }
+    if let Some(csrf) = csrf {
+        request = request.header("x-csrf-token", csrf);
+    }
+    if let Some(origin) = origin {
+        request = request.header("origin", origin);
+    }
+    let response = handler
+        .clone()
+        .handle(
+            request
+                .body(hyper::Body::from(
+                    json!({"id":1,"method":method,"params":params}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let body = hyper::body::to_bytes(response.into_body()).await.unwrap();
+    (status, serde_json::from_slice(&body).unwrap())
+}
+
+#[tokio::test]
+async fn security_identity_provisioned_key_exports_and_signatures_are_refused_before_key_access() {
+    let (handler, dir) = tests_support::test_rpc_handler().await;
+    handler.auth_manager.complete_onboarding().await.unwrap();
+    let identity = dir.path().join("identity");
+    std::fs::create_dir_all(&identity).unwrap();
+    // Invalid key bytes prove the gate fires before a read/parse/sign/backup attempt.
+    std::fs::write(identity.join("node_key"), b"fixture-key-never-read").unwrap();
+    let token = handler.session_store.create().await;
+    let csrf = derive_csrf_token(&token).await.unwrap();
+    for (method, params) in [
+        ("node.createBackup", json!({"passphrase":"attacker-chosen"})),
+        ("node.signChallenge", json!({"challenge":"chosen-message"})),
+    ] {
+        for (cookie, csrf, origin) in [
+            (None, None, None),
+            (Some("invalid"), None, None),
+            (Some(token.as_str()), Some(csrf.as_str()), None),
+            (Some(token.as_str()), None, Some("https://attacker.example")),
+        ] {
+            let (_, body) = call(&handler, method, params.clone(), cookie, csrf, origin).await;
+            assert!(body["result"].is_null(), "{body}");
+            assert!(
+                body["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("already provisioned"),
+                "{body}"
+            );
+            assert_eq!(
+                std::fs::read(identity.join("node_key")).unwrap(),
+                b"fixture-key-never-read"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn security_identity_fresh_onboarding_sign_backup_and_create_work_without_mutating_node_key()
+{
+    let (handler, dir) = tests_support::test_rpc_handler().await;
+    let identity_dir = dir.path().join("identity");
+    let identity = crate::identity::NodeIdentity::load_or_create(&identity_dir)
+        .await
+        .unwrap();
+    let before = std::fs::read(identity_dir.join("node_key")).unwrap();
+    let (mut state, _) = handler.state_manager.get_snapshot().await;
+    state.server_info.pubkey = identity.pubkey_hex();
+    handler.state_manager.update_data(state).await;
+    let (_, signed) = call(
+        &handler,
+        "node.signChallenge",
+        json!({"challenge":"onboarding"}),
+        None,
+        None,
+        None,
+    )
+    .await;
+    assert!(crate::identity::NodeIdentity::verify(
+        &identity.pubkey_hex(),
+        b"onboarding",
+        signed["result"]["signature"].as_str().unwrap()
+    )
+    .unwrap());
+    let (_, backup) = call(
+        &handler,
+        "node.createBackup",
+        json!({"passphrase":"onboarding passphrase"}),
+        None,
+        None,
+        None,
+    )
+    .await;
+    let restored = tempfile::tempdir().unwrap();
+    crate::backup::restore_encrypted_backup(
+        restored.path(),
+        &backup["result"],
+        "onboarding passphrase",
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        std::fs::read(restored.path().join("node_key")).unwrap(),
+        before
+    );
+    let (_, created) = call(
+        &handler,
+        "identity.create",
+        json!({"name":"Personal"}),
+        None,
+        None,
+        None,
+    )
+    .await;
+    assert!(created["result"]["id"].is_string(), "{created}");
+    assert_eq!(
+        std::fs::read(identity_dir.join("node_key")).unwrap(),
+        before
+    );
+}
+
+#[tokio::test]
+async fn security_identity_create_requires_session_csrf_origin_and_role_after_setup() {
+    let (handler, dir) = tests_support::test_rpc_handler().await;
+    let user_path = dir.path().join("user.json");
+    let user = |role: &str| json!({"password_hash":"unused", "setup_complete":true,"onboarding_complete":true,"role":role});
+    std::fs::write(&user_path, user("admin").to_string()).unwrap();
+    let token = handler.session_store.create().await;
+    let csrf = derive_csrf_token(&token).await.unwrap();
+    for (cookie, csrf, origin) in [
+        (None, None, None),
+        (Some("invalid"), None, None),
+        (Some(token.as_str()), None, None),
+        (
+            Some(token.as_str()),
+            Some(csrf.as_str()),
+            Some("https://attacker.example"),
+        ),
+    ] {
+        let (_, body) = call(
+            &handler,
+            "identity.create",
+            json!({"name":"denied"}),
+            cookie,
+            csrf,
+            origin,
+        )
+        .await;
+        assert!(body["result"].is_null(), "{body}");
+    }
+    std::fs::write(&user_path, user("viewer").to_string()).unwrap();
+    let (_, denied) = call(
+        &handler,
+        "identity.create",
+        json!({"name":"denied"}),
+        Some(&token),
+        Some(&csrf),
+        None,
+    )
+    .await;
+    assert!(denied["result"].is_null(), "{denied}");
+    let manager = crate::identity_manager::IdentityManager::new(dir.path())
+        .await
+        .unwrap();
+    assert!(manager.list().await.unwrap().0.is_empty());
+    std::fs::write(&user_path, user("admin").to_string()).unwrap();
+    let (_, created) = call(
+        &handler,
+        "identity.create",
+        json!({"name":"allowed"}),
+        Some(&token),
+        Some(&csrf),
+        None,
+    )
+    .await;
+    assert!(created["result"]["id"].is_string(), "{created}");
+    assert_eq!(manager.list().await.unwrap().0.len(), 1);
+    assert!(!UNAUTHENTICATED_METHODS.contains(&"identity.create"));
+}
+
+#[tokio::test]
+async fn security_identity_owner_dwn_mutation_keeps_session_and_csrf_enforcement() {
+    let (handler, dir) = tests_support::test_rpc_handler().await;
+    let params = json!({"author":"owner", "data":{"private":"record"}});
+    for (token, csrf) in [(None, None), (Some("invalid"), None)] {
+        let (_, body) = call(
+            &handler,
+            "dwn.write-message",
+            params.clone(),
+            token,
+            csrf,
+            None,
+        )
+        .await;
+        assert!(body["result"].is_null(), "{body}");
+        assert!(!dir.path().join("dwn").exists());
+    }
+    let token = handler.session_store.create().await;
+    let (_, body) = call(
+        &handler,
+        "dwn.write-message",
+        params.clone(),
+        Some(&token),
+        None,
+        None,
+    )
+    .await;
+    assert!(body["result"].is_null(), "{body}");
+    assert!(!dir.path().join("dwn").exists());
+    let csrf = derive_csrf_token(&token).await.unwrap();
+    let (_, body) = call(
+        &handler,
+        "dwn.write-message",
+        params,
+        Some(&token),
+        Some(&csrf),
+        None,
+    )
+    .await;
+    assert!(body["error"].is_null(), "{body}");
+    assert!(dir.path().join("dwn/messages").exists());
+}
+
+#[tokio::test]
+async fn security_identity_unauthenticated_telemetry_is_bounded_at_rpc_and_store() {
+    let (handler, dir) = tests_support::test_rpc_handler().await;
+    let report = json!({"node_id":"bounded-node", "version":"fixture", "reported_at":"now"});
+    let (_, first) = call(
+        &handler,
+        "telemetry.ingest",
+        report.clone(),
+        None,
+        None,
+        None,
+    )
+    .await;
+    assert!(first["error"].is_null(), "{first}");
+    let latest = dir.path().join("telemetry-fleet/bounded-node.json");
+    let history = dir.path().join("telemetry-fleet/bounded-node-history.json");
+    let before = (
+        std::fs::read(&latest).unwrap(),
+        std::fs::read(&history).unwrap(),
+    );
+    for _ in 0..10 {
+        let (_, result) = call(
+            &handler,
+            "telemetry.ingest",
+            report.clone(),
+            None,
+            None,
+            None,
+        )
+        .await;
+        assert!(result["result"].is_null(), "{result}");
+    }
+    let (_, oversized) = call(&handler,"telemetry.ingest",json!({"node_id":"oversized", "version":"fixture", "reported_at":"now", "payload":"x".repeat(17 * 1024)}),None,None,None).await;
+    assert!(oversized["result"].is_null(), "{oversized}");
+    assert_eq!(
+        (
+            std::fs::read(&latest).unwrap(),
+            std::fs::read(&history).unwrap()
+        ),
+        before
+    );
+    assert!(!dir.path().join("telemetry-fleet/oversized.json").exists());
+    let request = Request::builder()
+        .method("POST")
+        .uri("/rpc/v1")
+        .body(hyper::Body::from(vec![
+            b' ';
+            crate::api::body_limits::RPC_LIMIT
+                + 1
+        ]))
+        .unwrap();
+    assert_eq!(
+        handler.handle(request).await.unwrap().status(),
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+}

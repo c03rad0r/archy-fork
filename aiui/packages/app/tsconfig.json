@@ -4,10 +4,23 @@
     "composite": true,
     "baseUrl": ".",
     "paths": {
-      "@/*": ["./src/*"],
-      "@aiui/core": ["../core/src"],
-      "@aiui/core/*": ["../core/src/*"]
+      "@/*": [
+        "./src/*"
+      ],
+      "@aiui/core": [
+        "../core/src"
+      ],
+      "@aiui/core/*": [
+        "../core/src/*"
+      ],
+      "@aiui/app/*": [
+        "./src/*"
+      ]
     }
   },
-  "include": ["src/**/*.ts", "src/**/*.vue", "../core/src/**/*.ts"]
+  "include": [
+    "src/**/*.ts",
+    "src/**/*.vue",
+    "../core/src/**/*.ts"
+  ]
 }

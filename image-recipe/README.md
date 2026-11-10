@@ -14,7 +14,7 @@ Build scripts for creating bootable Debian Linux OS images for Archipelago Bitco
 ./scripts/build-frontend.sh
 
 # 3. Build the ISO
-./build-debian-iso.sh
+./build-debian-iso.sh --source-ref <full-reviewed-commit> --input-manifest <reviewed-inputs.json>
 ```
 
 This creates a bootable Debian Live ISO with Archipelago pre-installed.
@@ -85,3 +85,5 @@ image-recipe/
 - Docker (for macOS builds)
 - xorriso (for ISO creation): `brew install xorriso`
 - 7zip (for ISO extraction): `brew install p7zip`
+
+Image input schema and qualification boundaries: [2.1 image build trust](../docs/security/2.1-image-build-trust.md).

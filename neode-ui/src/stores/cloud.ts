@@ -1,3 +1,6 @@
+import { cloudSources } from '@/api/cloud-sources'
+import { sourceFile, sourceRoot } from '@/api/source-files'
+import { useCloudSourcesStore, sourceAppName } from './cloudSources'
 import { ref, computed } from 'vue'
 import { UploadCancelled } from '@/api/resumable-upload'
 import { defineStore } from 'pinia'
@@ -6,6 +9,7 @@ import { fileBrowserClient, type FileBrowserItem } from '@/api/filebrowser-clien
 export const useCloudStore = defineStore('cloud', () => {
   const currentPath = ref('/')
   const items = ref<FileBrowserItem[]>([])
+  const uploadAllowed = ref(false)
   const loading = ref(false)
   const error = ref<string | null>(null)
   const authenticated = ref(false)
@@ -25,7 +29,8 @@ export const useCloudStore = defineStore('cloud', () => {
       for (const file of files) {
         if (controller.signal.aborted) throw new DOMException('Upload cancelled', 'AbortError')
         upload.value.filename = file.name
-        await fileBrowserClient.upload(destination, file, { resumable: true, signal: controller.signal, onPaused: (paused) => { if (upload.value?.active) upload.value.paused = paused }, onProgress: (sent) => {
+        if (destination.startsWith('/@sources/')) await cloudSources.upload(destination, file, controller.signal, sent => { if (upload.value?.active) upload.value.sent = completedBytes + sent })
+        else await fileBrowserClient.upload(destination, file, { resumable: true, signal: controller.signal, onPaused: (paused) => { if (upload.value?.active) upload.value.paused = paused }, onProgress: (sent) => {
           if (upload.value?.active) upload.value.sent = completedBytes + sent
         } })
         completedBytes += file.size
@@ -44,6 +49,7 @@ export const useCloudStore = defineStore('cloud', () => {
       uploadController = null
       // Navigation must never redirect subsequent files into the new folder.
       pathCache.delete(destination)
+      if (destination.startsWith('/@sources/')) void useCloudSourcesStore().refresh(true)
       if (currentPath.value === destination) await refresh()
     }
   }
@@ -56,6 +62,14 @@ export const useCloudStore = defineStore('cloud', () => {
 
   const breadcrumbs = computed(() => {
     const parts = currentPath.value.split('/').filter(Boolean)
+    if (parts[0] === '@sources' && parts[1]) {
+      const id = decodeURIComponent(parts[1]), root = sourceRoot(id)
+      const source = useCloudSourcesStore().sources.find(source => source.connection_id === id)
+      const crumbs = [{ name: `${sourceAppName(source?.identity?.kind)} Files`, path: root }]
+      let path = root
+      for (const part of parts.slice(2)) { path += '/' + part; crumbs.push({ name: decodeURIComponent(part), path }) }
+      return crumbs
+    }
     const crumbs = [{ name: 'Home', path: '/' }]
     let path = ''
     for (const part of parts) {
@@ -82,9 +96,10 @@ export const useCloudStore = defineStore('cloud', () => {
 
   async function navigate(path: string): Promise<void> {
     const seq = ++navSeq
+    uploadAllowed.value = !path.startsWith('/@sources/')
     const apply = (p: string, result: FileBrowserItem[]) => {
-      pathCache.set(p, result)
       if (seq !== navSeq) return // a newer navigation superseded this one
+      pathCache.set(p, result)
       items.value = result
       currentPath.value = p
     }
@@ -99,6 +114,28 @@ export const useCloudStore = defineStore('cloud', () => {
     }
     error.value = null
     try {
+      if (path.startsWith('/@sources/')) {
+        const [, , encodedId, ...segments] = path.split('/')
+        const id = decodeURIComponent(encodedId!), sourceStore = useCloudSourcesStore()
+        await sourceStore.ensureLoaded()
+        if (!sourceStore.sources.some(source => source.connection_id === id)) throw new Error('This app is disconnected.')
+        const resultItems: FileBrowserItem[] = []
+        let page: number | null = 1, revision: string | undefined
+        const pages = new Set<number>()
+        while (page !== null && seq === navSeq) {
+          if (pages.has(page)) throw new Error('Repeated page from app. Refresh to try again.')
+          pages.add(page)
+          const result = await cloudSources.browse(id, segments.map(decodeURIComponent), page, undefined, revision)
+          if (revision && result.listing_revision !== revision) throw new Error('This folder changed. Refresh to try again.')
+          revision = result.listing_revision ?? undefined
+          if (seq !== navSeq) return
+          uploadAllowed.value = result.upload === true
+          sourceStore.register(result.items); resultItems.push(...result.items.map(sourceFile))
+          page = result.next_page
+        }
+        apply(path, resultItems)
+        return
+      }
       if (!authenticated.value) {
         const ok = await init()
         if (!ok) {
@@ -126,7 +163,9 @@ export const useCloudStore = defineStore('cloud', () => {
       }
     } catch (e) {
       // Keep showing the cached listing on a failed revalidate.
-      if (!cached) error.value = e instanceof Error ? e.message : 'Failed to load files'
+      if (seq !== navSeq) return
+      if (path.startsWith('/@sources/')) { items.value = []; pathCache.delete(path) }
+      if (!cached || path.startsWith('/@sources/')) error.value = e instanceof Error ? e.message : 'Failed to load files'
     } finally {
       if (seq === navSeq) loading.value = false
     }
@@ -137,12 +176,20 @@ export const useCloudStore = defineStore('cloud', () => {
   }
 
   async function uploadFile(file: File): Promise<void> {
-    await fileBrowserClient.upload(currentPath.value, file)
+    if (currentPath.value.startsWith('/@sources/')) await cloudSources.upload(currentPath.value, file)
+    else await fileBrowserClient.upload(currentPath.value, file)
     await refresh()
   }
 
   async function deleteItem(path: string): Promise<void> {
-    await fileBrowserClient.deleteItem(path)
+    if (path.startsWith('/@sources/')) {
+      const store = useCloudSourcesStore(), item = store.lookup(path)
+      if (!item?.deletable) throw new Error('This file cannot be deleted. Refresh the folder to check permissions.')
+      await cloudSources.delete(item)
+      store.forget(item)
+      pathCache.clear()
+      void store.refresh(true)
+    } else await fileBrowserClient.deleteItem(path)
     await refresh()
   }
 
@@ -151,18 +198,35 @@ export const useCloudStore = defineStore('cloud', () => {
   }
 
   async function fetchBlobUrl(path: string): Promise<string> {
+    if (path.startsWith('/@sources/')) return streamUrl(path)
     return fileBrowserClient.fetchBlobUrl(path)
   }
 
   async function streamUrl(path: string): Promise<string> {
+    if (path.startsWith('/@sources/')) {
+      const item = useCloudSourcesStore().lookup(path)
+      if (!item) throw new Error('This app is disconnected or the file is no longer available.')
+      return cloudSources.stream(item, false)
+    }
     return fileBrowserClient.streamUrl(path)
   }
 
   async function downloadFile(path: string, signal?: AbortSignal): Promise<void> {
+    if (path.startsWith('/@sources/')) {
+      const item = useCloudSourcesStore().lookup(path)
+      if (!item) throw new Error('This app is disconnected or the file is no longer available.')
+      const url = await cloudSources.stream(item, true, signal)
+      if (signal?.aborted) { void cloudSources.release(url); return }
+      const anchor = document.createElement('a'); anchor.href = url; anchor.download = item.name
+      document.body.append(anchor); anchor.click(); anchor.remove(); return
+    }
     return fileBrowserClient.downloadFile(path, signal)
   }
 
   function reset(): void {
+    navSeq++
+    authenticated.value = false
+    uploadController?.abort()
     currentPath.value = '/'
     items.value = []
     loading.value = false
@@ -171,7 +235,7 @@ export const useCloudStore = defineStore('cloud', () => {
   }
 
   return {
-    upload, uploadFiles, cancelUpload, dismissUpload,
+    uploadAllowed, upload, uploadFiles, cancelUpload, dismissUpload,
     currentPath,
     items,
     loading,

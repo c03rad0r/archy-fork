@@ -329,37 +329,8 @@ impl RpcHandler {
             "Unsigned collector report conflicts with a known node identity"
         );
 
-        let fleet_dir = self.config.data_dir.join("telemetry-fleet");
-        tokio::fs::create_dir_all(&fleet_dir)
-            .await
-            .context("Failed to create telemetry-fleet directory")?;
-
-        // Write latest report (overwrites previous)
-        let latest_path = fleet_dir.join(format!("{}.json", node_id));
-        let report_json =
-            serde_json::to_string_pretty(&report).context("Failed to serialize report")?;
-        tokio::fs::write(&latest_path, &report_json)
-            .await
-            .context("Failed to write latest fleet report")?;
-
-        // Append to history file (cap at 200 entries)
-        let history_path = fleet_dir.join(format!("{}-history.json", node_id));
-        let mut history: Vec<serde_json::Value> =
-            match tokio::fs::read_to_string(&history_path).await {
-                Ok(data) => serde_json::from_str(&data).unwrap_or_default(),
-                Err(_) => Vec::new(),
-            };
-        history.push(report.clone());
-        // Keep only the last 200 entries
-        if history.len() > 200 {
-            let start = history.len() - 200;
-            history = history.split_off(start);
-        }
-        let history_json =
-            serde_json::to_string_pretty(&history).context("Failed to serialize history")?;
-        tokio::fs::write(&history_path, &history_json)
-            .await
-            .context("Failed to write fleet history")?;
+        crate::monitoring::telemetry_store::save_report(&self.config.data_dir, &report, true)
+            .await?;
 
         debug!(node_id = %node_id, "Ingested fleet telemetry report");
 

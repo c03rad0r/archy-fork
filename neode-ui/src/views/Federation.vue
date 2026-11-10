@@ -3,7 +3,7 @@
        rules turn this view into a column that hands remaining height to the
        map, so bottom padding would just re-create the dead margin. -->
   <div :class="{ 'pb-6': !mapActive, 'federation-connected': activeView === 'connected' }">
-    <DetailNavigation :label="returnDestination.label" @back="router.push(returnDestination.to)">
+    <DetailNavigation class="federation-navigation" :label="returnDestination.label" @back="router.push(returnDestination.to)">
     <div role="tablist" aria-label="Node connections" class="mode-switcher detail-page-tabs mb-6 max-w-full overflow-x-auto whitespace-nowrap">
       <button
         v-for="tab in viewTabs"
@@ -20,7 +20,7 @@
       <NodeIdentityToolbar :self-did="selfDid" :server-name="appStore.serverName" @rotate="showRotateModal = true" />
     </DetailNavigation>
 
-    <FederationHeader />
+    <FederationHeader class="hidden md:block" />
 
     <RotateDidModal
       :visible="showRotateModal"
@@ -904,3 +904,20 @@ onUnmounted(() => {
   }
 })
 </script>
+
+<style scoped>
+@media (min-width: 768px) {
+  .federation-navigation :deep(.detail-back-button) {
+    height: 40px;
+    font-size: 0.75rem;
+    border: 1px solid rgba(255,255,255,.08);
+    border-radius: .5rem;
+    background-color: rgba(255,255,255,.06);
+  }
+  .federation-navigation.detail-navigation-scrolled :deep(.detail-back-button) { background-color: rgba(10,10,10,.95); }
+}
+@media (min-width: 768px) and (max-width: 920px) {
+  .federation-navigation :deep(.detail-back-button),
+  .federation-navigation :deep(.node-identity-controls) { height: 52px; }
+}
+</style>

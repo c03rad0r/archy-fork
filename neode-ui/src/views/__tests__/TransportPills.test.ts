@@ -21,7 +21,7 @@
  *   S1  Cloud.vue      — peer card badge row, Folders tab   (renders a pill)
  *   S2  Cloud.vue      — Peer Files aggregated rows          (no pill, by decision)
  *   S3  Cloud.vue      — Paid Files rows                     (no pill, by decision)
- *   S4  PeerFiles.vue  — header, desktop copy + mobile copy  (renders a pill)
+ *   S4  PeerFiles.vue  — header shared on desktop + mobile  (renders a pill)
  *   S5  PeerFiles.vue  — per-file card body                  (no pill, by decision)
  *
  * The S2/S3/S5 "no pill" assertions pin a recorded product decision, not a
@@ -32,7 +32,7 @@
  */
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
-import { describe, expect, it, vi, beforeEach } from 'vitest'
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import Cloud from '../Cloud.vue'
 import PeerFiles from '../PeerFiles.vue'
 import { rpcClient } from '@/api/rpc-client'
@@ -143,6 +143,7 @@ function cloudPeerCardPill(wrapper: ReturnType<typeof mount>) {
 }
 
 beforeEach(() => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
   vi.clearAllMocks()
   // The peer-browse cache is a persist:true key — it snapshots into
   // sessionStorage, which outlives a per-test `createPinia()`. Without this,
@@ -229,38 +230,26 @@ describe('S2/S3 — Cloud.vue file rows carry no per-file transport pill (record
   })
 })
 
-// ── S4: PeerFiles.vue header, desktop copy AND mobile copy ──────────────────
+// ── S4: PeerFiles.vue shared desktop and mobile header ──────────────────
 describe('S4 — PeerFiles.vue header transport pill', () => {
   it('renders the pill in the desktop title block', async () => {
     const wrapper = await mountPeerFiles('fips')
 
-    const desktopBlock = wrapper.findAll('div').find(d => {
-      const c = d.classes()
-      return c.includes('hidden') && c.includes('md:block')
-    })
-    expect(desktopBlock, 'PeerFiles desktop title block is missing').toBeTruthy()
-
-    const pill = desktopBlock!.findAll('span').find(s => s.text().trim() === 'FIPS')
+    const header = wrapper.find('.peer-files-identity')
+    expect(header.exists(), 'Peer identity header is missing').toBe(true)
+    const pill = header.findAll('span').find(s => s.text().trim() === 'FIPS')
     expect(pill, 'desktop header transport pill is missing — see the header of this file').toBeTruthy()
     // Canonical mapping (PeerFiles.vue transportPill), not a duplicated table.
     expect(pill!.classes().join(' ')).toContain('bg-green-500/20')
     expect(pill!.attributes('title')).toContain('FIPS')
   })
 
-  it('renders a separate mobile copy of the pill, because the desktop title block is hidden on a phone', async () => {
+  it('keeps the identity and transport header visible on mobile', async () => {
     const wrapper = await mountPeerFiles('fips')
-
-    // This is the UIFIX-01 mobile half for this site: the title block that
-    // carries the desktop pill is `hidden md:block`, so without this copy a
-    // phone user would see no transport at all on the peer's file page.
-    const mobilePill = wrapper.findAll('span').find(s =>
-      s.classes().includes('md:hidden') && s.text().trim() === 'FIPS',
-    )
-    expect(
-      mobilePill,
-      'the md:hidden mobile transport pill is missing — a phone would show no transport here',
-    ).toBeTruthy()
-    expect(mobilePill!.classes().join(' ')).toContain('bg-green-500/20')
+    const header = wrapper.find('.peer-files-identity')
+    expect(header.classes()).not.toContain('hidden')
+    expect(header.find('h1').exists()).toBe(true)
+    expect(header.findAll('span').some(s => s.text().trim() === 'FIPS')).toBe(true)
   })
 
   it.each([
@@ -272,8 +261,8 @@ describe('S4 — PeerFiles.vue header transport pill', () => {
     const wrapper = await mountPeerFiles(transport)
 
     const pills = wrapper.findAll('span').filter(s => s.text().trim() === label)
-    // One desktop copy + one mobile copy, both from the same canonical mapping.
-    expect(pills.length, `expected the ${label} pill in both the desktop and mobile header copies`).toBe(2)
+    // One shared header remains visible at both viewport sizes.
+    expect(pills.length, `expected one ${label} pill in the shared identity header`).toBe(1)
     for (const p of pills) expect(p.classes().join(' ')).toContain(colour)
   })
 
@@ -313,3 +302,5 @@ describe('S5 — PeerFiles.vue per-file cards carry no transport pill (recorded 
     }
   })
 })
+
+afterEach(() => vi.unstubAllGlobals())

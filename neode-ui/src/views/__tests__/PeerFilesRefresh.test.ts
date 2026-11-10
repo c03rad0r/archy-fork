@@ -75,7 +75,7 @@ describe('PeerFiles', () => {
     await wrapper.vm.$nextTick()
 
     expect(wrapper.text()).toContain('notes.txt')
-    expect(wrapper.text()).toContain('Refreshing peer files...')
+    expect(wrapper.find('[role="status"]').attributes('aria-label')).toBe('Refreshing peer files')
     expect(wrapper.text()).not.toContain('Connecting via Tor')
 
     pending.reject(new Error('offline'))
@@ -84,7 +84,7 @@ describe('PeerFiles', () => {
 
     expect(wrapper.text()).toContain('notes.txt')
     expect(wrapper.text()).toContain('offline')
-    expect(wrapper.text()).not.toContain('Refreshing peer files...')
+    expect(wrapper.find('[role="status"]').attributes('aria-label')).toBeUndefined()
   })
 
   it('opens the full-screen lightbox when a FREE image card is clicked', async () => {

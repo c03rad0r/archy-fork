@@ -24,11 +24,11 @@
             <p class="text-sm text-white/50">{{ section?.description }}</p>
           </div>
         </div>
-        <div class="flex gap-2">
+        <div id="cloud-folder-actions" class="flex items-center gap-2">
           <button
             v-if="appRunning"
             @click="openExternal"
-            class="glass-button px-4 py-2 rounded-lg text-sm font-medium flex items-center gap-2"
+            class="glass-button cloud-toolbar-btn"
           >
             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
@@ -79,6 +79,8 @@
       </div>
 
       <CloudToolbar
+        desktop-actions-target="#cloud-folder-actions"
+        :readonly="!!sourceId && !cloudStore.uploadAllowed"
         :breadcrumbs="cloudStore.breadcrumbs"
         :view-mode="viewMode"
         :uploading="!!cloudStore.upload?.active"
@@ -164,6 +166,8 @@ import UploadProgress from '@/components/cloud/UploadProgress.vue'
 import { ref, computed, watch } from 'vue'
 import { useRouter, useRoute, RouterLink } from 'vue-router'
 import { useAppStore } from '../stores/app'
+import { sourceRoot } from '@/api/source-files'
+import { useCloudSourcesStore, sourceAppName } from '@/stores/cloudSources'
 import { useCloudStore } from '../stores/cloud'
 import BackButton from '@/components/BackButton.vue'
 import CloudToolbar from '../components/cloud/CloudToolbar.vue'
@@ -178,7 +182,15 @@ const router = useRouter()
 const route = useRoute()
 const store = useAppStore()
 const cloudStore = useCloudStore()
-const viewMode = ref<'list' | 'grid'>('grid')
+const CLOUD_VIEW_KEY = 'archy.cloud.view-mode'
+function savedViewMode(): 'list' | 'grid' {
+  try { return localStorage.getItem(CLOUD_VIEW_KEY) === 'list' ? 'list' : 'grid' }
+  catch { return 'grid' }
+}
+const viewMode = ref<'list' | 'grid'>(savedViewMode())
+watch(viewMode, mode => {
+  try { localStorage.setItem(CLOUD_VIEW_KEY, mode) } catch { /* Storage may be disabled. */ }
+}, { flush: 'sync' })
 const audioPlayer = useAudioPlayer()
 
 // Direction-aware folder zoom: descending into a subfolder plays the same
@@ -195,8 +207,16 @@ watch(() => cloudStore.currentPath, (path) => {
 })
 
 const iframeLoaded = ref(false)
+const connected = useCloudSourcesStore()
+const sourceId = computed(() => typeof route.params.connectionId === 'string' ? route.params.connectionId : '')
+const currentSource = computed(() => connected.sources.find(source => source.connection_id === sourceId.value))
+void connected.ensureLoaded()
 const folderId = computed(() => route.params.folderId as string)
-const routeFolderPath = computed(() => normalizeCloudPath(route.query.path, section.value?.initialPath || '/'))
+const routeFolderPath = computed(() => {
+  const root = section.value?.initialPath || '/'
+  const path = normalizeCloudPath(route.query.path, root)
+  return sourceId.value && path !== root && !path.startsWith(root + '/') ? root : path
+})
 
 const APP_ALIASES: Record<string, string[]> = {
   immich: ['immich_server', 'immich-server'],
@@ -287,11 +307,17 @@ const sections: Record<string, () => ContentSection> = {
 }
 
 const section = computed(() => {
+  if (sourceId.value) return {
+    name: `${sourceAppName(currentSource.value?.identity?.kind)} Files`, description: currentSource.value?.identity?.account_id ?? '',
+    appId: currentSource.value?.identity?.kind ?? 'nextcloud', appLabel: sourceAppName(currentSource.value?.identity?.kind),
+    iconPaths: sections.files!().iconPaths, iconBg: 'bg-blue-500/15', iconColor: 'text-blue-400',
+    externalUrl: `${origin.value}/app/${currentSource.value?.identity?.kind ?? 'nextcloud'}/`, iframeUrl: '', nativeUI: true, initialPath: sourceRoot(sourceId.value),
+  }
   const factory = sections[folderId.value]
   return factory ? factory() : null
 })
 
-const appRunning = computed(() => section.value ? isAppRunning(section.value.appId) : false)
+const appRunning = computed(() => sourceId.value ? true : section.value ? isAppRunning(section.value.appId) : false)
 const useNativeUI = computed(() => section.value?.nativeUI === true && appRunning.value)
 const iframeUrl = computed(() => section.value?.iframeUrl || '')
 // Whether we're at the section's root folder. Derived from the route (the URL
@@ -313,7 +339,7 @@ const backLabel = computed(() => {
 // spinner on every folder entry.
 watch([useNativeUI, section, routeFolderPath], async ([native, sec, path]) => {
   if (native && sec) {
-    const ok = await cloudStore.init()
+    const ok = sourceId.value ? true : await cloudStore.init()
     if (ok) {
       await cloudStore.navigate(path)
     }
@@ -335,13 +361,7 @@ function handlePreview(path: string) {
       return
     }
   }
-  // MediaLightbox internally filters items to media only, so startIndex
-  // must be the index within that filtered list
-  const mediaItems = items.filter(item => {
-    const ext = item.name.includes('.') ? item.name.split('.').pop()!.toLowerCase() : ''
-    const cat = getFileCategory(ext, item.isDir)
-    return cat === 'image' || cat === 'video' || cat === 'audio'
-  })
+  const mediaItems = items.filter(item => !item.isDir)
   const idx = mediaItems.findIndex(item => item.path === path)
   lightboxIndex.value = idx >= 0 ? idx : 0
 }
@@ -354,6 +374,7 @@ const draggingOver = ref(false)
 let dragLeaveTimer: ReturnType<typeof setTimeout> | null = null
 
 function onDragOver() {
+  if (sourceId.value && !cloudStore.uploadAllowed) return
   if (dragLeaveTimer) { clearTimeout(dragLeaveTimer); dragLeaveTimer = null }
   draggingOver.value = true
 }
@@ -365,6 +386,7 @@ function onDragLeave() {
 }
 
 function onDrop(e: DragEvent) {
+  if (sourceId.value && !cloudStore.uploadAllowed) return
   draggingOver.value = false
   if (dragLeaveTimer) { clearTimeout(dragLeaveTimer); dragLeaveTimer = null }
   const dt = e.dataTransfer
@@ -396,8 +418,8 @@ function openExternal() {
 async function navigateCloudPath(path: string) {
   const target = normalizeCloudPath(path, section.value?.initialPath || '/')
   await router.push({
-    name: 'cloud-folder',
-    params: { folderId: folderId.value },
+    name: sourceId.value ? 'source-folder' : 'cloud-folder',
+    params: sourceId.value ? { connectionId: sourceId.value } : { folderId: folderId.value },
     query: target === section.value?.initialPath ? {} : { path: target },
   })
 }

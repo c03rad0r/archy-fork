@@ -6,6 +6,7 @@ mod auth;
 mod backup_rpc;
 mod bitcoin;
 pub(crate) mod bitcoin_relay;
+mod cloud_source_snapshot;
 mod cloud_sources;
 mod container;
 mod content;
@@ -25,6 +26,7 @@ mod media_registration;
 mod onchain_purchase;
 mod playback;
 mod purchase;
+mod reauth;
 // pub(crate): 13-10's `assistant::backends::select_backend` reuses
 // `mesh::assistant::detect_ollama()` (D-04) rather than re-probing —
 // matches the existing `pub(crate) mod bitcoin_relay;`/`pub(crate) mod
@@ -272,6 +274,7 @@ pub struct RpcHandler {
     endpoint_rate_limiter: EndpointRateLimiter,
     /// One-use, process-memory-only authority for secret-returning package RPC.
     credential_capabilities: tokio::sync::Mutex<HashMap<String, CredentialCapability>>,
+    fresh_authorization: tokio::sync::Mutex<reauth::FreshAuthorization>,
     /// Signer login and enrolment attempts, with the node-wide login budget.
     signer_logins: Arc<crate::signer_login::LoginAttempts>,
     response_cache: ResponseCache,
@@ -449,6 +452,7 @@ impl RpcHandler {
             app_gate,
             endpoint_rate_limiter,
             credential_capabilities: tokio::sync::Mutex::new(HashMap::new()),
+            fresh_authorization: tokio::sync::Mutex::new(reauth::FreshAuthorization::default()),
             signer_logins: Arc::new(crate::signer_login::LoginAttempts::default()),
             response_cache: ResponseCache::new(5),
             playback_handles: Default::default(),
@@ -545,12 +549,52 @@ impl RpcHandler {
         let mut session_token = session::extract_session_cookie(&parts.headers);
         let secure_suffix = self.cookie_suffix_for_request(&parts.headers);
 
-        let body_bytes = hyper::body::to_bytes(body)
-            .await
-            .context("Failed to read body")?;
+        let bounded_body = match crate::api::body_limits::read_with_session(
+            body,
+            &parts.headers,
+            crate::api::body_limits::RPC_LIMIT,
+            &self.session_store,
+        )
+        .await
+        {
+            Ok(body) => body,
+            Err(status) => {
+                return Ok(self.error_response(
+                    status.as_u16() as i32,
+                    "RPC request body rejected",
+                    status,
+                ))
+            }
+        };
+        let body_bytes = &bounded_body.bytes;
 
         let rpc_req: RpcRequest =
             serde_json::from_slice(&body_bytes).context("Invalid RPC request")?;
+
+        // Serialize complete credential transitions, including dispatch and
+        // cookie minting. Revocation cannot race a login authenticated using
+        // the previous password, TOTP policy or paired-device credential.
+        let _credential_transition = if onboarding_gate::IDENTITY_MUTATING_ONBOARDING_METHODS
+            .contains(&rpc_req.method.as_str())
+            || matches!(
+                rpc_req.method.as_str(),
+                "auth.login"
+                    | "auth.login.totp"
+                    | "auth.login.backup"
+                    | "auth.logout"
+                    | "auth.setup"
+                    | "auth.changePassword"
+                    | "auth.totp.setup.confirm"
+                    | "auth.totp.disable"
+                    | "auth.revokeDeviceToken"
+                    | "auth.createDeviceToken"
+                    | "auth.signer.remove"
+                    | "identity.delete"
+            ) {
+            Some(self.session_store.credential_transition().await)
+        } else {
+            None
+        };
 
         debug!("RPC method: {}", rpc_req.method);
 
@@ -615,7 +659,24 @@ impl RpcHandler {
         }
 
         // Enforce authentication for non-allowlisted methods
-        let is_unauthenticated = UNAUTHENTICATED_METHODS.contains(&rpc_req.method.as_str());
+        // Identity creation is public only during the existing fail-closed
+        // onboarding window. Provisioned requests take full session/RBAC/CSRF.
+        let onboarding_identity_create = rpc_req.method == "identity.create"
+            && session_token.is_none()
+            && onboarding_gate::ensure_onboarding_open(&self.config.data_dir, &self.auth_manager)
+                .await
+                .is_ok();
+        let is_unauthenticated = UNAUTHENTICATED_METHODS.contains(&rpc_req.method.as_str())
+            || onboarding_identity_create;
+        if rpc_req.method == "identity.create"
+            && !privileged_admin_origin_allowed(&parts.headers, self.config.dev_mode)
+        {
+            return Ok(self.error_response(
+                403,
+                "Identity creation requires the dashboard origin",
+                StatusCode::FORBIDDEN,
+            ));
+        }
         if !is_unauthenticated || rpc_req.method.starts_with("auth.") {
             if let Err(error) = SessionStore::load_or_create_remember_secret().await {
                 tracing::error!(%error, "Persistent session signing key unavailable");
@@ -636,8 +697,11 @@ impl RpcHandler {
             // If session invalid, try remember-me token to auto-restore session
             if !authenticated {
                 if let Some(remember) = extract_cookie(&parts.headers, "remember") {
-                    if crate::session::SessionStore::validate_remember_token(&remember).await {
-                        let new_token = self.session_store.create().await;
+                    if let Some(new_token) = self
+                        .session_store
+                        .restore_remembered_session(&remember)
+                        .await?
+                    {
                         let new_csrf = derive_csrf_token(&new_token).await?;
                         tracing::info!("Auto-restored session from remember-me token");
                         new_session_cookies = Some((new_token.clone(), new_csrf));
@@ -664,7 +728,8 @@ impl RpcHandler {
             let user = self.auth_manager.get_user().await;
             if matches!(
                 rpc_req.method.as_str(),
-                "package.credentials"
+                "identity.create"
+                    | "package.credentials"
                     | "package.credentials-authorize"
                     | "lnd.connectpeer"
                     | "handshake.discover"
@@ -700,7 +765,8 @@ impl RpcHandler {
                 || rpc_req.method.starts_with("cloud.sources.")
                 || matches!(
                     rpc_req.method.as_str(),
-                    "package.credentials"
+                    "identity.create"
+                        | "package.credentials"
                         | "package.credentials-authorize"
                         | "lnd.connectpeer"
                         | "handshake.discover"
@@ -803,7 +869,7 @@ impl RpcHandler {
         }
 
         // Extract params; clone for post-routing use (login 2FA check needs password)
-        let params = rpc_req.params;
+        let mut params = rpc_req.params;
         let login_params: Option<serde_json::Value> = if matches!(
             rpc_req.method.as_str(),
             "auth.login" | "auth.login.signer.finish"
@@ -828,7 +894,15 @@ impl RpcHandler {
 
         // Route to handler (track latency for metrics)
         let rpc_start = std::time::Instant::now();
-        let result = if rpc_req.method == "package.credentials-authorize" {
+        // This is the only boundary allowed to ask the browser to obtain a
+        // grant and retry: no handler or one-use capability has run yet.
+        let fresh_authorization = self
+            .enforce_fresh_authorization(&rpc_req.method, &mut params, &session_token)
+            .await;
+        let fresh_authorization_refused = fresh_authorization.is_err();
+        let result = if let Err(error) = fresh_authorization {
+            Err(error)
+        } else if rpc_req.method == "package.credentials-authorize" {
             self.mint_credential_capability(&session_token, &params)
                 .await
         } else if rpc_req.method == "package.credentials" {
@@ -836,7 +910,9 @@ impl RpcHandler {
                 .consume_credential_capability(&session_token, &params)
                 .await
             {
-                Ok(()) => Self::dispatch(&self, &rpc_req.method, params, &session_token).await,
+                Ok(()) => {
+                    Self::dispatch_authorized(&self, &rpc_req.method, params, &session_token).await
+                }
                 Err(error) => Err(error),
             }
         } else if signer_login::signer_prompt_method(&rpc_req.method) {
@@ -849,7 +925,7 @@ impl RpcHandler {
             self.dispatch_signer_login(&rpc_req.method, params, &parts.headers, session, client_ip)
                 .await
         } else {
-            Self::dispatch(&self, &rpc_req.method, params, &session_token).await
+            Self::dispatch_authorized(&self, &rpc_req.method, params, &session_token).await
         };
 
         // Record RPC latency for monitoring
@@ -885,7 +961,11 @@ impl RpcHandler {
                 RpcResponse {
                     result: None,
                     error: Some(RpcError {
-                        code: -1,
+                        code: if fresh_authorization_refused {
+                            -32041
+                        } else {
+                            -1
+                        },
                         message: user_message,
                         data: None,
                     }),
@@ -986,54 +1066,62 @@ impl RpcHandler {
                 .as_ref()
                 .and_then(|p| p.get("password"))
                 .and_then(|v| v.as_str());
-            let is_token_login = login_params
+            // Preserve the verifier's outcome. Re-reading a device token here
+            // could turn a failed/missing second read into a password login.
+            let device = rpc_resp
+                .result
                 .as_ref()
-                .and_then(|p| p.get("token"))
-                .and_then(|v| v.as_str())
-                .is_some()
-                || match password {
-                    // Companion device tokens also arrive through the password
-                    // field (see handle_auth_login) — those logins get a full
-                    // session too; there's no password to decrypt TOTP with.
-                    Some(pw) => crate::device_tokens::verify(&self.config.data_dir, pw)
-                        .await
-                        .is_some(),
-                    None => false,
-                };
-            let totp_enabled =
-                !is_token_login && self.auth_manager.is_totp_enabled().await.unwrap_or(false);
+                .and_then(|r| r.get("__verified_device"))
+                .map(|value| {
+                    serde_json::from_value::<crate::device_tokens::DeviceToken>(value.clone())
+                })
+                .transpose()?;
+            if device.is_some() {
+                rpc_resp.result = Some(serde_json::Value::Null);
+                *response.body_mut() = hyper::Body::from(serde_json::to_vec(rpc_resp)?);
+            }
+            let is_token_login = device.is_some();
+            let totp_enabled = !is_token_login && self.auth_manager.is_totp_enabled().await?;
             if totp_enabled {
                 let password = login_params
                     .as_ref()
                     .and_then(|p| p.get("password"))
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
-                if let Ok(Some(totp_data)) = self.auth_manager.get_totp_data().await {
-                    if let Ok(secret) = crate::totp::decrypt_secret(&totp_data, password) {
-                        let token = self.session_store.create_pending(secret).await;
-                        let csrf_token = derive_csrf_token(&token).await?;
-                        self.set_session_cookie(response, &token, secure_suffix);
-                        self.set_csrf_cookie(response, &csrf_token, secure_suffix);
-                        // The password is right, so the page may now learn
-                        // that a signer can stand in for the TOTP code.
-                        let signer = !self
-                            .auth_manager
-                            .login_signers()
-                            .await
-                            .unwrap_or_default()
-                            .is_empty();
-                        let totp_body = serde_json::json!({
-                            "result": { "requires_totp": true, "signer": signer },
-                            "error": null
-                        });
-                        *response.body_mut() =
-                            hyper::Body::from(serde_json::to_vec(&totp_body).unwrap_or_default());
-                    }
-                }
+                let totp_data = self
+                    .auth_manager
+                    .get_totp_data()
+                    .await?
+                    .context("Two-factor data unavailable")?;
+                let secret = crate::totp::decrypt_secret(&totp_data, password)?;
+                let token = self
+                    .session_store
+                    .create_pending_login(secret, totp_data)
+                    .await;
+                let csrf_token = derive_csrf_token(&token).await?;
+                self.set_session_cookie(response, &token, secure_suffix);
+                self.set_csrf_cookie(response, &csrf_token, secure_suffix);
+                // The password is right, so the page may now learn
+                // that a signer can stand in for the TOTP code.
+                let signer = !self
+                    .auth_manager
+                    .login_signers()
+                    .await
+                    .unwrap_or_default()
+                    .is_empty();
+                let totp_body = serde_json::json!({
+                    "result": { "requires_totp": true, "signer": signer },
+                    "error": null
+                });
+                *response.body_mut() =
+                    hyper::Body::from(serde_json::to_vec(&totp_body).unwrap_or_default());
             } else {
                 let token = self.session_store.create().await;
                 let csrf_token = derive_csrf_token(&token).await?;
-                let remember_token = self.session_store.create_remember_token().await?;
+                let remember_token = self
+                    .session_store
+                    .create_remember_token(&token, device)
+                    .await?;
                 self.set_session_cookie(response, &token, secure_suffix);
                 self.set_csrf_cookie(response, &csrf_token, secure_suffix);
                 self.set_remember_cookie(response, &remember_token, secure_suffix);
@@ -1083,22 +1171,26 @@ impl RpcHandler {
                 self.set_signer_binding_cookie(response, &cookie, "", secure_suffix);
             }
             if approved {
-                let upgraded = rpc_resp
+                let _transition = self.session_store.credential_transition().await;
+                let token = rpc_resp
                     .result
                     .as_mut()
                     .and_then(|r| r.as_object_mut())
                     .and_then(|obj| obj.remove("new_session_token"))
-                    .and_then(|v| v.as_str().map(str::to_string));
-                // A 2FA login: the pending session was upgraded in place of
-                // the TOTP code, and its new token is set here as
-                // `auth.login.totp` sets it. Otherwise a session is minted
-                // as `auth.login` mints one.
-                let token = match upgraded {
-                    Some(token) => token,
-                    None => self.session_store.create().await,
-                };
+                    .and_then(|v| v.as_str().map(str::to_string))
+                    .context("Signer login did not produce an authenticated session")?;
+                // Final dispatch minted this token under the same transition.
+                // Password/logout/device changes may have revoked it while we
+                // built the response; never replace a missing token with a new one.
+                anyhow::ensure!(
+                    self.session_store.validate(&token).await,
+                    "Session security configuration changed; please sign in again"
+                );
                 let csrf_token = derive_csrf_token(&token).await?;
-                let remember_token = self.session_store.create_remember_token().await?;
+                let remember_token = self
+                    .session_store
+                    .create_remember_token(&token, None)
+                    .await?;
                 self.set_session_cookie(response, &token, secure_suffix);
                 self.set_csrf_cookie(response, &csrf_token, secure_suffix);
                 self.set_remember_cookie(response, &remember_token, secure_suffix);
@@ -1120,7 +1212,10 @@ impl RpcHandler {
 
             if let Some(new_token) = new_token_opt {
                 let csrf_token = derive_csrf_token(&new_token).await?;
-                let remember_token = self.session_store.create_remember_token().await?;
+                let remember_token = self
+                    .session_store
+                    .create_remember_token(&new_token, None)
+                    .await?;
                 self.set_session_cookie(response, &new_token, secure_suffix);
                 self.set_csrf_cookie(response, &csrf_token, secure_suffix);
                 self.set_remember_cookie(response, &remember_token, secure_suffix);
@@ -1135,20 +1230,32 @@ impl RpcHandler {
             }
         }
 
-        // On password change, rotate the session token for the caller
-        if method == "auth.changePassword" && rpc_resp.error.is_none() {
+        // Credential-policy changes revoke old browser credentials in their
+        // handlers, then issue only the freshly verified caller a replacement.
+        if matches!(
+            method,
+            "auth.changePassword" | "auth.totp.setup.confirm" | "auth.totp.disable"
+        ) && rpc_resp.error.is_none()
+        {
             if let Some(token) = session_token {
-                let new_token = self.session_store.rotate(token).await;
+                let new_token = self.session_store.rotate(token).await?;
                 let csrf_token = derive_csrf_token(&new_token).await?;
                 self.set_session_cookie(response, &new_token, secure_suffix);
                 self.set_csrf_cookie(response, &csrf_token, secure_suffix);
+                let remember = self
+                    .session_store
+                    .create_remember_token(&new_token, None)
+                    .await?;
+                self.set_remember_cookie(response, &remember, secure_suffix);
             }
+            // A restore queued before dispatch refers to the now-revoked token.
+            return Ok(());
         }
 
         // On logout, invalidate session and expire cookies
-        if method == "auth.logout" {
+        if method == "auth.logout" && rpc_resp.error.is_none() {
             if let Some(token) = session_token {
-                self.session_store.remove(token).await;
+                self.session_store.remove(token).await?;
             }
             response.headers_mut().append(
                 "Set-Cookie",
@@ -1164,6 +1271,15 @@ impl RpcHandler {
                     secure_suffix
                 )),
             );
+            response.headers_mut().append(
+                "Set-Cookie",
+                cookie_header(&format!(
+                    "remember=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0{}",
+                    secure_suffix
+                )),
+            );
+            // Logout wins over any remember-me recovery earlier in this request.
+            return Ok(());
         }
 
         // If session was auto-restored from remember-me, set new cookies
@@ -1466,6 +1582,9 @@ mod csrf_recovery_tests {
 mod handshake_authorization_regression_tests;
 
 #[cfg(test)]
+mod auth_cookie_regression_tests;
+
+#[cfg(test)]
 pub(crate) mod tests_support {
     use super::RpcHandler;
     use std::sync::Arc;
@@ -1631,7 +1750,9 @@ mod signer_login_tests {
     #[tokio::test]
     async fn an_approved_login_without_2fa_mints_a_session_and_clears_its_binding() {
         let (handler, _dir) = test_rpc_handler().await;
-        let mut resp = rpc(serde_json::json!({ "status": "approved" }));
+        let authenticated = handler.session_store.create().await;
+        let mut resp =
+            rpc(serde_json::json!({ "status": "approved", "new_session_token": authenticated }));
         let response = apply(
             &handler,
             "auth.login.signer.finish",
@@ -1721,20 +1842,22 @@ mod signer_login_tests {
     #[tokio::test]
     async fn a_2fa_login_whose_pending_session_was_used_meanwhile_mints_nothing() {
         use crate::signer_login::{Approval, Purpose};
-        let (handler, _dir) = test_rpc_handler().await;
+        let (handler, _dir, _manager, signer) = signer_login::tests::linked_fixture(true).await;
         let pending = handler.session_store.create_pending(vec![1, 2, 3]).await;
         let started = handler
             .signer_logins
-            .start(Purpose::Login, "pending-used-test", Some(&pending), async {
-                Ok(Approval {
-                    signer: crate::auth::LoginSigner {
-                        identity_id: "id".to_string(),
-                        pubkey: "ab".repeat(32),
-                        added_at: "now".to_string(),
-                    },
-                    approval: std::time::Duration::ZERO,
-                })
-            })
+            .start(
+                Purpose::Login,
+                "pending-used-test",
+                Some(&pending),
+                async move {
+                    Ok(Approval {
+                        signer,
+                        enrolment: None,
+                        approval: std::time::Duration::ZERO,
+                    })
+                },
+            )
             .unwrap();
         // The TOTP code was entered in another tab while the signer asked.
         handler
@@ -1917,13 +2040,10 @@ mod signer_login_tests {
         ));
     }
 
-    fn approved_login() -> crate::signer_login::Approval {
+    fn approved_login(signer: crate::auth::LoginSigner) -> crate::signer_login::Approval {
         crate::signer_login::Approval {
-            signer: crate::auth::LoginSigner {
-                identity_id: "id".to_string(),
-                pubkey: "ab".repeat(32),
-                added_at: "now".to_string(),
-            },
+            signer,
+            enrolment: None,
             approval: std::time::Duration::ZERO,
         }
     }
@@ -1931,17 +2051,16 @@ mod signer_login_tests {
     #[tokio::test]
     async fn a_password_less_login_mints_nothing_if_2fa_was_switched_on_meanwhile() {
         use crate::signer_login::Purpose;
-        let (handler, dir) = test_rpc_handler().await;
+        let (handler, dir, _manager, signer) = signer_login::tests::linked_fixture(true).await;
         let started = handler
             .signer_logins
-            .start(Purpose::Login, "totp-switch-test", None, async {
-                Ok(approved_login())
+            .start(Purpose::Login, "totp-switch-test", None, async move {
+                Ok(approved_login(signer))
             })
             .unwrap();
         // The owner turns 2FA on while the signer is asking.
         let auth = crate::auth::AuthManager::new(dir.path().to_path_buf());
-        auth.setup_user("password123").await.unwrap();
-        let setup = crate::totp::setup("password123").unwrap();
+        let setup = crate::totp::setup("Signer-Fixture123!").unwrap();
         auth.save_totp(setup.totp_data).await.unwrap();
 
         let name = crate::signer_login::binding_cookie_name(&started.attempt_id).unwrap();
@@ -1965,11 +2084,11 @@ mod signer_login_tests {
     #[tokio::test]
     async fn a_password_less_login_still_works_without_2fa() {
         use crate::signer_login::Purpose;
-        let (handler, _dir) = test_rpc_handler().await;
+        let (handler, _dir, _manager, signer) = signer_login::tests::linked_fixture(true).await;
         let started = handler
             .signer_logins
-            .start(Purpose::Login, "no-totp-test", None, async {
-                Ok(approved_login())
+            .start(Purpose::Login, "no-totp-test", None, async move {
+                Ok(approved_login(signer))
             })
             .unwrap();
         let name = crate::signer_login::binding_cookie_name(&started.attempt_id).unwrap();
@@ -2076,3 +2195,6 @@ mod signer_login_tests {
         ));
     }
 }
+
+#[cfg(test)]
+mod security_identity_tests;

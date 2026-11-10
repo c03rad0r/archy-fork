@@ -1,7 +1,7 @@
 import { ref } from 'vue'
 import { useNostrIdentity } from './useNostrIdentity'
 import { useNostr } from './useNostr'
-import { exportAsMarkdown } from '@/utils/conversation-export'
+import { exportAsMarkdown } from '@aiui/app/utils/conversation-export'
 import type { Conversation } from '@aiui/core/types/message'
 
 export function useConversationShare() {

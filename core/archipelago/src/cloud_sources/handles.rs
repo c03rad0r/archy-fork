@@ -22,7 +22,7 @@ pub(crate) struct StreamRequest {
     pub download: bool,
 }
 impl StreamRequest {
-    fn validate(&self) -> Result<()> {
+    pub(super) fn validate(&self) -> Result<()> {
         ensure!(
             uuid::Uuid::parse_str(&self.connection_id).is_ok(),
             "Invalid Cloud connection"

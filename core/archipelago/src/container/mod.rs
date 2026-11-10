@@ -1,3 +1,4 @@
+pub(crate) mod app_admin;
 pub mod app_catalog;
 pub mod app_gate_config;
 pub mod bitcoin_ui;

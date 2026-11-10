@@ -45,7 +45,7 @@
 
       <a
         v-if="article.url"
-        :href="article.url"
+        :href="safeLinkUrl(article.url)"
         target="_blank"
         rel="noopener noreferrer"
         class="inline-flex items-center gap-2 p-3 rounded-xl transition-colors bg-white/10 hover:bg-white/15 text-white/90"
@@ -60,9 +60,10 @@
 </template>
 
 <script setup lang="ts">
+import { safeLinkUrl } from '@aiui/app/utils/html'
 import { computed } from 'vue'
 import type { WebSearchResult } from '@aiui/core/types/message'
-import { isSafeImgSrc, sanitizeHtml, escapeHtml } from '@/utils/html'
+import { isSafeImgSrc, sanitizeHtml, escapeHtml } from '@aiui/app/utils/html'
 
 const props = defineProps<{ article: WebSearchResult }>()
 defineEmits<{ back: [] }>()

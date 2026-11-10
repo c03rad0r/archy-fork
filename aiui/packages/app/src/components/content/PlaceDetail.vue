@@ -75,7 +75,7 @@
         <svg class="w-4 h-4 shrink-0" :class="isDark ? 'text-white/30' : 'text-gray-400'" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 12a9 9 0 01-9 9m9-9a9 9 0 00-9-9m9 9H3m9 9a9 9 0 01-9-9m9 9c1.657 0 3-4.03 3-9s-1.343-9-3-9m0 18c-1.657 0-3-4.03-3-9s1.343-9 3-9m-9 9a9 9 0 019-9" />
         </svg>
-        <a :href="place.website" target="_blank" rel="noopener"
+        <a :href="safeLinkUrl(place.website)" target="_blank" rel="noopener"
            class="text-xs underline underline-offset-2"
            :class="isDark ? 'text-white/60 hover:text-white/80' : 'text-gray-600 hover:text-gray-800'">
           {{ websiteDomain }}
@@ -89,7 +89,7 @@
           <a
             v-for="src in (place.sources ?? [])"
             :key="src.url"
-            :href="src.url"
+            :href="safeLinkUrl(src.url)"
             target="_blank"
             rel="noopener"
             class="flex items-center justify-between p-3 rounded-xl transition-colors"
@@ -110,7 +110,7 @@
           <a
             v-for="link in mapLinks"
             :key="link.url"
-            :href="link.url"
+            :href="safeLinkUrl(link.url)"
             target="_blank"
             rel="noopener"
             class="flex items-center justify-between p-3 rounded-xl transition-colors"
@@ -139,10 +139,11 @@
 </template>
 
 <script setup lang="ts">
+import { safeLinkUrl } from '@aiui/app/utils/html'
 import { ref, computed, onMounted } from 'vue'
 import type { Place } from '@aiui/core/types/content'
-import { useTheme } from '@/composables/useTheme'
-import { generatePlaceFallback, fetchPlaceImage } from '@/composables/useImageFallback'
+import { useTheme } from '@aiui/app/composables/useTheme'
+import { generatePlaceFallback, fetchPlaceImage } from '@aiui/app/composables/useImageFallback'
 
 const props = defineProps<{ place: Place }>()
 defineEmits<{ back: [] }>()

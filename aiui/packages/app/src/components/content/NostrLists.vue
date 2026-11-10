@@ -91,9 +91,9 @@
 
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
-import { useNostrIdentity } from '@/composables/useNostrIdentity'
-import { useNostr, type NostrEvent } from '@/composables/useNostr'
-import { decodeNpub, encodeNpub } from '@/utils/bech32'
+import { useNostrIdentity } from '@aiui/app/composables/useNostrIdentity'
+import { useNostr, type NostrEvent } from '@aiui/app/composables/useNostr'
+import { decodeNpub, encodeNpub } from '@aiui/app/utils/bech32'
 
 const { isLoggedIn, signEvent, pubkey } = useNostrIdentity()
 const { publishEvent } = useNostr()

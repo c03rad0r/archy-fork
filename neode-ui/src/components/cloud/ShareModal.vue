@@ -213,8 +213,10 @@ export const SHARE_MIME_MAP: Record<string, string> = {
 </script>
 
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { ref, onMounted, computed } from 'vue'
 import { rpcClient } from '@/api/rpc-client'
+import { useCloudSourcesStore } from '@/stores/cloudSources'
+import { sourceSharePath } from '@/api/source-files'
 import ToggleSwitch from '@/components/ToggleSwitch.vue'
 
 const props = defineProps<{
@@ -223,6 +225,9 @@ const props = defineProps<{
   isDir: boolean
   existingItemId?: string
 }>()
+
+const sourceItem = computed(() => props.filepath.startsWith('/@sources/') ? useCloudSourcesStore().lookup(props.filepath) : undefined)
+const publishPath = computed(() => sourceItem.value ? sourceSharePath(sourceItem.value) : (props.filepath || props.filename).replace(/^\/+/, ''))
 
 const emit = defineEmits<{
   close: []
@@ -327,6 +332,7 @@ async function probeCapabilities() {
  *  new priced entry and buyers could pay twice for one file (2026-07-22). */
 function matchesThisFile(catalogFilename: string): boolean {
   const strip = (v: string) => v.replace(/^\/+/, '')
+  if (sourceItem.value) return strip(catalogFilename) === publishPath.value
   return (
     strip(catalogFilename) === strip(props.filepath || '') ||
     strip(catalogFilename) === strip(props.filename || '')
@@ -408,9 +414,12 @@ async function save() {
       if (!itemId) {
         const ext = props.filename.split('.').pop()?.toLowerCase() || ''
         await rpcClient.call({
-          method: 'content.publish',
+          method: sourceItem.value ? 'cloud.sources.publish' : 'content.publish',
+          timeout: sourceItem.value ? 300000 : 30000,
+          maxRetries: 1,
           params: {
-            filename: (props.filepath || props.filename).replace(/^\/+/, ''),
+            filename: publishPath.value,
+            ...(sourceItem.value ? { source: { connection_id: sourceItem.value.source.connection_id, upstream_id: sourceItem.value.upstream_id, revision: sourceItem.value.revision, locator: sourceItem.value.locator, download: true } } : {}),
             mime_type: SHARE_MIME_MAP[ext] || 'application/octet-stream',
             description: '',
             ...policy,

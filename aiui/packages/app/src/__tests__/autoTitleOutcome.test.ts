@@ -5,23 +5,23 @@ import { ref } from 'vue'
 // Real useAI, its provider helpers and the real chat store. Only external
 // transport, persistence, secrets and unrelated context are synthetic.
 const transport = vi.hoisted(() => ({ request: vi.fn(), embedded: false, chat: vi.fn() }))
-vi.mock('@/utils/api-fetch', () => ({ apiFetch: (...args: unknown[]) => transport.request(...args) }))
-vi.mock('@/utils/key-vault', () => ({ getApiKey: async () => null }))
-vi.mock('@/utils/idb-storage', () => ({ isIDBAvailable: () => false, saveConversation: vi.fn(), loadAllConversations: async () => new Map(), deleteConversation: vi.fn() }))
-vi.mock('@/composables/useWebSearch', () => ({ searchWeb: async () => [] }))
-vi.mock('@/mocks/films', () => ({ mockFilms: [] }))
-vi.mock('@/mocks/songs', () => ({ mockSongs: [] }))
-vi.mock('@/mocks/podcasts', () => ({ mockPodcasts: [] }))
-vi.mock('@/stores/personas', () => ({ usePersonaStore: () => ({ defaultPersona: null }) }))
-vi.mock('@/stores/memory', () => ({ useMemoryStore: () => ({ buildMemoryContext: () => '' }) }))
-vi.mock('@/stores/settings', () => ({ useSettingsStore: () => ({ settings: { useOwnApiKey: false } }) }))
-vi.mock('@/services/archyBridge', () => ({ archyBridge: { isInArchy: () => transport.embedded, onProviderConfigured: () => () => {}, requestAISetup: vi.fn(), sendChat: (...args: unknown[]) => transport.chat(...args) } }))
-vi.mock('@/composables/useArchy', () => ({ useArchy: () => ({ isEmbedded: ref(transport.embedded), buildArchyContext: () => '' }) }))
-vi.mock('@/composables/useContentPanel', () => ({ useContentPanel: () => ({ beginArchyContentLoad: vi.fn(), setArchyContent: vi.fn() }) }))
-vi.mock('@/composables/useCodeContext', () => ({ useCodeContext: () => ({ isCodeMode: ref(false) }) }))
+vi.mock('@aiui/app/utils/api-fetch', () => ({ apiFetch: (...args: unknown[]) => transport.request(...args) }))
+vi.mock('@aiui/app/utils/key-vault', () => ({ getApiKey: async () => null }))
+vi.mock('@aiui/app/utils/idb-storage', () => ({ isIDBAvailable: () => false, saveConversation: vi.fn(), loadAllConversations: async () => new Map(), deleteConversation: vi.fn() }))
+vi.mock('@aiui/app/composables/useWebSearch', () => ({ searchWeb: async () => [] }))
+vi.mock('@aiui/app/mocks/films', () => ({ mockFilms: [] }))
+vi.mock('@aiui/app/mocks/songs', () => ({ mockSongs: [] }))
+vi.mock('@aiui/app/mocks/podcasts', () => ({ mockPodcasts: [] }))
+vi.mock('@aiui/app/stores/personas', () => ({ usePersonaStore: () => ({ defaultPersona: null }) }))
+vi.mock('@aiui/app/stores/memory', () => ({ useMemoryStore: () => ({ buildMemoryContext: () => '' }) }))
+vi.mock('@aiui/app/stores/settings', () => ({ useSettingsStore: () => ({ settings: { useOwnApiKey: false } }) }))
+vi.mock('@aiui/app/services/archyBridge', () => ({ archyBridge: { isInArchy: () => transport.embedded, onProviderConfigured: () => () => {}, requestAISetup: vi.fn(), sendChat: (...args: unknown[]) => transport.chat(...args) } }))
+vi.mock('@aiui/app/composables/useArchy', () => ({ useArchy: () => ({ isEmbedded: ref(transport.embedded), buildArchyContext: () => '' }) }))
+vi.mock('@aiui/app/composables/useContentPanel', () => ({ useContentPanel: () => ({ beginArchyContentLoad: vi.fn(), setArchyContent: vi.fn() }) }))
+vi.mock('@aiui/app/composables/useCodeContext', () => ({ useCodeContext: () => ({ isCodeMode: ref(false) }) }))
 
-import { useAI } from '@/composables/useAI'
-import { useChatStore } from '@/stores/chat'
+import { useAI } from '@aiui/app/composables/useAI'
+import { useChatStore } from '@aiui/app/stores/chat'
 
 let ai: ReturnType<typeof useAI>
 let store: ReturnType<typeof useChatStore>

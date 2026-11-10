@@ -1,14 +1,15 @@
+import { isEmbeddedUI, uiRoot } from '@aiui/app/runtime'
 import { ref, readonly } from 'vue'
-import { archyBridge } from '@/services/archyBridge'
-import { useTheme } from '@/composables/useTheme'
-import { useContentPanel } from '@/composables/useContentPanel'
+import { archyBridge } from '@aiui/app/services/archyBridge'
+import { useTheme } from '@aiui/app/composables/useTheme'
+import { useContentPanel } from '@aiui/app/composables/useContentPanel'
 import type { Film, Song, Podcast, ImageItem } from '@aiui/core/types/content'
 import {
   mockArchyApps, mockArchySystem, mockArchyNetwork,
   mockArchyWallet, mockArchyBitcoin, mockArchyFiles,
-} from '@/mocks/archy'
+} from '@aiui/app/mocks/archy'
 
-type AIContextCategory = 'apps' | 'system' | 'network' | 'wallet' | 'files' | 'bitcoin'
+type AIContextCategory = 'apps' | 'system' | 'network' | 'wallet' | 'files' | 'bitcoin' | 'media' | 'search' | 'ai-local' | 'notes'
 
 interface ArchyApp {
   id: string
@@ -79,7 +80,7 @@ export function useArchy() {
   function init() {
     if (isInitialized.value) return
 
-    const embedded = !!(window as unknown as Record<string, unknown>).__AIUI_EMBEDDED__
+    const embedded = isEmbeddedUI()
     isEmbedded.value = embedded
 
     // Dev mock mode: load realistic Archy data for standalone testing
@@ -104,11 +105,18 @@ export function useArchy() {
     archyBridge.init()
     isInitialized.value = true
 
-    // Listen for permission updates
+    // The native shell can mount before permission hydration completes. Load
+    // context/content after a known grant set, and only when that set changes.
+    let lastPermissions: string | null = null
     const unsubPerms = archyBridge.onPermissionsUpdate((cats) => {
+      const fingerprint = [...cats].sort().join(',')
+      if (fingerprint === lastPermissions) return
+      lastPermissions = fingerprint
       permissions.value = cats
       // Auto-fetch context for newly permitted categories
-      fetchPermittedContext(cats)
+      void fetchPermittedContext(cats)
+      void requestArchyAllContent()
+      void requestArchyLibrary('own')
     })
     cleanups.push(unsubPerms)
 
@@ -127,21 +135,7 @@ export function useArchy() {
     // Request theme on init
     archyBridge.requestTheme()
 
-    // 13-11 (GAP-FOUND 2026-08-03): fire the content/library fetch from a
-    // real init-time event instead of leaving requestArchyContent /
-    // requestArchyLibrary merely callable with nothing in the live UI ever
-    // calling them — 13-06 built the whole content:request/content:push
-    // machinery and unit-tested it end to end, but nothing in ChatPage.vue's
-    // render tree (or anywhere else) ever invoked it, so real node content
-    // never appeared no matter how green the tests were (13-06's own Known
-    // Limitations). `init()` runs once per embedded session (guarded by
-    // `isInitialized` above) and is itself triggered by App.vue mounting —
-    // a real UI event, not a user-typed phrase. Fire-and-forget: both
-    // functions already resolve to a silent, logged no-op when the user
-    // hasn't granted Media/File access (`permitted: false`), so this never
-    // throws into `init()`.
-    void requestArchyAllContent()
-    void requestArchyLibrary('own')
+
   }
 
   /** Fetch context for all permitted categories */
@@ -196,7 +190,7 @@ export function useArchy() {
   }
 
   /** Request Archy to perform an action */
-  async function requestAction(action: string, params: Record<string, string> = {}) {
+  async function requestAction(action: import('@aiui/core/types/nativeBridge').NativeAction, params: Record<string, string> = {}) {
     if (!isInitialized.value) return { success: false, error: 'Not initialized' }
     return archyBridge.requestAction(action, params)
   }
@@ -383,7 +377,7 @@ export function useArchy() {
 
   /** Apply accent color as CSS custom property */
   function applyAccentColor(color: string) {
-    document.documentElement.style.setProperty('--color-accent', color)
+    uiRoot().style.setProperty('--color-accent', color)
   }
 
   /** Build context string for AI system prompt */
@@ -461,6 +455,14 @@ export function useArchy() {
     cleanups = []
     archyBridge.destroy()
     isInitialized.value = false
+    isEmbedded.value = false
+    permissions.value = []
+    installedApps.value = []
+    systemInfo.value = {}
+    networkInfo.value = {}
+    walletInfo.value = {}
+    fileList.value = []
+    bitcoinInfo.value = { available: false }
   }
 
   return {

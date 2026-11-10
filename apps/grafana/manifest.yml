@@ -15,6 +15,12 @@ app:
     image_signature: cosign://...
     pull_policy: if-not-present
     data_uid: "472:472"
+    generated_secrets:
+      - name: grafana-admin-password
+        kind: hex32
+    secret_env:
+      - key: GF_SECURITY_ADMIN_PASSWORD
+        secret_file: grafana-admin-password
     
   dependencies:
     - storage: 5Gi
@@ -48,7 +54,6 @@ app:
       
   environment:
     - GF_SECURITY_ADMIN_USER=admin
-    - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD}
     - GF_SERVER_ROOT_URL=http://localhost:3000
     - GF_INSTALL_PLUGINS=
     

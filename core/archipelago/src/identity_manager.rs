@@ -1,6 +1,7 @@
 //! Multi-identity manager: multiple Ed25519 identities with DID support.
 //! Each identity has a keypair, display name, purpose tag, and DID:key.
-//! Identities are stored as JSON files encrypted with the node's master key.
+//! Identities are stored as plaintext JSON protected by mode 0600. The local
+//! service account/root can read private keys; these files are not encrypted.
 
 use anyhow::{Context, Result};
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};

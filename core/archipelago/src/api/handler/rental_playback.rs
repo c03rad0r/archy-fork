@@ -33,7 +33,7 @@ fn requested_bounds(headers: &HeaderMap, total: u64) -> Result<Option<(u64, u64)
 }
 fn validate_upstream(
     status: u16,
-    headers: &HeaderMap,
+    headers: &reqwest::header::HeaderMap,
     total: u64,
     bounds: Option<(u64, u64)>,
     now: u64,
@@ -460,7 +460,7 @@ mod tests {
     }
     #[test]
     fn upstream_range_expiry_and_media_headers_are_bound_before_bytes_escape() {
-        let mut headers = HeaderMap::new();
+        let mut headers = reqwest::header::HeaderMap::new();
         for (name, value) in [
             ("content-length", "20"),
             ("content-range", "bytes 20-39/100"),

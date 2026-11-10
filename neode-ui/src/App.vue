@@ -92,6 +92,7 @@
       </Transition>
     </Teleport>
     </template>
+    <FreshAuthorizationModal />
   </div>
 </template>
 
@@ -113,6 +114,7 @@ import GlobalAudioPlayer from './components/GlobalAudioPlayer.vue'
 import MeshDeviceSetupModal from './components/mesh/MeshDeviceSetupModal.vue'
 import ExternalExplorerModal from './components/ExternalExplorerModal.vue'
 import AppConfirmModal from './components/AppConfirmModal.vue'
+import FreshAuthorizationModal from './components/FreshAuthorizationModal.vue'
 import LndSeedBackupPrompt from './components/LndSeedBackupPrompt.vue'
 import LightningRequiredModal from './components/LightningRequiredModal.vue'
 import { useMeshStore } from './stores/mesh'

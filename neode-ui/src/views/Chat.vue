@@ -17,14 +17,14 @@
 
     <AIConnectionModal ref="connectionSetup" :show="showConnectionSetup" @close="showConnectionSetup = false" @configured="providerConfigured" />
 
-    <!-- Loading indicator while iframe loads. pointer-events:none on the
+    <!-- Loading indicator while native assistant loads. pointer-events:none on the
          wrapper (see <style>) so this never blocks clicks reaching the
-         iframe underneath even while shown; the bounded timeout below
+         native assistant underneath even while shown; the bounded timeout below
          (see aiuiLoadTimedOut) additionally guarantees it disappears
          outright regardless of backend/handshake state, so it can never
          wedge the UI permanently. -->
     <Transition name="fade">
-      <div v-if="aiuiUrl && !aiuiConnected && !aiuiLoadTimedOut" class="chat-loading" role="status" aria-live="polite">
+      <div v-if="!aiuiConnected && !aiuiLoadTimedOut" class="chat-loading" role="status" aria-live="polite">
         <div class="glass-card p-8 flex flex-col items-center gap-4">
           <div class="chat-loading-spinner" aria-hidden="true" />
           <p class="text-sm text-white/60">{{ t('chat.loadingAssistant') }}</p>
@@ -32,53 +32,13 @@
       </div>
     </Transition>
 
-    <!-- AIUI iframe — on mobile, leave room for close bar + tab bar at bottom.
-         No `sandbox` attribute: it was considered and rejected for this
-         phase (AIUI-04, 13-RESEARCH.md Open Question 2). `allow-scripts`
-         together with `allow-same-origin` is the well-known escape pattern,
-         and dropping `allow-same-origin` moves AIUI to an opaque origin,
-         breaking its storage and its origin-checked postMessage bridge — a
-         change bigger than this phase budgeted. The enforced boundary
-         instead is the /aiui/-scoped Content-Security-Policy (nginx) plus
-         the node-side rate limit (G-B3, 13-12); the residual risk (a
-         browser that ignores or partially enforces CSP) is named in
-         13-AI-SPEC.md §6, not silently assumed away. -->
-    <iframe
-      v-if="aiuiUrl"
-      ref="aiuiFrame"
-      :src="aiuiUrl"
-      :title="t('chat.aiAssistant')"
-      class="chat-iframe chat-iframe-mobile"
-      allow="microphone"
-      referrerpolicy="no-referrer"
-      style="background: transparent"
-    />
-
-    <!-- Fallback when no AIUI URL configured -->
-    <div v-else class="chat-placeholder">
-      <div class="chat-placeholder-inner">
-        <div class="chat-placeholder-icon">
-          <svg class="w-8 h-8 text-white/40" aria-hidden="true" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
-          </svg>
-        </div>
-        <h2 class="text-2xl font-semibold text-white mb-2">{{ t('chat.aiAssistant') }}</h2>
-        <p class="text-white/60 mb-4 leading-relaxed">
-          {{ t('chat.notConfigured') }}
-        </p>
-        <p class="text-xs text-white/30">
-          {{ t('chat.deployCta') }}
-        </p>
-      </div>
+    <div class="chat-native chat-iframe-mobile" data-testid="native-assistant">
+      <NativeAIUI />
     </div>
 
-    <!-- 13-08 (D-11): the destructive-tool confirmation dialog — trusted
-         chrome, mounted as a SIBLING of the iframe, never inside it. The
-         component Teleports to body with a full-screen backdrop, so it
-         covers the whole viewport including the area over the iframe, and
-         no ancestor transform can trap its position: fixed. Its text is
-         node-authored, fetched by the ContextBroker over the page's own
-         RPC session — nothing the iframe sends can open or resolve it. -->
+    <!-- The normal confirmation flow uses node-authored descriptions.
+         Native AIUI shares dashboard trust; generated content stays sandboxed.
+         Keep consent chrome outside content surfaces and above their previews. -->
     <ToolConfirmModal
       :show="!!toolConfirm"
       :description="toolConfirm?.description ?? ''"
@@ -91,7 +51,7 @@
          category. Trusted chrome, and Teleported to body for the same
          reason ToolConfirmModal is: a transformed ancestor would trap
          position:fixed. This only OFFERS the settings screen — it never
-         changes a grant itself, so nothing the iframe or the model says
+         changes a grant itself, so no typed assistant request
          can widen permissions. -->
     <Teleport to="body">
       <Transition name="fade">
@@ -121,7 +81,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, watch } from 'vue'
+import { defineAsyncComponent, ref, computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ContextBroker } from '@/services/contextBroker'
@@ -130,17 +90,23 @@ import AIConnectionModal from '@/components/AIConnectionModal.vue'
 import { AI_PERMISSION_CATEGORIES } from '@/stores/aiPermissions'
 import { IS_DEMO } from '@/composables/useDemoIntro'
 
+import { enableNativeUI } from '@aiui/app/runtime'
+import { archyBridge } from '@aiui/app/services/archyBridge'
+import type { NativeRequest } from '@aiui/core/types/nativeBridge'
+
+// Configure before lazy module evaluation; no second app, router or Pinia.
+enableNativeUI()
+const NativeAIUI = defineAsyncComponent(() => import('@aiui/app/NativeShell.vue').then(module => module.default))
+
 const { t } = useI18n()
 
 const router = useRouter()
 const route = useRoute()
-const aiuiFrame = ref<HTMLIFrameElement | null>(null)
 const aiuiConnected = ref(false)
 const connectionSetup = ref<InstanceType<typeof AIConnectionModal> | null>(null)
 const showConnectionSetup = ref(false)
 function providerConfigured(provider: 'claude' | 'openai' | 'routstr' | 'auto' | 'local', model?: string) {
-  if (!aiuiFrame.value?.contentWindow || !aiuiUrl.value) return
-  aiuiFrame.value.contentWindow.postMessage({ type: 'ai:provider-configured', provider, model }, new URL(aiuiUrl.value, window.location.origin).origin)
+  archyBridge.receiveNative({ type: 'ai:provider-configured', provider, model })
 }
 onMounted(async () => { if (!IS_DEMO && await connectionSetup.value?.checkNeeded()) showConnectionSetup.value = true })
 // Belt-and-suspenders backstop (2026-07-30 live-testing follow-up): the
@@ -156,52 +122,13 @@ const aiuiLoadTimedOut = ref(false)
 let loadTimeout: ReturnType<typeof setTimeout> | null = null
 let broker: ContextBroker | null = null
 
-// D-14 presentation flags (Phase 02 Plan 07, 02-AIUI-D14.md): AIUI opens
-// already expanded (chatExpanded) and, on a mobile viewport, on its chat view
-// rather than its context view (mobileChat). Both are static strings — never
-// derived from a reactive viewport read, connection state, or timestamp — so
-// the computed below has no reactive dependencies and its value never
-// changes after first evaluation, which is exactly what keeps the iframe
-// `src` byte-identical across re-renders, resizes, and deactivate/reactivate
-// cycles (the load-bearing constraint that lets the AIUI panel survive a tab
-// switch without reloading). AIUI decides how to apply mobileChat against its
-// own viewport rather than neode-ui's, per 02-AIUI-D14.md's D-14b rationale.
-const D14_FLAGS = 'chatExpanded=true&mobileChat=true'
-
-const aiuiUrl = computed(() => {
-  // Demo: ?mockArchy makes AIUI use its built-in mock node data (apps, system,
-  // network, wallet, bitcoin, files) and &seed pre-loads the example chats.
-  const demo = IS_DEMO ? '&mockArchy=1&seed=1' : ''
-  const envUrl = import.meta.env.VITE_AIUI_URL
-  if (envUrl) return `${envUrl}?embedded=true&hideClose=true&${D14_FLAGS}${demo}`
-  if (import.meta.env.PROD || IS_DEMO) return `/aiui/?embedded=true&hideClose=true&${D14_FLAGS}${demo}`
-  return ''
-})
-
-// ⌘K → "Talk to AIUI about it" hands the typed text over as `?ask=`.
-//
-// It is delivered by postMessage, NOT by adding a query param to `aiuiUrl`.
-// That is deliberate: the comment on D14_FLAGS above explains that aiuiUrl must
-// have no reactive dependencies so the iframe `src` stays byte-identical and
-// AIUI survives a tab switch. Threading `ask` through the URL would rebuild the
-// src on every question and reload AIUI, discarding the conversation — the
-// exact opposite of what this feature is for.
-//
-// The ask is queued rather than sent directly, because the common case is
-// arriving from ⌘K on a cold Chat tab where the iframe has not handshaked yet.
-// `ready` flushes it.
+// A queued command-palette question waits for native component readiness.
 const pendingAsk = ref('')
 
 function flushAsk() {
   const text = pendingAsk.value
   if (!text || !aiuiConnected.value) return
-  const frame = aiuiFrame.value
-  if (!frame?.contentWindow || !aiuiUrl.value) return
-  let targetOrigin: string
-  try {
-    targetOrigin = new URL(aiuiUrl.value, window.location.origin).origin
-  } catch { return }
-  frame.contentWindow.postMessage({ type: 'chat:prefill', text }, targetOrigin)
+  archyBridge.receiveNative({ type: 'chat:prefill', text })
   pendingAsk.value = ''
   // Drop ask/askedAt from the URL so a refresh or a back-nav does not re-ask.
   const { ask: _a, askedAt: _t, ...rest } = route.query
@@ -230,7 +157,7 @@ function closeChat() {
 // 13-08 (D-11): the pending destructive-tool confirmation the trusted
 // chrome is currently showing. Set ONLY from the ContextBroker's
 // aiui:tool-confirm-request CustomEvent, whose payload is node-fetched
-// over the page's own RPC session — never from anything the iframe posts.
+// over the page's own RPC session — never from anything the native assistant posts.
 const toolConfirm = ref<{ reqId: string; description: string } | null>(null)
 
 function onToolConfirmRequest(e: Event) {
@@ -244,7 +171,7 @@ function resolveToolConfirm(approved: boolean) {
   toolConfirm.value = null
   if (!current) return
   // The decision travels back to the broker (and from there to the node
-  // over the authenticated RPC session) — never through the iframe.
+  // over the authenticated RPC session) — never through the native assistant.
   window.dispatchEvent(
     new CustomEvent('aiui:tool-confirm-response', {
       detail: { reqId: current.reqId, approved },
@@ -294,20 +221,15 @@ function openAISettings() {
   router.push({ path: '/dashboard/settings', hash: '#ai-data-access' })
 }
 
-function onAiuiMessage(event: MessageEvent) {
-  if (!aiuiUrl.value || event.source !== aiuiFrame.value?.contentWindow) return
-  // Validate origin — only accept messages from AIUI
-  try {
-    const expected = new URL(aiuiUrl.value, window.location.origin).origin
-    if (event.origin !== expected) return
-  } catch { return }
-  if (event.data?.type === 'ai:setup-request') {
+function onNativeRequest(message: NativeRequest) {
+  if (message.type === 'ai:setup-request') {
     showConnectionSetup.value = true
-    if (event.data.reason === 'funding') connectionSetup.value?.showRoutstr()
+    if (message.reason === 'funding') connectionSetup.value?.showRoutstr()
     return
   }
-  // Listen for ready messages from AIUI iframe
-  if (event.data?.type === 'ready') {
+  broker?.receiveNative(message)
+  // Native shell readiness is a direct callback, not a window message.
+  if (message.type === 'ready') {
     aiuiConnected.value = true
     if (!IS_DEMO) void connectionSetup.value?.syncSelection()
     if (loadTimeout) { clearTimeout(loadTimeout); loadTimeout = null }
@@ -316,48 +238,37 @@ function onAiuiMessage(event: MessageEvent) {
   }
 }
 
-// The window message listener and the ContextBroker are only-while-visible:
-// Chat is a main tab that survives a tab switch (KeepAlive), so both follow
-// activation rather than mount. Idempotent — remove/stop any existing
-// listener/broker before starting a new one, so two consecutive activations
-// (Vue fires onActivated on first mount too) never double-arm either.
-// `aiuiConnected` is set by a one-time 'ready' message from the iframe; once
-// the iframe survives deactivation that message will not be re-sent on
-// re-entry, so it must NOT be reset on deactivate.
+// KeepAlive retains component and store state; only the broker's active
+// request gate and dashboard consent listeners follow tab visibility.
 function armChatLive() {
   if (!IS_DEMO && aiuiConnected.value) void connectionSetup.value?.syncSelection()
-  window.removeEventListener('message', onAiuiMessage)
-  window.addEventListener('message', onAiuiMessage)
   window.removeEventListener('aiui:tool-confirm-request', onToolConfirmRequest)
   window.addEventListener('aiui:tool-confirm-request', onToolConfirmRequest)
   window.removeEventListener('aiui:tool-confirm-expired', onToolConfirmExpired)
   window.addEventListener('aiui:tool-confirm-expired', onToolConfirmExpired)
   window.removeEventListener('aiui:permission-needed', onPermissionNeeded)
   window.addEventListener('aiui:permission-needed', onPermissionNeeded)
-  broker?.stop()
-  broker = null
-  if (aiuiUrl.value) {
-    broker = new ContextBroker(aiuiFrame, aiuiUrl.value)
-    broker.start()
-  }
+  if (!broker) broker = ContextBroker.native(message => archyBridge.receiveNative(message))
+  broker.start()
   if (loadTimeout) clearTimeout(loadTimeout)
   loadTimeout = null
-  if (aiuiUrl.value && !aiuiConnected.value) {
+  if (!aiuiConnected.value) {
     loadTimeout = setTimeout(() => {
       aiuiLoadTimedOut.value = true
       loadTimeout = null
     }, AIUI_LOAD_TIMEOUT_MS)
   }
 }
+// Register before children mount, so their one-time ready signal is retained.
+const disconnectNative = archyBridge.connectNative(onNativeRequest)
+armChatLive()
 onActivated(() => armChatLive())
 
 onDeactivated(() => {
-  window.removeEventListener('message', onAiuiMessage)
   window.removeEventListener('aiui:tool-confirm-request', onToolConfirmRequest)
   window.removeEventListener('aiui:tool-confirm-expired', onToolConfirmExpired)
   window.removeEventListener('aiui:permission-needed', onPermissionNeeded)
   broker?.stop()
-  broker = null
   if (loadTimeout) { clearTimeout(loadTimeout); loadTimeout = null }
 })
 
@@ -368,20 +279,21 @@ onDeactivated(() => {
 onMounted(() => armChatLive())
 
 onBeforeUnmount(() => {
-  window.removeEventListener('message', onAiuiMessage)
+  disconnectNative()
   window.removeEventListener('aiui:tool-confirm-request', onToolConfirmRequest)
   window.removeEventListener('aiui:tool-confirm-expired', onToolConfirmExpired)
   window.removeEventListener('aiui:permission-needed', onPermissionNeeded)
   broker?.stop()
-  broker = null
   if (loadTimeout) { clearTimeout(loadTimeout); loadTimeout = null }
 })
 </script>
 
 <style scoped>
+.chat-native { width: 100%; height: 100%; min-height: 0; overflow: hidden; }
+
 
 /* Teleported to body, so this is positioned against the viewport, not the
-   chat panel. Sits above the iframe but below the confirm modal — a
+   chat panel. Sits above the native assistant but below the confirm modal — a
    blocking decision must always win over a passive offer. */
 .chat-permission-offer {
   position: fixed;
@@ -436,7 +348,7 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: center;
   z-index: 10;
-  /* Never let the loading state itself block interaction with the iframe
+  /* Never let the loading state itself block interaction with the native assistant
      underneath — it has no interactive content of its own, so there is
      nothing here that needs to capture clicks. */
   pointer-events: none;
@@ -451,7 +363,7 @@ onBeforeUnmount(() => {
   animation: spin 0.8s linear infinite;
 }
 
-@keyframes spin {
+@keycomponents spin {
   to { transform: rotate(360deg); }
 }
 

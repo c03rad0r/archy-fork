@@ -519,3 +519,23 @@ describe('ContextBroker', () => {
     })
   })
 })
+
+describe('Native ContextBroker transport boundary', () => {
+  it('registers no message listener and ignores forged window requests while serving typed native requests', async () => {
+    setActivePinia(createPinia())
+    vi.mocked(rpcClient.call).mockResolvedValue({})
+    const reply = vi.fn()
+    const add = vi.spyOn(window, 'addEventListener')
+    const native = ContextBroker.native(reply)
+    native.start()
+    expect(add.mock.calls.filter(([type]) => type === 'message')).toHaveLength(0)
+    window.dispatchEvent(new MessageEvent('message', { source: window, origin: window.location.origin, data: { type: 'theme:request' } }))
+    expect(reply).not.toHaveBeenCalled()
+    native.receiveNative({ type: 'theme:request' })
+    expect(reply).toHaveBeenCalledWith({ type: 'theme:response', theme: { accent: '#fb923c', mode: 'dark' } })
+    native.stop(); reply.mockClear()
+    native.receiveNative({ type: 'theme:request' })
+    expect(reply).not.toHaveBeenCalled()
+    add.mockRestore()
+  })
+})

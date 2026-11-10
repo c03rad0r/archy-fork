@@ -61,7 +61,7 @@
         <h4 class="text-xs font-semibold mb-2"
             :class="isDark ? 'text-white/50' : 'text-gray-500'">Open</h4>
         <a
-          :href="app.url"
+          :href="safeLinkUrl(app.url)"
           target="_blank"
           rel="noopener"
           class="flex items-center justify-between p-3 rounded-xl transition-colors"
@@ -123,9 +123,10 @@
 </template>
 
 <script setup lang="ts">
+import { safeLinkUrl } from '@aiui/app/utils/html'
 import { computed } from 'vue'
-import { APP_DATABASE, type AppEntry } from '@/data/apps'
-import { useTheme } from '@/composables/useTheme'
+import { APP_DATABASE, type AppEntry } from '@aiui/app/data/apps'
+import { useTheme } from '@aiui/app/composables/useTheme'
 
 const props = defineProps<{ app: AppEntry }>()
 defineEmits<{ back: []; selectApp: [app: AppEntry] }>()

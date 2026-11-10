@@ -34,7 +34,7 @@ export interface InstalledPlugin {
 const STORAGE_KEY = 'aiui-installed-plugins'
 const REGISTRY_URL = 'https://raw.githubusercontent.com/aiui-app/plugin-registry/main/registry.json'
 
-export const usePluginMarketplaceStore = defineStore('pluginMarketplace', () => {
+export const usePluginMarketplaceStore = defineStore('aiui:pluginMarketplace', () => {
   const registryPlugins = ref<RegistryPlugin[]>([])
   const installedPlugins = ref<InstalledPlugin[]>([])
   const isLoadingRegistry = ref(false)

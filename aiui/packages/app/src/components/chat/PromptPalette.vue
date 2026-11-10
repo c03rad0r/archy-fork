@@ -85,8 +85,8 @@
 
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
-import { usePromptTemplateStore, extractVariables, type PromptTemplate } from '@/stores/promptTemplates'
-import { DEMO_CONTENT_ENABLED } from '@/utils/demoContent'
+import { usePromptTemplateStore, extractVariables, type PromptTemplate } from '@aiui/app/stores/promptTemplates'
+import { DEMO_CONTENT_ENABLED } from '@aiui/app/utils/demoContent'
 
 interface PaletteCommand {
   id: string

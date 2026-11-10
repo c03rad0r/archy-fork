@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 
-export const useVideoPlayerStore = defineStore('videoPlayer', () => {
+export const useVideoPlayerStore = defineStore('aiui:videoPlayer', () => {
   const isOpen = ref(false)
   const videoUrl = ref('')
   const title = ref('')

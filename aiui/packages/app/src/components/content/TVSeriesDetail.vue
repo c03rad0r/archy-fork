@@ -74,7 +74,7 @@
           <a
             v-for="src in (series.sources ?? [])"
             :key="src.url"
-            :href="src.url"
+            :href="safeLinkUrl(src.url)"
             target="_blank"
             rel="noopener"
             class="flex items-center justify-between p-3 rounded-xl transition-colors"
@@ -95,7 +95,7 @@
           <a
             v-for="link in watchLinks"
             :key="link.url"
-            :href="link.url"
+            :href="safeLinkUrl(link.url)"
             target="_blank"
             rel="noopener"
             class="flex items-center justify-between p-3 rounded-xl transition-colors"
@@ -124,11 +124,12 @@
 </template>
 
 <script setup lang="ts">
+import { safeLinkUrl } from '@aiui/app/utils/html'
 import { computed } from 'vue'
 import type { TVSeries } from '@aiui/core/types/content'
-import { useTheme } from '@/composables/useTheme'
-import { useBannerFallback } from '@/composables/useBannerFallback'
-import { fetchTVImage } from '@/composables/useImageFallback'
+import { useTheme } from '@aiui/app/composables/useTheme'
+import { useBannerFallback } from '@aiui/app/composables/useBannerFallback'
+import { fetchTVImage } from '@aiui/app/composables/useImageFallback'
 
 const props = defineProps<{ series: TVSeries }>()
 defineEmits<{ back: [] }>()

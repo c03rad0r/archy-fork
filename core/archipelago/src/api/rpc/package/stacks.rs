@@ -792,6 +792,7 @@ const REGISTRY: &str = "source.archipelago-foundation.org/lfg2025";
 
 /// Pull an image with retry and exponential backoff (3 attempts).
 async fn pull_image_with_retry(image: &str) -> Result<()> {
+    crate::container::app_catalog::require_catalog_image_signature(image).await?;
     let exists = podman_stack_status(&["image", "exists", image], PODMAN_STACK_PROBE_TIMEOUT).await;
     if matches!(exists, Ok(status) if status.success()) {
         return Ok(());
@@ -802,10 +803,7 @@ async fn pull_image_with_retry(image: &str) -> Result<()> {
 
     for attempt in 1..=MAX_ATTEMPTS {
         let mut cmd = tokio::process::Command::new("podman");
-        cmd.arg("pull");
-        if archipelago_container::image_uses_insecure_registry(image) {
-            cmd.arg("--tls-verify=false");
-        }
+        cmd.args(["pull", "--tls-verify=true"]);
         cmd.arg(image);
         cmd.kill_on_drop(true);
         let output = tokio::time::timeout(PODMAN_STACK_PULL_TIMEOUT, cmd.output())

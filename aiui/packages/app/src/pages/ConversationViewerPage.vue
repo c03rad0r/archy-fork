@@ -69,7 +69,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
-import { useNostr } from '@/composables/useNostr'
+import { useNostr } from '@aiui/app/composables/useNostr'
 
 const route = useRoute()
 const { connect, fetchNote } = useNostr()

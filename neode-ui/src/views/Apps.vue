@@ -6,9 +6,10 @@
       <div ref="appsHeaderRef" class="app-header-desktop items-center gap-4 relative">
         <div ref="appsPrimaryRef" class="flex-shrink-0">
           <div class="mode-switcher hidden md:inline-flex">
-            <button class="mode-switcher-btn" :class="{ 'mode-switcher-btn-active': activeTab === 'apps' }" @click="activeTab = 'apps'; router.replace({ query: {} })">My Apps</button>
+            <button v-if="uiMode.isEasy" class="mode-switcher-btn" :class="{ 'mode-switcher-btn-active': activeTab === 'goals' }" @click="router.replace({ query: { tab: 'goals' } })">Goals</button>
+            <button class="mode-switcher-btn" :class="{ 'mode-switcher-btn-active': activeTab === 'apps' }" @click="activeTab = 'apps'; router.replace({ query: { tab: 'apps' } })">My Apps</button>
             <RouterLink to="/dashboard/discover" class="mode-switcher-btn">App Store</RouterLink>
-            <button class="mode-switcher-btn" :class="{ 'mode-switcher-btn-active': activeTab === 'goals' }" @click="router.replace({ query: { tab: 'goals' } })">Goals</button>
+            <button v-if="!uiMode.isEasy" class="mode-switcher-btn" :class="{ 'mode-switcher-btn-active': activeTab === 'goals' }" @click="router.replace({ query: { tab: 'goals' } })">Goals</button>
             <button class="mode-switcher-btn" :class="{ 'mode-switcher-btn-active': activeTab === 'services' }" @click="activeTab = 'services'; router.replace({ query: { tab: 'web' } })">Web</button>
           </div>
         </div>
@@ -88,9 +89,10 @@
       <!-- Compact: tabs for tablet, categories, search + sideload -->
       <div class="app-header-mobile mb-4">
         <div class="app-header-inline-tabs mode-switcher mode-switcher-full mb-3">
-          <button class="mode-switcher-btn" :class="{ 'mode-switcher-btn-active': activeTab === 'apps' }" @click="activeTab = 'apps'; router.replace({ query: {} })">My Apps</button>
+          <button v-if="uiMode.isEasy" class="mode-switcher-btn" :class="{ 'mode-switcher-btn-active': activeTab === 'goals' }" @click="router.replace({ query: { tab: 'goals' } })">Goals</button>
+          <button class="mode-switcher-btn" :class="{ 'mode-switcher-btn-active': activeTab === 'apps' }" @click="activeTab = 'apps'; router.replace({ query: { tab: 'apps' } })">My Apps</button>
           <RouterLink to="/dashboard/discover" class="mode-switcher-btn">App Store</RouterLink>
-          <button class="mode-switcher-btn" :class="{ 'mode-switcher-btn-active': activeTab === 'goals' }" @click="router.replace({ query: { tab: 'goals' } })">Goals</button>
+          <button v-if="!uiMode.isEasy" class="mode-switcher-btn" :class="{ 'mode-switcher-btn-active': activeTab === 'goals' }" @click="router.replace({ query: { tab: 'goals' } })">Goals</button>
             <button class="mode-switcher-btn" :class="{ 'mode-switcher-btn-active': activeTab === 'services' }" @click="activeTab = 'services'; router.replace({ query: { tab: 'web' } })">Web</button>
         </div>
         <div v-if="activeTab === 'apps' && categoriesWithApps.length > 1" class="mobile-category-strip mb-3" aria-label="My Apps categories">
@@ -141,7 +143,7 @@
 
     </div>
 
-    <EasyHome v-if="activeTab === 'goals'" :show="true" :animate="false" :category="goalCategory" :search="goalSearch" />
+    <EasyHome darker v-if="activeTab === 'goals'" :show="true" :animate="false" :category="goalCategory" :search="goalSearch" />
     <template v-else>
     <!-- Loading Skeleton -->
     <div v-if="isLoadingApps" class="text-center py-16 pb-6">
@@ -374,6 +376,7 @@ let appsAnimationDone = false
 </script>
 
 <script setup lang="ts">
+import { useUIModeStore } from '@/stores/uiMode'
 import { useStickyAppsHeader } from '@/composables/useStickyAppsHeader'
 import EasyHome from '@/components/EasyHome.vue'
 import AppSearchField from '@/components/AppSearchField.vue'
@@ -404,6 +407,8 @@ import {
 } from './apps/appsConfig'
 import { getCuratedAppList, INSTALLED_ALIASES, type MarketplaceApp } from './marketplace/marketplaceData'
 import { IS_DEMO, isDemoApp } from '@/composables/useDemoIntro'
+
+const uiMode = useUIModeStore()
 
 const stickyHeaderRef = ref<HTMLElement | null>(null)
 const { contentUnderHeader } = useStickyAppsHeader(stickyHeaderRef)
@@ -439,11 +444,11 @@ const showStagger = !appsAnimationDone
 
 // Tabs
 function resolveTab(tab: unknown): AppsTab {
-  if (tab === 'goals') return 'goals'
+  if (tab === 'goals' || (!tab && uiMode.isEasy)) return 'goals'
   return ['web', 'websites', 'services'].includes(String(tab)) ? 'services' : 'apps'
 }
 const activeTab = ref<AppsTab>(resolveTab(route.query.tab))
-watch(() => route.query.tab, tab => { activeTab.value = resolveTab(tab) })
+watch([() => route.query.tab, () => uiMode.isEasy], ([tab]) => { activeTab.value = resolveTab(tab) })
 
 // Search (debounced)
 const searchQuery = ref('')

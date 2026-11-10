@@ -97,10 +97,10 @@
 </template>
 
 <script setup lang="ts">
-import { archyBridge } from '@/services/archyBridge'
+import { archyBridge } from '@aiui/app/services/archyBridge'
 import { ref, onMounted } from 'vue'
-import { useTheme } from '@/composables/useTheme'
-import { storeApiKey, getApiKey, deleteApiKey, listProviders, maskApiKey } from '@/utils/key-vault'
+import { useTheme } from '@aiui/app/composables/useTheme'
+import { storeApiKey, getApiKey, deleteApiKey, listProviders, maskApiKey } from '@aiui/app/utils/key-vault'
 
 const embedded = archyBridge.isInArchy()
 const { isDark } = useTheme()

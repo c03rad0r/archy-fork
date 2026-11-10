@@ -9,160 +9,87 @@ use super::{is_valid_pubkey_hex, sanitize_html, sanitize_log_string, ApiHandler}
 
 impl ApiHandler {
     pub(super) async fn handle_node_message(
+        &self,
         body: hyper::body::Bytes,
     ) -> Result<Response<hyper::Body>> {
-        #[derive(serde::Deserialize)]
-        struct Incoming {
-            from_pubkey: Option<String>,
-            from_name: Option<String>,
-            message: Option<String>,
-            signature: Option<String>,
-            #[serde(default)]
-            encrypted: bool,
-            #[serde(default)]
-            msg_id: Option<String>,
-        }
-        let incoming: Incoming = serde_json::from_slice(&body).unwrap_or(Incoming {
-            from_pubkey: None,
-            from_name: None,
-            message: None,
-            signature: None,
-            encrypted: false,
-            msg_id: None,
-        });
-        if let (Some(from), Some(msg)) = (incoming.from_pubkey.as_ref(), incoming.message.as_ref())
-        {
-            // Validate from_pubkey is a valid hex ed25519 pubkey
-            if !is_valid_pubkey_hex(from) {
+        let incoming: node_msg::SignedNodeMessage = match serde_json::from_slice(&body) {
+            Ok(value) => value,
+            Err(_) => {
                 return Ok(build_response(
-                    StatusCode::BAD_REQUEST,
+                    StatusCode::FORBIDDEN,
                     "application/json",
-                    hyper::Body::from(r#"{"error":"Invalid pubkey format"}"#),
+                    hyper::Body::from(r#"{"error":"Signed node message required"}"#),
+                ))
+            }
+        };
+        if incoming.verify(&self.self_pubkey_hex).is_err() {
+            return Ok(build_response(
+                StatusCode::FORBIDDEN,
+                "application/json",
+                hyper::Body::from(r#"{"error":"Node message authentication failed"}"#),
+            ));
+        }
+        let from = &incoming.from_pubkey;
+        let plaintext = if incoming.encrypted {
+            let identity = crate::identity::NodeIdentity::load_existing(
+                &self.config.data_dir.join("identity"),
+            )
+            .await?;
+            match node_msg::decrypt_from_peer(identity.signing_key(), from, &incoming.message) {
+                Ok(value) => value,
+                Err(_) => {
+                    return Ok(build_response(
+                        StatusCode::BAD_REQUEST,
+                        "application/json",
+                        hyper::Body::from(r#"{"error":"Decryption failed"}"#),
+                    ))
+                }
+            }
+        } else {
+            incoming.message.clone()
+        };
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&plaintext) {
+            match node_msg::handle_connection(&self.config.data_dir, from, &value).await {
+                Ok(true) => {
+                    return Ok(build_response(
+                        StatusCode::OK,
+                        "application/json",
+                        hyper::Body::from(r#"{"ok":true,"handled":"connection"}"#),
+                    ))
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!(%error, "Rejected peer connection message");
+                    return Ok(build_response(
+                        StatusCode::FORBIDDEN,
+                        "application/json",
+                        hyper::Body::from(r#"{"error":"Connection authorization failed"}"#),
+                    ));
+                }
+            }
+            if let Some(handled) = crate::api::rpc::bitcoin_relay::record_incoming_relay_message(
+                &self.config.data_dir,
+                from,
+                incoming.from_name.as_deref(),
+                &value,
+            )
+            .await?
+            {
+                return Ok(build_response(
+                    StatusCode::OK,
+                    "application/json",
+                    hyper::Body::from(format!(r#"{{"ok":true,"handled":"{}"}}"#, handled)),
                 ));
             }
-            // Verify ed25519 signature if provided (required for trusted messages)
-            if let Some(sig_hex) = &incoming.signature {
-                match crate::identity::NodeIdentity::verify(from, msg.as_bytes(), sig_hex) {
-                    Ok(true) => {}
-                    _ => {
-                        return Ok(build_response(
-                            StatusCode::FORBIDDEN,
-                            "application/json",
-                            hyper::Body::from(r#"{"error":"Invalid signature"}"#),
-                        ));
-                    }
-                }
-            }
-
-            // Decrypt if the message is E2E encrypted
-            let plaintext = if incoming.encrypted {
-                // Load our identity to derive shared secret
-                let data_dir = std::path::Path::new("/var/lib/archipelago");
-                let identity_dir = data_dir.join("identity");
-                match crate::identity::NodeIdentity::load_or_create(&identity_dir).await {
-                    Ok(node_id) => {
-                        match node_msg::decrypt_from_peer(node_id.signing_key(), from, msg) {
-                            Ok(decrypted) => {
-                                tracing::info!(
-                                    "Decrypted E2E message from {}...",
-                                    &from[..16.min(from.len())]
-                                );
-                                decrypted
-                            }
-                            Err(e) => {
-                                tracing::warn!(
-                                    "E2E decryption failed from {}: {}",
-                                    &from[..16.min(from.len())],
-                                    e
-                                );
-                                return Ok(build_response(
-                                    StatusCode::BAD_REQUEST,
-                                    "application/json",
-                                    hyper::Body::from(r#"{"error":"Decryption failed"}"#),
-                                ));
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        tracing::warn!("Cannot decrypt: identity load failed: {}", e);
-                        msg.clone()
-                    }
-                }
-            } else {
-                msg.clone()
-            };
-
-            // Detect a `connection_accepted` reply: the remote peer just
-            // approved an outbound request we sent, so mirror their add on
-            // our side (bidirectional peering without a manual second
-            // click). JSON-shape only — any non-matching payload stays in
-            // the normal received-messages store below.
-            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&plaintext) {
-                if val.get("type").and_then(|v| v.as_str()) == Some("connection_accepted") {
-                    if let (Some(their_onion), Some(their_pubkey)) = (
-                        val.get("from_onion").and_then(|v| v.as_str()),
-                        val.get("from_pubkey").and_then(|v| v.as_str()),
-                    ) {
-                        let data_dir = std::path::Path::new("/var/lib/archipelago");
-                        let peer = crate::peers::KnownPeer {
-                            onion: their_onion.to_string(),
-                            pubkey: their_pubkey.to_string(),
-                            name: val
-                                .get("from_name")
-                                .and_then(|v| v.as_str())
-                                .map(String::from),
-                            added_at: Some(chrono::Utc::now().to_rfc3339()),
-                        };
-                        match crate::peers::add_peer(data_dir, peer).await {
-                            Ok(_) => tracing::info!(
-                                from = %sanitize_log_string(from),
-                                "Auto-added peer after connection_accepted"
-                            ),
-                            Err(e) => tracing::warn!(
-                                from = %sanitize_log_string(from),
-                                error = %e,
-                                "Failed to auto-add peer on connection_accepted"
-                            ),
-                        }
-                    }
-                    return Ok(build_response(
-                        StatusCode::OK,
-                        "application/json",
-                        hyper::Body::from(r#"{"ok":true,"handled":"connection_accepted"}"#),
-                    ));
-                }
-
-                if let Some(handled) =
-                    crate::api::rpc::bitcoin_relay::record_incoming_relay_message(
-                        std::path::Path::new("/var/lib/archipelago"),
-                        from,
-                        incoming.from_name.as_deref(),
-                        &val,
-                    )
-                    .await?
-                {
-                    return Ok(build_response(
-                        StatusCode::OK,
-                        "application/json",
-                        hyper::Body::from(format!(r#"{{"ok":true,"handled":"{}"}}"#, handled)),
-                    ));
-                }
-            }
-
-            let safe_from = sanitize_log_string(from);
-            let safe_msg = sanitize_log_string(&plaintext);
-            tracing::info!("Received message from {}: {}", safe_from, safe_msg);
-            let clean_from = sanitize_html(from);
-            let clean_msg = sanitize_html(&plaintext);
-            let clean_name = incoming.from_name.as_deref().map(sanitize_html);
-            node_msg::store_received(
-                &clean_from,
-                &clean_msg,
-                clean_name.as_deref(),
-                incoming.msg_id.as_deref(),
-            )
-            .await;
         }
+        tracing::info!(from = %sanitize_log_string(from), "Received authenticated node message");
+        node_msg::store_received(
+            &sanitize_html(from),
+            &sanitize_html(&plaintext),
+            incoming.from_name.as_deref().map(sanitize_html).as_deref(),
+            Some(&incoming.msg_id),
+        )
+        .await;
         Ok(build_response(
             StatusCode::OK,
             "application/json",
@@ -261,5 +188,142 @@ impl ApiHandler {
             "application/json",
             hyper::Body::from(r#"{"ok":true}"#),
         ))
+    }
+}
+
+#[cfg(test)]
+mod security_node_message_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn security_node_messages_require_signed_correlated_one_use_acceptance() {
+        let dir = tempfile::tempdir().unwrap();
+        let handler = ApiHandler::new(
+            crate::config::Config {
+                data_dir: dir.path().to_path_buf(),
+                ..Default::default()
+            },
+            Arc::new(crate::state::StateManager::new()),
+            Arc::new(crate::monitoring::MetricsStore::new()),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let peer = ed25519_dalek::SigningKey::from_bytes(&[42; 32]);
+        let peer_pubkey = hex::encode(peer.verifying_key().as_bytes());
+        let onion = format!("{}.onion", "a".repeat(56));
+        crate::peers::save_peers(dir.path(), &[]).await.unwrap();
+        let peer_path = dir.path().join("peers.json");
+        let before = std::fs::read(&peer_path).unwrap();
+        let id = node_msg::begin_connection(dir.path(), &peer_pubkey, &onion)
+            .await
+            .unwrap();
+        let acceptance = json!({"type":"connection_accepted","request_id":id,"from_pubkey":peer_pubkey,"from_onion":onion});
+        let sign = |payload: &serde_json::Value| {
+            node_msg::signed_message(
+                &peer,
+                &peer_pubkey,
+                &handler.self_pubkey_hex,
+                &payload.to_string(),
+                Some("Peer"),
+            )
+            .unwrap()
+        };
+        let envelope = sign(&acceptance);
+        let mut unsigned = serde_json::to_value(&envelope).unwrap();
+        unsigned.as_object_mut().unwrap().remove("signature");
+        let mut wrong_inner = acceptance.clone();
+        wrong_inner["from_pubkey"] = json!("00".repeat(32));
+        let mut wrong_onion = acceptance.clone();
+        wrong_onion["from_onion"] = json!(format!("{}.onion", "b".repeat(56)));
+        let mut unsolicited = acceptance.clone();
+        unsolicited["request_id"] = json!(uuid::Uuid::new_v4().to_string());
+        let mut tampered = serde_json::to_value(&envelope).unwrap();
+        tampered["encrypted"] = json!(false);
+        let mut wrong_destination = serde_json::to_value(&envelope).unwrap();
+        wrong_destination["to_pubkey"] = json!("11".repeat(32));
+        for value in [
+            unsigned,
+            serde_json::to_value(sign(&wrong_inner)).unwrap(),
+            serde_json::to_value(sign(&wrong_onion)).unwrap(),
+            serde_json::to_value(sign(&unsolicited)).unwrap(),
+            tampered,
+            wrong_destination,
+        ] {
+            let response = handler
+                .handle_node_message(value.to_string().into())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+            assert_eq!(std::fs::read(&peer_path).unwrap(), before);
+        }
+        let body = serde_json::to_vec(&envelope).unwrap();
+        assert_eq!(
+            handler
+                .handle_node_message(body.clone().into())
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        let peers = crate::peers::load_peers(dir.path()).await.unwrap();
+        assert_eq!(peers.len(), 1);
+        assert_eq!(peers[0].pubkey, peer_pubkey);
+        assert_eq!(peers[0].onion, onion);
+        let accepted = std::fs::read(&peer_path).unwrap();
+        assert_eq!(
+            handler
+                .handle_node_message(body.into())
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(std::fs::read(&peer_path).unwrap(), accepted);
+    }
+
+    #[tokio::test]
+    async fn security_signed_request_reaches_owner_pending_queue_without_adding_peer() {
+        let dir = tempfile::tempdir().unwrap();
+        let peer = ed25519_dalek::SigningKey::from_bytes(&[43; 32]);
+        let key = hex::encode(peer.verifying_key().as_bytes());
+        let id = uuid::Uuid::new_v4().to_string();
+        let request = json!({"type":"connection_request","request_id":id,"from_pubkey":key,
+            "from_did":crate::identity::did_key_from_pubkey_hex(&key).unwrap(), "from_onion":format!("{}.onion", "a".repeat(56))});
+        assert!(node_msg::handle_connection(dir.path(), &key, &request)
+            .await
+            .unwrap());
+        let saved: node_msg::ConnectionRequest = serde_json::from_slice(
+            &std::fs::read(
+                dir.path()
+                    .join("connection_requests")
+                    .join(format!("{id}.json")),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(saved.authenticated);
+        assert_eq!(saved.id, id);
+        assert!(!dir.path().join("peers.json").exists());
+        let path = dir
+            .path()
+            .join("connection_requests")
+            .join(format!("{id}.json"));
+        let original = std::fs::read(&path).unwrap();
+        assert!(node_msg::handle_connection(dir.path(), &key, &request)
+            .await
+            .unwrap());
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        for field in ["message", "from_name", "extension"] {
+            let mut changed = request.clone();
+            changed[field] = json!("different signed payload");
+            assert!(node_msg::handle_connection(dir.path(), &key, &changed)
+                .await
+                .is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), original);
+        }
+        assert!(!dir.path().join("peers.json").exists());
     }
 }

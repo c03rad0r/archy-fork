@@ -527,46 +527,13 @@ impl RpcHandler {
             anyhow::bail!("Password is required to reveal {what}");
         }
 
-        if !self.auth_manager.verify_password(&password).await? {
+        let code = params
+            .get("code")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+        if let Err(error) = self.auth_manager.consume_totp_code(&password, code).await {
             password.zeroize();
-            anyhow::bail!("Incorrect password");
-        }
-
-        if self.auth_manager.is_totp_enabled().await.unwrap_or(false) {
-            let code = params
-                .get("code")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            if code.is_empty() {
-                password.zeroize();
-                anyhow::bail!("A 2FA code is required to reveal {what}");
-            }
-            let totp_data = self
-                .auth_manager
-                .get_totp_data()
-                .await?
-                .ok_or_else(|| anyhow::anyhow!("2FA is enabled but no TOTP data found"))?;
-            let secret = crate::totp::decrypt_secret(&totp_data, &password)
-                .context("Could not unlock 2FA with this password")?;
-            match crate::totp::verify_code(&secret, &code, &totp_data.used_steps)? {
-                Some(step) => {
-                    // Record the used step for replay protection, pruning old ones.
-                    let mut data = totp_data;
-                    data.used_steps.push(step);
-                    let now = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_secs() as i64;
-                    let cutoff = (now / 30) - 10; // ~5 minutes
-                    data.used_steps.retain(|s| *s > cutoff);
-                    let _ = self.auth_manager.update_totp(data).await;
-                }
-                None => {
-                    password.zeroize();
-                    anyhow::bail!("Invalid 2FA code");
-                }
-            }
+            return Err(error);
         }
 
         Ok(password)

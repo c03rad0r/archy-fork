@@ -29,7 +29,7 @@
 </template>
 
 <script setup lang="ts">
-import type { NostrNote } from '@/composables/useNostr'
+import type { NostrNote } from '@aiui/app/composables/useNostr'
 
 interface ThreadTreeNode {
   note: NostrNote

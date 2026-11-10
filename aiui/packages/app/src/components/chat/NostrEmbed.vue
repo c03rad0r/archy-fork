@@ -104,9 +104,9 @@
 
 <script setup lang="ts">
 import { ref, onMounted, computed } from 'vue'
-import { useTheme } from '@/composables/useTheme'
-import { useNostr, type NostrNote } from '@/composables/useNostr'
-import { decodeNIP19 } from '@/utils/bech32'
+import { useTheme } from '@aiui/app/composables/useTheme'
+import { useNostr, type NostrNote } from '@aiui/app/composables/useNostr'
+import { decodeNIP19 } from '@aiui/app/utils/bech32'
 
 const props = defineProps<{
   uri: string

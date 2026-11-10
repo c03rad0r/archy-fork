@@ -29,7 +29,6 @@ pub(crate) const UNAUTHENTICATED_METHODS: &[&str] = &[
     "node.signChallenge",
     "node.nostr-pubkey",
     "node.createBackup",
-    "identity.create",
     "identity.verify",
     "identity.resolve-did",
     // Seed management (onboarding — before user has a session)

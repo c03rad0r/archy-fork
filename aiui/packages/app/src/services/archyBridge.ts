@@ -1,3 +1,4 @@
+import type { NativeRequest, NativeResponse } from '@aiui/core/types/nativeBridge'
 /**
  * Archy Bridge — postMessage client for AIUI ↔ Archipelago communication.
  *
@@ -5,7 +6,7 @@
  * Never make direct HTTP requests to the host machine.
  */
 
-type AIContextCategory = 'apps' | 'system' | 'network' | 'wallet' | 'files' | 'bitcoin'
+type AIContextCategory = 'apps' | 'system' | 'network' | 'wallet' | 'files' | 'bitcoin' | 'media' | 'search' | 'ai-local' | 'notes'
 
 interface ContextResponse {
   data: unknown
@@ -59,6 +60,7 @@ export interface AIProviderSelection { provider: 'auto' | 'local' | 'claude' | '
 const providerCallbacks = new Set<(selection: AIProviderSelection) => void>()
 let currentProvider: AIProviderSelection | null = null
 
+let nativeSend: ((message: NativeRequest) => void) | null = null
 let requestId = 0
 const pendingRequests = new Map<string, {
   resolve: (value: unknown) => void
@@ -68,6 +70,7 @@ const pendingRequests = new Map<string, {
 const permissionsCallbacks: PermissionsCallback[] = []
 const themeCallbacks: ThemeCallback[] = []
 let currentPermissions: AIContextCategory[] = []
+let permissionsKnown = false
 let currentTheme: ThemeInfo | null = null
 let initialized = false
 let allowedOrigin: string | null = null
@@ -76,7 +79,8 @@ function generateId(): string {
   return `aiui-${++requestId}-${Date.now()}`
 }
 
-function postToParent(msg: unknown) {
+function postToParent(msg: NativeRequest) {
+  if (nativeSend) { nativeSend(msg); return }
   if (window.parent === window) return // Not in iframe
   if (!allowedOrigin) return // Origin not configured
   window.parent.postMessage(msg, allowedOrigin)
@@ -86,7 +90,10 @@ function handleMessage(event: MessageEvent) {
   // Always validate origin — reject if not configured or mismatched
   if (!allowedOrigin || event.origin !== allowedOrigin || event.source !== window.parent) return
 
-  const msg = event.data
+  handleResponse(event.data)
+}
+
+function handleResponse(msg: NativeResponse) {
   if (!msg || typeof msg.type !== 'string') return
 
   switch (msg.type) {
@@ -147,7 +154,8 @@ function handleMessage(event: MessageEvent) {
     }
 
     case 'permissions:update': {
-      currentPermissions = msg.categories || []
+      permissionsKnown = true
+      currentPermissions = (msg.categories || []).filter((category): category is AIContextCategory => ['apps', 'system', 'network', 'wallet', 'files', 'bitcoin', 'media', 'search', 'ai-local', 'notes'].includes(category))
       for (const cb of permissionsCallbacks) cb(currentPermissions)
       break
     }
@@ -203,6 +211,11 @@ function deriveParentOrigin(): string {
 }
 
 export const archyBridge = {
+  connectNative(send: (message: NativeRequest) => void) {
+    nativeSend = send
+    return () => { nativeSend = null; this.destroy() }
+  },
+  receiveNative(message: NativeResponse) { handleResponse(message) },
   /**
    * Initialize the bridge. Call once on app mount.
    * Sends 'ready' to Archy so it knows the iframe is loaded.
@@ -213,7 +226,7 @@ export const archyBridge = {
     // Use an explicit origin if the caller has one, otherwise derive the
     // parent's actual origin (not this iframe's own).
     allowedOrigin = origin ?? deriveParentOrigin()
-    window.addEventListener('message', handleMessage)
+    if (!nativeSend) window.addEventListener('message', handleMessage)
     postToParent({ type: 'ready' })
   },
 
@@ -246,6 +259,9 @@ export const archyBridge = {
   destroy() {
     window.removeEventListener('message', handleMessage)
     pendingRequests.clear()
+    currentPermissions = []
+    permissionsKnown = false
+    currentTheme = null
     initialized = false
     currentProvider = null
     allowedOrigin = null
@@ -253,7 +269,7 @@ export const archyBridge = {
 
   /** Check if running inside Archy iframe */
   isInArchy(): boolean {
-    return window.parent !== window
+    return !!nativeSend || window.parent !== window
   },
 
   /**
@@ -284,7 +300,7 @@ export const archyBridge = {
   /**
    * Request Archy to perform an action (install app, navigate, etc.)
    */
-  requestAction(action: string, params: Record<string, string> = {}): Promise<ActionResponse> {
+  requestAction(action: import('@aiui/core/types/nativeBridge').NativeAction, params: Record<string, string> = {}): Promise<ActionResponse> {
     const id = generateId()
     return new Promise((resolve, reject) => {
       pendingRequests.set(id, { resolve: resolve as (v: unknown) => void, reject })
@@ -385,7 +401,7 @@ export const archyBridge = {
   onPermissionsUpdate(callback: PermissionsCallback): () => void {
     permissionsCallbacks.push(callback)
     // If we already have permissions, fire immediately
-    if (currentPermissions.length > 0) callback(currentPermissions)
+    if (permissionsKnown) callback(currentPermissions)
     return () => {
       const idx = permissionsCallbacks.indexOf(callback)
       if (idx !== -1) permissionsCallbacks.splice(idx, 1)

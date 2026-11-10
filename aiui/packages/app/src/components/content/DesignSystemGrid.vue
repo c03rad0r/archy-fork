@@ -107,9 +107,9 @@
 
 <script setup lang="ts">
 import { ref, computed } from 'vue'
-import { useTheme } from '@/composables/useTheme'
-import { useContentPanel, type DesignSystemItem } from '@/composables/useContentPanel'
-import { useCodeContext } from '@/composables/useCodeContext'
+import { useTheme } from '@aiui/app/composables/useTheme'
+import { useContentPanel, type DesignSystemItem } from '@aiui/app/composables/useContentPanel'
+import { useCodeContext } from '@aiui/app/composables/useCodeContext'
 
 const { isDark } = useTheme()
 const { openDesignSystemItem } = useContentPanel()

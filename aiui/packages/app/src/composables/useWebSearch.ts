@@ -1,4 +1,5 @@
-import { apiFetch } from '@/utils/api-fetch'
+import { assetBase } from '@aiui/app/runtime'
+import { apiFetch } from '@aiui/app/utils/api-fetch'
 
 export interface WebSearchResult {
   title: string
@@ -14,7 +15,7 @@ export interface WebSearchResult {
 // node's own API gate and came back 403 — and the CSP, which allows the
 // AIUI-scoped path, refused the connection on top. Web search could never
 // have worked embedded, no matter what SearXNG was doing.
-const BASE = import.meta.env.BASE_URL || '/'
+const BASE = assetBase() || '/'
 
 export async function searchWeb(query: string): Promise<WebSearchResult[]> {
   if (!query.trim()) return []

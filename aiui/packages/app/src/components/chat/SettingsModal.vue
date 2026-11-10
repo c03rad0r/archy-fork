@@ -1,5 +1,5 @@
 <template>
-  <Teleport to="body">
+  <Teleport defer :to="uiTeleportTarget()">
     <Transition name="settings-modal">
       <div
         v-if="open"
@@ -199,9 +199,11 @@
 </template>
 
 <script setup lang="ts">
+import { uiTeleportTarget } from '@aiui/app/runtime'
+
 import { ref, computed, watch, nextTick } from 'vue'
-import { useMemoryStore, type MemoryItem } from '@/stores/memory'
-import { useChatStore } from '@/stores/chat'
+import { useMemoryStore, type MemoryItem } from '@aiui/app/stores/memory'
+import { useChatStore } from '@aiui/app/stores/chat'
 
 const props = defineProps<{
   open: boolean

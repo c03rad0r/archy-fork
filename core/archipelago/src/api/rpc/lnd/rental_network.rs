@@ -6,7 +6,14 @@ use crate::{
     content_lightning::{BuyerRecord, Journal},
 };
 use anyhow::{Context, Result};
+use rustls_pki_types::{pem::PemObject, CertificateDer, ServerName, UnixTime};
 use std::{io::Read, os::unix::fs::OpenOptionsExt, path::Path, time::Duration};
+use tokio_rustls::rustls::{
+    self,
+    client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
+    crypto::{verify_tls12_signature, verify_tls13_signature, CryptoProvider},
+    DigitallySignedStruct, SignatureScheme,
+};
 
 const MAX_CERT: u64 = 65536;
 const MAX_INFO: usize = 16384;
@@ -34,48 +41,85 @@ fn read_certificate(path: &Path) -> Result<Vec<u8>> {
 // validation rejects that profile. Use the SAME installation-owned exact-cert
 // authority as the existing BTCPay thumbprint contract, not an accept-any TLS
 // verifier. Rustls still verifies TLS handshake signatures/proof of key possession.
-struct InstalledCertificate(Vec<u8>);
-impl tokio_rustls::rustls::client::ServerCertVerifier for InstalledCertificate {
+#[derive(Debug)]
+struct InstalledCertificate {
+    certificate: CertificateDer<'static>,
+    provider: std::sync::Arc<CryptoProvider>,
+}
+impl ServerCertVerifier for InstalledCertificate {
     fn verify_server_cert(
         &self,
-        end_entity: &tokio_rustls::rustls::Certificate,
-        _intermediates: &[tokio_rustls::rustls::Certificate],
-        server_name: &tokio_rustls::rustls::ServerName,
-        _scts: &mut dyn Iterator<Item = &[u8]>,
+        end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
         _ocsp_response: &[u8],
-        _now: std::time::SystemTime,
-    ) -> std::result::Result<
-        tokio_rustls::rustls::client::ServerCertVerified,
-        tokio_rustls::rustls::Error,
-    > {
-        let expected = tokio_rustls::rustls::ServerName::IpAddress(std::net::IpAddr::V4(
-            std::net::Ipv4Addr::LOCALHOST,
-        ));
-        if server_name == &expected && end_entity.0 == self.0 {
-            Ok(tokio_rustls::rustls::client::ServerCertVerified::assertion())
+        _now: UnixTime,
+    ) -> std::result::Result<ServerCertVerified, rustls::Error> {
+        let expected = ServerName::from(std::net::Ipv4Addr::LOCALHOST);
+        if server_name == &expected && end_entity == &self.certificate {
+            Ok(ServerCertVerified::assertion())
         } else {
-            Err(tokio_rustls::rustls::Error::General(
+            Err(rustls::Error::General(
                 "Installed local LND TLS identity changed".into(),
             ))
         }
     }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        signature: &DigitallySignedStruct,
+    ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
+        verify_tls12_signature(
+            message,
+            cert,
+            signature,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        signature: &DigitallySignedStruct,
+    ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
+        verify_tls13_signature(
+            message,
+            cert,
+            signature,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.provider
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
 }
 
 fn pinned_client(pem: &[u8]) -> Result<reqwest::Client> {
-    let certificates = rustls_pemfile::certs(&mut std::io::Cursor::new(pem))?;
+    let mut certificates =
+        CertificateDer::pem_slice_iter(pem).collect::<std::result::Result<Vec<_>, _>>()?;
     anyhow::ensure!(
         certificates.len() == 1,
         "Expected one installed LND certificate"
     );
     // Parse before any credentials are loaded. No system roots, issuer-chain
     // substitution, TOFU or remote certificate replacement are accepted.
-    webpki::EndEntityCert::try_from(certificates[0].as_slice())
+    rustls::server::ParsedCertificate::try_from(&certificates[0])
         .map_err(|_| anyhow::anyhow!("Invalid installed LND certificate"))?;
-    let tls = tokio_rustls::rustls::ClientConfig::builder()
-        .with_safe_defaults()
-        .with_custom_certificate_verifier(std::sync::Arc::new(InstalledCertificate(
-            certificates[0].clone(),
-        )))
+    let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+    let verifier = InstalledCertificate {
+        certificate: certificates.remove(0),
+        provider: provider.clone(),
+    };
+    let tls = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?
+        .dangerous()
+        .with_custom_certificate_verifier(std::sync::Arc::new(verifier))
         .with_no_client_auth();
     Ok(reqwest::Client::builder()
         .no_proxy()
@@ -221,19 +265,30 @@ mod tests {
         cert: &CertificateFixture,
         response: String,
     ) -> (String, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
-        let certificates = rustls_pemfile::certs(&mut std::io::Cursor::new(&cert.pem))
-            .unwrap()
-            .into_iter()
-            .map(tokio_rustls::rustls::Certificate)
-            .collect();
-        let key = rustls_pemfile::pkcs8_private_keys(&mut std::io::Cursor::new(&cert.key))
-            .unwrap()
-            .remove(0);
-        let config = tokio_rustls::rustls::ServerConfig::builder()
-            .with_safe_defaults()
-            .with_no_client_auth()
-            .with_single_cert(certificates, tokio_rustls::rustls::PrivateKey(key))
+        server_with_versions(cert, response, rustls::DEFAULT_VERSIONS).await
+    }
+    async fn server_with_versions(
+        cert: &CertificateFixture,
+        response: String,
+        versions: &[&'static rustls::SupportedProtocolVersion],
+    ) -> (String, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
+        let certificates = CertificateDer::pem_slice_iter(&cert.pem)
+            .collect::<std::result::Result<Vec<_>, _>>()
             .unwrap();
+        let key = rustls_pki_types::PrivateKeyDer::from_pem_slice(&cert.key).unwrap();
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        // Test-only resolver deliberately permits the mismatched-key adversary.
+        // with_single_cert now rejects mismatches at construction, which would
+        // bypass the client's handshake-signature regression this fixture tests.
+        let certified = rustls::sign::CertifiedKey::new(
+            certificates,
+            provider.key_provider.load_private_key(key).unwrap(),
+        );
+        let config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_protocol_versions(versions)
+            .unwrap()
+            .with_no_client_auth()
+            .with_cert_resolver(Arc::new(rustls::sign::SingleCertAndKey::from(certified)));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("https://{}/v1/getinfo", listener.local_addr().unwrap());
         let count = Arc::new(AtomicUsize::new(0));
@@ -264,13 +319,16 @@ mod tests {
             let cert = certificate();
             let other = certificate();
             let body = r#"{"chains":[{"chain":"bitcoin","network":"mainnet"}]}"#;
-            let (url, count, task) = server(&cert, ok_response(body)).await;
-            let info = get_info(&pinned_client(&cert.pem).unwrap(), &url, "fixture-only")
-                .await
-                .unwrap();
-            assert_eq!(info["chains"][0]["network"], "mainnet");
-            task.await.unwrap();
-            assert_eq!(count.load(Ordering::SeqCst), 1);
+            for version in [&rustls::version::TLS12, &rustls::version::TLS13] {
+                let (url, count, task) =
+                    server_with_versions(&cert, ok_response(body), &[version]).await;
+                let info = get_info(&pinned_client(&cert.pem).unwrap(), &url, "fixture-only")
+                    .await
+                    .unwrap();
+                assert_eq!(info["chains"][0]["network"], "mainnet");
+                task.await.unwrap();
+                assert_eq!(count.load(Ordering::SeqCst), 1);
+            }
             let (url, count, task) = server(&cert, ok_response(body)).await;
             assert!(
                 get_info(&pinned_client(&other.pem).unwrap(), &url, "fixture-only")
@@ -280,20 +338,23 @@ mod tests {
             task.await.unwrap();
             assert_eq!(count.load(Ordering::SeqCst), 0);
             // Knowing/copying the public installed certificate is insufficient:
-            // default rustls handshake signature checks must remain effective.
+            // the provider-backed TLS 1.2 and 1.3 signature checks must remain effective.
             let mismatch = CertificateFixture {
                 _root: tempfile::tempdir().unwrap(),
                 pem: cert.pem.clone(),
                 key: other.key.clone(),
             };
-            let (url, count, task) = server(&mismatch, ok_response(body)).await;
-            assert!(
-                get_info(&pinned_client(&cert.pem).unwrap(), &url, "fixture-only")
-                    .await
-                    .is_err()
-            );
-            task.await.unwrap();
-            assert_eq!(count.load(Ordering::SeqCst), 0);
+            for version in [&rustls::version::TLS12, &rustls::version::TLS13] {
+                let (url, count, task) =
+                    server_with_versions(&mismatch, ok_response(body), &[version]).await;
+                assert!(
+                    get_info(&pinned_client(&cert.pem).unwrap(), &url, "fixture-only")
+                        .await
+                        .is_err()
+                );
+                task.await.unwrap();
+                assert_eq!(count.load(Ordering::SeqCst), 0);
+            }
             let (url, _, task) = server(&cert, ok_response(&"x".repeat(MAX_INFO + 1))).await;
             assert!(
                 get_info(&pinned_client(&cert.pem).unwrap(), &url, "fixture-only")

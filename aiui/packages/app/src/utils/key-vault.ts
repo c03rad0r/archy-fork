@@ -23,7 +23,7 @@ function openDB(): Promise<IDBDatabase> {
         db.createObjectStore(STORE_NAME, { keyPath: 'provider' })
       }
     }
-    req.onsuccess = () => resolve(req.result)
+    req.onsuccess = () => { req.result.onversionchange = () => req.result.close(); resolve(req.result) }
     req.onerror = () => reject(req.error)
   })
 }

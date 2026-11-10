@@ -102,7 +102,7 @@
 
         <!-- Open in wallet -->
         <a
-          :href="'lightning:' + invoice"
+          :href="safeLinkUrl('lightning:' + invoice)"
           class="block w-full py-2 rounded-lg text-xs text-center bg-accent/15 text-accent/80 hover:bg-accent/25 transition-colors"
         >
           Open in wallet
@@ -116,6 +116,7 @@
 </template>
 
 <script setup lang="ts">
+import { safeLinkUrl } from '@aiui/app/utils/html'
 import { ref, watch, nextTick } from 'vue'
 
 const props = defineProps<{

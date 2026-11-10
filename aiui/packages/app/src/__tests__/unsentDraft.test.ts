@@ -4,43 +4,43 @@ import { createPinia, setActivePinia } from 'pinia'
 import { ref } from 'vue'
 
 const transport = vi.hoisted(() => ({ request: vi.fn(), embedded: false, setup: vi.fn(), chat: vi.fn() }))
-vi.mock('@/utils/api-fetch', () => ({ apiFetch: (...args: unknown[]) => transport.request(...args) }))
-vi.mock('@/utils/key-vault', () => ({ getApiKey: async () => null }))
-vi.mock('@/utils/idb-storage', () => ({ isIDBAvailable: () => false, saveConversation: vi.fn(), loadAllConversations: async () => new Map(), deleteConversation: vi.fn() }))
-vi.mock('@/composables/useWebSearch', () => ({ searchWeb: async () => [] }))
-vi.mock('@/mocks/films', () => ({ mockFilms: [] }))
-vi.mock('@/mocks/songs', () => ({ mockSongs: [] }))
-vi.mock('@/mocks/podcasts', () => ({ mockPodcasts: [] }))
-vi.mock('@/stores/personas', () => ({ usePersonaStore: () => ({ defaultPersona: null }) }))
-vi.mock('@/stores/memory', () => ({ useMemoryStore: () => ({ buildMemoryContext: () => '' }) }))
-vi.mock('@/stores/settings', () => ({ useSettingsStore: () => ({ settings: { useOwnApiKey: false } }) }))
-vi.mock('@/services/archyBridge', () => ({ archyBridge: { isInArchy: () => transport.embedded, onPrefill: () => () => {}, onProviderConfigured: () => () => {}, requestAISetup: (...args: unknown[]) => transport.setup(...args), sendChat: (...args: unknown[]) => transport.chat(...args) } }))
-vi.mock('@/composables/useArchy', () => ({ useArchy: () => ({ isEmbedded: ref(transport.embedded), buildArchyContext: () => '' }) }))
-vi.mock('@/composables/useContentPanel', () => ({ useContentPanel: () => ({ updatePanelFromText: vi.fn(), panelOpen: ref(false), panelFilms: ref([]), panelTitle: ref(''), activeTab: ref(''), availableTabs: ref([]), setActiveTab: vi.fn(), enterDesignSystemMode: vi.fn(), beginArchyContentLoad: vi.fn(), setArchyContent: vi.fn() }) }))
-vi.mock('@/composables/useCodeContext', () => ({ useCodeContext: () => ({ isCodeMode: ref(false), activeProject: ref(null), enterCodeMode: vi.fn(), exitCodeMode: vi.fn() }) }))
-vi.mock('@/composables/useComparisonMode', () => ({ useComparisonMode: () => ({ isComparing: ref(false), isAnyStreaming: ref(false), stopComparison: vi.fn() }) }))
-vi.mock('@/composables/useVisualViewport', () => ({ useVisualViewport: () => ({ isKeyboardOpen: ref(false) }) }))
-vi.mock('@/composables/useFederatedSearch', () => ({ useFederatedSearch: () => ({ results: ref([]), isSearching: ref(false), search: vi.fn(), clear: vi.fn() }) }))
+vi.mock('@aiui/app/utils/api-fetch', () => ({ apiFetch: (...args: unknown[]) => transport.request(...args) }))
+vi.mock('@aiui/app/utils/key-vault', () => ({ getApiKey: async () => null }))
+vi.mock('@aiui/app/utils/idb-storage', () => ({ isIDBAvailable: () => false, saveConversation: vi.fn(), loadAllConversations: async () => new Map(), deleteConversation: vi.fn() }))
+vi.mock('@aiui/app/composables/useWebSearch', () => ({ searchWeb: async () => [] }))
+vi.mock('@aiui/app/mocks/films', () => ({ mockFilms: [] }))
+vi.mock('@aiui/app/mocks/songs', () => ({ mockSongs: [] }))
+vi.mock('@aiui/app/mocks/podcasts', () => ({ mockPodcasts: [] }))
+vi.mock('@aiui/app/stores/personas', () => ({ usePersonaStore: () => ({ defaultPersona: null }) }))
+vi.mock('@aiui/app/stores/memory', () => ({ useMemoryStore: () => ({ buildMemoryContext: () => '' }) }))
+vi.mock('@aiui/app/stores/settings', () => ({ useSettingsStore: () => ({ settings: { useOwnApiKey: false } }) }))
+vi.mock('@aiui/app/services/archyBridge', () => ({ archyBridge: { isInArchy: () => transport.embedded, onPrefill: () => () => {}, onProviderConfigured: () => () => {}, requestAISetup: (...args: unknown[]) => transport.setup(...args), sendChat: (...args: unknown[]) => transport.chat(...args) } }))
+vi.mock('@aiui/app/composables/useArchy', () => ({ useArchy: () => ({ isEmbedded: ref(transport.embedded), buildArchyContext: () => '' }) }))
+vi.mock('@aiui/app/composables/useContentPanel', () => ({ useContentPanel: () => ({ updatePanelFromText: vi.fn(), panelOpen: ref(false), panelFilms: ref([]), panelTitle: ref(''), activeTab: ref(''), availableTabs: ref([]), setActiveTab: vi.fn(), enterDesignSystemMode: vi.fn(), beginArchyContentLoad: vi.fn(), setArchyContent: vi.fn() }) }))
+vi.mock('@aiui/app/composables/useCodeContext', () => ({ useCodeContext: () => ({ isCodeMode: ref(false), activeProject: ref(null), enterCodeMode: vi.fn(), exitCodeMode: vi.fn() }) }))
+vi.mock('@aiui/app/composables/useComparisonMode', () => ({ useComparisonMode: () => ({ isComparing: ref(false), isAnyStreaming: ref(false), stopComparison: vi.fn() }) }))
+vi.mock('@aiui/app/composables/useVisualViewport', () => ({ useVisualViewport: () => ({ isKeyboardOpen: ref(false) }) }))
+vi.mock('@aiui/app/composables/useFederatedSearch', () => ({ useFederatedSearch: () => ({ results: ref([]), isSearching: ref(false), search: vi.fn(), clear: vi.fn() }) }))
 vi.mock('@tanstack/vue-virtual', () => ({ useVirtualizer: () => ref({ getTotalSize: () => 0, getVirtualItems: () => [], scrollToIndex: vi.fn() }) }))
-vi.mock('@/components/chat/ChatHeader.vue', () => ({ default: { template: '<div />' } }))
-vi.mock('@/components/chat/ChatMessage.vue', () => ({ default: { template: '<div />' } }))
-vi.mock('@/components/chat/StreamingDots.vue', () => ({ default: { template: '<div />' } }))
-vi.mock('@/components/chat/PromptIndex.vue', () => ({ default: { template: '<div />' } }))
-vi.mock('@/components/chat/ChatHistory.vue', () => ({ default: { template: '<div />' } }))
-vi.mock('@/components/chat/BranchSwitcher.vue', () => ({ default: { template: '<div />' } }))
-vi.mock('@/components/chat/ChatSearch.vue', () => ({ default: { template: '<div />' } }))
-vi.mock('@/components/chat/ContextBar.vue', () => ({ default: { template: '<div />' } }))
-vi.mock('@/components/chat/ComparisonView.vue', () => ({ default: { template: '<div />' } }))
-vi.mock('@/components/chat/PersonaSelector.vue', () => ({ default: { template: '<div />' } }))
-vi.mock('@/components/chat/SettingsModal.vue', () => ({ default: { name: 'SettingsModal', props: ['open'], template: '<div data-setup v-if="open">Setup</div>' } }))
-vi.mock('@/components/chat/PromptPalette.vue', () => ({ default: { template: '<div />' } }))
-vi.mock('@/components/ui/SearchResults.vue', () => ({ default: { template: '<div />' } }))
-vi.mock('@/components/ui/ErrorBoundary.vue', () => ({ default: { template: '<slot />' } }))
+vi.mock('@aiui/app/components/chat/ChatHeader.vue', () => ({ default: { template: '<div />' } }))
+vi.mock('@aiui/app/components/chat/ChatMessage.vue', () => ({ default: { template: '<div />' } }))
+vi.mock('@aiui/app/components/chat/StreamingDots.vue', () => ({ default: { template: '<div />' } }))
+vi.mock('@aiui/app/components/chat/PromptIndex.vue', () => ({ default: { template: '<div />' } }))
+vi.mock('@aiui/app/components/chat/ChatHistory.vue', () => ({ default: { template: '<div />' } }))
+vi.mock('@aiui/app/components/chat/BranchSwitcher.vue', () => ({ default: { template: '<div />' } }))
+vi.mock('@aiui/app/components/chat/ChatSearch.vue', () => ({ default: { template: '<div />' } }))
+vi.mock('@aiui/app/components/chat/ContextBar.vue', () => ({ default: { template: '<div />' } }))
+vi.mock('@aiui/app/components/chat/ComparisonView.vue', () => ({ default: { template: '<div />' } }))
+vi.mock('@aiui/app/components/chat/PersonaSelector.vue', () => ({ default: { template: '<div />' } }))
+vi.mock('@aiui/app/components/chat/SettingsModal.vue', () => ({ default: { name: 'SettingsModal', props: ['open'], template: '<div data-setup v-if="open">Setup</div>' } }))
+vi.mock('@aiui/app/components/chat/PromptPalette.vue', () => ({ default: { template: '<div />' } }))
+vi.mock('@aiui/app/components/ui/SearchResults.vue', () => ({ default: { template: '<div />' } }))
+vi.mock('@aiui/app/components/ui/ErrorBoundary.vue', () => ({ default: { template: '<slot />' } }))
 
-import ChatWindow from '@/components/chat/ChatWindow.vue'
-import ChatInput from '@/components/chat/ChatInput.vue'
-import { useAI } from '@/composables/useAI'
-import { useChatStore } from '@/stores/chat'
+import ChatWindow from '@aiui/app/components/chat/ChatWindow.vue'
+import ChatInput from '@aiui/app/components/chat/ChatInput.vue'
+import { useAI } from '@aiui/app/composables/useAI'
+import { useChatStore } from '@aiui/app/stores/chat'
 
 let wrapper: ReturnType<typeof mount>
 let ai: ReturnType<typeof useAI>

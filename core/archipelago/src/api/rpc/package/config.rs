@@ -730,7 +730,27 @@ pub(super) async fn get_app_config(
     Option<String>,
     Option<Vec<String>>,
 )> {
+    let app_admin_password = if crate::container::app_admin::supported(app_id) {
+        Some(crate::container::app_admin::initial_password(
+            &config.data_dir.join("secrets"),
+            &config.runtime_data_dir().join(app_id),
+            app_id,
+        )?)
+    } else {
+        None
+    };
     if let Some(mut saved) = dynamic_app_config(&config.data_dir, app_id).await {
+        if let Some(password) = &app_admin_password {
+            let key = if app_id == "photoprism" {
+                "PHOTOPRISM_ADMIN_PASSWORD"
+            } else {
+                "GF_SECURITY_ADMIN_PASSWORD"
+            };
+            saved
+                .2
+                .retain(|entry| !entry.starts_with(&format!("{key}=")));
+            saved.2.push(format!("{key}={password}"));
+        }
         resolve_volume_roots(&mut saved.1, config.runtime_data_dir())?;
         return Ok(saved);
     }
@@ -922,6 +942,7 @@ pub(super) async fn get_app_config(
             vec!["3000:3000".to_string()],
             vec!["/var/lib/archipelago/grafana:/var/lib/grafana".to_string()],
             vec![
+                format!("GF_SECURITY_ADMIN_PASSWORD={}", app_admin_password.as_deref().context("Missing app credential")?),
                 "GF_PATHS_DATA=/var/lib/grafana".to_string(),
                 "GF_USERS_ALLOW_SIGN_UP=false".to_string(),
             ],
@@ -996,7 +1017,7 @@ pub(super) async fn get_app_config(
             vec!["2342:2342".to_string()],
             vec!["/var/lib/archipelago/photoprism:/photoprism/storage".to_string()],
             vec![
-                "PHOTOPRISM_ADMIN_PASSWORD=archipelago".to_string(),
+                format!("PHOTOPRISM_ADMIN_PASSWORD={}", app_admin_password.as_deref().context("Missing app credential")?),
                 "PHOTOPRISM_DEFAULT_LOCALE=en".to_string(),
             ],
             None,

@@ -65,8 +65,8 @@
 
 <script setup lang="ts">
 import { ref, computed } from 'vue'
-import { ARCHY_APPS, type ArchyAppMeta } from '@/data/archy-apps'
-import { useArchy } from '@/composables/useArchy'
+import { ARCHY_APPS, type ArchyAppMeta } from '@aiui/app/data/archy-apps'
+import { useArchy } from '@aiui/app/composables/useArchy'
 
 interface MergedApp extends ArchyAppMeta {
   liveStatus: 'running' | 'stopped' | 'not-installed'

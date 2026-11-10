@@ -3,7 +3,7 @@ import { ref } from 'vue'
 
 const SAFE_URL_SCHEME = /^https?:\/\//i
 
-export const useArticleOverlayStore = defineStore('articleOverlay', () => {
+export const useArticleOverlayStore = defineStore('aiui:articleOverlay', () => {
   const isOpen = ref(false)
   const url = ref<string | null>(null)
   const title = ref('')

@@ -6,7 +6,7 @@
  * Enable with: VITE_MOCK_ARCHY=true or ?mockArchy URL param
  */
 
-import type { ArchyWalletInfo, ArchyBitcoinInfo, ArchyFileEntry } from '@/composables/useArchy'
+import type { ArchyWalletInfo, ArchyBitcoinInfo, ArchyFileEntry } from '@aiui/app/composables/useArchy'
 
 export interface MockArchyApp {
   id: string

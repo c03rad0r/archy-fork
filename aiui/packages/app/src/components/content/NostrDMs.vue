@@ -142,9 +142,9 @@
 
 <script setup lang="ts">
 import { ref, onMounted, nextTick, watch } from 'vue'
-import { useNostrDMs } from '@/composables/useNostrDMs'
-import { useNostrIdentity } from '@/composables/useNostrIdentity'
-import { decodeNpub } from '@/utils/bech32'
+import { useNostrDMs } from '@aiui/app/composables/useNostrDMs'
+import { useNostrIdentity } from '@aiui/app/composables/useNostrIdentity'
+import { decodeNpub } from '@aiui/app/utils/bech32'
 
 const { threads, activeThread, activeContact, isLoading, loadDMs, sendDM, selectContact, clearActiveContact } = useNostrDMs()
 const { pubkey, isLoggedIn } = useNostrIdentity()

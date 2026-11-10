@@ -58,13 +58,7 @@
                 <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
               </svg>
             </div>
-            <!-- Launching overlay — instant tap feedback while the app opens -->
-            <div v-if="launchingId === id" class="app-icon-installing">
-              <svg class="animate-spin h-5 w-5 text-white" fill="none" viewBox="0 0 24 24">
-                <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
-                <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-              </svg>
-            </div>
+
           </div>
           <!-- Label -->
           <span class="app-icon-label">{{ getTitle(id, pkg) }}</span>
@@ -124,7 +118,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 import BaseModal from '@/components/BaseModal.vue'
 import { useServerStore } from '@/stores/server'
 import { useAppLauncherStore } from '@/stores/appLauncher'
@@ -162,28 +156,6 @@ const scrollContainer = ref<HTMLElement | null>(null)
 const activePage = ref(0)
 const longPressTriggered = ref(false)
 let longPressTimer: ReturnType<typeof setTimeout> | null = null
-
-// Per-icon "launching" spinner so a tap is acknowledged instantly even while
-// the app session/iframe is still spinning up. Cleared when the launcher
-// overlay opens, with a fallback timeout for the open-in-new-tab path.
-const launchingId = ref<string | null>(null)
-let launchClearTimer: ReturnType<typeof setTimeout> | null = null
-
-function markLaunching(id: string) {
-  launchingId.value = id
-  if (launchClearTimer) clearTimeout(launchClearTimer)
-  launchClearTimer = setTimeout(() => {
-    if (launchingId.value === id) launchingId.value = null
-  }, 4000)
-}
-
-// Clear the spinner as soon as the app overlay actually opens.
-watch(() => appLauncher.isOpen, (open) => {
-  if (open) {
-    launchingId.value = null
-    if (launchClearTimer) { clearTimeout(launchClearTimer); launchClearTimer = null }
-  }
-})
 
 const pages = computed(() => {
   const result: [string, PackageDataEntry][][] = []
@@ -247,7 +219,6 @@ function openAppOptions(id: string) {
 }
 
 function launchNow(id: string, pkg: PackageDataEntry, credentialsChecked = false) {
-  markLaunching(id)
   const isMobile = typeof window !== 'undefined' && window.innerWidth < 768
   const webOnlyUrl = WEB_ONLY_APP_URLS[id]
   if (webOnlyUrl) {

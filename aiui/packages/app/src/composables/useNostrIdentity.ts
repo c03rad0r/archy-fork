@@ -1,5 +1,5 @@
 import { ref, computed, onMounted } from 'vue'
-import { encodeNpub } from '@/utils/bech32'
+import { encodeNpub } from '@aiui/app/utils/bech32'
 
 /**
  * NIP-07 browser extension interface (nos2x, Alby, etc.)

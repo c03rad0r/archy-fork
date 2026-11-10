@@ -1215,6 +1215,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn bundled_firstboot_tor_policy_is_accepted_by_managed_reconciliation() {
+        // Exercise the actual shipped template: the old host-gateway policy
+        // was treated as explicit operator configuration and blocked repair.
+        let script = include_str!("../../../../scripts/first-boot-containers.sh");
+        let template = script
+            .split("<<LNDCONF\n")
+            .nth(1)
+            .unwrap()
+            .split("\nLNDCONF")
+            .next()
+            .unwrap();
+        let repaired = repair_lnd_tor_config(template, None).unwrap();
+        assert_eq!(repaired, template);
+        assert!(repaired.contains("tor.active=true\n"));
+        assert!(repaired.contains("tor.socks=lnd-tor:9050\n"));
+        assert!(repaired.contains("tor.skip-proxy-for-clearnet-targets=true\n"));
+        assert!(!repaired.contains("tor.streamisolation=true"));
+    }
+
+    #[test]
     fn tor_migration_preserves_policy_and_rejects_conflicts() {
         let onion = format!("{}.onion", "a".repeat(56));
         let fresh =

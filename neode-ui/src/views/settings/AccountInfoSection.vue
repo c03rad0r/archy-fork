@@ -254,6 +254,32 @@ init()
               </button>
             </div>
             <div class="overflow-y-auto flex-1 min-h-0 space-y-6 pr-1">
+              <!-- v2.1.0-beta -->
+              <div>
+                <div class="flex items-center gap-2 mb-3">
+                  <span class="text-xs font-mono px-2 py-0.5 rounded bg-orange-500/20 text-orange-300">v2.1.0-beta</span>
+                  <span class="text-xs text-white/40">November 10, 2026</span>
+                </div>
+                <div class="space-y-3 text-sm text-white/80 pl-3 border-l border-white/10">
+                  <p>Bring connected Nextcloud and Immich files into Cloud folders and search, with uploads, permission-aware deletion, explicit sharing, and persistent disconnect choices.</p>
+                  <p>Refine mobile navigation, the mini-player, file action controls, network views, and dashboard layouts.</p>
+                  <p>Integrate native Chat and improve media viewing, authenticated downloads, and Companion playback support.</p>
+                  <p>Include the security audit fixes, maintained TLS dependencies, and strengthened image and runtime checks.</p>
+                  <p>Fix public updater startup for large embedded helpers while preserving wallets, app data, and stopped or removed app choices.</p>
+                  <p>Include Companion 0.5.40 (build 60) with the Beta VPN compatibility changes.</p>
+                </div>
+              </div>
+              <!-- v2.0.4-alpha.1 -->
+              <div>
+                <div class="flex items-center gap-2 mb-3">
+                  <span class="text-xs font-mono px-2 py-0.5 rounded bg-orange-500/20 text-orange-300">v2.0.4-alpha.1</span>
+                  <span class="text-xs text-white/40">November 9, 2026</span>
+                </div>
+                <div class="space-y-3 text-sm text-white/80 pl-3 border-l border-white/10">
+                  <p>Fix the signed application updater's root-owner launch exceeding Linux's argument-size limit; retain the same authenticated owner and recovery checks.</p>
+                  <p>Include the approved 2.0.4 dashboard UX. The later mini-player change remains deferred.</p>
+                </div>
+              </div>
               <!-- v2.0.4-alpha -->
               <div>
                 <div class="flex items-center gap-2 mb-3">

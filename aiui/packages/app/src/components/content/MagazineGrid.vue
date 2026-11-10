@@ -147,8 +147,8 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
-import { useTheme } from '@/composables/useTheme'
-import { useContentPanel, type MagazineSection } from '@/composables/useContentPanel'
+import { useTheme } from '@aiui/app/composables/useTheme'
+import { useContentPanel, type MagazineSection } from '@aiui/app/composables/useContentPanel'
 
 interface Tile {
   type: 'wide' | 'half' | 'dark' | 'banner'

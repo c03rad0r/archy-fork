@@ -176,6 +176,11 @@ const router = createRouter({
           props: true,
         },
         {
+          path: 'cloud/sources/:connectionId',
+          name: 'source-folder',
+          component: () => import('../views/CloudFolder.vue'),
+        },
+        {
           path: 'cloud/:folderId',
           name: 'cloud-folder',
           component: () => import('../views/CloudFolder.vue'),

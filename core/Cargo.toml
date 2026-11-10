@@ -29,6 +29,8 @@ opt-level = 3
 # C01 configured transport and retained native connection-task ownership.
 # Keep these exact source overlays with the caller's cleanup/receive bounds.
 [patch.crates-io]
+# HTTP/1 websocket adapter; avoid activating the vulnerable unused h2 0.3 line.
+hyper-ws-listener = { path = "vendor/hyper-ws-listener-0.3.0" }
 async-wsocket = { path = "vendor/async-wsocket-0.13.1" }
 tungstenite = { path = "vendor/tungstenite-0.26.2" }
 nostr-relay-pool = { path = "vendor/nostr-relay-pool-0.44.3" }

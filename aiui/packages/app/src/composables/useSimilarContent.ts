@@ -1,7 +1,8 @@
+import { assetBase } from '@aiui/app/runtime'
 import { ref } from 'vue'
-import type { FavoriteType } from '@/stores/favorites'
-import { getApiKey } from '@/utils/key-vault'
-import { apiFetch } from '@/utils/api-fetch'
+import type { FavoriteType } from '@aiui/app/stores/favorites'
+import { getApiKey } from '@aiui/app/utils/key-vault'
+import { apiFetch } from '@aiui/app/utils/api-fetch'
 
 const CACHE_KEY = 'aiui-similar-content'
 const CACHE_DURATION = 7 * 24 * 60 * 60 * 1000 // 7 days
@@ -57,7 +58,7 @@ export function useSimilarContent() {
       const typeLabel = type === 'tv' ? 'TV series' : type
       const prompt = `List exactly 3 ${typeLabel}s similar to "${title}". For each, respond with ONLY a JSON array like: [{"title":"Name","reason":"one sentence why"}]. No other text.`
 
-      const base = import.meta.env.BASE_URL || '/'
+      const base = assetBase() || '/'
       const res = await apiFetch(`${base}api/claude/v1/messages`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey },

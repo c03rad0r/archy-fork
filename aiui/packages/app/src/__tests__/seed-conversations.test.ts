@@ -19,7 +19,7 @@ import {
   extractRecipes,
   extractEvents,
   stripContentTags,
-} from '@/composables/contentExtraction'
+} from '@aiui/app/composables/contentExtraction'
 
 describe('Seed conversation regression', () => {
   for (const seed of seedPrompts) {

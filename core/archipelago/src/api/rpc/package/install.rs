@@ -1230,12 +1230,16 @@ impl RpcHandler {
         package_id: &str,
         user_tmp: &str,
     ) -> Result<bool> {
-        let mut pull_args = vec!["pull".to_string(), url.to_string()];
-        if !tls_verify {
-            pull_args.push("--tls-verify=false".to_string());
-        }
+        anyhow::ensure!(tls_verify, "Registry TLS verification is required");
+        crate::container::app_catalog::require_catalog_image_signature(url).await?;
+        let pull_args = vec![
+            "pull".to_string(),
+            "--tls-verify=true".to_string(),
+            url.to_string(),
+        ];
         let mut child = tokio::process::Command::new("podman")
             .args(&pull_args)
+            .kill_on_drop(true)
             .env("TMPDIR", user_tmp)
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
@@ -1809,21 +1813,18 @@ impl RpcHandler {
             .and_then(|v| v.as_bool())
             .unwrap_or(true);
 
+        anyhow::ensure!(tls_verify, "Registry TLS verification is required");
+
         // Registries are configured as `host[:port]/namespace` (for
         // example `source.archipelago-foundation.org/lfg2025`), but the Docker V2
         // registry API lives at `/v2/` on the ROOT of the host — NOT
         // under the namespace. Strip the namespace before appending
         // `/v2/` so the reachability probe hits the correct URL.
         let host = url.split('/').next().unwrap_or(url);
-        let test_url = if tls_verify {
-            format!("https://{}/v2/", host)
-        } else {
-            format!("http://{}/v2/", host)
-        };
+        let test_url = format!("https://{}/v2/", host);
 
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(10))
-            .danger_accept_invalid_certs(!tls_verify)
             .build()
             .unwrap_or_default();
 
@@ -1952,13 +1953,25 @@ impl RpcHandler {
             }));
         }
 
-        if app_id == "photoprism" {
+        if crate::container::app_admin::supported(app_id) {
+            let secrets = self.config.data_dir.join("secrets");
+            let password = crate::container::app_admin::initial_password(
+                &secrets,
+                &self.config.runtime_data_dir().join(app_id),
+                app_id,
+            )?;
+            let username_path = secrets.join(format!("{app_id}-admin-username"));
+            let username = if username_path.try_exists()? {
+                crate::container::app_admin::read_private(&username_path)?
+            } else {
+                "admin".to_string()
+            };
             return Ok(serde_json::json!({
-                "title": "PhotoPrism credentials",
-                "description": "Use these credentials when PhotoPrism asks you to sign in.",
+                "title": "Application administrator credentials",
+                "description": "Use these credentials to sign in to this application's administrator account.",
                 "credentials": [
-                    { "label": "Username", "value": "admin" },
-                    { "label": "Password", "value": "archipelago", "sensitive": true }
+                    { "label": "Username", "value": username },
+                    { "label": "Password", "value": password, "sensitive": true }
                 ]
             }));
         }

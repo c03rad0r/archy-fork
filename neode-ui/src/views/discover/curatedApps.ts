@@ -370,11 +370,8 @@ let cachedCatalog: AppCatalog | null = null
 let catalogFetchedAt = 0
 const CATALOG_TTL = 60 * 60 * 1000 // 1 hour cache
 
-/** Catalog URLs for the community listing. The signed catalog is served by
- *  the backend proxy (`/api/app-catalog`) — server-side fetch bypasses CORS
- *  on the upstream Gitea and verifies the release-root signature. If the
- *  backend is offline (mid-restart etc.) the static community copy baked
- *  into the frontend build still renders the store. */
+/** Bundled presentation copy may decorate authenticated app IDs. It cannot
+ * add apps, image references, launch destinations, or other install authority. */
 const CATALOG_URLS = [
   '/catalog.json',
 ]
@@ -399,8 +396,8 @@ export async function fetchAppCatalog(): Promise<AppCatalog | null> {
   } }
 }
 
-/** Fetch app catalog from remote registry, with local fallback.
- *  Caches for 1 hour. Returns null only if ALL sources fail. */
+/** Fetch the daemon-verified catalog. Cache authenticated results in memory;
+ * missing verification never falls back to unsigned or persisted install data. */
 async function fetchBaseAppCatalog(): Promise<AppCatalog | null> {
   const generation = policyGeneration
   // Return cache if fresh
@@ -428,11 +425,11 @@ async function fetchBaseAppCatalog(): Promise<AppCatalog | null> {
     signedOk = signedApps.length > 0
   } catch {
     if (generation === policyGeneration && revision === publicPolicyRevision) signedCatalogCache.value = null
-    // Listing fallback is not launch authority and remains available.
+    // No unsigned community or persisted fallback may offer installable apps.
   }
 
   let community: AppCatalog | null = null
-  if (generation !== policyGeneration) return null
+  if (generation !== policyGeneration || !signedOk) return null
   for (const url of CATALOG_URLS) {
     try {
       const res = await fetch(url, { credentials: 'include', signal: AbortSignal.timeout(20000) })
@@ -453,41 +450,25 @@ async function fetchBaseAppCatalog(): Promise<AppCatalog | null> {
 
   if (generation !== policyGeneration) return null
   if (signedOk || community) {
-    // Community copy wins for shared ids (curated descriptions, webUrl-only
-    // apps); signed entries fill version/image gaps and append brand-new apps.
+    // Only presentation copy may decorate IDs already in the signed catalog.
     const byId = new Map<string, MarketplaceApp>()
     for (const app of signedApps) byId.set(app.id, app)
     for (const app of normalizeStoreApps(community?.apps ?? [])) {
       const existing = byId.get(app.id)
-      byId.set(app.id, existing ? { ...app, version: existing.version || app.version, dockerImage: existing.dockerImage || app.dockerImage } : app)
+      if (existing) byId.set(app.id, { ...existing, title: app.title, description: app.description, icon: app.icon })
     }
     const merged: AppCatalog = {
       version: community?.version ?? 1,
       registry: community?.registry ?? R,
-      featured: signedFeatured ?? community?.featured,
-      storefront: signedStorefront ?? community?.storefront,
+      featured: signedFeatured,
+      storefront: signedStorefront,
       apps: normalizeStoreApps([...byId.values()]),
     }
     cachedCatalog = merged
     catalogFetchedAt = Date.now()
-    try { localStorage.setItem('archy_catalog', JSON.stringify(merged)) } catch {}
     return merged
   }
 
-  // Try localStorage cache as final fallback
-  try {
-    const stored = localStorage.getItem('archy_catalog')
-    if (stored) {
-      cachedCatalog = JSON.parse(stored) as AppCatalog
-      cachedCatalog.apps = normalizeStoreApps(cachedCatalog.apps)
-      catalogFetchedAt = Date.now() - CATALOG_TTL + 5 * 60 * 1000 // re-check in 5 min
-      return cachedCatalog
-    }
-  } catch (e) {
-    console.warn('[catalog] localStorage fallback unreadable:', e)
-  }
-
-  console.warn('[catalog] all sources failed — using hardcoded app list')
   return null
 }
 

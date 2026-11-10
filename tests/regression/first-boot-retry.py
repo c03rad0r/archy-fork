@@ -29,6 +29,8 @@ with tempfile.TemporaryDirectory(prefix='archy-firstboot-retry-') as directory:
     (tmp / 'data/wireguard/private.key').write_text('fixture-preserved')
     candidate = tmp / 'firstboot.sh'
     candidate.write_text(source)
+    (tmp / "lib").mkdir()
+    (tmp / "lib/verified-image-pull.sh").write_bytes((root / "scripts/lib/verified-image-pull.sh").read_bytes())
     # Functions take precedence over host commands. Unexpected privileged work
     # fails, and no real Podman/systemd command can run through these stubs.
     harness = r'''

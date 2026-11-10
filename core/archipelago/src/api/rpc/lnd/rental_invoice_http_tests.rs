@@ -7,6 +7,7 @@ use crate::api::rpc::lnd::{
 };
 use crate::content_lightning::{self, Binding, Journal, Phase};
 use base64::Engine;
+use rustls_pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
 use sha2::Digest;
 use std::{
     str::FromStr,
@@ -210,18 +211,16 @@ async fn actual_handler_and_pinned_adapter_recover_original_without_replacement(
         let macaroon_path = std::path::Path::new(LND_ADMIN_MACAROON_PATH);
         std::fs::create_dir_all(macaroon_path.parent().unwrap()).unwrap();
         std::fs::write(macaroon_path, [1, 2, 3]).unwrap(); // synthetic, namespace-only
-        let certificates = rustls_pemfile::certs(&mut std::io::Cursor::new(&cert.pem))
+        let certificates = CertificateDer::pem_slice_iter(&cert.pem)
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .unwrap();
+        let key = PrivateKeyDer::from_pem_slice(&cert.key).unwrap();
+        let provider = Arc::new(tokio_rustls::rustls::crypto::ring::default_provider());
+        let tls = tokio_rustls::rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
             .unwrap()
-            .into_iter()
-            .map(tokio_rustls::rustls::Certificate)
-            .collect();
-        let key = rustls_pemfile::pkcs8_private_keys(&mut std::io::Cursor::new(&cert.key))
-            .unwrap()
-            .remove(0);
-        let tls = tokio_rustls::rustls::ServerConfig::builder()
-            .with_safe_defaults()
             .with_no_client_auth()
-            .with_single_cert(certificates, tokio_rustls::rustls::PrivateKey(key))
+            .with_single_cert(certificates, key)
             .unwrap();
         let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:18080")

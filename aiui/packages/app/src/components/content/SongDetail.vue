@@ -78,7 +78,7 @@
           <a
             v-for="link in listenLinks"
             :key="link.url"
-            :href="link.url"
+            :href="safeLinkUrl(link.url)"
             target="_blank"
             rel="noopener"
             class="flex items-center justify-between p-3 rounded-xl transition-colors"
@@ -103,7 +103,7 @@
           <a
             v-for="src in song.sources ?? []"
             :key="src.url"
-            :href="src.url"
+            :href="safeLinkUrl(src.url)"
             target="_blank"
             rel="noopener"
             class="flex items-center justify-between p-3 rounded-xl transition-colors"
@@ -128,12 +128,13 @@
 </template>
 
 <script setup lang="ts">
+import { safeLinkUrl } from '@aiui/app/utils/html'
 import { ref, computed, onMounted } from 'vue'
 import type { Song } from '@aiui/core/types/content'
-import { useTheme } from '@/composables/useTheme'
-import { generateSongCoverFallback, fetchMusicCover } from '@/composables/useImageFallback'
-import { usePlayer } from '@/composables/usePlayer'
-import { mapToWavlakeGenre } from '@/utils/wavlakeGenres'
+import { useTheme } from '@aiui/app/composables/useTheme'
+import { generateSongCoverFallback, fetchMusicCover } from '@aiui/app/composables/useImageFallback'
+import { usePlayer } from '@aiui/app/composables/usePlayer'
+import { mapToWavlakeGenre } from '@aiui/app/utils/wavlakeGenres'
 
 const props = defineProps<{ song: Song }>()
 const { play } = usePlayer()

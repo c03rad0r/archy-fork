@@ -13,6 +13,12 @@ app:
   container:
     image: source.archipelago-foundation.org/lfg2025/photoprism:240915
     pull_policy: if-not-present
+    generated_secrets:
+      - name: photoprism-admin-password
+        kind: hex32
+    secret_env:
+      - key: PHOTOPRISM_ADMIN_PASSWORD
+        secret_file: photoprism-admin-password
 
   dependencies:
     - storage: 10Gi
@@ -40,7 +46,6 @@ app:
       options: [rw]
 
   environment:
-    - PHOTOPRISM_ADMIN_PASSWORD=archipelago
     - PHOTOPRISM_DEFAULT_LOCALE=en
 
   health_check:

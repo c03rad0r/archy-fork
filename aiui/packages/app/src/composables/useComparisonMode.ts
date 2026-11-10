@@ -11,6 +11,23 @@ const error1 = ref<string | null>(null)
 const error2 = ref<string | null>(null)
 let abortController: AbortController | null = null
 
+function stopComparison() {
+  abortController?.abort()
+  abortController = null
+  isStreaming1.value = false
+  isStreaming2.value = false
+}
+
+/** Discard session responses while retaining the user's selected models. */
+export function resetComparisonSession() {
+  stopComparison()
+  comparisonEnabled.value = false
+  response1.value = ''
+  response2.value = ''
+  error1.value = null
+  error2.value = null
+}
+
 export function useComparisonMode() {
   const isComparing = computed(() => comparisonEnabled.value)
   const isAnyStreaming = computed(() => isStreaming1.value || isStreaming2.value)
@@ -31,15 +48,6 @@ export function useComparisonMode() {
     error2.value = null
   }
 
-  function stopComparison() {
-    if (abortController) {
-      abortController.abort()
-      abortController = null
-    }
-    isStreaming1.value = false
-    isStreaming2.value = false
-  }
-
   async function streamBothModels(
     streamFn: (
       provider: string,
@@ -51,9 +59,11 @@ export function useComparisonMode() {
     ) => Promise<void>,
     messages: { role: string; content: string }[],
   ) {
+    stopComparison()
     clearResponses()
-    abortController = new AbortController()
-    const signal = abortController.signal
+    const controller = new AbortController()
+    abortController = controller
+    const signal = controller.signal
 
     isStreaming1.value = true
     isStreaming2.value = true
@@ -62,22 +72,22 @@ export function useComparisonMode() {
       model1.value.provider,
       model1.value.model,
       messages,
-      (token) => { response1.value += token },
-      (err) => { error1.value = err },
+      (token) => { if (!signal.aborted) response1.value += token },
+      (err) => { if (!signal.aborted) error1.value = err },
       signal,
-    ).finally(() => { isStreaming1.value = false })
+    ).finally(() => { if (!signal.aborted) isStreaming1.value = false })
 
     const p2 = streamFn(
       model2.value.provider,
       model2.value.model,
       messages,
-      (token) => { response2.value += token },
-      (err) => { error2.value = err },
+      (token) => { if (!signal.aborted) response2.value += token },
+      (err) => { if (!signal.aborted) error2.value = err },
       signal,
-    ).finally(() => { isStreaming2.value = false })
+    ).finally(() => { if (!signal.aborted) isStreaming2.value = false })
 
     await Promise.allSettled([p1, p2])
-    abortController = null
+    if (abortController === controller) abortController = null
   }
 
   return {

@@ -53,8 +53,8 @@
 
 <script setup lang="ts">
 import { ref, computed } from 'vue'
-import { useNostrIdentity } from '@/composables/useNostrIdentity'
-import { useNostr } from '@/composables/useNostr'
+import { useNostrIdentity } from '@aiui/app/composables/useNostrIdentity'
+import { useNostr } from '@aiui/app/composables/useNostr'
 
 const props = defineProps<{
   title: string

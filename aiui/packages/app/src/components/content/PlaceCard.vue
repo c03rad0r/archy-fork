@@ -48,8 +48,8 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
 import type { Place } from '@aiui/core/types/content'
-import { useTheme } from '@/composables/useTheme'
-import { generatePlaceFallback, fetchPlaceImage } from '@/composables/useImageFallback'
+import { useTheme } from '@aiui/app/composables/useTheme'
+import { generatePlaceFallback, fetchPlaceImage } from '@aiui/app/composables/useImageFallback'
 
 const props = defineProps<{ place: Place }>()
 defineEmits<{ select: [place: Place] }>()

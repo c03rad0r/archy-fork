@@ -1,6 +1,8 @@
+import type { SourceItem } from './cloud-sources'
 import { resumableUpload, type ResumableUploadOptions } from './resumable-upload'
 
 export interface FileBrowserItem {
+  source?: SourceItem
   name: string
   path: string
   size: number

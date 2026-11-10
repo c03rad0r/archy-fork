@@ -1,4 +1,5 @@
 <template>
+  <div class="node-map-layout">
   <div
     ref="containerRef"
     class="node-map-stage"
@@ -7,14 +8,6 @@
   >
     <svg ref="svgRef" class="node-map-svg"></svg>
 
-    <!-- Legend + count overlay (HTML, not SVG, so it stays crisp and glass-styled) -->
-    <div class="node-map-legend" aria-hidden="true">
-      <span class="node-map-legend-item"><span class="node-map-dot" :style="{ background: motionTokens.color.trusted }"></span>Trusted</span>
-      <span class="node-map-legend-item"><span class="node-map-dot" :style="{ background: motionTokens.color.observer }"></span>Observer</span>
-      <span class="node-map-legend-item"><span class="node-map-dot" :style="{ background: motionTokens.color.untrusted }"></span>Untrusted</span>
-      <span class="node-map-legend-item">Dashed: no recent contact</span>
-      <span v-if="requests?.length" class="node-map-legend-item"><span class="node-map-dot" :style="{ background: motionTokens.color.pending }"></span>Request</span>
-    </div>
     <!-- 2D/3D projection toggle — tweens the camera between the flat radial
          layout and the depth view -->
     <div class="node-map-mode-toggle" role="group" aria-label="Map projection">
@@ -48,6 +41,15 @@
       <p class="node-map-empty-sub">Invite a peer or discover nodes to grow your federation</p>
     </div>
     <p class="node-map-hint" aria-hidden="true">Drag to orbit · tap a node for details</p>
+  </div>
+    <!-- Legend + count overlay (HTML, not SVG, so it stays crisp and glass-styled) -->
+    <div class="node-map-legend" aria-hidden="true">
+      <span class="node-map-legend-item"><span class="node-map-dot" :style="{ background: motionTokens.color.trusted }"></span>Trusted</span>
+      <span class="node-map-legend-item"><span class="node-map-dot" :style="{ background: motionTokens.color.observer }"></span>Observer</span>
+      <span class="node-map-legend-item"><span class="node-map-dot" :style="{ background: motionTokens.color.untrusted }"></span>Untrusted</span>
+      <span class="node-map-legend-item">Dashed: no recent contact</span>
+      <span v-if="requests?.length" class="node-map-legend-item"><span class="node-map-dot" :style="{ background: motionTokens.color.pending }"></span>Request</span>
+    </div>
   </div>
 </template>
 
@@ -117,6 +119,9 @@ const svgRef = ref<SVGSVGElement>()
 
 const peerCount = computed(() => props.nodes.filter(n => !n.is_self).length)
 
+const REQUEST_STAGE_ANGLE = 0.35
+const requestFacingRotation = () => (props.requests?.length ? REQUEST_STAGE_ANGLE + Math.PI / 2 : 0)
+
 const SVG_NS = 'http://www.w3.org/2000/svg'
 const FONT = "'Avenir Next', system-ui, sans-serif"
 
@@ -141,7 +146,10 @@ const cam = {
 type MapMode = '2d' | '3d'
 function modeParams(mode: MapMode): { tilt: number; persp: number } {
   if (mode === '2d') return { tilt: -1.45, persp: 18 }
-  return { tilt: height > width ? -0.95 : -0.5, persp: 3.2 }
+  // Keep the outer orbit well in front of the perspective near plane. A
+  // fixed distance of 3.2 magnified the request orbit and crushed peers.
+  const outer = props.requests?.length ? requestRingRadius(peerCount.value) + 0.15 : maxPeerRingRadius(peerCount.value)
+  return { tilt: height > width ? -0.95 : -0.5, persp: Math.max(3.2, outer * 3) }
 }
 
 /** One dot on a node's point-cloud sphere, in unit-sphere local coords. */
@@ -173,6 +181,7 @@ interface PeerVis {
 }
 
 interface RequestVis {
+  hit: HTMLButtonElement
   req: MapRequest
   angle: number
   ringRadius: number
@@ -525,7 +534,16 @@ function killPeer(vis: PeerVis) {
 function createRequest(req: MapRequest, slot: { angle: number; ringRadius: number }): RequestVis {
   const r = 7.5
   const color = motionTokens.color.pending
-  const g = el('g', { cursor: 'pointer' }) as SVGGElement
+  const g = el('g', { cursor: 'pointer', 'data-request-id': req.id }) as SVGGElement
+  // Native button hit testing is consistent across SVG implementations and
+  // makes the entire globe/label target accessible by keyboard and touch.
+  const hit = document.createElement('button')
+  hit.type = 'button'
+  hit.className = 'node-map-request-hit'
+  hit.setAttribute('aria-label', `Peer request from ${req.label}`)
+  hit.style.visibility = 'hidden'
+  hit.addEventListener('click', e => { e.stopPropagation(); activeRequest.value = reqMap.get(req.id)?.req ?? req })
+  containerRef.value!.appendChild(hit)
   const halo = el('circle', { r: String(r * 2), fill: color, opacity: '0.14' })
   const outline = el('circle', {
     r: String(r), fill: 'none', stroke: color,
@@ -553,6 +571,7 @@ function createRequest(req: MapRequest, slot: { angle: number; ringRadius: numbe
   linksLayer!.appendChild(linkEl)
 
   const vis: RequestVis = {
+    hit,
     req,
     angle: slot.angle,
     // Loose hover around the waiting-room orbit, not a tidy ring — these
@@ -587,6 +606,7 @@ function killRequest(vis: RequestVis) {
   gsap.killTweensOf(vis)
   const finish = () => {
     removeVisDom(vis.el, vis.linkEl)
+    vis.hit.remove()
     requestVis = requestVis.filter(r => r !== vis)
   }
   // Decided requests already played their bespoke exit (pop / join morph) —
@@ -718,7 +738,6 @@ function applyGraph() {
   // (instead of spread around the orbit, where they could sit BEHIND the
   // globe — reading as a mis-scaled chart the user had to rotate by hand)
   // and steer the camera to face them when a new one arrives.
-  const REQUEST_STAGE_ANGLE = 0.35
   const reqSpacing = Math.min(0.5, (Math.PI * 0.9) / Math.max(reqs.length, 1))
   let newRequestArrived = false
   reqs.forEach((req, i) => {
@@ -738,6 +757,7 @@ function applyGraph() {
       return
     }
     existing.req = req
+    existing.hit.setAttribute('aria-label', `Peer request from ${req.label}`)
     if (existing.label.textContent !== req.label) existing.label.textContent = req.label
     if (!existing.decided) {
       const targetRing = reqRing + (hashStr(req.id + 'r') - 0.5) * 0.24
@@ -786,6 +806,9 @@ function applyGraph() {
 
   // --- re-fit to the (possibly new) outermost orbit ---
   refit()
+  // Reduced-motion views have no ticker: paint after the new rings and fit,
+  // not just after turning the camera toward a late-arriving request.
+  if (!tickerAttached) render()
 }
 
 /* ------------------------------ render ------------------------------ */
@@ -856,18 +879,23 @@ function render() {
   // Pending requests: same projection as peers, plus the attention blink
   for (const rv of requestVis) {
     const dist = rv.ringRadius * (1.9 - 0.9 * rv.p)
-    const sway = staticMode ? 0 : Math.sin(elapsed * 0.55 + rv.bobPhase) * 0.04
-    const a = rv.angle + sway
+    // Decision targets stay still once placed so their small globes are easy to tap.
+    const a = rv.angle
     const x = Math.cos(a) * dist
     const z = Math.sin(a) * dist
     const y = rv.yJitter
     const pt = project(x, y, z)
     rv.depth = pt.z
     if (updateDots) renderGlobe(rv.dots, rv.radiusPx, cam.rotY + elapsed * 0.18 + rv.bobPhase, 0.95)
-    const blink = rv.blinking && !staticMode ? 0.55 + 0.45 * Math.sin(elapsed * 3.2 + rv.bobPhase) : 1
+    const blink = rv.blinking && !staticMode ? 0.8 + 0.2 * Math.sin(elapsed * 3.2 + rv.bobPhase) : 1
     const s = pt.s * cam.zoom * (0.4 + 0.6 * rv.p) * rv.deathScale
     rv.el.setAttribute('transform', `translate(${pt.x},${pt.y}) scale(${Math.max(s, 0.001)})`)
     rv.el.setAttribute('opacity', String(rv.p * blink))
+    Object.assign(rv.hit.style, {
+      left: `${pt.x - 60 * s}px`, top: `${pt.y - 18 * s}px`,
+      width: `${120 * s}px`, height: `${56 * s}px`,
+      visibility: rv.p > 0.9 && !rv.dying ? 'visible' : 'hidden',
+    })
     const mid = project(x * 0.5, y * 0.5 - 0.12, z * 0.5)
     rv.linkEl.setAttribute('d', `M${origin.x.toFixed(1)} ${origin.y.toFixed(1)} Q${mid.x.toFixed(1)} ${mid.y.toFixed(1)} ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`)
     rv.linkEl.setAttribute('opacity', String(rv.p * Math.min(blink + 0.2, 1)))
@@ -954,7 +982,7 @@ function playIntro() {
   intro?.kill()
   if (staticMode) {
     // Reduced motion: no dolly, no stagger — everything lands in place.
-    cam.rotY = 0
+    cam.rotY = requestFacingRotation()
     cam.zoom = 1
     selfState.p = 1
     for (const p of peers) p.p = 1
@@ -971,7 +999,7 @@ function playIntro() {
     ? { rotY: -0.35, zoom: 0.94, delay: 0.05, dolly: 0.7, self: 0.4, rings: 0.5, node: 0.5, stagger: 0.035, nodesAt: 0.15, reqsAt: 0.3 }
     : { rotY: -1.1, zoom: 0.82, delay: 0.2, dolly: motionTokens.duration.cinematic, self: 0.55, rings: 0.9, node: 0.7, stagger: 0.07, nodesAt: 0.45, reqsAt: 0.7 }
 
-  cam.rotY = T.rotY
+  cam.rotY = requestFacingRotation() + T.rotY
   cam.zoom = T.zoom
   selfState.p = 0
   for (const p of peers) p.p = 0
@@ -979,7 +1007,7 @@ function playIntro() {
 
   intro = gsap.timeline({ delay: T.delay, onComplete: flushPendingGraph })
   intro
-    .to(cam, { rotY: 0, zoom: 1, duration: T.dolly, ease: motionTokens.ease.out }, 0)
+    .to(cam, { rotY: requestFacingRotation(), zoom: 1, duration: T.dolly, ease: motionTokens.ease.out }, 0)
     .to(selfState, { p: 1, duration: T.self, ease: motionTokens.ease.arrive }, T.nodesAt * 0.4)
   if (ringPaths.length) {
     intro.to(ringPaths.map(r => r.el), { opacity: 1, duration: T.rings, ease: motionTokens.ease.inOut, stagger: 0.1 }, 0.25)
@@ -1036,7 +1064,7 @@ function onPointerDown(e: PointerEvent) {
   // otherwise make onClickCapture swallow toggle taps forever ("stuck" toggle)
   dragDistance = 0
   // Never hijack the projection toggle's taps
-  if ((e.target as Element | null)?.closest?.('.node-map-mode-toggle')) return
+  if ((e.target as Element | null)?.closest?.('.node-map-mode-toggle, .node-map-request-hit, .node-map-popover')) return
   dragging = true
   lastX = e.clientX
   dragVel = 0
@@ -1139,8 +1167,10 @@ function refit() {
     && Math.abs(target.centerY - fit.centerY) < 0.5) return
   gsap.killTweensOf(fit)
   if (introPlayed && !staticMode) {
+    gsap.to(cam, { persp: m.persp, duration: 0.6, ease: motionTokens.ease.inOut, overwrite: 'auto' })
     gsap.to(fit, { ...target, duration: 0.6, ease: motionTokens.ease.inOut })
   } else {
+    cam.persp = m.persp
     Object.assign(fit, target)
   }
 }
@@ -1285,11 +1315,13 @@ onActivated(() => { if (built && !staticMode) attachTicker() })
 </script>
 
 <style scoped>
+.node-map-layout { position: relative; height: 100%; min-height: 320px; display: flex; flex-direction: column; gap: 8px; }
 .node-map-stage {
   position: relative;
   width: 100%;
   height: 100%;
-  min-height: 320px;
+  min-height: 220px;
+  flex: 1 1 0;
   background:
     radial-gradient(ellipse at 50% 42%, rgba(251, 146, 60, 0.05), transparent 55%),
     radial-gradient(ellipse at 50% 120%, rgba(255, 255, 255, 0.04), transparent 60%),
@@ -1386,6 +1418,7 @@ onActivated(() => { if (built && !staticMode) attachTicker() })
   margin: 0;
 }
 .node-map-popover {
+  z-index: 4;
   position: absolute;
   left: 50%;
   top: 50%;
@@ -1509,16 +1542,16 @@ onActivated(() => { if (built && !staticMode) attachTicker() })
 }
 
 @media (max-width: 767px) {
-  /* Key centred on mobile, mirroring the bottom-centre toggle */
   .node-map-legend {
-    top: 8px;
-    left: 50%;
-    transform: translateX(-50%);
-    width: max-content;
-    max-width: calc(100% - 16px);
-    padding: 5px 10px;
-    gap: 8px;
+    position: static;
+    flex: 0 0 auto;
+    flex-wrap: wrap;
+    justify-content: center;
+    border-radius: 12px;
+    padding: 8px 10px;
+    gap: 6px 10px;
   }
+  .node-map-legend-item { white-space: nowrap; }
   /* Toggle drops to bottom-centre on mobile — thumb reach, and it frees the
      top edge so the scene can climb higher */
   .node-map-mode-toggle {
@@ -1538,6 +1571,8 @@ onActivated(() => { if (built && !staticMode) attachTicker() })
 <!-- Unscoped on purpose: the SVG labels are created with createElementNS at
      runtime, so Vue's scoped-style data attributes never land on them. -->
 <style>
+.node-map-request-hit { position: absolute; z-index: 2; border: 0; border-radius: 8px; background: transparent; padding: 0; min-height: 0 !important; cursor: pointer; }
+.node-map-request-hit:focus-visible { outline: 2px solid #facc15; outline-offset: 2px; }
 @media (max-width: 767px) {
   .node-map-stage text.nm-label {
     font-size: 10px;

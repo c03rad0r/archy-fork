@@ -263,9 +263,9 @@ import ZapDialog from './ZapDialog.vue'
 import NostrThread from './NostrThread.vue'
 import NostrLists from './NostrLists.vue'
 import NostrArticles from './NostrArticles.vue'
-import { useNip05Verification } from '@/composables/useNip05Verification'
-import { useNostr, type NostrNote, type PublishResult } from '@/composables/useNostr'
-import { useNostrIdentity } from '@/composables/useNostrIdentity'
+import { useNip05Verification } from '@aiui/app/composables/useNip05Verification'
+import { useNostr, type NostrNote, type PublishResult } from '@aiui/app/composables/useNostr'
+import { useNostrIdentity } from '@aiui/app/composables/useNostrIdentity'
 
 
 const { events: notes, isConnected, relayStates, connect, publishEvent, searchResults, isSearching, searchNostr } = useNostr()

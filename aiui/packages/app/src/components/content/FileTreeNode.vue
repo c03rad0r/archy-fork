@@ -90,8 +90,8 @@
 
 <script setup lang="ts">
 import { ref, computed } from 'vue'
-import { useTheme } from '@/composables/useTheme'
-import { useCodeContext, type FileEntry } from '@/composables/useCodeContext'
+import { useTheme } from '@aiui/app/composables/useTheme'
+import { useCodeContext, type FileEntry } from '@aiui/app/composables/useCodeContext'
 
 const props = defineProps<{
   entry: FileEntry

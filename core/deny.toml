@@ -35,16 +35,17 @@ multiple-versions = "allow"
 name = "rand"
 deny-multiple-versions = true
 
-# Grandfather entry — dated 2026-08-02, per F-07.
+# Exact second-major entry — updated 2026-11-09 for RUSTSEC-2026-0097.
+# Both existing major lines receive patched releases; a third remains forbidden.
 #
 # Tolerates the CURRENTLY KNOWN second major so the rule lands green instead of
 # turning CI red on the day it ships. Anything outside this exact pair trips the
 # rule above.
 #
-#   rand 0.8.5 — direct dependency (core/archipelago/Cargo.toml), and also via
+#   rand 0.8.8 — direct dependency (core/archipelago/Cargo.toml), and also via
 #                archipelago-security, bip39 2.1.0, mainline, secp256k1,
 #                tungstenite 0.20.1
-#   rand 0.9.2 — transitive only, via totp-rs 5.7.0 and tungstenite 0.26.2
+#   rand 0.9.5 — transitive only, via totp-rs 5.7.0 and tungstenite 0.26.2
 #                (through nostr-sdk)
 #
 # WHEN THIS FIRES: do not widen the skip list reflexively. A third version means a
@@ -52,7 +53,7 @@ deny-multiple-versions = true
 # and if so record where it comes from here, the same way these two are recorded.
 [[bans.skip]]
 name = "rand"
-version = "=0.9.2"
+version = "=0.9.5"
 
 # Deliberately empty: see the policy decision above. Re-enabling this is a policy
 # change that needs a break-glass procedure agreed first, not a quiet edit.

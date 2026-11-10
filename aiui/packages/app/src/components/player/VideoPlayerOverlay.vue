@@ -1,5 +1,5 @@
 <template>
-  <Teleport to="body">
+  <Teleport defer :to="uiTeleportTarget()">
     <Transition name="video-player">
       <div
         v-if="store.isOpen"
@@ -172,8 +172,11 @@
 </template>
 
 <script setup lang="ts">
+import { uiTeleportTarget } from '@aiui/app/runtime'
+
 import { ref, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
-import { useVideoPlayerStore } from '@/stores/videoPlayer'
+import { createYouTubeSandbox, type YouTubePlayer } from '@aiui/app/services/youtubeSandbox'
+import { useVideoPlayerStore } from '@aiui/app/stores/videoPlayer'
 
 const store = useVideoPlayerStore()
 
@@ -191,35 +194,8 @@ const showCenterIcon = ref(false)
 
 let hideTimer: ReturnType<typeof setTimeout> | null = null
 let rafId: number | null = null
-let ytPlayer: any = null
+let ytPlayer: YouTubePlayer | null = null
 let centerIconTimer: ReturnType<typeof setTimeout> | null = null
-
-// YouTube IFrame API
-let ytApiReady = false
-const ytApiCallbacks: (() => void)[] = []
-
-function loadYouTubeApi(): Promise<void> {
-  if (ytApiReady) return Promise.resolve()
-  return new Promise((resolve) => {
-    if ((window as any).YT?.Player) {
-      ytApiReady = true
-      resolve()
-      return
-    }
-    ytApiCallbacks.push(resolve)
-    if (!document.getElementById('yt-iframe-api')) {
-      const tag = document.createElement('script')
-      tag.id = 'yt-iframe-api'
-      tag.src = 'https://www.youtube.com/iframe_api'
-      document.head.appendChild(tag)
-      ;(window as any).onYouTubeIframeAPIReady = () => {
-        ytApiReady = true
-        ytApiCallbacks.forEach(cb => cb())
-        ytApiCallbacks.length = 0
-      }
-    }
-  })
-}
 
 function extractYouTubeId(url: string): string | null {
   // Handle embed URLs: youtube.com/embed/VIDEO_ID
@@ -239,48 +215,17 @@ async function initPlayer(url: string) {
   if (!videoId || !playerRef.value) return
 
   isBuffering.value = true
-  await loadYouTubeApi()
-
-  const YT = (window as any).YT
-
-  // Create a div target inside playerRef
-  const target = document.createElement('div')
-  target.id = 'yt-video-player'
-  playerRef.value.innerHTML = ''
-  playerRef.value.appendChild(target)
-
-  ytPlayer = new YT.Player('yt-video-player', {
-    videoId,
-    width: '100%',
-    height: '100%',
-    playerVars: {
-      autoplay: 1,
-      controls: 0,
-      modestbranding: 1,
-      rel: 0,
-      showinfo: 0,
-      iv_load_policy: 3,
-      fs: 0,
-      playsinline: 1,
+  ytPlayer = createYouTubeSandbox(playerRef.value, videoId, {
+    ready: () => {
+      isBuffering.value = false
+      isPlaying.value = true
+      startPolling()
+      showControls()
     },
-    events: {
-      onReady: () => {
-        isBuffering.value = false
-        isPlaying.value = true
-        startPolling()
-        showControls()
-      },
-      onStateChange: (e: any) => {
-        const state = e.data
-        // -1: unstarted, 0: ended, 1: playing, 2: paused, 3: buffering, 5: cued
-        isPlaying.value = state === 1
-        isBuffering.value = state === 3
-        if (state === 0) {
-          // Video ended
-          isPlaying.value = false
-          controlsVisible.value = true
-        }
-      },
+    state: state => {
+      isPlaying.value = state === 1
+      isBuffering.value = state === 3
+      if (state === 0) controlsVisible.value = true
     },
   })
 }

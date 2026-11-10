@@ -108,9 +108,9 @@
 <script setup lang="ts">
 import { ref, computed, toRef } from 'vue'
 import type { Film } from '@aiui/core/types/content'
-import { useTheme } from '@/composables/useTheme'
-import { useContentImages } from '@/composables/useContentImages'
-import { fetchFilmImage, generatePosterFallback } from '@/composables/useImageFallback'
+import { useTheme } from '@aiui/app/composables/useTheme'
+import { useContentImages } from '@aiui/app/composables/useContentImages'
+import { fetchFilmImage, generatePosterFallback } from '@aiui/app/composables/useImageFallback'
 
 const props = withDefaults(defineProps<{
   films: Film[]

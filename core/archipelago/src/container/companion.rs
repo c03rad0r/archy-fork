@@ -32,7 +32,6 @@ use tokio::process::Command;
 use tracing::{info, warn};
 
 use crate::container::quadlet::{self, BindMount, NetworkMode, QuadletUnit};
-use archipelago_container::image_uses_insecure_registry;
 
 const COMPANION_REGISTRY: &str = "source.archipelago-foundation.org/lfg2025";
 const COMPANION_IMAGE_CHECK_TIMEOUT: Duration = Duration::from_secs(15);
@@ -388,12 +387,10 @@ async fn ensure_image_present(spec: &CompanionSpec) -> Result<String> {
         }
     }
 
-    // Registry pull. Use insecure flag only for whitelisted hosts.
+    // Registry fallback has exactly the same signature and TLS requirements.
+    super::app_catalog::require_catalog_image_signature(&registry_image).await?;
     let mut cmd = Command::new("podman");
-    cmd.arg("pull");
-    if image_uses_insecure_registry(&registry_image) {
-        cmd.arg("--tls-verify=false");
-    }
+    cmd.args(["pull", "--tls-verify=true"]);
     cmd.arg(&registry_image);
     let out = command_output_with_timeout(
         &mut cmd,

@@ -14,7 +14,7 @@ export function guideToConversation(): {
 
   const guideContent = `# AIUI Guide — Your Node Assistant
 
-AIUI is your AI assistant running directly on your Archipelago node. It can see your installed apps, read your files, check Bitcoin and Lightning status, and help you manage everything — all privately, with no data leaving your node.
+AIUI is your AI assistant running directly on your Archipelago node. It can see your installed apps, read your files, check Bitcoin and Lightning status, and help you manage everything with the access you permit. Messages and authorized context are sent to the AI provider you choose; cloud providers receive that data.
 
 ---
 

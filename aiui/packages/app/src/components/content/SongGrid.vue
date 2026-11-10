@@ -116,10 +116,10 @@
 <script setup lang="ts">
 import { ref, computed, toRef } from 'vue'
 import type { Song } from '@aiui/core/types/content'
-import { useTheme } from '@/composables/useTheme'
-import { usePlayer } from '@/composables/usePlayer'
-import { useContentImages } from '@/composables/useContentImages'
-import { generateSongCoverFallback, fetchMusicCover } from '@/composables/useImageFallback'
+import { useTheme } from '@aiui/app/composables/useTheme'
+import { usePlayer } from '@aiui/app/composables/usePlayer'
+import { useContentImages } from '@aiui/app/composables/useContentImages'
+import { generateSongCoverFallback, fetchMusicCover } from '@aiui/app/composables/useImageFallback'
 
 const props = withDefaults(defineProps<{
   songs: Song[]

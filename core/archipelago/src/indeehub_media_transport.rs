@@ -367,9 +367,13 @@ mod tests {
 
     #[tokio::test]
     async fn buffered_responses_stop_at_the_bound() {
-        let response = reqwest::Response::from(hyper::Response::new(vec![1u8; 4]));
+        let response = reqwest::Response::from(
+            tokio_tungstenite_026::tungstenite::http::Response::new(vec![1u8; 4]),
+        );
         assert_eq!(bounded_body(response, 4).await.unwrap(), vec![1u8; 4]);
-        let response = reqwest::Response::from(hyper::Response::new(vec![1u8; 5]));
+        let response = reqwest::Response::from(
+            tokio_tungstenite_026::tungstenite::http::Response::new(vec![1u8; 5]),
+        );
         assert!(bounded_body(response, 4).await.is_err());
     }
 

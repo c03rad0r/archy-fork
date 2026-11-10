@@ -1,4 +1,4 @@
-import { useSettingsStore } from '@/stores/settings'
+import { useSettingsStore } from '@aiui/app/stores/settings'
 
 export function useHaptics() {
   const isSupported = 'vibrate' in navigator

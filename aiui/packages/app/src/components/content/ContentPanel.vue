@@ -237,8 +237,8 @@
 
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onMounted, onUnmounted, ref } from 'vue'
-import { useTheme } from '@/composables/useTheme'
-import { useContentPanel, type ContentTab } from '@/composables/useContentPanel'
+import { useTheme } from '@aiui/app/composables/useTheme'
+import { useContentPanel, type ContentTab } from '@aiui/app/composables/useContentPanel'
 import { getRendererForContentType } from '@aiui/core'
 import BookGrid from './BookGrid.vue'
 import BookDetail from './BookDetail.vue'
@@ -254,13 +254,13 @@ import PodcastGrid from './PodcastGrid.vue'
 import PodcastDetail from './PodcastDetail.vue'
 import NewsGrid from './NewsGrid.vue'
 import ArticleDetail from './ArticleDetail.vue'
-import ArticleReader from '@/components/renderers/ArticleReader.vue'
+import ArticleReader from '@aiui/app/components/renderers/ArticleReader.vue'
 const PdfViewer = defineAsyncComponent({
-  loader: () => import('@/components/renderers/PdfViewer.vue'),
+  loader: () => import('@aiui/app/components/renderers/PdfViewer.vue'),
   loadingComponent: { template: '<div class="flex items-center justify-center h-32"><span class="text-sm text-white/50">Loading PDF viewer...</span></div>' },
 })
 const MapRenderer = defineAsyncComponent({
-  loader: () => import('@/components/renderers/MapRenderer.vue'),
+  loader: () => import('@aiui/app/components/renderers/MapRenderer.vue'),
   loadingComponent: { template: '<div class="flex items-center justify-center h-32"><span class="text-sm text-white/50">Loading map...</span></div>' },
 })
 import MagazineGrid from './MagazineGrid.vue'
@@ -271,9 +271,9 @@ import ProjectGrid from './ProjectGrid.vue'
 import NostrGrid from './NostrGrid.vue'
 import FavoritesGrid from './FavoritesGrid.vue'
 import DiscoverPanel from './DiscoverPanel.vue'
-import ErrorBoundary from '@/components/ui/ErrorBoundary.vue'
-import { useFavoritesStore } from '@/stores/favorites'
-import { useArchy } from '@/composables/useArchy'
+import ErrorBoundary from '@aiui/app/components/ui/ErrorBoundary.vue'
+import { useFavoritesStore } from '@aiui/app/stores/favorites'
+import { useArchy } from '@aiui/app/composables/useArchy'
 
 // Film and song renderers loaded from plugin registry
 const filmRenderer = computed(() => getRendererForContentType('film'))

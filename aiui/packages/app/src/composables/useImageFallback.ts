@@ -1,4 +1,5 @@
-import { apiFetch } from '@/utils/api-fetch'
+import { assetBase } from '@aiui/app/runtime'
+import { apiFetch } from '@aiui/app/utils/api-fetch'
 
 type TmdbResult = { posterUrl: string | null; backdropUrl: string | null }
 const memoryCache = new Map<string, TmdbResult>()
@@ -381,7 +382,7 @@ export async function fetchMusicCover(
 
   // Try local API proxy first (works in dev with Vite middleware)
   try {
-    const base = import.meta.env.BASE_URL || '/'
+    const base = assetBase() || '/'
     const params = new URLSearchParams({ q: title, title, artist })
     const wlRes = await apiFetch(`${base}api/music/search?${params}`)
     if (wlRes.ok) {

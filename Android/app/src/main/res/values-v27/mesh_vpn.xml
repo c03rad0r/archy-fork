@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Android 8.1+ honors VpnService.SUPPORTS_ALWAYS_ON=false. -->
+    <bool name="mesh_vpn_supported">true</bool>
+</resources>

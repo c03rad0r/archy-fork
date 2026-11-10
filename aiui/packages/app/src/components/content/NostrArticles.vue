@@ -64,8 +64,8 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
-import ArticleReader from '@/components/renderers/ArticleReader.vue'
-import type { NostrEvent, NostrNote } from '@/composables/useNostr'
+import ArticleReader from '@aiui/app/components/renderers/ArticleReader.vue'
+import type { NostrEvent, NostrNote } from '@aiui/app/composables/useNostr'
 
 const articles = ref<NostrNote[]>([])
 const isLoading = ref(true)

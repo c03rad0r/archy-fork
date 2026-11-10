@@ -85,6 +85,7 @@ export function formatSize(bytes: number): string {
 }
 
 export function formatDate(iso: string): string {
+  if (!iso) return ''
   const date = new Date(iso)
   const now = Date.now()
   const diff = now - date.getTime()

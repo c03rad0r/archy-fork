@@ -43,8 +43,8 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
 import type { Book } from '@aiui/core/types/content'
-import { useTheme } from '@/composables/useTheme'
-import { generateBookCoverFallback, fetchBookImage } from '@/composables/useImageFallback'
+import { useTheme } from '@aiui/app/composables/useTheme'
+import { generateBookCoverFallback, fetchBookImage } from '@aiui/app/composables/useImageFallback'
 
 const props = defineProps<{ book: Book }>()
 defineEmits<{ select: [book: Book] }>()

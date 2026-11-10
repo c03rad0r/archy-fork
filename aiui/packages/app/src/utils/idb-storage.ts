@@ -24,7 +24,7 @@ export function openDB(): Promise<IDBDatabase> {
         store.createIndex('updatedAt', 'updatedAt', { unique: false })
       }
     }
-    request.onsuccess = () => resolve(request.result)
+    request.onsuccess = () => { request.result.onversionchange = () => { request.result.close(); dbPromise = null }; resolve(request.result) }
     request.onerror = () => {
       dbPromise = null
       reject(request.error)
@@ -67,12 +67,20 @@ function toPlain(conv: Conversation): Conversation {
 }
 
 export async function saveConversation(conv: Conversation): Promise<void> {
+  // Capture the current key before any database await. Native teardown can
+  // clear its session key immediately after flushing pending saves.
+  const recordPromise = encryptConversation(toPlain(conv))
   const db = await openDB()
-  const plain = toPlain(conv)
-  const record = await encryptConversation(plain)
+  const record = await recordPromise
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, 'readwrite')
-    tx.objectStore(STORE_NAME).put(record)
+    const store = tx.objectStore(STORE_NAME)
+    const existing = store.get(conv.id)
+    existing.onsuccess = () => {
+      if (existing.result?.encrypted && !('encrypted' in record)) { tx.abort(); return }
+      store.put(record)
+    }
+    tx.onabort = () => reject(new Error('Unlock this encrypted conversation before replacing it'))
     tx.oncomplete = () => resolve()
     tx.onerror = () => reject(tx.error)
   })

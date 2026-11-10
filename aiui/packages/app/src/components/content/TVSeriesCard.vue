@@ -63,8 +63,8 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
 import type { TVSeries } from '@aiui/core/types/content'
-import { useTheme } from '@/composables/useTheme'
-import { generateTVSeriesFallback, fetchTVImage } from '@/composables/useImageFallback'
+import { useTheme } from '@aiui/app/composables/useTheme'
+import { generateTVSeriesFallback, fetchTVImage } from '@aiui/app/composables/useImageFallback'
 
 const props = defineProps<{ series: TVSeries }>()
 defineEmits<{ select: [series: TVSeries] }>()

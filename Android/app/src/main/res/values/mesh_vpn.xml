@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Android 8.0 cannot honor the Always-on opt-out. Keep the ordinary
+         Companion available, but never advertise an unsafe split VPN. -->
+    <bool name="mesh_vpn_supported">false</bool>
+</resources>

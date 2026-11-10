@@ -165,6 +165,71 @@ impl NextcloudAdapter {
         );
         Ok(url)
     }
+    pub(super) async fn delete(&self, request: &super::handles::StreamRequest) -> Result<()> {
+        ensure!(
+            self.current_account().await? == self.identity.account_id,
+            "Nextcloud account changed"
+        );
+        let url = self.verified_file(request).await?;
+        // Strong entity precondition prevents deleting a replacement at this path.
+        ensure!(
+            request.revision.starts_with('"') && request.revision.ends_with('"'),
+            "File revision unavailable"
+        );
+        self.response_bytes(
+            self.client
+                .delete(url)
+                .header("If-Match", &request.revision),
+            204,
+        )
+        .await?;
+        Ok(())
+    }
+    pub(super) async fn upload(
+        &self,
+        folder: &[String],
+        name: &str,
+        file: tokio::fs::File,
+        length: u64,
+    ) -> Result<()> {
+        ensure!(
+            self.current_account().await? == self.identity.account_id,
+            "Nextcloud account changed"
+        );
+        ensure!(
+            folder.len() <= 63 && folder.iter().map(String::len).sum::<usize>() <= 4096,
+            "Invalid upload folder"
+        );
+        validate_segment(name)?;
+        for segment in folder {
+            validate_segment(segment)?;
+        }
+        let mut path = vec![
+            "remote.php",
+            "dav",
+            "files",
+            self.identity.account_id.as_str(),
+        ];
+        path.extend(folder.iter().map(String::as_str));
+        path.push(name);
+        let response = InstalledTarget::stream_client()?
+            .put(self.target.url(&path)?)
+            .header("authorization", self.authorization.clone())
+            .header("If-None-Match", "*")
+            .header("Content-Length", length)
+            .header("Content-Type", "application/octet-stream")
+            .body(reqwest::Body::wrap_stream(
+                tokio_util::io::ReaderStream::new(file),
+            ))
+            .send()
+            .await?;
+        ensure!(
+            response.status().as_u16() == 201,
+            "Upload refused; check folder permissions or choose a new filename (HTTP {})",
+            response.status().as_u16()
+        );
+        Ok(())
+    }
     pub(super) async fn open_stream(
         &self,
         request: &super::handles::StreamRequest,
@@ -359,6 +424,8 @@ impl NextcloudAdapter {
                     && property(DAV, "getcontenttype")
                         .is_some_and(|mime| super::stream::inline_mime(mime)),
                 download: !row.directory,
+                deletable: !row.directory
+                    && property(OC, "permissions").is_some_and(|v| v.contains('D')),
             });
         }
         paginate_listing(&self.identity, folder, items, page, expected_revision)
@@ -419,6 +486,7 @@ fn paginate_listing(
     let next_page = (offset + PAGE_ITEMS < items.len()).then_some(page + 1);
     let items = items.into_iter().skip(offset).take(PAGE_ITEMS).collect();
     Ok(SourcePage {
+        upload: true,
         items,
         next_page,
         listing_revision: Some(revision),
@@ -517,7 +585,9 @@ pub(super) fn parse_multistatus(xml: &str) -> Result<Vec<DavEntry>> {
             }
             Event::Text(text) => append_text(
                 &stack,
-                &text.xml_content()?,
+                // quick-xml 0.39's xml_content() was an XML 1.1 alias.
+                // Keep its normalization when using the explicit 0.41 API.
+                &text.xml11_content()?,
                 &mut current,
                 &mut properties,
                 &mut status,
@@ -874,6 +944,7 @@ mod tests {
                 directory: false,
                 preview: true,
                 download: true,
+                deletable: false,
             })
             .collect();
         (identity, items)
@@ -1016,6 +1087,21 @@ mod tests {
             .properties
             .contains_key(&(OC.into(), "permissions".into())));
     }
+    #[test]
+    fn text_normalization_entities_and_cdata_keep_existing_listing_semantics() {
+        let xml = "<d:multistatus xmlns:d=\"DAV:\"><d:response><d:href>/file</d:href><d:propstat><d:prop><d:displayname>A\r\nB\u{85}C\u{2028}D &amp; <![CDATA[E\rF]]></d:displayname></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>";
+        let rows = parse_multistatus(xml).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].href, "/file");
+        assert_eq!(
+            rows[0]
+                .properties
+                .get(&(DAV.into(), "displayname".into()))
+                .unwrap(),
+            "A\nB\nC\nD & E\rF"
+        );
+    }
+
     #[test]
     fn malformed_or_entity_expanding_documents_are_rejected() {
         for xml in [

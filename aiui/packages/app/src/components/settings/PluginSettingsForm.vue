@@ -68,7 +68,7 @@
 
 <script setup lang="ts">
 import { ref } from 'vue'
-import type { PluginPermission } from '@/stores/pluginMarketplace'
+import type { PluginPermission } from '@aiui/app/stores/pluginMarketplace'
 
 const props = defineProps<{
   pluginId: string

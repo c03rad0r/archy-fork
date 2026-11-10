@@ -147,11 +147,11 @@
 <script setup lang="ts">
 import { computed, ref, watch, nextTick } from 'vue'
 import { useVirtualizer } from '@tanstack/vue-virtual'
-import { useChatStore } from '@/stores/chat'
-import { DEMO_CONTENT_ENABLED } from '@/utils/demoContent'
-import { useAI, streamWithModel } from '@/composables/useAI'
-import { useContentPanel } from '@/composables/useContentPanel'
-import { useComparisonMode } from '@/composables/useComparisonMode'
+import { useChatStore } from '@aiui/app/stores/chat'
+import { DEMO_CONTENT_ENABLED } from '@aiui/app/utils/demoContent'
+import { useAI, streamWithModel } from '@aiui/app/composables/useAI'
+import { useContentPanel } from '@aiui/app/composables/useContentPanel'
+import { useComparisonMode } from '@aiui/app/composables/useComparisonMode'
 import ChatHeader from './ChatHeader.vue'
 import ChatMessage from './ChatMessage.vue'
 import ChatInput from './ChatInput.vue'
@@ -164,7 +164,7 @@ import ContextBar from './ContextBar.vue'
 import ComparisonView from './ComparisonView.vue'
 import PersonaSelector from './PersonaSelector.vue'
 import SettingsModal from './SettingsModal.vue'
-import ErrorBoundary from '@/components/ui/ErrorBoundary.vue'
+import ErrorBoundary from '@aiui/app/components/ui/ErrorBoundary.vue'
 import type { Message, ImageAttachment } from '@aiui/core/types/message'
 
 withDefaults(
@@ -188,11 +188,11 @@ defineEmits<{
 const chatStore = useChatStore()
 const { sendMessage, stopGeneration, editAndResend, regenerateLastResponse, activeModel, needsApiKey, needsFunding } = useAI()
 const { updatePanelFromText, panelOpen, panelFilms, panelTitle, activeTab, availableTabs, setActiveTab, enterDesignSystemMode } = useContentPanel()
-import { archyBridge } from '@/services/archyBridge'
-import { useCodeContext } from '@/composables/useCodeContext'
-import { useVisualViewport } from '@/composables/useVisualViewport'
+import { archyBridge } from '@aiui/app/services/archyBridge'
+import { useCodeContext } from '@aiui/app/composables/useCodeContext'
+import { useVisualViewport } from '@aiui/app/composables/useVisualViewport'
 const codeContext = useCodeContext()
-import { usePersonaStore } from '@/stores/personas'
+import { usePersonaStore } from '@aiui/app/stores/personas'
 const personaStore = usePersonaStore()
 const comparison = useComparisonMode()
 const messageListRef = ref<HTMLElement | null>(null)
@@ -409,7 +409,7 @@ async function handleSend(text: string, images: ImageAttachment[] = []) {
   }
 
   if (trimmed === '/freefilms') {
-    const { freeFilms } = await import('@/data/freeFilms')
+    const { freeFilms } = await import('@aiui/app/data/freeFilms')
     panelFilms.value = freeFilms
     panelTitle.value = 'Free Documentary Films'
     panelOpen.value = true

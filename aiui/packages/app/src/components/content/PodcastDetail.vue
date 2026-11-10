@@ -60,7 +60,7 @@
           <a
             v-for="src in podcast.sources"
             :key="src.url"
-            :href="src.url"
+            :href="safeLinkUrl(src.url)"
             target="_blank"
             rel="noopener"
             class="flex items-center justify-between p-3 rounded-xl transition-colors"
@@ -82,7 +82,7 @@
             <a
               v-for="link in extListenLinks"
               :key="link.url"
-              :href="link.url"
+              :href="safeLinkUrl(link.url)"
               target="_blank"
               rel="noopener"
               class="flex items-center justify-between p-3 rounded-xl transition-colors"
@@ -112,10 +112,11 @@
 </template>
 
 <script setup lang="ts">
+import { safeLinkUrl } from '@aiui/app/utils/html'
 import { ref, computed, onMounted } from 'vue'
 import type { Podcast } from '@aiui/core/types/content'
-import { useTheme } from '@/composables/useTheme'
-import { generatePodcastCoverFallback, fetchPodcastCover } from '@/composables/useImageFallback'
+import { useTheme } from '@aiui/app/composables/useTheme'
+import { generatePodcastCoverFallback, fetchPodcastCover } from '@aiui/app/composables/useImageFallback'
 
 const props = defineProps<{ podcast: Podcast }>()
 defineEmits<{ back: [] }>()

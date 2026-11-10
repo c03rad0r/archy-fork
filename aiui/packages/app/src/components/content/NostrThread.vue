@@ -75,8 +75,8 @@
 
 <script setup lang="ts">
 import { ref, onMounted, defineAsyncComponent } from 'vue'
-import { useNostr, type NostrNote, type NostrEvent } from '@/composables/useNostr'
-import { useNostrIdentity } from '@/composables/useNostrIdentity'
+import { useNostr, type NostrNote, type NostrEvent } from '@aiui/app/composables/useNostr'
+import { useNostrIdentity } from '@aiui/app/composables/useNostrIdentity'
 
 const ThreadNode = defineAsyncComponent(() => import('./ThreadNode.vue'))
 

@@ -103,16 +103,17 @@ onUnmounted(() => { disposed = true; cancelDownload(); window.removeEventListene
 .file-actions { display: inline-flex; flex: none; }
 .file-actions-trigger {
   width: 44px; height: 44px; display: inline-flex; align-items: center; justify-content: center;
-  border-radius: 50%; color: #fff; background: rgba(16, 20, 24, .5);
-  border: 1px solid rgba(255,255,255,.16); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+  border-radius: 12px; color: #fff; background: rgba(0, 0, 0, .25);
+  border: 1px solid rgba(255,255,255,.18); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+  box-shadow: 0 4px 12px rgba(0,0,0,.2);
   cursor: pointer; padding: 0; flex: none;
 }
-.file-actions-trigger:hover { background: rgba(50,55,60,.7); }
+.file-actions-trigger:hover, .file-actions-trigger[aria-expanded="true"] { background: rgba(255,255,255,.12); }
 .file-actions-trigger:focus-visible, .file-actions-panel :is(button,a):focus-visible { outline: 2px solid white; outline-offset: 2px; }
 .file-actions-overlay { position: fixed; inset: 0; z-index: 5000; background: rgba(0,0,0,.12); }
 .file-actions-panel {
   position: fixed; padding: 8px; border-radius: 16px; border: 1px solid rgba(255,255,255,.16);
-  background: rgba(20,24,28,.94); color: #fff; backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px);
+  background: rgba(10,10,10,.98); color: #fff; backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px);
   box-shadow: 0 12px 40px rgba(0,0,0,.4); max-height: calc(100dvh - 100px); overflow-y: auto;
 }
 .file-actions-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: #bbb; padding: 8px 12px; }

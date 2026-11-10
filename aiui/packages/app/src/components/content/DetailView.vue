@@ -64,7 +64,7 @@
 </template>
 
 <script setup lang="ts">
-import { useContentPanel } from '@/composables/useContentPanel'
+import { useContentPanel } from '@aiui/app/composables/useContentPanel'
 import FilmDetail from './FilmDetail.vue'
 import BookDetail from './BookDetail.vue'
 import TVSeriesDetail from './TVSeriesDetail.vue'
@@ -77,7 +77,7 @@ import WebsiteDetail from './WebsiteDetail.vue'
 import MagazineSectionDetail from './MagazineSectionDetail.vue'
 import CodeDetail from './CodeDetail.vue'
 import DesignSystemDetail from './DesignSystemDetail.vue'
-import { useCodeContext } from '@/composables/useCodeContext'
+import { useCodeContext } from '@aiui/app/composables/useCodeContext'
 
 const { isCodeMode, activeFile: activeCodeFile } = useCodeContext()
 

@@ -23,6 +23,12 @@ impl RpcHandler {
         params: Option<serde_json::Value>,
         session_token: &Option<String>,
     ) -> Result<serde_json::Value> {
+        // Tool confirmation is not a fresh password/TOTP grant. Never let a
+        // future bridge arm bypass the protected-operation boundary.
+        anyhow::ensure!(
+            !super::reauth::protected(method, true),
+            "Use the dashboard to freshly authorize this protected operation"
+        );
         match method {
             "assistant.chat" => self.handle_assistant_chat(params, session_token).await,
             "assistant.list-tools" => self.handle_assistant_list_tools().await,
@@ -329,6 +335,12 @@ impl RpcHandler {
         method: &str,
         params: Option<serde_json::Value>,
     ) -> Result<serde_json::Value> {
+        // Tool confirmation is not a fresh password/TOTP grant. Never let a
+        // future bridge arm bypass the protected-operation boundary.
+        anyhow::ensure!(
+            !super::reauth::protected(method, true),
+            "Use the dashboard to freshly authorize this protected operation"
+        );
         match method {
             "system.disk-status" => self.handle_system_disk_status().await,
             "system.stats" => self.handle_system_stats().await,
@@ -375,6 +387,12 @@ impl RpcHandler {
         method: &str,
         params: Option<serde_json::Value>,
     ) -> Result<serde_json::Value> {
+        // Tool confirmation is not a fresh password/TOTP grant. Never let a
+        // future bridge arm bypass the protected-operation boundary.
+        anyhow::ensure!(
+            !super::reauth::protected(method, true),
+            "Use the dashboard to freshly authorize this protected operation"
+        );
         match method {
             "package.install" => self.spawn_package_install(params).await,
             "package.uninstall" => self.spawn_package_uninstall(params).await,
@@ -409,4 +427,39 @@ fn grants_categories_json(grants: &crate::assistant::grants::Grants) -> serde_js
         .map(|c| serde_json::json!({ "category": c, "granted": grants.allows(*c) }))
         .collect();
     serde_json::json!(categories)
+}
+
+#[cfg(test)]
+mod fresh_authorization_boundary_tests {
+    use super::super::tests_support::test_rpc_handler;
+
+    #[tokio::test]
+    async fn assistant_bridge_cannot_dispatch_funds_signing_or_exports() {
+        let (handler, _dir) = test_rpc_handler().await;
+        for method in [
+            "lnd.payinvoice",
+            "identity.nostr-sign",
+            "identity.export-keys",
+            "package.credentials-authorize",
+        ] {
+            let params = Some(serde_json::json!({"reauth_token":"model-supplied-not-authority"}));
+            let error = handler
+                .assistant_dispatch_tool(method, params.clone())
+                .await
+                .unwrap_err();
+            assert!(
+                error.to_string().contains("freshly authorize"),
+                "{method}: {error}"
+            );
+            let error = handler
+                .clone()
+                .assistant_dispatch_tool_spawn(method, params)
+                .await
+                .unwrap_err();
+            assert!(
+                error.to_string().contains("freshly authorize"),
+                "{method}: {error}"
+            );
+        }
+    }
 }

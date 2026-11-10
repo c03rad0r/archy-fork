@@ -6,9 +6,10 @@
       <div ref="discoverHeaderRef" class="app-header-desktop mb-6 items-center gap-4 relative">
         <div ref="discoverPrimaryRef" class="flex-shrink-0">
           <div class="mode-switcher hidden md:inline-flex">
-            <RouterLink to="/dashboard/apps" class="mode-switcher-btn">My Apps</RouterLink>
+            <RouterLink v-if="uiMode.isEasy" to="/dashboard/apps?tab=goals" class="mode-switcher-btn">Goals</RouterLink>
+            <RouterLink to="/dashboard/apps?tab=apps" class="mode-switcher-btn">My Apps</RouterLink>
             <RouterLink to="/dashboard/discover" class="mode-switcher-btn mode-switcher-btn-active">App Store</RouterLink>
-            <RouterLink to="/dashboard/apps?tab=goals" class="mode-switcher-btn">Goals</RouterLink>
+            <RouterLink v-if="!uiMode.isEasy" to="/dashboard/apps?tab=goals" class="mode-switcher-btn">Goals</RouterLink>
             <RouterLink to="/dashboard/apps?tab=web" class="mode-switcher-btn">Web</RouterLink>
           </div>
         </div>
@@ -57,9 +58,10 @@
       <!-- Mobile: categories + search -->
       <div class="app-header-mobile mb-4">
         <div class="app-header-inline-tabs mode-switcher mode-switcher-full mb-3">
-          <RouterLink to="/dashboard/apps" class="mode-switcher-btn">My Apps</RouterLink>
+          <RouterLink v-if="uiMode.isEasy" to="/dashboard/apps?tab=goals" class="mode-switcher-btn">Goals</RouterLink>
+          <RouterLink to="/dashboard/apps?tab=apps" class="mode-switcher-btn">My Apps</RouterLink>
           <RouterLink to="/dashboard/discover" class="mode-switcher-btn mode-switcher-btn-active">App Store</RouterLink>
-          <RouterLink to="/dashboard/apps?tab=goals" class="mode-switcher-btn">Goals</RouterLink>
+          <RouterLink v-if="!uiMode.isEasy" to="/dashboard/apps?tab=goals" class="mode-switcher-btn">Goals</RouterLink>
             <RouterLink to="/dashboard/apps?tab=web" class="mode-switcher-btn">Web</RouterLink>
         </div>
         <div class="flex items-center gap-2 mb-3">
@@ -337,6 +339,7 @@ let discoverAnimationDone = false
 </script>
 
 <script setup lang="ts">
+import { useUIModeStore } from '@/stores/uiMode'
 import { useStickyAppsHeader } from '@/composables/useStickyAppsHeader'
 import { normalizeStoreApps } from './apps/serviceNames'
 import AppSearchField from '@/components/AppSearchField.vue'
@@ -359,8 +362,10 @@ import CompanionBanner from './discover/CompanionBanner.vue'
 import AppGrid from './discover/AppGrid.vue'
 import InstallVersionModal from '@/components/InstallVersionModal.vue'
 import type { MarketplaceApp, FeaturedApp } from './discover/types'
-import { getCuratedAppList, INSTALLED_ALIASES, FEATURED_DEFINITIONS, categorizeCommunityApp, fetchAppCatalog, type CatalogFeatured, type CatalogStorefront } from './discover/curatedApps'
+import { INSTALLED_ALIASES, FEATURED_DEFINITIONS, categorizeCommunityApp, fetchAppCatalog, type CatalogFeatured, type CatalogStorefront } from './discover/curatedApps'
 import { isServiceContainer } from './apps/serviceNames'
+
+const uiMode = useUIModeStore()
 
 const stickyHeaderRef = ref<HTMLElement | null>(null)
 const { contentUnderHeader } = useStickyAppsHeader(stickyHeaderRef)
@@ -378,34 +383,17 @@ const searchQuery = ref('')
 
 // Community marketplace + Bitcoin prune-status — routed through the SAME
 // shared cache keys the 02-02 tracer introduced on Marketplace.vue
-// ('app-catalog', 'bitcoin.prune-status') rather than duplicating the
+// ('authenticated-app-catalog', 'bitcoin.prune-status') rather than duplicating the
 // fetch (02-04). Both views populate the same cache entry, whichever one
 // happens to trigger a given fetch — the store doesn't care which caller's
 // fetcher ran, only the resulting cached value.
 const catalogResource = useCachedResource<MarketplaceApp[]>({
-  key: 'app-catalog',
-  // Preserves this view's existing dynamic-catalog-first behavior (Marketplace's
-  // own fetcher for this key is the simpler getCuratedAppList()-only form —
-  // both are valid producers of the same shared cache entry).
-  fetcher: async () => {
-    const catalog = await fetchAppCatalog()
-    if (catalog) {
-      if (import.meta.env.DEV) console.log('Loaded app catalog from registry:', catalog.apps.length, 'apps')
-      return catalog.apps
-    }
-    if (import.meta.env.DEV) console.log('Using hardcoded app list (catalog.json unavailable)')
-    return getCuratedAppList()
-  },
+  key: 'authenticated-app-catalog',
+  fetcher: async () => (await fetchAppCatalog())?.apps ?? [],
   ttlMs: 300_000,
-  persist: true,
+  persist: false,
 })
-// Featured banner payload lives on its own cache key (WR-01), deliberately
-// NOT derived from catalogResource's fetcher: 'app-catalog' is a shared key
-// with Marketplace.vue, whose simpler getCuratedAppList()-only fetcher can
-// win the in-flight dedup race and never populate the featured payload.
-// fetchAppCatalog() has its own internal memoization (1h TTL + localStorage
-// fallback), so this second subscription is normally a cache hit, not an
-// extra network round trip.
+// Featured content comes from the same authenticated in-memory catalog.
 const catalogFeatured = useCachedResource<CatalogFeatured | null>({
   key: 'app-catalog:featured',
   fetcher: async () => (await fetchAppCatalog())?.featured ?? null,

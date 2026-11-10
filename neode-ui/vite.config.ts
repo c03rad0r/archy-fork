@@ -2,11 +2,13 @@ import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { VitePWA } from 'vite-plugin-pwa'
 import path from 'path'
+import { nativeAIUIStyles, filterNativePrecache } from './vite-aiui-native'
 
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [
     vue(),
+    nativeAIUIStyles(),
     VitePWA({
       registerType: 'autoUpdate',
       includeAssets: ['assets/icon/favico-black-v2.svg', 'assets/icon/pwa-64x64-v2.png', 'assets/icon/pwa-192x192-v2.png', 'assets/icon/pwa-512x512-v2.png', 'assets/icon/maskable-icon-512x512-v2.png', 'assets/icon/apple-touch-icon-180x180-v2.png', 'favicon-v2.ico'],
@@ -51,6 +53,7 @@ export default defineConfig({
           /^\/nostr-signer(?:\/|$)/,
         ],
         cleanupOutdatedCaches: true,
+        manifestTransforms: [filterNativePrecache],
         globPatterns: ['**/*.{js,css,html,ico,png,svg,jpg,jpeg,mp4,webp}'],
         globIgnores: [
           '**/*-backup-*.mp4',
@@ -105,7 +108,7 @@ export default defineConfig({
             }
           },
           {
-            urlPattern: /\/assets\/.*/i,
+            urlPattern: ({ url, sameOrigin }) => sameOrigin && url.pathname.startsWith('/assets/'),
             handler: 'CacheFirst',
             options: {
               cacheName: 'assets-cache-v3',
@@ -123,7 +126,10 @@ export default defineConfig({
     })
   ],
   resolve: {
+    dedupe: ['vue', 'pinia', 'vue-router', 'dompurify'],
     alias: {
+      '@aiui/app': path.resolve(__dirname, '../aiui/packages/app/src'),
+      '@aiui/core': path.resolve(__dirname, '../aiui/packages/core/src'),
       '@': path.resolve(__dirname, './src')
     }
   },

@@ -88,7 +88,7 @@
           <a
             v-for="src in film.sources"
             :key="src.url"
-            :href="src.url"
+            :href="safeLinkUrl(src.url)"
             target="_blank"
             rel="noopener"
             class="flex items-center justify-between p-3 rounded-xl transition-colors"
@@ -117,12 +117,13 @@
 </template>
 
 <script setup lang="ts">
+import { safeLinkUrl } from '@aiui/app/utils/html'
 import { computed } from 'vue'
 import type { Film } from '@aiui/core/types/content'
-import { useTheme } from '@/composables/useTheme'
-import { useBannerFallback } from '@/composables/useBannerFallback'
-import { fetchFilmImage } from '@/composables/useImageFallback'
-import { useVideoPlayerStore } from '@/stores/videoPlayer'
+import { useTheme } from '@aiui/app/composables/useTheme'
+import { useBannerFallback } from '@aiui/app/composables/useBannerFallback'
+import { fetchFilmImage } from '@aiui/app/composables/useImageFallback'
+import { useVideoPlayerStore } from '@aiui/app/stores/videoPlayer'
 
 const props = defineProps<{ film: Film }>()
 defineEmits<{ back: [] }>()

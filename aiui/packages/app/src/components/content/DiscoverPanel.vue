@@ -302,9 +302,9 @@
 
 <script setup lang="ts">
 import { ref, computed } from 'vue'
-import { useForYouFeed, useContentTags, useViewHistory, useTrending } from '@/composables/useContentDiscovery'
-import { useContentCollections } from '@/composables/useContentCollections'
-import { useFavoritesStore, type FavoriteType } from '@/stores/favorites'
+import { useForYouFeed, useContentTags, useViewHistory, useTrending } from '@aiui/app/composables/useContentDiscovery'
+import { useContentCollections } from '@aiui/app/composables/useContentCollections'
+import { useFavoritesStore, type FavoriteType } from '@aiui/app/stores/favorites'
 
 type SubTab = 'foryou' | 'recent' | 'trending' | 'collections' | 'tags' | 'playlists'
 

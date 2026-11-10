@@ -6,9 +6,10 @@
       <div ref="marketplaceHeaderRef" class="app-header-desktop mb-4 items-center gap-4 relative">
         <div ref="marketplacePrimaryRef" class="flex-shrink-0">
           <div class="mode-switcher hidden md:inline-flex">
-            <RouterLink to="/dashboard/apps" class="mode-switcher-btn">My Apps</RouterLink>
+            <RouterLink v-if="uiMode.isEasy" to="/dashboard/apps?tab=goals" class="mode-switcher-btn">Goals</RouterLink>
+            <RouterLink to="/dashboard/apps?tab=apps" class="mode-switcher-btn">My Apps</RouterLink>
             <RouterLink to="/dashboard/discover" class="mode-switcher-btn mode-switcher-btn-active">App Store</RouterLink>
-            <RouterLink to="/dashboard/apps?tab=goals" class="mode-switcher-btn">Goals</RouterLink>
+            <RouterLink v-if="!uiMode.isEasy" to="/dashboard/apps?tab=goals" class="mode-switcher-btn">Goals</RouterLink>
             <RouterLink to="/dashboard/apps?tab=web" class="mode-switcher-btn">Web</RouterLink>
           </div>
         </div>
@@ -62,9 +63,10 @@
       <!-- Mobile: categories + search (tabs handled by Dashboard.vue header) -->
       <div class="app-header-mobile mb-4">
         <div class="app-header-inline-tabs mode-switcher mode-switcher-full mb-3">
-          <RouterLink to="/dashboard/apps" class="mode-switcher-btn">My Apps</RouterLink>
+          <RouterLink v-if="uiMode.isEasy" to="/dashboard/apps?tab=goals" class="mode-switcher-btn">Goals</RouterLink>
+          <RouterLink to="/dashboard/apps?tab=apps" class="mode-switcher-btn">My Apps</RouterLink>
           <RouterLink to="/dashboard/discover" class="mode-switcher-btn mode-switcher-btn-active">App Store</RouterLink>
-          <RouterLink to="/dashboard/apps?tab=goals" class="mode-switcher-btn">Goals</RouterLink>
+          <RouterLink v-if="!uiMode.isEasy" to="/dashboard/apps?tab=goals" class="mode-switcher-btn">Goals</RouterLink>
             <RouterLink to="/dashboard/apps?tab=web" class="mode-switcher-btn">Web</RouterLink>
         </div>
         <div class="flex items-center gap-2 mb-3">
@@ -166,6 +168,7 @@ let marketplaceAnimationDone = false
 </script>
 
 <script setup lang="ts">
+import { useUIModeStore } from '@/stores/uiMode'
 import { useStickyAppsHeader } from '@/composables/useStickyAppsHeader'
 import { normalizeStoreApps } from './apps/serviceNames'
 import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
@@ -191,10 +194,11 @@ import {
   MULTI_VERSION_APP_IDS,
   getAppTier,
   categorizeCommunityApp,
-  getCuratedAppList,
 } from './marketplace/marketplaceData'
 import { fetchAppCatalog } from './discover/curatedApps'
 import { isServiceContainer } from './apps/serviceNames'
+
+const uiMode = useUIModeStore()
 
 const stickyHeaderRef = ref<HTMLElement | null>(null)
 const { contentUnderHeader } = useStickyAppsHeader(stickyHeaderRef)
@@ -262,22 +266,17 @@ watch(() => route.query.category, (category) => {
   }
 })
 
-// Community marketplace state — cached (D-09/D-06: near-static catalog, long
-// TTL) behind a shared key so Discover.vue's identical loader picks up the
-// same cache entry without its own conversion (plan 02-04). Non-sensitive
-// and small, so it persists across reloads. Dynamic-catalog-first: the
-// daemon-verified signed catalog is what makes a newly published app appear
-// without a dashboard release — the static list below is only the offline
-// fallback (same fetcher contract as Discover.vue for this shared key).
+// Share authenticated catalog data with Discover; persisted browser data is
+// not proof of a release-root signature and cannot supply install entries.
 const catalogResource = useCachedResource<MarketplaceApp[]>({
-  key: 'app-catalog',
+  key: 'authenticated-app-catalog',
   fetcher: async () => {
     const catalog = await fetchAppCatalog()
     if (catalog && catalog.apps.length) return catalog.apps
-    return getCuratedAppList()
+    return []
   },
   ttlMs: 300_000,
-  persist: true,
+  persist: false,
 })
 const communityApps = computed(() => normalizeStoreApps(catalogResource.data.value ?? []))
 const loadingCommunity = computed(() => catalogResource.entry.loadState === 'loading')

@@ -46,12 +46,12 @@ describe('archyBridge: postMessage protocol', () => {
 
   it('isInArchy returns true when window.parent !== window', async () => {
     // Dynamic import to get fresh module state
-    const { archyBridge } = await import('@/services/archyBridge')
+    const { archyBridge } = await import('@aiui/app/services/archyBridge')
     expect(archyBridge.isInArchy()).toBe(true)
   })
 
   it('init sends ready message to parent', async () => {
-    const { archyBridge } = await import('@/services/archyBridge')
+    const { archyBridge } = await import('@aiui/app/services/archyBridge')
     archyBridge.init()
     expect(window.parent.postMessage).toHaveBeenCalledWith(
       { type: 'ready' },
@@ -61,7 +61,7 @@ describe('archyBridge: postMessage protocol', () => {
   })
 
   it('requestContext sends context:request message', async () => {
-    const { archyBridge } = await import('@/services/archyBridge')
+    const { archyBridge } = await import('@aiui/app/services/archyBridge')
     archyBridge.init()
 
     // Fire and forget — just verify the message shape
@@ -79,7 +79,7 @@ describe('archyBridge: postMessage protocol', () => {
   })
 
   it('requestAction sends action:request message', async () => {
-    const { archyBridge } = await import('@/services/archyBridge')
+    const { archyBridge } = await import('@aiui/app/services/archyBridge')
     archyBridge.init()
 
     // Fire and forget
@@ -98,7 +98,7 @@ describe('archyBridge: postMessage protocol', () => {
   })
 
   it('requestTheme sends theme:request message', async () => {
-    const { archyBridge } = await import('@/services/archyBridge')
+    const { archyBridge } = await import('@aiui/app/services/archyBridge')
     archyBridge.init()
     archyBridge.requestTheme()
 
@@ -110,7 +110,7 @@ describe('archyBridge: postMessage protocol', () => {
   })
 
   it('onPermissionsUpdate registers and fires callback', async () => {
-    const { archyBridge } = await import('@/services/archyBridge')
+    const { archyBridge } = await import('@aiui/app/services/archyBridge')
     const callback = vi.fn()
     const unsubscribe = archyBridge.onPermissionsUpdate(callback)
 
@@ -120,7 +120,7 @@ describe('archyBridge: postMessage protocol', () => {
   })
 
   it('onThemeUpdate registers and fires callback', async () => {
-    const { archyBridge } = await import('@/services/archyBridge')
+    const { archyBridge } = await import('@aiui/app/services/archyBridge')
     const callback = vi.fn()
     const unsubscribe = archyBridge.onThemeUpdate(callback)
 
@@ -129,13 +129,13 @@ describe('archyBridge: postMessage protocol', () => {
   })
 
   it('getPermissions returns empty array initially', async () => {
-    const { archyBridge } = await import('@/services/archyBridge')
+    const { archyBridge } = await import('@aiui/app/services/archyBridge')
     const perms = archyBridge.getPermissions()
     expect(Array.isArray(perms)).toBe(true)
   })
 
   it('getTheme returns null initially', async () => {
-    const { archyBridge } = await import('@/services/archyBridge')
+    const { archyBridge } = await import('@aiui/app/services/archyBridge')
     const theme = archyBridge.getTheme()
     // May be null or have been set by a previous test
     expect(theme === null || typeof theme === 'object').toBe(true)
@@ -148,7 +148,7 @@ describe('archyBridge: postMessage protocol', () => {
 
 describe('useArchy: composable', () => {
   it('exports expected API shape', async () => {
-    const { useArchy } = await import('@/composables/useArchy')
+    const { useArchy } = await import('@aiui/app/composables/useArchy')
     const archy = useArchy()
 
     expect(archy).toHaveProperty('isEmbedded')
@@ -168,7 +168,7 @@ describe('useArchy: composable', () => {
   })
 
   it('buildArchyContext returns empty string when not initialized', async () => {
-    const { useArchy } = await import('@/composables/useArchy')
+    const { useArchy } = await import('@aiui/app/composables/useArchy')
     const archy = useArchy()
     // Not initialized, should return empty
     const ctx = archy.buildArchyContext()
@@ -176,14 +176,14 @@ describe('useArchy: composable', () => {
   })
 
   it('requestAction returns failure when not initialized', async () => {
-    const { useArchy } = await import('@/composables/useArchy')
+    const { useArchy } = await import('@aiui/app/composables/useArchy')
     const archy = useArchy()
     const result = await archy.requestAction('open-app', { appId: 'test' })
     expect(result).toEqual({ success: false, error: 'Not initialized' })
   })
 
   it('isEmbedded and isInitialized are readonly refs', async () => {
-    const { useArchy } = await import('@/composables/useArchy')
+    const { useArchy } = await import('@aiui/app/composables/useArchy')
     const archy = useArchy()
     // Should be refs (have .value)
     expect(typeof archy.isEmbedded.value).toBe('boolean')
@@ -198,7 +198,7 @@ describe('useArchy: composable', () => {
 describe('useArchy: buildArchyContext format', () => {
   it('context string includes wallet info when available', async () => {
     // We can't easily set internal state without init, so we test the format expectations
-    const { useArchy } = await import('@/composables/useArchy')
+    const { useArchy } = await import('@aiui/app/composables/useArchy')
     const archy = useArchy()
     // Context should be a string
     const ctx = archy.buildArchyContext()
@@ -212,7 +212,7 @@ describe('useArchy: buildArchyContext format', () => {
 
 describe('archy-apps: data integrity', () => {
   it('exports ARCHY_APPS array with all major services', async () => {
-    const { ARCHY_APPS } = await import('@/data/archy-apps')
+    const { ARCHY_APPS } = await import('@aiui/app/data/archy-apps')
     expect(Array.isArray(ARCHY_APPS)).toBe(true)
     expect(ARCHY_APPS.length).toBeGreaterThanOrEqual(15)
 
@@ -236,7 +236,7 @@ describe('archy-apps: data integrity', () => {
   })
 
   it('each app has required fields', async () => {
-    const { ARCHY_APPS } = await import('@/data/archy-apps')
+    const { ARCHY_APPS } = await import('@aiui/app/data/archy-apps')
     for (const app of ARCHY_APPS) {
       expect(app.id).toBeTruthy()
       expect(app.name).toBeTruthy()
@@ -249,7 +249,7 @@ describe('archy-apps: data integrity', () => {
   })
 
   it('getArchyApp looks up apps by ID', async () => {
-    const { getArchyApp } = await import('@/data/archy-apps')
+    const { getArchyApp } = await import('@aiui/app/data/archy-apps')
     const btc = getArchyApp('bitcoin-core')
     expect(btc).toBeDefined()
     expect(btc!.name).toBe('Bitcoin Core')
@@ -259,13 +259,13 @@ describe('archy-apps: data integrity', () => {
   })
 
   it('app IDs are unique', async () => {
-    const { ARCHY_APPS } = await import('@/data/archy-apps')
+    const { ARCHY_APPS } = await import('@aiui/app/data/archy-apps')
     const ids = ARCHY_APPS.map((a) => a.id)
     expect(new Set(ids).size).toBe(ids.length)
   })
 
   it('deep links follow /app/{id} pattern', async () => {
-    const { ARCHY_APPS } = await import('@/data/archy-apps')
+    const { ARCHY_APPS } = await import('@aiui/app/data/archy-apps')
     for (const app of ARCHY_APPS) {
       expect(app.deepLink).toBe(`/app/${app.id}`)
     }

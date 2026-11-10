@@ -1,7 +1,7 @@
 // AppArmor/SELinux policy generator for containers
 // Creates security profiles for each containerized app
 
-use anyhow::Result;
+use anyhow::{bail, ensure, Result};
 use std::path::PathBuf;
 use tokio::fs;
 
@@ -21,6 +21,19 @@ impl ContainerPolicyGenerator {
         capabilities: &[String],
         readonly: bool,
     ) -> Result<PathBuf> {
+        ensure!(
+            !app_id.is_empty()
+                && app_id.len() <= 128
+                && app_id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b)),
+            "Invalid AppArmor application name"
+        );
+        ensure!(
+            capabilities.iter().all(|cap| !cap.is_empty()
+                && cap.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')),
+            "Invalid AppArmor capability name"
+        );
         let profile_path = self.policies_dir.join(format!("{}.apparmor", app_id));
 
         let mut profile = String::from("# AppArmor profile for Archipelago container\n");
@@ -33,12 +46,11 @@ impl ContainerPolicyGenerator {
         profile.push_str("  #include <abstractions/base>\n");
 
         // Capabilities
-        if capabilities.is_empty() {
-            profile.push_str("  capability,\n");
-        } else {
-            for cap in capabilities {
-                profile.push_str(&format!("  capability {},\n", cap));
-            }
+        for cap in capabilities {
+            profile.push_str(&format!(
+                "  capability {},\n",
+                cap.to_ascii_lowercase().trim_start_matches("cap_")
+            ));
         }
 
         // Filesystem access
@@ -59,18 +71,14 @@ impl ContainerPolicyGenerator {
         Ok(profile_path)
     }
 
-    /// Apply AppArmor profile to a container
-    pub async fn apply_profile(&self, _container_name: &str, profile_path: &PathBuf) -> Result<()> {
-        // Load the profile
-        tokio::process::Command::new("apparmor_parser")
-            .arg("-r")
-            .arg(profile_path)
-            .output()
-            .await?;
-
-        // TODO: Configure Podman to use the profile
-        // This requires Podman configuration changes
-
-        Ok(())
+    /// Loading host policy does not attach it to an existing container. Never
+    /// report successful confinement from a parser invocation; use the manifest
+    /// create/Quadlet paths after an administrator provisions the reviewed policy.
+    pub async fn apply_profile(
+        &self,
+        _container_name: &str,
+        _profile_path: &PathBuf,
+    ) -> Result<()> {
+        bail!("AppArmor confinement must be attached at container creation; provision the reviewed host profile and recreate through the manifest runtime")
     }
 }

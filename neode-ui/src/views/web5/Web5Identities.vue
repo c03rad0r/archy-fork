@@ -289,9 +289,9 @@
 
   <!-- Key Viewer Modal -->
   <Teleport to="body">
-  <div v-if="keyViewerIdentity" class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-md" @click.self="closeKeyViewer" @keydown.escape="closeKeyViewer">
-    <div class="glass-card p-6 w-full max-w-2xl mx-4 max-h-[90vh] overflow-y-auto" role="dialog" aria-modal="true" aria-labelledby="key-viewer-title">
-      <div class="flex items-center gap-3 mb-5">
+  <div v-if="keyViewerIdentity" class="key-viewer-overlay fixed inset-0 z-[3000] flex items-center justify-center bg-black/60 backdrop-blur-md" data-archy-inset="css" @click.self="closeKeyViewer" @keydown.escape="closeKeyViewer">
+    <div class="key-viewer-dialog glass-card p-6 w-full max-w-2xl mx-4 max-h-[90vh] flex flex-col overflow-hidden" role="dialog" aria-modal="true" aria-labelledby="key-viewer-title">
+      <div class="key-viewer-header flex items-center gap-3 mb-5 shrink-0">
         <div class="w-10 h-10 rounded-full flex items-center justify-center" :class="{
           'bg-blue-500/20': keyViewerIdentity.purpose === 'personal',
           'bg-orange-500/20': keyViewerIdentity.purpose === 'business',
@@ -311,6 +311,7 @@
         </div>
       </div>
 
+      <div class="key-viewer-content min-h-0 overflow-y-auto">
       <!-- Public Keys -->
       <div class="space-y-3 mb-5">
         <h3 class="text-sm font-semibold text-white/80 flex items-center gap-2">
@@ -358,7 +359,7 @@
         <div v-if="!keyViewerPrivateKeys">
           <p class="text-xs text-white/40 mb-3">Enter your login password to reveal private keys. Never share these with anyone.</p>
           <div class="flex gap-2">
-            <input v-model="keyViewerPassword" type="password" placeholder="Password" class="flex-1 input-glass" @keydown.enter="unlockPrivateKeys" />
+            <input v-model="keyViewerPassword" type="password" placeholder="Password" class="flex-1 min-w-0 input-glass" @keydown.enter="unlockPrivateKeys" />
             <button @click="unlockPrivateKeys" :disabled="!keyViewerPassword || keyViewerUnlocking" class="glass-button px-4 py-2 rounded-lg text-sm font-medium bg-red-500/10 border-red-500/20 hover:bg-red-500/20 disabled:opacity-50">
               {{ keyViewerUnlocking ? 'Verifying...' : 'Unlock' }}
             </button>
@@ -391,8 +392,9 @@
         </div>
       </div>
 
-      <div class="flex justify-end mt-5">
-        <button @click="closeKeyViewer" class="glass-button px-6 py-2 rounded-lg text-sm">Close</button>
+      </div>
+      <div class="key-viewer-footer flex justify-end mt-5 shrink-0">
+        <button @click="closeKeyViewer" class="glass-button w-full px-6 py-3 md:py-2 rounded-lg text-sm">Close</button>
       </div>
     </div>
   </div>
@@ -900,5 +902,29 @@ defineExpose({ loadIdentities, managedIdentities, openProfileEditor, publishProf
   .identity-row-main {
     flex: 1 1 auto;
   }
+}
+</style>
+
+<style scoped>
+@media (max-width: 920px) {
+  .key-viewer-overlay {
+    padding-top: calc(16px + var(--safe-area-top, env(safe-area-inset-top, 0px)));
+    padding-bottom: calc(16px + var(--safe-area-bottom, env(safe-area-inset-bottom, 0px)));
+  }
+  .key-viewer-dialog {
+    padding: 16px;
+    max-height: min(75dvh, calc(var(--visual-viewport-height, 100dvh) - 32px - var(--safe-area-top, env(safe-area-inset-top, 0px)) - var(--safe-area-bottom, env(safe-area-inset-bottom, 0px))));
+  }
+  .key-viewer-header { margin-bottom: 12px; }
+  .key-viewer-content > .mb-5 { margin-bottom: 12px; }
+  .key-viewer-content > .pt-5 { padding-top: 12px; }
+  .key-viewer-content .p-3 { padding: 8px 10px; }
+  .key-viewer-content .font-mono {
+    overflow-x: auto;
+    white-space: nowrap;
+    scrollbar-width: thin;
+  }
+  .key-viewer-footer { margin-top: 12px; }
+  .key-viewer-footer button { width: 100%; }
 }
 </style>

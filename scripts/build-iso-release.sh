@@ -4,9 +4,10 @@
 set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO"
-UNBUNDLED=1 RC_OVERRIDE='' TARGET_PLAN=''
+UNBUNDLED=1 RC_OVERRIDE='' TARGET_PLAN='' INPUT_MANIFEST=''
 while [ "$#" -gt 0 ]; do
     case "$1" in
+        --input-manifest) INPUT_MANIFEST="${2:?--input-manifest requires reviewed JSON}"; shift 2 ;;
         --bundled) UNBUNDLED=0; shift ;;
         --rc) RC_OVERRIDE="${2:?--rc requires a number}"; shift 2 ;;
         --os-plan-sha256) TARGET_PLAN="${2:?--os-plan-sha256 requires a digest}"; shift 2 ;;
@@ -15,6 +16,8 @@ while [ "$#" -gt 0 ]; do
 done
 [[ "$RC_OVERRIDE" = '' || "$RC_OVERRIDE" =~ ^[0-9]+$ ]] || exit 2
 [[ "$TARGET_PLAN" = '' || "$TARGET_PLAN" =~ ^[0-9a-f]{64}$ ]] || exit 2
+[ -n "$INPUT_MANIFEST" ] || { echo "--input-manifest is required" >&2; exit 2; }
+INPUT_MANIFEST=$(realpath "$INPUT_MANIFEST")
 VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("core/archipelago/Cargo.toml", "rb"))["package"]["version"])')
 SOURCE_COMMIT=$(python3 scripts/release_payload.py source --version "$VERSION")
 MANIFEST="$REPO/releases/pending/v$VERSION/manifest.json"
@@ -29,6 +32,15 @@ bash scripts/check-release-manifest.sh "$MANIFEST"
 test "$SOURCE_COMMIT" = "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["source_commit"])' "$MANIFEST")"
 "$BACKEND" ceremony verify "$MANIFEST"
 python3 scripts/release_payload.py companion
+# The separately reviewed image manifest must select the signed OTA payload too.
+python3 - "$INPUT_MANIFEST" "$BACKEND" "$FRONTEND" <<'PYBIND'
+import hashlib,json,sys
+from pathlib import Path
+manifest=json.loads(Path(sys.argv[1]).read_text())
+for name,path in [('archipelago',sys.argv[2]),('web-ui.tar',sys.argv[3])]:
+    with open(path,'rb') as stream: expected=hashlib.file_digest(stream,'sha256').hexdigest()
+    if manifest['artifacts'][name]['sha256'] != expected: raise SystemExit('image manifest differs from signed OTA: '+name)
+PYBIND
 bash tests/release/run.sh
 python3 scripts/check-app-catalog-drift.py --release --strict
 command -v qemu-system-x86_64 >/dev/null
@@ -43,7 +55,7 @@ touch "$WORK/build-started"
 env_args=(UNBUNDLED="$UNBUNDLED" BUILD_FROM_SOURCE=0 DEV_SERVER=localhost
     ARCHIPELAGO_BIN="$BACKEND" ARCHIPELAGO_WEB_UI="$WORK/web-ui")
 [ -z "$RC_OVERRIDE" ] || env_args+=(RC="$RC_OVERRIDE")
-sudo -E env "${env_args[@]}" nice -n 5 bash image-recipe/build-debian-iso.sh
+sudo -E env "${env_args[@]}" nice -n 5 bash image-recipe/build-debian-iso.sh --source-ref "$SOURCE_COMMIT" --input-manifest "$INPUT_MANIFEST"
 test "$SOURCE_COMMIT" = "$(python3 scripts/release_payload.py source --version "$VERSION")"
 ISO=$(python3 - "$VERSION" "$WORK/build-started" <<'PY'
 from pathlib import Path

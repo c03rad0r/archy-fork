@@ -94,7 +94,8 @@ class WrapperTests(unittest.TestCase):
                 "write_flash", "0x0", "/cache/firmware.bin"]
         with patch.object(sys, "frozen", True, create=True):
             self.assertEqual(wrapper.packaged_flasher(args),
-                             [sys.executable, "--archy-esptool", *args[2:]])
+                             [sys.executable, "--archy-esptool", "--chip", "esp32s3",
+                              "write-flash", "0x0", "/cache/firmware.bin"])
         for other in (["python3", "other.py"], ["unzip", "archive.zip"]):
             self.assertEqual(wrapper.packaged_flasher(other), other)
 

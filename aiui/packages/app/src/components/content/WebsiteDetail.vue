@@ -23,7 +23,7 @@
         </p>
       </div>
       <a
-        :href="website.url"
+        :href="safeLinkUrl(safeUrl)"
         target="_blank"
         rel="noopener noreferrer"
         class="flex items-center justify-center w-8 h-8 rounded-lg transition-colors shrink-0"
@@ -38,9 +38,11 @@
       </a>
     </div>
     <div class="flex-1 min-h-0 relative bg-black/20">
-      <iframe
+      <iframe v-if="safeUrl"
+        sandbox="allow-scripts"
+        referrerpolicy="no-referrer"
         :key="website.url"
-        :src="website.url"
+        :src="safeUrl"
         class="absolute inset-0 w-full h-full border-0"
         style="-ms-overflow-style: none; scrollbar-width: none;"
         title="Website content"
@@ -50,15 +52,18 @@
 </template>
 
 <script setup lang="ts">
+import { safeLinkUrl } from '@aiui/app/utils/html'
+import { isSafeUrl } from '@aiui/app/utils/html'
 import { computed } from 'vue'
 import type { WebSearchResult } from '@aiui/core/types/message'
-import { useTheme } from '@/composables/useTheme'
+import { useTheme } from '@aiui/app/composables/useTheme'
 
 const props = defineProps<{ website: WebSearchResult }>()
 defineEmits<{ back: [] }>()
 
 const { isDark } = useTheme()
 
+const safeUrl = computed(() => isSafeUrl(props.website.url) ? props.website.url : undefined)
 const domain = computed(() => {
   if (!props.website.url) return ''
   try {

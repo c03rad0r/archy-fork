@@ -51,15 +51,11 @@ async fn credentials_require_admin_csrf_and_single_use_session_bound_capability(
     let secret = "synthetic-credential-must-not-leak";
     std::fs::create_dir_all(dir.path().join("secrets")).unwrap();
     std::fs::write(dir.path().join("secrets/datum-admin-password"), secret).unwrap();
-    std::fs::write(
-        dir.path().join("user.json"),
-        serde_json::json!({
-            "password_hash":"synthetic-not-used", "setup_complete":true,
-            "onboarding_complete":true, "totp":null, "role":"admin"
-        })
-        .to_string(),
-    )
-    .unwrap();
+    handler
+        .auth_manager
+        .setup_user("Credential-Test123!")
+        .await
+        .unwrap();
 
     let request = |method: &str,
                    session: &str,
@@ -101,7 +97,7 @@ async fn credentials_require_admin_csrf_and_single_use_session_bound_capability(
     let raw_body = hyper::body::to_bytes(raw.into_body()).await.unwrap();
     assert!(!String::from_utf8_lossy(&raw_body).contains(secret));
 
-    let minted = handler
+    let refused = handler
         .clone()
         .handle(request(
             "package.credentials-authorize",
@@ -109,6 +105,29 @@ async fn credentials_require_admin_csrf_and_single_use_session_bound_capability(
             &csrf,
             Some("https://node.example"),
             serde_json::json!({"app_id":"datum"}),
+        ))
+        .await
+        .unwrap();
+    let refused: serde_json::Value =
+        serde_json::from_slice(&hyper::body::to_bytes(refused.into_body()).await.unwrap()).unwrap();
+    assert_eq!(refused["error"]["code"], -32041);
+    assert!(handler.credential_capabilities.lock().await.is_empty());
+
+    let proof = handler.clone().handle(request(
+        "auth.reauthenticate", &token, &csrf, Some("https://node.example"),
+        serde_json::json!({"method":"package.credentials-authorize", "params":{"app_id":"datum"}, "password":"Credential-Test123!"}),
+    )).await.unwrap();
+    let proof: serde_json::Value =
+        serde_json::from_slice(&hyper::body::to_bytes(proof.into_body()).await.unwrap()).unwrap();
+    let grant = proof["result"]["reauth_token"].as_str().unwrap();
+    let minted = handler
+        .clone()
+        .handle(request(
+            "package.credentials-authorize",
+            &token,
+            &csrf,
+            Some("https://node.example"),
+            serde_json::json!({"app_id":"datum", "reauth_token":grant}),
         ))
         .await
         .unwrap();
@@ -146,6 +165,13 @@ async fn credentials_require_admin_csrf_and_single_use_session_bound_capability(
     let replay_body = hyper::body::to_bytes(replay.into_body()).await.unwrap();
     assert!(!String::from_utf8_lossy(&replay_body).contains(secret));
 
+    let proof = handler.clone().handle(request(
+        "auth.reauthenticate", &token, &csrf, Some("https://node.example"),
+        serde_json::json!({"method":"package.credentials-authorize", "params":{"app_id":"datum"}, "password":"Credential-Test123!"}),
+    )).await.unwrap();
+    let proof: serde_json::Value =
+        serde_json::from_slice(&hyper::body::to_bytes(proof.into_body()).await.unwrap()).unwrap();
+    let grant = proof["result"]["reauth_token"].as_str().unwrap();
     let reminted = handler
         .clone()
         .handle(request(
@@ -153,7 +179,7 @@ async fn credentials_require_admin_csrf_and_single_use_session_bound_capability(
             &token,
             &csrf,
             Some("https://node.example"),
-            serde_json::json!({"app_id":"datum"}),
+            serde_json::json!({"app_id":"datum", "reauth_token":grant}),
         ))
         .await
         .unwrap();

@@ -208,6 +208,10 @@ chroot /mnt/archipelago usermod -aG podman archipelago 2>/dev/null || true
 # Password login stays locked until the owner chooses a password during setup.
 chroot /mnt/archipelago passwd --lock archipelago
 chroot /mnt/archipelago passwd --lock root
+mkdir -p /mnt/archipelago/etc/ssh/sshd_config.d
+printf '%s\n' 'PasswordAuthentication no' 'KbdInteractiveAuthentication no' 'PermitRootLogin no' \
+  > /mnt/archipelago/etc/ssh/sshd_config.d/00-archipelago-hardening.conf
+chmod 0644 /mnt/archipelago/etc/ssh/sshd_config.d/00-archipelago-hardening.conf
 
 echo "⚙️  Enabling services..."
 chroot /mnt/archipelago systemctl enable NetworkManager || true
@@ -376,9 +380,6 @@ echo "╚═══════════════════════�
 echo ""
 echo "Remove the USB drive and reboot to start Archipelago."
 echo ""
-echo "Default login:"
-echo "  Username: archipelago"
-echo "  Password: archipelago"
-echo ""
-echo "⚠️  Please change the password after first login!"
+echo "Password logins are locked. Complete owner setup from the local kiosk."
+echo "SSH requires an explicitly provisioned operator key; root SSH login is disabled."
 echo ""

@@ -6,6 +6,8 @@ export default defineConfig({
   plugins: [vue()],
   resolve: {
     alias: {
+      'virtual:aiui-native.css': resolve(__dirname, 'src/__tests__/fixtures/native-unit.css'),
+      '@aiui/app': resolve(__dirname, 'src'),
       '@': resolve(__dirname, 'src'),
       '@aiui/core': resolve(__dirname, '../core/src'),
     },

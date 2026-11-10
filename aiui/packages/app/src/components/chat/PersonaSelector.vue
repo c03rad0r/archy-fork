@@ -34,7 +34,7 @@
     </div>
 
     <!-- Persona editor modal -->
-    <Teleport to="body">
+    <Teleport defer :to="uiTeleportTarget()">
       <div
         v-if="showEditor"
         class="fixed inset-0 z-50 flex items-center justify-center p-4"
@@ -140,9 +140,11 @@
 </template>
 
 <script setup lang="ts">
+import { uiTeleportTarget } from '@aiui/app/runtime'
+
 import { ref, computed } from 'vue'
-import { usePersonaStore, type Persona } from '@/stores/personas'
-import { useChatStore } from '@/stores/chat'
+import { usePersonaStore, type Persona } from '@aiui/app/stores/personas'
+import { useChatStore } from '@aiui/app/stores/chat'
 
 const personaStore = usePersonaStore()
 const chatStore = useChatStore()

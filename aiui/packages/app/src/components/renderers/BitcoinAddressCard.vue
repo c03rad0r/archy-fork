@@ -22,7 +22,7 @@
         {{ copied ? 'Copied!' : 'Copy Address' }}
       </button>
       <a
-        :href="mempoolLink"
+        :href="safeLinkUrl(mempoolLink)"
         target="_blank"
         rel="noopener noreferrer"
         class="flex-1 py-2 rounded-lg text-xs text-center bg-accent/15 text-accent/80 hover:bg-accent/25 transition-colors"
@@ -34,6 +34,7 @@
 </template>
 
 <script setup lang="ts">
+import { safeLinkUrl } from '@aiui/app/utils/html'
 import { ref, computed, onMounted } from 'vue'
 
 const props = defineProps<{

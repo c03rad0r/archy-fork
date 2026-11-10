@@ -1,6 +1,7 @@
 <template>
-  <div class="h-dvh flex flex-col" :class="currentTheme" :style="rootStyle">
-    <RouterView />
+  <div class="h-full flex flex-col" :class="currentTheme" :style="rootStyle">
+    <slot v-if="native && !showPassphrase" />
+    <RouterView v-else-if="!native" />
     <ArticleOverlay />
     <VideoPlayerOverlay />
     <PlayerBar v-if="!isMobile" />
@@ -15,29 +16,33 @@
 </template>
 
 <script setup lang="ts">
+import { isEmbeddedUI } from '@aiui/app/runtime'
+
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { RouterView } from 'vue-router'
-import { useTheme } from '@/composables/useTheme'
-import { useArchy } from '@/composables/useArchy'
-import { useVisualViewport } from '@/composables/useVisualViewport'
-import ArticleOverlay from '@/components/content/ArticleOverlay.vue'
-import VideoPlayerOverlay from '@/components/player/VideoPlayerOverlay.vue'
-import PlayerBar from '@/components/player/PlayerBar.vue'
-import PassphraseDialog from '@/components/ui/PassphraseDialog.vue'
+import { useTheme } from '@aiui/app/composables/useTheme'
+import { useArchy } from '@aiui/app/composables/useArchy'
+import { useVisualViewport } from '@aiui/app/composables/useVisualViewport'
+import ArticleOverlay from '@aiui/app/components/content/ArticleOverlay.vue'
+import VideoPlayerOverlay from '@aiui/app/components/player/VideoPlayerOverlay.vue'
+import PlayerBar from '@aiui/app/components/player/PlayerBar.vue'
+import PassphraseDialog from '@aiui/app/components/ui/PassphraseDialog.vue'
 import {
   isCryptoEnabled,
   deriveKey,
   generateSalt,
   setSessionKey,
-} from '@/utils/crypto'
-import { useSettingsStore } from '@/stores/settings'
+} from '@aiui/app/utils/crypto'
+import { verifyStoredKey } from '@aiui/app/utils/verify-stored-key'
+import { useSettingsStore } from '@aiui/app/stores/settings'
 
+const props = defineProps<{ native?: boolean }>()
 const { currentTheme, initTheme, setTheme } = useTheme()
 const archy = useArchy()
 
 // Captured before mount (main.ts), independent of the archyBridge handshake —
 // forcing dark theme must not wait on any postMessage round trip completing.
-const isEmbeddedFlag = !!(window as unknown as Record<string, unknown>).__AIUI_EMBEDDED__
+const isEmbeddedFlag = isEmbeddedUI()
 
 const windowWidth = ref(window.innerWidth)
 const isMobile = computed(() => windowWidth.value < 1024)
@@ -54,7 +59,7 @@ const rootStyle = computed(() => {
   return {}
 })
 
-const showPassphrase = ref(false)
+const showPassphrase = ref(!!props.native && !!localStorage.getItem('aiui-crypto-salt'))
 const isCreatingPassphrase = ref(false)
 
 const SALT_KEY = 'aiui-crypto-salt'
@@ -72,10 +77,11 @@ async function handlePassphraseSubmit(passphrase: string) {
     } else {
       salt = await generateSalt()
       saltHex = Array.from(salt).map(b => b.toString(16).padStart(2, '0')).join('')
-      localStorage.setItem(SALT_KEY, saltHex)
     }
 
     const key = await deriveKey(passphrase, salt)
+    await verifyStoredKey(key)
+    localStorage.setItem(SALT_KEY, saltHex)
     setSessionKey(key, salt)
     // Now that a session key exists: pull the Claude key from the encrypted
     // vault, or migrate a just-scrubbed legacy plaintext key INTO the vault.
@@ -88,6 +94,7 @@ async function handlePassphraseSubmit(passphrase: string) {
 }
 
 onMounted(() => {
+  useSettingsStore().applyCssVars()
   initTheme()
 
   // Archy is always dark-themed and AIUI's embedded chat is meant to match it
@@ -104,7 +111,7 @@ onMounted(() => {
   archy.init()
 
   // Skip encryption prompt when embedded in Archy — Archy handles auth
-  if (isCryptoEnabled() && !archy.isEmbedded.value) {
+  if (isCryptoEnabled() && (!archy.isEmbedded.value || (props.native && !!localStorage.getItem(SALT_KEY)))) {
     const hasSalt = !!localStorage.getItem(SALT_KEY)
     isCreatingPassphrase.value = !hasSalt
     showPassphrase.value = true

@@ -114,7 +114,7 @@
       </div>
     </div>
 
-    <Teleport to="body">
+    <Teleport defer :to="uiTeleportTarget()">
       <div v-if="showModelPicker" class="fixed inset-0 z-[9998]" aria-hidden="true" @click="showModelPicker = false" />
       <Transition name="picker">
         <div
@@ -176,7 +176,7 @@
     </Teleport>
 
     <!-- Conversation menu (export, delete) -->
-    <Teleport to="body">
+    <Teleport defer :to="uiTeleportTarget()">
       <div v-if="showMenu" class="fixed inset-0 z-[9998]" aria-hidden="true" @click="showMenu = false" />
       <Transition name="picker">
         <div
@@ -242,14 +242,16 @@
 </template>
 
 <script setup lang="ts">
+import { uiTeleportTarget } from '@aiui/app/runtime'
+
 import { ref, computed, watch, nextTick } from 'vue'
-import { useChatStore } from '@/stores/chat'
-import { useAI } from '@/composables/useAI'
-import { useContentPanel } from '@/composables/useContentPanel'
-import { downloadConversation, type ExportFormat } from '@/utils/conversation-export'
-import { parseImportFile } from '@/utils/conversation-import'
-import { archyBridge } from '@/services/archyBridge'
-import { useComparisonMode } from '@/composables/useComparisonMode'
+import { useChatStore } from '@aiui/app/stores/chat'
+import { useAI } from '@aiui/app/composables/useAI'
+import { useContentPanel } from '@aiui/app/composables/useContentPanel'
+import { downloadConversation, type ExportFormat } from '@aiui/app/utils/conversation-export'
+import { parseImportFile } from '@aiui/app/utils/conversation-import'
+import { archyBridge } from '@aiui/app/services/archyBridge'
+import { useComparisonMode } from '@aiui/app/composables/useComparisonMode'
 
 defineProps<{
   title: string
@@ -409,7 +411,7 @@ async function handleImportFile(e: Event) {
  * WebsiteDetail, ContentPanel, ChatWindow and every ChatPage panel, none of
  * which have this problem. Only these two get the extra opacity.
  *
- * Scoped styles reach these nodes even though they are inside <Teleport to="body">
+ * Scoped styles reach these nodes even though they are inside <Teleport defer :to="uiTeleportTarget()">
  * (Vue stamps the scope attribute on the element itself), and this rule is
  * unlayered while `.path-glass-card` lives in `@layer components` — unlayered
  * wins over layered regardless of specificity, so no !important is needed.

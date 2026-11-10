@@ -7,6 +7,92 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
+mod connection;
+pub(crate) use connection::{
+    accept_pending_request, begin_connection, begin_connection_with_payload, handle_connection,
+    list_pending_requests, reject_pending_request, ConnectionRequest,
+};
+
+/// Every field that influences routing, interpretation or replay handling is
+/// signed with a purpose/version prefix; legacy message-only signatures fail.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct SignedNodeMessage {
+    pub from_pubkey: String,
+    pub to_pubkey: String,
+    pub from_name: Option<String>,
+    pub message: String,
+    pub encrypted: bool,
+    pub msg_id: String,
+    pub timestamp: String,
+    pub signature: String,
+}
+
+impl SignedNodeMessage {
+    fn signing_bytes(&self) -> Result<Vec<u8>> {
+        Ok(serde_json::to_vec(&(
+            "archipelago/node-message/v1",
+            &self.from_pubkey,
+            &self.to_pubkey,
+            &self.from_name,
+            &self.message,
+            self.encrypted,
+            &self.msg_id,
+            &self.timestamp,
+        ))?)
+    }
+
+    pub(crate) fn verify(&self, recipient: &str) -> Result<()> {
+        anyhow::ensure!(self.to_pubkey == recipient, "Wrong message recipient");
+        anyhow::ensure!(
+            self.message.len() <= 2 * 1024 * 1024
+                && self.from_name.as_ref().is_none_or(|s| s.len() <= 256)
+                && uuid::Uuid::parse_str(&self.msg_id).is_ok(),
+            "Invalid message bounds"
+        );
+        let age = chrono::Utc::now()
+            .signed_duration_since(chrono::DateTime::parse_from_rfc3339(&self.timestamp)?)
+            .num_seconds();
+        anyhow::ensure!((-60..=300).contains(&age), "Expired node message");
+        anyhow::ensure!(
+            crate::identity::NodeIdentity::verify(
+                &self.from_pubkey,
+                &self.signing_bytes()?,
+                &self.signature
+            )?,
+            "Invalid node message signature"
+        );
+        Ok(())
+    }
+}
+
+pub(crate) fn signed_message(
+    signing_key: &ed25519_dalek::SigningKey,
+    from_pubkey: &str,
+    recipient: &str,
+    message: &str,
+    from_name: Option<&str>,
+) -> Result<SignedNodeMessage> {
+    use ed25519_dalek::Signer;
+    anyhow::ensure!(
+        hex::encode(signing_key.verifying_key().as_bytes()) == from_pubkey,
+        "Signing key differs from sender"
+    );
+    anyhow::ensure!(message.len() <= 1024 * 1024, "Message too large");
+    // Never silently downgrade encryption when recipient key validation fails.
+    let mut envelope = SignedNodeMessage {
+        from_pubkey: from_pubkey.to_owned(),
+        to_pubkey: recipient.to_owned(),
+        from_name: from_name.map(str::to_owned),
+        message: encrypt_for_peer(signing_key, recipient, message)?,
+        encrypted: true,
+        msg_id: uuid::Uuid::new_v4().to_string(),
+        timestamp: chrono::Utc::now().to_rfc3339(),
+        signature: String::new(),
+    };
+    envelope.signature = hex::encode(signing_key.sign(&envelope.signing_bytes()?).to_bytes());
+    Ok(envelope)
+}
+
 const MAX_STORED: usize = 200;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -348,30 +434,13 @@ pub async fn send_to_peer(
 ) -> Result<()> {
     validate_onion(onion)?;
 
-    // Encrypt message if we have both keys
-    let (payload_message, encrypted) = match (signing_key, recipient_pubkey) {
-        (Some(sk), Some(rpk)) => match encrypt_for_peer(sk, rpk, message) {
-            Ok(enc) => (enc, true),
-            Err(e) => {
-                tracing::warn!("Encryption failed, sending plaintext: {}", e);
-                (message.to_string(), false)
-            }
-        },
-        _ => (message.to_string(), false),
-    };
-
-    let mut body = serde_json::json!({
-        "from_pubkey": from_pubkey,
-        "message": payload_message,
-        "timestamp": chrono::Utc::now().to_rfc3339(),
-        "encrypted": encrypted,
-        // Unique per-message id so receivers can dedup reliably even across
-        // slow-Tor retries/redeliveries (#31). Old receivers ignore it.
-        "msg_id": uuid::Uuid::new_v4().to_string(),
-    });
-    if let Some(name) = from_name {
-        body["from_name"] = serde_json::Value::String(name.to_string());
-    }
+    let body = signed_message(
+        signing_key.context("Node message requires a signing key")?,
+        from_pubkey,
+        recipient_pubkey.context("Node message requires a recipient key")?,
+        message,
+        from_name,
+    )?;
 
     let mut req =
         crate::fips::dial::PeerRequest::new(fips_npub, onion, "/archipelago/node-message")

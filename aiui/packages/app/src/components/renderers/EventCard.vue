@@ -27,7 +27,7 @@
             Add to Calendar
           </button>
           <a
-            :href="googleCalendarUrl"
+            :href="safeLinkUrl(googleCalendarUrl)"
             target="_blank"
             rel="noopener noreferrer"
             class="text-xs px-2 py-1 rounded bg-white/5 border border-white/10 text-white/60 hover:text-white/80 hover:bg-white/10 transition-colors"
@@ -42,8 +42,9 @@
 </template>
 
 <script setup lang="ts">
+import { safeLinkUrl } from '@aiui/app/utils/html'
 import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
-import type { EventData } from '@/composables/contentExtraction'
+import type { EventData } from '@aiui/app/composables/contentExtraction'
 
 const props = defineProps<{ event: EventData }>()
 

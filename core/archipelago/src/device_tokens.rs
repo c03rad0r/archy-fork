@@ -177,14 +177,29 @@ pub async fn create_scoped_expiring(
 /// Verify a node-wide login token. App-only credentials must never be exchanged
 /// for an administrator session through auth.login (including its password path).
 pub async fn verify(data_dir: &Path, candidate: &str) -> Option<String> {
-    let candidate_hash = hash_hex(candidate);
-    load(data_dir)
+    verified_login_token(data_dir, candidate)
         .await
-        .iter()
-        .find(|t| {
-            t.apps.is_none() && t.active() && ct_eq(t.hash.as_bytes(), candidate_hash.as_bytes())
+        .map(|t| t.name)
+}
+
+/// One immutable node-wide credential snapshot for session binding.
+pub async fn verified_login_token(data_dir: &Path, candidate: &str) -> Option<DeviceToken> {
+    let candidate_hash = hash_hex(candidate);
+    load(data_dir).await.into_iter().find(|t| {
+        t.apps.is_none() && t.active() && ct_eq(t.hash.as_bytes(), candidate_hash.as_bytes())
+    })
+}
+
+/// A restored session cannot outlive, broaden or survive replacement of its credential.
+pub async fn login_binding_active(data_dir: &Path, binding: &DeviceToken) -> bool {
+    binding.apps.is_none()
+        && binding.active()
+        && load(data_dir).await.iter().any(|t| {
+            t.name == binding.name
+                && t.apps.is_none()
+                && t.active()
+                && ct_eq(t.hash.as_bytes(), binding.hash.as_bytes())
         })
-        .map(|t| t.name.clone())
 }
 
 /// Verify a candidate token **for a specific app**, as the app gate does.

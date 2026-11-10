@@ -253,15 +253,7 @@ impl PodmanClient {
     // ─── Container Operations ────────────────────────────────────
 
     pub async fn pull_image(&self, image: &str, signature: Option<&str>) -> Result<()> {
-        // A declared (non-placeholder) signature must verify before we fetch
-        // anything; placeholder/absent claims pull unverified until the
-        // signing ceremony ships real signatures (see image_verify).
-        crate::image_verify::enforce_signature_claim(
-            image,
-            signature,
-            image_uses_insecure_registry(image),
-        )
-        .await?;
+        crate::image_verify::enforce_signature_claim(image, signature, false).await?;
 
         // Stall-aware + retried, mirroring the legacy installer's
         // pull_one_url_with_progress. The old single-attempt hard 600s wall
@@ -450,6 +442,10 @@ impl PodmanClient {
                 "nsmode": net_mode
             },
         });
+        let security = crate::security_options::podman_security_fields(&manifest.app.security)?;
+        body.as_object_mut()
+            .unwrap()
+            .extend(security.as_object().unwrap().clone());
         if matches!(
             manifest.app.container.network.as_deref(),
             Some(
@@ -739,16 +735,9 @@ impl PodmanClient {
     }
 }
 
-/// Registries we ship with as `--tls-verify=false` because they're internal
-/// HTTP mirrors. Add a host:port here only if it's a controlled mirror that
-/// the fleet trusts and operators won't ever paste a malicious URL into.
-const INSECURE_REGISTRY_HOSTS: &[&str] = &["source.archipelago-foundation.org"];
-
-pub fn image_uses_insecure_registry(image: &str) -> bool {
-    image
-        .split('/')
-        .next()
-        .is_some_and(|host| INSECURE_REGISTRY_HOSTS.contains(&host))
+/// Compatibility API: no registry is allowed to bypass TLS verification.
+pub fn image_uses_insecure_registry(_image: &str) -> bool {
+    false
 }
 
 // Keep the explicitly declared bind and transport identical to Quadlet. The
@@ -817,10 +806,7 @@ async fn pull_image_stall_aware(image: &str) -> Result<()> {
     let _ = std::fs::create_dir_all(&user_tmp);
 
     let mut cmd = tokio::process::Command::new("podman");
-    cmd.arg("pull");
-    if image_uses_insecure_registry(image) {
-        cmd.arg("--tls-verify=false");
-    }
+    cmd.args(["pull", "--tls-verify=true"]);
     cmd.arg(image);
     cmd.env("TMPDIR", &user_tmp);
     cmd.stdout(std::process::Stdio::piped());
@@ -1111,8 +1097,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn insecure_registry_detection_matches_http_mirrors_only() {
-        assert!(image_uses_insecure_registry(
+    fn no_registry_may_bypass_tls() {
+        assert!(!image_uses_insecure_registry(
             "source.archipelago-foundation.org/lfg2025/bitcoin-knots:latest"
         ));
         // The legacy Hetzner mirror at 23.182.128.160 was decommissioned and

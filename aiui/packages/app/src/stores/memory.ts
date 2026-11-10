@@ -33,7 +33,7 @@ function saveToStorage(items: MemoryItem[]) {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(items))
 }
 
-export const useMemoryStore = defineStore('memory', () => {
+export const useMemoryStore = defineStore('aiui:memory', () => {
   const items = ref<MemoryItem[]>(loadFromStorage())
 
   const isFull = computed(() => items.value.length >= MAX_ITEMS)

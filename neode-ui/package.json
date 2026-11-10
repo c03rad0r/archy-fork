@@ -1,7 +1,7 @@
 {
   "name": "neode-ui",
   "private": true,
-  "version": "2.0.4-alpha.1",
+  "version": "2.1.0-beta",
   "type": "module",
   "scripts": {
     "start": "./start-dev.sh",
@@ -10,21 +10,25 @@
     "test:watch": "vitest",
     "test:mock-parity": "node scripts/mock-rpc-parity.mjs",
     "dev": "vite",
-    "dev:mock": "concurrently --raw \"node mock-backend.js\" \"VITE_AIUI_URL=http://localhost:5173 vite\" \"cd ../../AIUI && perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' -- pnpm dev 2>/dev/null || echo '[AIUI] Not found at ../../AIUI — chat will show placeholder'\"",
+    "dev:mock": "concurrently --raw \"node mock-backend.js\" \"vite\"",
     "dev:boot": "VITE_DEV_MODE=boot concurrently --raw \"VITE_DEV_MODE=boot node mock-backend.js\" \"VITE_DEV_MODE=boot vite\"",
     "dev:real": "echo 'Start backend: cd ../core && cargo run --release' && vite",
     "backend:mock": "node mock-backend.js",
     "backend:real": "cd ../core && cargo run --release",
-    "prebuild": "cp ../app-catalog/catalog.json public/catalog.json",
+    "prebuild": "node scripts/prepare-native-aiui.mjs --check && cp ../app-catalog/catalog.json public/catalog.json",
     "build": "vue-tsc -b && vite build",
     "build:docker": "vite build",
     "build:production": "NODE_ENV=production vue-tsc -b && vite build --mode production",
     "preview": "vite preview",
-    "type-check": "vue-tsc --noEmit",
+    "type-check": "vue-tsc -b",
     "generate-pwa-icons": "pwa-assets-generator --preset minimal-2023 public/assets/icon/favico-black.svg && cp public/assets/icon/favicon.ico public/favicon.ico",
-    "generate-welcome-speech": "node scripts/generate-welcome-speech.js"
+    "generate-welcome-speech": "node scripts/generate-welcome-speech.js",
+    "prebuild:production": "npm run prebuild",
+    "predev": "node scripts/prepare-native-aiui.mjs",
+    "pretest": "node scripts/prepare-native-aiui.mjs"
   },
   "dependencies": {
+    "@noble/hashes": "2.2.0",
     "@scure/bip39": "^2.2.0",
     "@types/dompurify": "^3.0.5",
     "@vue-leaflet/vue-leaflet": "^0.10.1",
@@ -74,5 +78,10 @@
     "vitest": "^5.0.3",
     "vue-tsc": "^3.1.3",
     "ws": "^8.18.0"
+  },
+  "overrides": {
+    "qs": "^6.16.2",
+    "glob@>=9 <14.0.2": "^14.0.4",
+    "minimatch@>=7 <11.0.1": "^11.0.5"
   }
 }

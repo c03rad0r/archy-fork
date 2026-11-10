@@ -150,6 +150,42 @@ class PayloadTests(unittest.TestCase):
             payload.stage(self.source, self.dist, VERSION, COMMIT)
 
 
+class NativePayloadTests(PayloadTests):
+    def setUp(self):
+        super().setUp()
+        shell = self.source/'aiui/packages/app/src/NativeShell.vue'
+        shell.parent.mkdir(parents=True); shell.write_text('native fixture')
+        (self.source/'scripts/native-helper.js').write_text('helper fixture')
+        payload.stage(self.source, self.dist, VERSION, COMMIT)
+        shutil.rmtree(self.dist/'aiui')
+        (self.dist/'assets').mkdir()
+        chunk = self.dist/'assets/NativeShell-fixture.js'; chunk.write_bytes(b'native chunk')
+        self.info = dict(schema=1,mode='native',source_commit=COMMIT,source_dirty=False,
+                         dynamic_entry=True,native_chunk='assets/NativeShell-fixture.js',sha256=payload.digest(chunk.read_bytes()))
+        self.write_info()
+
+    def write_info(self):
+        (self.dist/'NATIVE-AIUI.json').write_text(json.dumps(self.info))
+
+    def test_aiui_previous_commit_rejected(self):
+        self.info['source_commit']='b'*40; self.write_info()
+        with self.assertRaisesRegex(ValueError,'native AIUI'): self.check()
+
+    def test_native_chunk_tamper_and_dirty_source_refused(self):
+        payload.check_ui(self.source,self.dist,COMMIT)
+        for key,value in [('source_dirty',True),('dynamic_entry',False),('native_chunk','../escape')]:
+            original=self.info[key]; self.info[key]=value; self.write_info()
+            with self.assertRaises(ValueError): self.check()
+            self.info[key]=original
+        self.write_info()
+        (self.dist/'assets/NativeShell-fixture.js').write_bytes(b'tampered')
+        with self.assertRaisesRegex(ValueError,'native AIUI'): self.check()
+
+    def test_native_rejects_standalone_bootstrap(self):
+        (self.dist/'aiui').mkdir(); (self.dist/'aiui/index.html').write_text('stale standalone')
+        with self.assertRaisesRegex(ValueError,'standalone AIUI'): self.check()
+
+
 class OwnerPackageTests(unittest.TestCase):
     def test_provisioned_modules_include_local_import_dependencies(self):
         # Inspect the production copy list without importing its root owner.

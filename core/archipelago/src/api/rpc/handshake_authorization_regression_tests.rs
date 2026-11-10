@@ -244,10 +244,10 @@ async fn remembered_admin_rejects_bad_csrf_then_accepts_a_separate_cookie_bound_
             let remember = f
                 .handler
                 .session_store
-                .create_remember_token()
+                .create_remember_token(&f.token, None)
                 .await
                 .unwrap();
-            f.handler.session_store.remove(&f.token).await;
+            f.handler.session_store.expire_for_tests(&f.token).await;
             assert!(!f.handler.session_store.validate(&f.token).await);
             let wrong = "00".repeat(32);
             let header = match kind {

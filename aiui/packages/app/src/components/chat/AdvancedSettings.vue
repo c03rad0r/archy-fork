@@ -102,7 +102,7 @@
 
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
-import { useChatStore } from '@/stores/chat'
+import { useChatStore } from '@aiui/app/stores/chat'
 
 const chatStore = useChatStore()
 

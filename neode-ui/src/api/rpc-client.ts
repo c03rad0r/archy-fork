@@ -1,4 +1,11 @@
 // RPC Client for connecting to Archipelago backend
+import {
+  cancelFreshAuthorization, protectedOperationLabels, requestFreshAuthorization,
+} from '@/services/freshAuthorization'
+
+// Emitted only by the HTTP boundary before any protected operation is dispatched.
+const FRESH_AUTHORIZATION_REQUIRED = -32041
+class FreshAuthorizationRequired extends Error {}
 
 export interface RPCOptions {
   method: string
@@ -111,20 +118,59 @@ class RPCClient {
   }
 
   async call<T>(options: RPCOptions): Promise<T> {
+    if (options.method === 'auth.logout') cancelFreshAuthorization()
+    // Freeze the actual wire representation before the first request or dialog.
+    // Callers may keep editing their form while authorization is pending.
+    const snapshot: RPCOptions = {
+      ...options,
+      params: JSON.parse(JSON.stringify(options.params ?? {})) as Record<string, unknown>,
+    }
     if (options.dedup) {
       const key = `${options.method}:${JSON.stringify(options.params ?? {})}`
       const existing = this.inflight.get(key)
       if (existing) return existing as Promise<T>
-      const p = this.callInner<T>(options).finally(() => this.inflight.delete(key))
+      const p = this.callWithAuthorization<T>(snapshot).finally(() => this.inflight.delete(key))
       this.inflight.set(key, p)
       return p
     }
-    return this.callInner<T>(options)
+    return this.callWithAuthorization<T>(snapshot)
+  }
+
+  private async callWithAuthorization<T>(options: RPCOptions): Promise<T> {
+    try {
+      return await this.callInner<T>(options)
+    } catch (error) {
+      if (!(error instanceof FreshAuthorizationRequired)
+        || !Object.prototype.hasOwnProperty.call(protectedOperationLabels, options.method)
+        || Object.prototype.hasOwnProperty.call(options.params ?? {}, 'reauth_token')) throw error
+      const params = options.params ?? {}
+      const token = await requestFreshAuthorization({
+        method: options.method, params, signal: options.signal,
+        authorize: async (password, code, signal) => {
+          const proof = await this.callInner<{ reauth_token: string }>({
+            method: 'auth.reauthenticate',
+            params: { method: options.method, params, password, code },
+            signal, maxRetries: 1,
+          })
+          if (!proof || typeof proof.reauth_token !== 'string' || !proof.reauth_token) {
+            throw new Error('Authorization response was invalid')
+          }
+          return proof.reauth_token
+        },
+      })
+      if (options.signal?.aborted) throw new Error('Authorization cancelled')
+      // Exactly one authorized dispatch. A lost response can mean payment
+      // succeeded: never replay it or obtain another grant automatically.
+      return this.callInner<T>({
+        ...options, params: { ...params, reauth_token: token }, maxRetries: 1,
+      })
+    }
   }
 
   private async callInner<T>(options: RPCOptions): Promise<T> {
     const { method, params = {}, timeout = 15000, signal: external } = options
-    const maxRetries = Math.max(1, options.maxRetries ?? 3)
+    const maxRetries = Object.prototype.hasOwnProperty.call(protectedOperationLabels, method) || method === 'auth.reauthenticate'
+      ? 1 : Math.max(1, options.maxRetries ?? 3)
     let csrfRefreshed = false
 
     for (let attempt = 0; attempt < maxRetries; attempt++) {
@@ -160,6 +206,7 @@ class RPCClient {
           // Use a single shared timeout to prevent redirect storms when
           // multiple parallel requests all get 401 at once
           if (response.status === 401 && method !== 'auth.login') {
+            cancelFreshAuthorization()
             // Clear stale auth immediately — stops App.vue watcher from
             // firing more requests and prevents the router from
             // optimistically navigating to /dashboard
@@ -221,6 +268,9 @@ class RPCClient {
 
         if (data.error) {
           applicationError = true
+          if (data.error.code === FRESH_AUTHORIZATION_REQUIRED) {
+            throw new FreshAuthorizationRequired(data.error.message || 'Fresh authorization required')
+          }
           throw new Error(data.error.message || 'RPC Error')
         }
 

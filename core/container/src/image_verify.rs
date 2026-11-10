@@ -5,12 +5,10 @@
 //! choke points (`PodmanClient::pull_image`, `DockerRuntime::pull_image`);
 //! a declared signature that cannot be verified hard-fails the pull.
 //!
-//! Every manifest has carried the literal placeholder `cosign://...` since
-//! the field was introduced — that means "not signed yet" and is treated as
-//! no claim, so enforcement stays dormant until the signing ceremony
-//! publishes real signatures AND nodes carry the pinned cosign public key.
-//! Ship order matters: key + cosign binary reach the fleet first, real
-//! signature values in the catalog come after.
+//! Every pull requires a real claim, an immutable SHA-256 image reference,
+//! the provisioned pinned public key and successful cosign verification.
+//! Missing signing prerequisites block pulls; they never enable a migration
+//! bypass. A digest binds verification to the exact bytes the runtime pulls.
 
 use anyhow::{bail, Context, Result};
 use std::path::PathBuf;
@@ -73,7 +71,12 @@ async fn verify_with_key_path(
     key_path: &std::path::Path,
     allow_insecure_registry: bool,
 ) -> Result<()> {
-    if !key_path.exists() {
+    anyhow::ensure!(
+        !allow_insecure_registry,
+        "Registry TLS verification is required"
+    );
+    require_immutable_image(image)?;
+    if !key_path.is_file() {
         bail!(
             "Image '{image}' declares signature '{sig_ref}' but the pinned cosign \
              public key is missing at {} (override with {COSIGN_PUBKEY_ENV}). \
@@ -85,25 +88,30 @@ async fn verify_with_key_path(
     // Self-managed key => signatures aren't in the public Rekor transparency
     // log, so tlog verification must be disabled explicitly (cosign v2
     // defaults it on and would fail every private-key signature otherwise).
-    let mut cmd = tokio::process::Command::new("cosign");
+    verify_with_command(image, sig_ref, key_path, "cosign", COSIGN_TIMEOUT).await
+}
+
+async fn verify_with_command(
+    image: &str,
+    sig_ref: &str,
+    key_path: &std::path::Path,
+    executable: &str,
+    timeout: std::time::Duration,
+) -> Result<()> {
+    let mut cmd = tokio::process::Command::new(executable);
+    cmd.kill_on_drop(true);
     cmd.arg("verify")
         .arg("--key")
         .arg(key_path)
         .arg("--insecure-ignore-tlog=true");
-    if allow_insecure_registry {
-        // podman's --tls-verify=false covers both plain HTTP and bad TLS;
-        // cosign splits those into two flags — pass both to match.
-        cmd.arg("--allow-insecure-registry");
-        cmd.arg("--allow-http-registry");
-    }
     cmd.arg(image);
 
-    let output = tokio::time::timeout(COSIGN_TIMEOUT, cmd.output())
+    let output = tokio::time::timeout(timeout, cmd.output())
         .await
         .map_err(|_| {
             anyhow::anyhow!(
                 "cosign verify timed out after {}s for image '{image}'",
-                COSIGN_TIMEOUT.as_secs()
+                timeout.as_secs()
             )
         })?
         .with_context(|| {
@@ -126,9 +134,34 @@ async fn verify_with_key_path(
     Ok(())
 }
 
-/// Shared pull-site gate: decide whether the pull may proceed.
-/// Returns Ok(()) for unsigned/placeholder claims (with a log line) and only
-/// after successful cosign verification for declared ones.
+/// Require an explicit registry and immutable digest. Verifying a mutable tag
+/// and then pulling it would allow the tag to change between those operations.
+pub fn require_immutable_image(image: &str) -> Result<()> {
+    let (repository, digest) = image.rsplit_once("@sha256:").context(
+        "Signed images require an immutable registry/repository@sha256:digest reference",
+    )?;
+    let (host, path) = repository
+        .split_once('/')
+        .context("Image requires an explicit registry")?;
+    anyhow::ensure!(
+        !host.is_empty()
+            && (host.contains('.') || host.contains(':') || host == "localhost")
+            && !path.is_empty()
+            && !repository.contains('@')
+            && !image.chars().any(char::is_whitespace)
+            && !image.contains("://")
+            && !image.starts_with('-')
+            && digest.len() == 64
+            && digest
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+        "Invalid immutable image reference"
+    );
+    Ok(())
+}
+
+/// Shared pull-site gate; missing claims and pre-ceremony placeholders fail
+/// before network access. The selected runtime cannot weaken this policy.
 pub async fn enforce_signature_claim(
     image: &str,
     signature: Option<&str>,
@@ -136,14 +169,10 @@ pub async fn enforce_signature_claim(
 ) -> Result<()> {
     match classify_signature(signature) {
         SignatureClaim::None => {
-            tracing::debug!("image {image}: no signature declared, pulling unverified");
-            Ok(())
+            bail!("Image '{image}' has no signature claim; refusing unverified image")
         }
         SignatureClaim::Placeholder => {
-            tracing::debug!(
-                "image {image}: signature is the pre-ceremony placeholder, pulling unverified"
-            );
-            Ok(())
+            bail!("Image '{image}' has a placeholder signature; release signing is required")
         }
         SignatureClaim::Declared(sig_ref) => {
             verify_declared_signature(image, &sig_ref, allow_insecure_registry).await
@@ -191,7 +220,7 @@ mod tests {
     #[tokio::test]
     async fn declared_signature_without_pinned_key_hard_fails() {
         let err = verify_with_key_path(
-            "registry.example/app:1.0",
+            &format!("registry.example/app@sha256:{}", "a".repeat(64)),
             "cosign://sha256-abc.sig",
             std::path::Path::new("/nonexistent/cosign.pub"),
             false,
@@ -204,12 +233,86 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unsigned_and_placeholder_claims_pass_the_gate() {
-        enforce_signature_claim("registry.example/app:1.0", None, false)
-            .await
+    async fn unsigned_and_placeholder_claims_fail_the_gate() {
+        for claim in [
+            None,
+            Some(""),
+            Some("   "),
+            Some("cosign://..."),
+            Some(" cosign://... "),
+        ] {
+            assert!(
+                enforce_signature_claim("registry.example/app:1.0", claim, false)
+                    .await
+                    .is_err()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn mutable_images_and_tls_bypass_fail_before_verifier() {
+        assert!(
+            verify_declared_signature("registry.example/app:1", "cosign://signed", false)
+                .await
+                .is_err()
+        );
+        assert!(verify_declared_signature(
+            &format!("registry.example/app@sha256:{}", "a".repeat(64)),
+            "cosign://signed",
+            true
+        )
+        .await
+        .is_err());
+        for image in [
+            "app@sha256:abcd",
+            "https://registry.example/app@sha256:abcd",
+            "registry.example/app:1",
+        ] {
+            assert!(require_immutable_image(image).is_err());
+        }
+        require_immutable_image(&format!("registry.example/app@sha256:{}", "a".repeat(64)))
             .unwrap();
-        enforce_signature_claim("registry.example/app:1.0", Some("cosign://..."), false)
-            .await
-            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn unavailable_verifier_fails_closed() {
+        assert!(verify_with_command(
+            "registry.example/app",
+            "cosign://signed",
+            std::path::Path::new("/unused"),
+            "/no/such/cosign",
+            std::time::Duration::from_secs(1)
+        )
+        .await
+        .is_err());
+    }
+
+    // These fixtures test subprocess admission, not cosign cryptography or a
+    // production signature. Registry-backed cosign qualification is a release gate.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn verifier_failure_timeout_and_success_are_distinguished() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("image-verifier-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let executable = dir.join("verifier");
+        for (script, timeout, succeeds) in [
+            ("#!/bin/sh\nexit 1\n", 1000, false),
+            ("#!/bin/sh\nexec sleep 5\n", 10, false),
+            ("#!/bin/sh\nexit 0\n", 1000, true),
+        ] {
+            std::fs::write(&executable, script).unwrap();
+            std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let result = verify_with_command(
+                "registry.example/app",
+                "cosign://signed",
+                std::path::Path::new("/unused"),
+                executable.to_str().unwrap(),
+                std::time::Duration::from_millis(timeout),
+            )
+            .await;
+            assert_eq!(result.is_ok(), succeeds, "{result:?}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

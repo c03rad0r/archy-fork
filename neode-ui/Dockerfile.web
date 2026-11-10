@@ -21,6 +21,7 @@ RUN npm install
 
 # Copy source code
 COPY neode-ui/ ./
+COPY --from=aiui-builder /source/aiui /aiui
 
 # Clean up backup files and large unused assets before build
 RUN find public/assets -name "*backup*" -type f -delete || true && \

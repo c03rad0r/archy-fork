@@ -244,6 +244,43 @@ mod tests {
         }
     }
     #[tokio::test]
+    async fn automatic_opt_out_persists_per_app_and_reconnect_clears_only_that_app() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!automatic_disabled(dir.path(), SourceKind::Nextcloud)
+            .await
+            .unwrap());
+        set_automatic_disabled(dir.path(), SourceKind::Nextcloud, true)
+            .await
+            .unwrap();
+        assert!(automatic_disabled(dir.path(), SourceKind::Nextcloud)
+            .await
+            .unwrap());
+        assert!(!automatic_disabled(dir.path(), SourceKind::Immich)
+            .await
+            .unwrap());
+        set_automatic_disabled(dir.path(), SourceKind::Immich, true)
+            .await
+            .unwrap();
+        set_automatic_disabled(dir.path(), SourceKind::Nextcloud, false)
+            .await
+            .unwrap();
+        assert!(!automatic_disabled(dir.path(), SourceKind::Nextcloud)
+            .await
+            .unwrap());
+        assert!(automatic_disabled(dir.path(), SourceKind::Immich)
+            .await
+            .unwrap());
+        let broken = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(
+            broken.path().join("missing"),
+            broken.path().join("cloud-sources"),
+        )
+        .unwrap();
+        assert!(automatic_disabled(broken.path(), SourceKind::Nextcloud)
+            .await
+            .is_err());
+    }
+    #[tokio::test]
     async fn refuses_symlink_or_public_parent_and_hardlinked_records_without_chmod() {
         use std::os::unix::fs::{symlink, PermissionsExt};
         let dir = tempfile::tempdir().unwrap();
@@ -347,4 +384,43 @@ mod tests {
             .unwrap();
         assert!(load(dir.path(), &id).await.is_err());
     }
+}
+
+// Durable opt-out: refreshing Cloud must never undo an explicit Disconnect.
+pub(super) async fn automatic_disabled(data_dir: &Path, kind: SourceKind) -> Result<bool> {
+    match private_directory(data_dir, false).await {
+        Ok(directory) => Ok(fs::try_exists(
+            anchored_directory(&directory).join(format!("{}.disabled", kind.app_id())),
+        )
+        .await?),
+        Err(error) => match fs::symlink_metadata(data_dir.join("cloud-sources")).await {
+            Err(missing) if missing.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            _ => Err(error),
+        },
+    }
+}
+pub(super) async fn set_automatic_disabled(
+    data_dir: &Path,
+    kind: SourceKind,
+    disabled: bool,
+) -> Result<()> {
+    let directory = private_directory(data_dir, true).await?;
+    let path = anchored_directory(&directory).join(format!("{}.disabled", kind.app_id()));
+    if disabled {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true).mode(0o600);
+        match options.open(path).await {
+            Ok(file) => file.sync_all().await?,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.into()),
+        }
+    } else {
+        match fs::remove_file(path).await {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    directory.sync_all().await?;
+    Ok(())
 }

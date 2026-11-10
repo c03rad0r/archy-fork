@@ -101,8 +101,8 @@
 
 <script setup lang="ts">
 import { ref, computed } from 'vue'
-import type { AppEntry } from '@/data/apps'
-import { useTheme } from '@/composables/useTheme'
+import type { AppEntry } from '@aiui/app/data/apps'
+import { useTheme } from '@aiui/app/composables/useTheme'
 
 const props = withDefaults(defineProps<{
   apps: AppEntry[]

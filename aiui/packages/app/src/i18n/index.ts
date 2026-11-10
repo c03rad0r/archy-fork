@@ -1,3 +1,4 @@
+import { uiRoot } from '@aiui/app/runtime'
 import { ref, computed } from 'vue'
 import en from './en.json'
 import es from './es.json'
@@ -29,7 +30,7 @@ export function useI18n() {
       currentLocale.value = v
       localStorage.setItem(STORAGE_KEY, v)
       // Set dir attribute for RTL
-      document.documentElement.dir = isRtl(v) ? 'rtl' : 'ltr'
+      uiRoot().dir = isRtl(v) ? 'rtl' : 'ltr'
     },
   })
 

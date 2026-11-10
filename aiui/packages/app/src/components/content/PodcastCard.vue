@@ -51,8 +51,8 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
 import type { Podcast } from '@aiui/core/types/content'
-import { useTheme } from '@/composables/useTheme'
-import { generatePodcastCoverFallback, fetchPodcastCover } from '@/composables/useImageFallback'
+import { useTheme } from '@aiui/app/composables/useTheme'
+import { generatePodcastCoverFallback, fetchPodcastCover } from '@aiui/app/composables/useImageFallback'
 
 const props = defineProps<{ podcast: Podcast }>()
 defineEmits<{ select: [podcast: Podcast] }>()

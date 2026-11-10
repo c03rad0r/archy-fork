@@ -1,30 +1,31 @@
+import { assetBase } from '@aiui/app/runtime'
 import { ref, computed } from 'vue'
-import { useChatStore } from '@/stores/chat'
-import { searchWeb } from '@/composables/useWebSearch'
-import { getApiKey } from '@/utils/key-vault'
+import { useChatStore } from '@aiui/app/stores/chat'
+import { searchWeb } from '@aiui/app/composables/useWebSearch'
+import { getApiKey } from '@aiui/app/utils/key-vault'
 import type { ImageAttachment } from '@aiui/core/types/message'
-import { usePersonaStore } from '@/stores/personas'
-import { useMemoryStore } from '@/stores/memory'
-import { useArchy } from '@/composables/useArchy'
-import { archyBridge, type ChatSurface } from '@/services/archyBridge'
-import { useContentPanel } from '@/composables/useContentPanel'
+import { usePersonaStore } from '@aiui/app/stores/personas'
+import { useMemoryStore } from '@aiui/app/stores/memory'
+import { useArchy } from '@aiui/app/composables/useArchy'
+import { archyBridge, type ChatSurface } from '@aiui/app/services/archyBridge'
+import { useContentPanel } from '@aiui/app/composables/useContentPanel'
 import type { Film, Song, Podcast, ImageItem } from '@aiui/core/types/content'
-import { useCodeContext } from '@/composables/useCodeContext'
-import { apiFetch } from '@/utils/api-fetch'
-import { useSettingsStore } from '@/stores/settings'
+import { useCodeContext } from '@aiui/app/composables/useCodeContext'
+import { apiFetch } from '@aiui/app/utils/api-fetch'
+import { useSettingsStore } from '@aiui/app/stores/settings'
 
 type Provider = 'routstr' | 'claude' | 'openrouter' | 'mock' | 'openai' | 'auto' | 'local'
 
 // API paths are relative to the base URL so they work both in dev (/) and Archy (/aiui/)
-const BASE = import.meta.env.BASE_URL || '/'
+const BASE = assetBase() || '/'
 const CLAUDE_PATH = `${BASE}api/claude/v1/messages`
 const OPENROUTER_PATH = `${BASE}api/openrouter`
 const ROUTSTR_MODELS_PATH = `${BASE}api/routstr/models`
 const ROUTSTR_CHAT_PATH = `${BASE}api/routstr/chat/completions`
 
-import { mockFilms } from '@/mocks/films'
-import { mockSongs } from '@/mocks/songs'
-import { mockPodcasts } from '@/mocks/podcasts'
+import { mockFilms } from '@aiui/app/mocks/films'
+import { mockSongs } from '@aiui/app/mocks/songs'
+import { mockPodcasts } from '@aiui/app/mocks/podcasts'
 
 // Demo-site content pack (operator decision 2026-08-07): mock libraries are
 // presented as "the user's library" ONLY in demo/dev builds. In production
@@ -61,7 +62,7 @@ const WAVLAKE_REFRESH_INTERVAL = 30 * 60 * 1000 // 30 minutes
 async function refreshWavlakeCatalog() {
   if (Date.now() - wavlakeFetchedAt < WAVLAKE_REFRESH_INTERVAL && wavlakeCatalog.value.length > 0) return
   try {
-    const BASE = import.meta.env.BASE_URL || '/'
+    const BASE = assetBase() || '/'
     const res = await apiFetch(`${BASE}api/music/rankings?days=30&limit=40`)
     if (!res.ok) return
     const data = await res.json()

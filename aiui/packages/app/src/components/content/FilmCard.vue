@@ -66,10 +66,10 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { Film } from '@aiui/core/types/content'
-import { useTheme } from '@/composables/useTheme'
-import { handleImgError } from '@/composables/useImageFallback'
-import FavoriteButton from '@/components/ui/FavoriteButton.vue'
-import { useFavoritesStore } from '@/stores/favorites'
+import { useTheme } from '@aiui/app/composables/useTheme'
+import { handleImgError } from '@aiui/app/composables/useImageFallback'
+import FavoriteButton from '@aiui/app/components/ui/FavoriteButton.vue'
+import { useFavoritesStore } from '@aiui/app/stores/favorites'
 
 const props = defineProps<{ film: Film }>()
 defineEmits<{ select: [film: Film] }>()

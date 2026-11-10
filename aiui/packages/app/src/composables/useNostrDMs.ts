@@ -40,7 +40,7 @@ function openDMDB(): Promise<IDBDatabase> {
         store.createIndex('created_at', 'created_at', { unique: false })
       }
     }
-    req.onsuccess = () => resolve(req.result)
+    req.onsuccess = () => { req.result.onversionchange = () => req.result.close(); resolve(req.result) }
     req.onerror = () => {
       dbPromise = null
       reject(req.error)

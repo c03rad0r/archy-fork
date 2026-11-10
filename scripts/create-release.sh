@@ -51,9 +51,7 @@ bash tests/release/run.sh
 python3 scripts/release_payload.py companion
 (cd core && cargo build --release -p archipelago --locked --offline)
 (cd neode-ui && npm ci && npm run build)
-bash scripts/build-aiui.sh
-rm -rf web/dist/neode-ui/aiui
-cp -r aiui/packages/app/dist web/dist/neode-ui/aiui
+python3 scripts/release_payload.py ui web/dist/neode-ui --commit "$SOURCE_COMMIT"
 (cd reticulum-daemon && ./build.sh)
 test "$SOURCE_COMMIT" = "$(python3 scripts/release_payload.py source --version "$VERSION")"
 mkdir -p "$(dirname "$PENDING")" "$ARTIFACTS"

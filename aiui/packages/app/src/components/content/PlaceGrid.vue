@@ -92,9 +92,9 @@
 <script setup lang="ts">
 import { ref, computed, toRef } from 'vue'
 import type { Place } from '@aiui/core/types/content'
-import { useTheme } from '@/composables/useTheme'
-import { useContentImages } from '@/composables/useContentImages'
-import { generatePlaceFallback, fetchPlaceImage } from '@/composables/useImageFallback'
+import { useTheme } from '@aiui/app/composables/useTheme'
+import { useContentImages } from '@aiui/app/composables/useContentImages'
+import { generatePlaceFallback, fetchPlaceImage } from '@aiui/app/composables/useImageFallback'
 
 const props = withDefaults(defineProps<{
   places: Place[]

@@ -57,7 +57,7 @@
 
 <script setup lang="ts">
 import { ref, onErrorCaptured } from 'vue'
-import { useTheme } from '@/composables/useTheme'
+import { useTheme } from '@aiui/app/composables/useTheme'
 
 withDefaults(
   defineProps<{

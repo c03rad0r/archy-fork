@@ -1268,7 +1268,7 @@ const ESPTOOL_CHIP: &str = "esp32s3";
 /// first hiccup, retry once at a conservative baud before giving up.
 const ESPTOOL_FALLBACK_BAUD: &str = "115200";
 
-/// `write_flash --erase-all` erases the whole chip before writing, in one
+/// `write-flash --erase-all` erases the whole chip before writing, in one
 /// esptool invocation. This needs the esp32s3 stub flasher loaded (see
 /// esptool_global_args' doc comment) — without it, --erase-all hits the
 /// exact same ROM limitation a standalone `erase_flash` does ("ESP32-S3 ROM
@@ -1280,11 +1280,11 @@ async fn esptool_erase_and_write(path: &str, image: &Path, job: &Arc<FlashJob>) 
     let image_str = image.to_string_lossy().to_string();
     esptool_with_retry(
         path,
-        &["write_flash", "--erase-all", "0x0", &image_str],
+        &["write-flash", "--erase-all", "0x0", &image_str],
         job,
     )
     .await
-    .context("esptool write_flash failed")?;
+    .context("esptool write-flash failed")?;
 
     Ok(())
 }
@@ -1642,7 +1642,16 @@ fn validate_rnode_receipt(bytes: &[u8], path: &str, board: &str, nonce: &str) ->
 
 fn percent_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\((\d{1,3})\s*%\)").expect("valid regex"))
+    RE.get_or_init(|| {
+        Regex::new(r"(?:^|[\s(])(\d{1,3})(?:\.\d+)?\s*%(?:\)|\s|$)").expect("valid regex")
+    })
+}
+
+fn flash_progress_percent(line: &str) -> Option<u8> {
+    percent_regex()
+        .captures(line)
+        .and_then(|cap| cap[1].parse::<u8>().ok())
+        .filter(|pct| *pct <= 100)
 }
 
 async fn run_streamed(mut cmd: Command, stdin: Option<Vec<u8>>, job: &Arc<FlashJob>) -> Result<()> {
@@ -1670,10 +1679,8 @@ async fn run_streamed(mut cmd: Command, stdin: Option<Vec<u8>>, job: &Arc<FlashJ
         tasks.push(tokio::spawn(async move {
             let mut lines = BufReader::new(stdout).lines();
             while let Ok(Some(line)) = lines.next_line().await {
-                if let Some(cap) = percent_regex().captures(&line) {
-                    if let Ok(pct) = cap[1].parse::<u8>() {
-                        job.set_percent(pct).await;
-                    }
+                if let Some(pct) = flash_progress_percent(&line) {
+                    job.set_percent(pct).await;
                 }
                 job.push_log(line).await;
             }
@@ -2031,6 +2038,23 @@ mod flashing_regression_tests {
             "/dev/fixture".into(),
         );
         assert!(register_flash_job(&handle, &next).await.is_ok());
+    }
+
+    #[test]
+    fn accepts_v5_and_legacy_progress_without_out_of_range_percent() {
+        for (line, expected) in [
+            (
+                "Writing at 0x00001000 [======>       ]  42.3% 65536/154000 bytes",
+                Some(42),
+            ),
+            ("Writing at 0x00001000... (100 %)", Some(100)),
+            ("Writing at 0x00001000 [============] 100.0%", Some(100)),
+            ("hash verified", None),
+            ("9999%", None),
+            (" 101.0% ", None),
+        ] {
+            assert_eq!(flash_progress_percent(line), expected, "{line}");
+        }
     }
 
     #[test]

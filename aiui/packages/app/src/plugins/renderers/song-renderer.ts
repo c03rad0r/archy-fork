@@ -6,7 +6,7 @@ export const songRenderer: RendererDefinition = {
   name: 'Song Renderer',
   contentType: 'song',
   surfaces: ['chat-preview', 'panel-preview', 'panel-play'],
-  chatPreview: defineAsyncComponent(() => import('@/components/content/SongGrid.vue')),
-  panelPreview: defineAsyncComponent(() => import('@/components/content/SongGrid.vue')),
-  panelPlay: defineAsyncComponent(() => import('@/components/content/SongDetail.vue')),
+  chatPreview: defineAsyncComponent(() => import('@aiui/app/components/content/SongGrid.vue')),
+  panelPreview: defineAsyncComponent(() => import('@aiui/app/components/content/SongGrid.vue')),
+  panelPlay: defineAsyncComponent(() => import('@aiui/app/components/content/SongDetail.vue')),
 }

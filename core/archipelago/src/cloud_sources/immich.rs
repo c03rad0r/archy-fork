@@ -93,6 +93,70 @@ impl ImmichAdapter {
         );
         Ok(item)
     }
+    pub(super) async fn delete(&self, request: &super::handles::StreamRequest) -> Result<()> {
+        let permissions = self.permissions().await?;
+        ensure!(
+            permissions
+                .iter()
+                .any(|p| p == "asset.delete" || p == "all"),
+            "Immich key cannot delete assets"
+        );
+        let item = self.verified_asset(request).await?;
+        ensure!(
+            item.get("ownerId").and_then(Value::as_str) == Some(self.identity.account_id.as_str()),
+            "Only your own assets can be removed"
+        );
+        self.json(
+            Method::DELETE,
+            &["api", "assets"],
+            Some(json!({"ids": [request.upstream_id], "force": false})),
+        )
+        .await?;
+        Ok(())
+    }
+    pub(super) async fn upload(
+        &self,
+        folder: &[String],
+        name: &str,
+        file: tokio::fs::File,
+        length: u64,
+    ) -> Result<()> {
+        ensure!(
+            folder.is_empty(),
+            "Upload Immich assets into its main folder"
+        );
+        let permissions = self.permissions().await?;
+        ensure!(
+            permissions
+                .iter()
+                .any(|p| p == "asset.upload" || p == "all"),
+            "Immich key cannot upload assets"
+        );
+        let now = chrono::Utc::now().to_rfc3339();
+        let part = reqwest::multipart::Part::stream_with_length(
+            reqwest::Body::wrap_stream(tokio_util::io::ReaderStream::new(file)),
+            length,
+        )
+        .file_name(name.to_owned());
+        let form = reqwest::multipart::Form::new()
+            .text("deviceAssetId", uuid::Uuid::new_v4().to_string())
+            .text("deviceId", "archipelago-cloud")
+            .text("fileCreatedAt", now.clone())
+            .text("fileModifiedAt", now)
+            .part("assetData", part);
+        let response = InstalledTarget::stream_client()?
+            .post(self.target.url(&["api", "assets"])?)
+            .header("x-api-key", self.key.clone())
+            .multipart(form)
+            .send()
+            .await?;
+        ensure!(
+            response.status().is_success(),
+            "Immich upload refused (HTTP {})",
+            response.status().as_u16()
+        );
+        Ok(())
+    }
     pub(super) async fn open_stream(
         &self,
         request: &super::handles::StreamRequest,
@@ -210,6 +274,9 @@ impl ImmichAdapter {
                 "Immich response exceeds source listing limit"
             );
             bytes.extend_from_slice(&chunk);
+        }
+        if bytes.is_empty() {
+            return Ok(Value::Null);
         }
         serde_json::from_slice(&bytes).context("Invalid Immich response")
     }
@@ -336,6 +403,9 @@ impl ImmichAdapter {
                 directory: false,
                 preview: has("asset.view") && asset_preview_kind(item).is_some(),
                 download: has("asset.download"),
+                deletable: has("asset.delete")
+                    && item.get("ownerId").and_then(Value::as_str)
+                        == Some(self.identity.account_id.as_str()),
             });
         }
         let next_page = match assets.get("nextPage") {
@@ -352,6 +422,7 @@ impl ImmichAdapter {
             "Immich continuation did not advance safely"
         );
         Ok(SourcePage {
+            upload: has("asset.upload"),
             listing_revision: None,
             albums,
             items: output,
@@ -685,6 +756,36 @@ mod tests {
         );
         request.download = true;
         assert!(adapter.open_stream(&request, &headers).await.is_err());
+        task.abort();
+    }
+    #[tokio::test]
+    async fn read_only_key_cannot_upload_or_delete() {
+        let (target, _, task) = fixture().await;
+        let adapter = ImmichAdapter::connect(target, "synthetic-a").await.unwrap();
+        let page = adapter.list(1).await.unwrap();
+        assert!(!page.upload);
+        assert!(!page.items[0].deletable);
+        let item = &page.items[0];
+        let request = super::super::handles::StreamRequest {
+            connection_id: item.source.connection_id.clone(),
+            upstream_id: item.upstream_id.clone(),
+            revision: item.revision.clone(),
+            locator: None,
+            download: false,
+        };
+        assert!(adapter
+            .delete(&request)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("cannot delete"));
+        let file = tokio::fs::File::from_std(tempfile::tempfile().unwrap());
+        assert!(adapter
+            .upload(&[], "test.png", file, 0)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("cannot upload"));
         task.abort();
     }
     #[tokio::test]

@@ -1,8 +1,9 @@
+import { assetBase } from '@aiui/app/runtime'
 import type { AIAdapter, ChatMessage, ChatOptions } from './types'
-import { getApiKey } from '@/utils/key-vault'
-import { apiFetch } from '@/utils/api-fetch'
+import { getApiKey } from '@aiui/app/utils/key-vault'
+import { apiFetch } from '@aiui/app/utils/api-fetch'
 
-const BASE = import.meta.env.BASE_URL || '/'
+const BASE = assetBase() || '/'
 const CLAUDE_PATH = `${BASE}api/claude/v1/messages`
 
 export const claudeAdapter: AIAdapter = {

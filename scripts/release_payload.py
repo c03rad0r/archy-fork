@@ -325,6 +325,32 @@ def stage(root, dest, version, commit):
                 path.write_text(json.dumps(after, indent=2) + '\n')
 
 
+def check_native_ui_info(info, commit, hashes):
+    chunk = info.get('native_chunk', '')
+    if (info.get('schema') != 1 or info.get('mode') != 'native'
+            or info.get('source_commit') != commit or info.get('source_dirty') is not False
+            or info.get('dynamic_entry') is not True
+            or not re.fullmatch(r'assets/[A-Za-z0-9_.-]+\.js', chunk)
+            or not re.fullmatch(r'[0-9a-f]{64}', info.get('sha256', ''))
+            or hashes.get(chunk) != info['sha256']):
+        raise ValueError('native AIUI source/chunk binding mismatch')
+
+
+def check_ui(root, dest, commit):
+    if (root / 'aiui/packages/app/src/NativeShell.vue').exists():
+        if (dest/'aiui/index.html').exists():
+            raise ValueError('standalone AIUI cannot accompany native Chat')
+        info = json.loads(regular(dest/'NATIVE-AIUI.json'))
+        chunk = info.get('native_chunk', '')
+        if not re.fullmatch(r'assets/[A-Za-z0-9_.-]+\.js', chunk):
+            raise ValueError('unsafe native AIUI chunk')
+        check_native_ui_info(info, commit, {chunk: digest(regular(dest/chunk))})
+    else:
+        info = dict(line.split('=', 1) for line in regular(dest/'aiui/BUILD-INFO').decode().splitlines() if '=' in line)
+        if not (dest/'aiui/index.html').is_file() or info.get('commit') != commit or info.get('base_path') != '/aiui/':
+            raise ValueError('AIUI source/base-path mismatch')
+
+
 def check_archive(root, archive, version, commit):
     expected = runtime_sources(root)
     vpn_ui = root / 'docker/nostr-vpn-ui/index.html'
@@ -332,8 +358,10 @@ def check_archive(root, archive, version, commit):
         expected['nostr-vpn/index.html'] = regular(vpn_ui)
     for name in ('archipelago-companion.apk', 'archipelago-companion.json'):
         expected['packages/' + name] = regular(root / 'neode-ui/public/packages' / name)
-    required = set(expected) | {'index.html', 'aiui/index.html', 'aiui/BUILD-INFO',
-                                'archipelago-runtime/RELEASE-PAYLOAD.json'}
+    native = (root / 'aiui/packages/app/src/NativeShell.vue').exists()
+    required = set(expected) | {'index.html', 'archipelago-runtime/RELEASE-PAYLOAD.json'}
+    required |= {'NATIVE-AIUI.json'} if native else {'aiui/index.html', 'aiui/BUILD-INFO'}
+    native_hashes = {}
     found = {}
     seen = set()
     with tarfile.open(archive, 'r|gz') as package:
@@ -353,20 +381,31 @@ def check_archive(root, archive, version, commit):
                 if member.size > 16 * 1024 * 1024:
                     raise ValueError('oversize public app catalog')
                 check_member(name, package.extractfile(member).read())
+            if native and name == 'aiui/index.html':
+                raise ValueError('standalone AIUI cannot accompany native Chat')
+            member_raw = None
+            if native and member.isreg() and name.endswith('.js'):
+                if member.size > 64 * 1024 * 1024:
+                    raise ValueError('oversize native frontend chunk')
+                member_raw = package.extractfile(member).read()
+                native_hashes[name] = digest(member_raw)
             if name in required:
                 limit = len(expected[name]) if name in expected else 16 * 1024 * 1024
                 if not member.isreg() or member.size > limit:
                     raise ValueError(f'archive type/size mismatch: {name}')
-                found[name] = package.extractfile(member).read()
+                found[name] = member_raw if member_raw is not None else package.extractfile(member).read()
                 if name in expected and found[name] != expected[name]:
                     raise ValueError(f'archive source mismatch: {name}')
     if required - found.keys():
         raise ValueError(f'archive missing payload: {sorted(required - found.keys())}')
     if json.loads(found['archipelago-runtime/RELEASE-PAYLOAD.json']) != declaration(root, version, commit):
         raise ValueError('runtime hash/version/source declaration mismatch')
-    info = dict(line.split('=', 1) for line in found['aiui/BUILD-INFO'].decode().splitlines() if '=' in line)
-    if info.get('commit') != commit or info.get('base_path') != '/aiui/':
-        raise ValueError('AIUI source/base-path mismatch')
+    if native:
+        check_native_ui_info(json.loads(found['NATIVE-AIUI.json']), commit, native_hashes)
+    else:
+        info = dict(line.split('=', 1) for line in found['aiui/BUILD-INFO'].decode().splitlines() if '=' in line)
+        if info.get('commit') != commit or info.get('base_path') != '/aiui/':
+            raise ValueError('AIUI source/base-path mismatch')
 
 
 def check_native(path, architecture='x86_64'):
@@ -421,7 +460,7 @@ def check_companion(root):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('stage', 'archive', 'native', 'companion', 'source', 'production', 'production-iso', 'build'))
+    parser.add_argument('action', choices=('stage', 'archive', 'native', 'companion', 'source', 'production', 'production-iso', 'build', 'ui'))
     parser.add_argument('path', nargs='?', type=Path)
     parser.add_argument('--root', type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument('--version')
@@ -442,6 +481,10 @@ def main():
             if not args.path or not args.version or not args.commit:
                 parser.error('stage/archive require path, --version and --commit')
             (stage if args.action == 'stage' else check_archive)(args.root, args.path, args.version, args.commit)
+        elif args.action == 'ui':
+            if not args.path or not args.commit:
+                parser.error('ui requires path and --commit')
+            check_ui(args.root, args.path, args.commit)
         elif args.action == 'source':
             print(check_source(args.root, args.version))
         elif args.action == 'native':

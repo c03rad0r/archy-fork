@@ -223,7 +223,7 @@
     </div>
 
     <!-- Permissions dialog -->
-    <Teleport to="body">
+    <Teleport defer :to="uiTeleportTarget()">
       <div v-if="pendingInstall" class="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
         <div class="w-full max-w-sm mx-4 rounded-2xl bg-[#0a0a0a] border border-white/10 p-5 space-y-4">
           <h4 class="text-sm font-bold text-white/90">Plugin Permissions</h4>
@@ -269,8 +269,10 @@
 </template>
 
 <script setup lang="ts">
+import { uiTeleportTarget } from '@aiui/app/runtime'
+
 import { ref, onMounted } from 'vue'
-import { usePluginMarketplaceStore, type RegistryPlugin, type PluginPermission } from '@/stores/pluginMarketplace'
+import { usePluginMarketplaceStore, type RegistryPlugin, type PluginPermission } from '@aiui/app/stores/pluginMarketplace'
 import PluginSettingsForm from './PluginSettingsForm.vue'
 
 type Tab = 'discover' | 'installed' | 'import' | 'dev'

@@ -21,32 +21,59 @@ pub struct PeersFile {
 }
 
 const PEERS_FILE: &str = "peers.json";
+static PEERS_WRITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 pub async fn load_peers(data_dir: &Path) -> Result<Vec<KnownPeer>> {
     let path = data_dir.join(PEERS_FILE);
-    if !path.exists() {
-        return Ok(Vec::new());
+    match fs::symlink_metadata(&path).await {
+        Ok(meta) => anyhow::ensure!(
+            meta.is_file(),
+            "Peer store is not a regular file; preserved"
+        ),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error).context("Failed to inspect peers file"),
     }
-    let content = fs::read_to_string(&path)
-        .await
-        .context("Failed to read peers file")?;
-    let file: PeersFile = serde_json::from_str(&content).unwrap_or_default();
+    let content = fs::read(&path).await.context("Failed to read peers file")?;
+    let file: PeersFile =
+        serde_json::from_slice(&content).context("Invalid peers file; existing data preserved")?;
     Ok(file.peers)
 }
 
 pub async fn save_peers(data_dir: &Path, peers: &[KnownPeer]) -> Result<()> {
-    let path = data_dir.join(PEERS_FILE);
+    let _guard = PEERS_WRITE.lock().await;
+    // Even an explicit replacement must not silently erase a damaged store.
+    load_peers(data_dir).await?;
+    save_peers_locked(data_dir, peers).await
+}
+
+async fn save_peers_locked(data_dir: &Path, peers: &[KnownPeer]) -> Result<()> {
+    use tokio::io::AsyncWriteExt;
     fs::create_dir_all(data_dir)
         .await
         .context("Failed to create data dir")?;
-    let file = PeersFile {
+    let path = data_dir.join(PEERS_FILE);
+    let temporary = data_dir.join(format!(".peers-{}", uuid::Uuid::new_v4()));
+    let content = serde_json::to_vec_pretty(&PeersFile {
         peers: peers.to_vec(),
-    };
-    let content = serde_json::to_string_pretty(&file).context("Failed to serialize peers")?;
-    fs::write(&path, content)
-        .await
-        .context("Failed to write peers file")?;
-    Ok(())
+    })?;
+    let result = async {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temporary)
+            .await?;
+        file.write_all(&content).await?;
+        file.sync_all().await?;
+        fs::rename(&temporary, &path).await?;
+        fs::File::open(data_dir).await?.sync_all().await?;
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary).await;
+    }
+    result.context("Failed to atomically save peers")
 }
 
 pub async fn add_peer(data_dir: &Path, peer: KnownPeer) -> Result<Vec<KnownPeer>> {
@@ -57,11 +84,12 @@ pub async fn add_peer(data_dir: &Path, peer: KnownPeer) -> Result<Vec<KnownPeer>
     if is_own_pubkey(data_dir, &peer.pubkey).await {
         return load_peers(data_dir).await;
     }
+    let _guard = PEERS_WRITE.lock().await;
     let mut peers = load_peers(data_dir).await?;
     let exists = peers.iter().any(|p| p.pubkey == peer.pubkey);
     if !exists {
         peers.push(peer);
-        save_peers(data_dir, &peers).await?;
+        save_peers_locked(data_dir, &peers).await?;
     }
     Ok(peers)
 }
@@ -81,15 +109,86 @@ async fn is_own_pubkey(data_dir: &Path, candidate: &str) -> bool {
 }
 
 pub async fn remove_peer(data_dir: &Path, pubkey: &str) -> Result<Vec<KnownPeer>> {
+    let _guard = PEERS_WRITE.lock().await;
     let mut peers = load_peers(data_dir).await?;
     peers.retain(|p| p.pubkey != pubkey);
-    save_peers(data_dir, &peers).await?;
+    save_peers_locked(data_dir, &peers).await?;
     Ok(peers)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn security_concurrent_peer_additions_and_removals_preserve_unrelated_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut initial = vec![make_peer("keep", "keep.onion")];
+        for n in 0..16 {
+            initial.push(make_peer(&format!("remove-{n}"), "old.onion"));
+        }
+        save_peers(dir.path(), &initial).await.unwrap();
+        let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(33));
+        let mut tasks = tokio::task::JoinSet::new();
+        for n in 0..16 {
+            for removing in [false, true] {
+                let root = dir.path().to_owned();
+                let barrier = barrier.clone();
+                tasks.spawn(async move {
+                    barrier.wait().await;
+                    if removing {
+                        remove_peer(&root, &format!("remove-{n}")).await
+                    } else {
+                        add_peer(&root, make_peer(&format!("new-{n}"), "new.onion")).await
+                    }
+                });
+            }
+        }
+        barrier.wait().await;
+        while let Some(result) = tasks.join_next().await {
+            result.unwrap().unwrap();
+        }
+        let peers = load_peers(dir.path()).await.unwrap();
+        assert_eq!(peers.len(), 17);
+        assert!(peers.iter().any(|p| p.pubkey == "keep"));
+        assert!(peers.iter().all(|p| !p.pubkey.starts_with("remove-")));
+        for n in 0..16 {
+            assert!(peers.iter().any(|p| p.pubkey == format!("new-{n}")));
+        }
+    }
+
+    #[tokio::test]
+    async fn security_corrupt_peer_inventory_is_never_replaced_by_mutation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(PEERS_FILE);
+        std::fs::write(&path, b"damaged peer inventory").unwrap();
+        assert!(load_peers(dir.path()).await.is_err());
+        assert!(add_peer(dir.path(), make_peer("new", "new.onion"))
+            .await
+            .is_err());
+        assert!(remove_peer(dir.path(), "old").await.is_err());
+        assert!(save_peers(dir.path(), &[]).await.is_err());
+        assert_eq!(std::fs::read(path).unwrap(), b"damaged peer inventory");
+    }
+
+    #[tokio::test]
+    async fn security_peer_replacement_keeps_existing_readers_on_complete_old_bytes() {
+        use std::io::Read;
+        let dir = tempfile::tempdir().unwrap();
+        save_peers(dir.path(), &[make_peer("keep", "keep.onion")])
+            .await
+            .unwrap();
+        let path = dir.path().join(PEERS_FILE);
+        let original = std::fs::read(&path).unwrap();
+        let mut retained = std::fs::File::open(&path).unwrap();
+        add_peer(dir.path(), make_peer("new", "new.onion"))
+            .await
+            .unwrap();
+        let mut observed = Vec::new();
+        retained.read_to_end(&mut observed).unwrap();
+        assert_eq!(observed, original);
+        assert_eq!(load_peers(dir.path()).await.unwrap().len(), 2);
+    }
 
     fn make_peer(pubkey: &str, onion: &str) -> KnownPeer {
         KnownPeer {

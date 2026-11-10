@@ -1,0 +1,17 @@
+[Unit]
+Description=Archipelago enforced application container profiles
+After=apparmor.service
+Before=archipelago.service podman.service docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/python3 -I -B /usr/libexec/archipelago-app-profiles
+User=root
+Group=root
+UMask=0077
+TimeoutStartSec=180
+# Profiles stay enforced when the unit stops.
+
+[Install]
+WantedBy=multi-user.target

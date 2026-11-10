@@ -58,3 +58,5 @@ pub fn spawn_metrics_collector(
         }
     });
 }
+
+pub(crate) mod telemetry_store;

@@ -55,6 +55,21 @@ impl RpcHandler {
     pub(super) fn dispatch<'a>(
         self: &'a Arc<Self>,
         method: &'a str,
+        mut params: Option<serde_json::Value>,
+        session_token: &'a Option<String>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<serde_json::Value>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            self.enforce_fresh_authorization(method, &mut params, session_token)
+                .await?;
+            self.dispatch_authorized(method, params, session_token)
+                .await
+        })
+    }
+
+    pub(super) fn dispatch_authorized<'a>(
+        self: &'a Arc<Self>,
+        method: &'a str,
         params: Option<serde_json::Value>,
         session_token: &'a Option<String>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<serde_json::Value>> + Send + 'a>>
@@ -85,6 +100,8 @@ impl RpcHandler {
             "server.get-state" => self.handle_server_get_state().await,
             "health" => self.handle_health().await,
             "auth.login" => self.handle_auth_login(params).await,
+            "auth.reauthenticate" => self.handle_reauthenticate(params, session_token).await,
+            "security.rotate-app-admin" => self.handle_security_rotate_app_admin(params).await,
             "auth.logout" => self.handle_auth_logout().await,
             "auth.changePassword" => {
                 self.handle_auth_change_password(params, session_token)
@@ -179,8 +196,8 @@ impl RpcHandler {
 
             // TOTP 2FA
             "auth.totp.setup.begin" => self.handle_totp_setup_begin(params).await,
-            "auth.totp.setup.confirm" => self.handle_totp_setup_confirm(params).await,
-            "auth.totp.disable" => self.handle_totp_disable(params).await,
+            "auth.totp.setup.confirm" => self.handle_totp_setup_confirm(params, session_token).await,
+            "auth.totp.disable" => self.handle_totp_disable(params, session_token).await,
             "auth.totp.status" => self.handle_totp_status().await,
             "auth.login.totp" => self.handle_login_totp(params, session_token).await,
             "auth.login.backup" => self.handle_login_backup(params, session_token).await,
@@ -244,7 +261,7 @@ impl RpcHandler {
             "identity.list" => self.handle_identity_list(params).await,
             "identity.capabilities" => Ok(serde_json::json!({"import_nostr":true})),
             "identity.import-nostr" => self.handle_identity_import_nostr(params).await,
-            "identity.create" => self.handle_identity_create(params).await,
+            "identity.create" => self.handle_identity_create(params, session_token).await,
             "identity.get" => self.handle_identity_get(params).await,
             "identity.delete" => self.handle_identity_delete(params).await,
             "identity.set-default" => self.handle_identity_set_default(params).await,

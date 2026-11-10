@@ -60,8 +60,10 @@ your server's remote console and virtual installation media.
    into the USB filesystem. For a remotely managed server, attach the ISO as
    virtual installation media instead. This is a raw `.iso`; no decompression
    is needed.
-4. **Boot the server from that media.** Disable Secure Boot for this installer
-   and follow the console installation prompts. **Installation erases the
+4. **Boot the server from that media** and follow the console installation
+   prompts. The next image recipe preserves Debian’s signed shim/GRUB/kernel
+   chain; Secure Boot compatibility must be verified for the selected image
+   and firmware. Previously published images retain their own boot requirements. **Installation erases the
    selected target disk**, so back up its contents and check the disk selection
    carefully.
 5. **Remove/eject the installation media and boot from the installed disk.**

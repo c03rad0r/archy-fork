@@ -37,6 +37,24 @@ pub fn ensure_generated_secrets(secrets_dir: &Path, manifest: &AppManifest) -> R
     }
     fs::create_dir_all(secrets_dir)
         .with_context(|| format!("creating secrets dir {}", secrets_dir.display()))?;
+    if crate::container::app_admin::supported(&manifest.app.id) {
+        let target = if manifest.app.id == "photoprism" {
+            "/photoprism/storage"
+        } else {
+            "/var/lib/grafana"
+        };
+        let volume = manifest
+            .app
+            .volumes
+            .iter()
+            .find(|volume| volume.target == target)
+            .context("Missing persistent administrator app volume")?;
+        crate::container::app_admin::initial_password(
+            secrets_dir,
+            Path::new(&volume.source),
+            &manifest.app.id,
+        )?;
+    }
     for gs in specs {
         ensure_one(secrets_dir, gs).with_context(|| format!("generating secret '{}'", gs.name))?;
     }

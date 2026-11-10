@@ -244,6 +244,15 @@ function isCurrentFrame(frame: EventTarget | null): frame is HTMLIFrameElement {
 async function handleIframeLoad(event: Event) {
   const frame = event.currentTarget
   if (!isCurrentFrame(frame)) return
+  try {
+    const doc = frame.contentDocument
+    if (doc?.head && !doc.getElementById('archy-frame-scrollbars')) {
+      const style = doc.createElement('style')
+      style.id = 'archy-frame-scrollbars'
+      style.textContent = 'html, body, body * { scrollbar-width: none !important; } ::-webkit-scrollbar { display: none !important; width: 0; height: 0; }'
+      doc.head.appendChild(style)
+    }
+  } catch { /* Cross-origin apps own their document styles. */ }
   const generation = focusGeneration
   emit('iframeLoad')
   if (!props.visible) return

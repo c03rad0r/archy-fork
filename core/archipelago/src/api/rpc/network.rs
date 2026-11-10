@@ -2,25 +2,11 @@
 
 use super::RpcHandler;
 use crate::container::docker_packages;
-use crate::{identity, peers};
+use crate::identity;
 use anyhow::{Context, Result};
-use serde::{Deserialize, Serialize};
 use tokio::fs;
 
 const VISIBILITY_FILE: &str = "network_visibility";
-const REQUESTS_DIR: &str = "connection_requests";
-
-/// A pending connection request from another node.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct ConnectionRequest {
-    id: String,
-    from_did: String,
-    from_onion: String,
-    from_pubkey: String,
-    message: Option<String>,
-    created_at: String,
-}
-
 /// Node visibility levels for peer discovery.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NodeVisibility {
@@ -119,13 +105,27 @@ impl RpcHandler {
             .await
             .unwrap_or_default();
 
-        let req_msg = serde_json::json!({
+        anyhow::ensure!(
+            identity::did_key_from_pubkey_hex(to_pubkey)? == to_did,
+            "Invalid peer DID"
+        );
+        let node_identity =
+            identity::NodeIdentity::load_existing(&self.config.data_dir.join("identity")).await?;
+        let mut req_msg = serde_json::json!({
             "type": "connection_request",
             "from_did": my_did,
             "from_onion": my_onion,
             "from_pubkey": my_pubkey,
             "message": message,
         });
+        let request_id = crate::node_message::begin_connection_with_payload(
+            &self.config.data_dir,
+            to_pubkey,
+            to_onion,
+            Some(&req_msg),
+        )
+        .await?;
+        req_msg["request_id"] = serde_json::json!(request_id);
 
         let to_fips_npub =
             crate::federation::fips_npub_for_onion(&self.config.data_dir, to_onion).await;
@@ -134,30 +134,19 @@ impl RpcHandler {
             to_fips_npub.as_deref(),
             my_pubkey,
             &req_msg.to_string(),
-            None,
-            None,
-            None,
+            Some(node_identity.signing_key()),
+            Some(to_pubkey),
+            data.server_info.name.as_deref(),
             Some(&self.config.data_dir),
         )
         .await?;
 
-        // Also add them as a pending peer locally
-        let req = ConnectionRequest {
-            id: uuid::Uuid::new_v4().to_string(),
-            from_did: to_did.to_string(),
-            from_onion: to_onion.to_string(),
-            from_pubkey: to_pubkey.to_string(),
-            message,
-            created_at: chrono::Utc::now().to_rfc3339(),
-        };
-        self.save_request(&req).await?;
-
-        Ok(serde_json::json!({ "ok": true, "request_id": req.id }))
+        Ok(serde_json::json!({ "ok": true, "request_id": request_id }))
     }
 
     /// List pending connection requests.
     pub(super) async fn handle_network_list_requests(&self) -> Result<serde_json::Value> {
-        let requests = self.load_requests().await?;
+        let requests = crate::node_message::list_pending_requests(&self.config.data_dir).await?;
         Ok(serde_json::json!({ "requests": requests }))
     }
 
@@ -176,24 +165,8 @@ impl RpcHandler {
             .and_then(|v| v.as_str())
             .ok_or_else(|| anyhow::anyhow!("Missing required parameter: id"))?;
 
-        let requests = self.load_requests().await?;
-        let req = requests
-            .iter()
-            .find(|r| r.id == request_id)
-            .ok_or_else(|| anyhow::anyhow!("Request not found: {}", request_id))?
-            .clone();
-
-        // Add to known peers
-        let peer = peers::KnownPeer {
-            onion: req.from_onion.clone(),
-            pubkey: req.from_pubkey.clone(),
-            name: None,
-            added_at: Some(chrono::Utc::now().to_rfc3339()),
-        };
-        peers::add_peer(&self.config.data_dir, peer).await?;
-
-        // Remove the request
-        self.delete_request(request_id).await?;
+        let req =
+            crate::node_message::accept_pending_request(&self.config.data_dir, request_id).await?;
 
         // Notify the requester we've accepted so their UI auto-adds us and
         // clears its outbound pending row. Best-effort — if the peer is
@@ -254,7 +227,7 @@ impl RpcHandler {
             .and_then(|v| v.as_str())
             .ok_or_else(|| anyhow::anyhow!("Missing required parameter: id"))?;
 
-        self.delete_request(request_id).await?;
+        crate::node_message::reject_pending_request(&self.config.data_dir, request_id).await?;
         Ok(serde_json::json!({ "ok": true }))
     }
 
@@ -267,63 +240,5 @@ impl RpcHandler {
             Ok(s) => NodeVisibility::from_str(&s),
             Err(_) => NodeVisibility::Hidden,
         }
-    }
-
-    async fn requests_dir(&self) -> Result<std::path::PathBuf> {
-        let dir = self.config.data_dir.join(REQUESTS_DIR);
-        fs::create_dir_all(&dir)
-            .await
-            .context("Failed to create requests dir")?;
-        Ok(dir)
-    }
-
-    async fn save_request(&self, req: &ConnectionRequest) -> Result<()> {
-        let dir = self.requests_dir().await?;
-        let path = dir.join(format!("{}.json", req.id));
-        let json = serde_json::to_string_pretty(req).context("Failed to serialize request")?;
-        fs::write(&path, json)
-            .await
-            .context("Failed to write request")?;
-        Ok(())
-    }
-
-    async fn load_requests(&self) -> Result<Vec<ConnectionRequest>> {
-        let dir = self.requests_dir().await?;
-        let mut requests = Vec::new();
-        let mut entries = fs::read_dir(&dir).await?;
-        while let Some(entry) = entries.next_entry().await? {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("json") {
-                continue;
-            }
-            if let Ok(data) = fs::read(&path).await {
-                if let Ok(req) = serde_json::from_slice::<ConnectionRequest>(&data) {
-                    requests.push(req);
-                }
-            }
-        }
-        requests.sort_by(|a, b| a.created_at.cmp(&b.created_at));
-        Ok(requests)
-    }
-
-    async fn delete_request(&self, id: &str) -> Result<()> {
-        // Validate ID to prevent path traversal
-        if id.is_empty()
-            || id.len() > 128
-            || id.contains('/')
-            || id.contains('\\')
-            || id.contains("..")
-            || id.contains('\0')
-        {
-            anyhow::bail!("Invalid request ID");
-        }
-        let dir = self.requests_dir().await?;
-        let path = dir.join(format!("{}.json", id));
-        if path.exists() {
-            fs::remove_file(&path)
-                .await
-                .context("Failed to delete request")?;
-        }
-        Ok(())
     }
 }
