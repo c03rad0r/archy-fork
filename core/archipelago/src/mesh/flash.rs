@@ -2043,7 +2043,10 @@ mod flashing_regression_tests {
     #[test]
     fn accepts_v5_and_legacy_progress_without_out_of_range_percent() {
         for (line, expected) in [
-            ("Writing at 0x00001000 [======>       ]  42.3% 65536/154000 bytes", Some(42)),
+            (
+                "Writing at 0x00001000 [======>       ]  42.3% 65536/154000 bytes",
+                Some(42),
+            ),
             ("Writing at 0x00001000... (100 %)", Some(100)),
             ("Writing at 0x00001000 [============] 100.0%", Some(100)),
             ("hash verified", None),

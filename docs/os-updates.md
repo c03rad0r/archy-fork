@@ -150,3 +150,18 @@ grant, preservation, C01 power or clock/epoch checks.
 
 Detailed per-run receipts and current remaining gaps are recorded in the release
 work area's `OS-OTA-STATUS-INTEGRATION-20261103.md` integration report.
+
+## Fresh 2.1 image update authority
+
+The fresh-image host-policy provisioner disables and masks unattended APT writers,
+stock nftables flushing and the legacy Archipelago self-update service/timer.
+It removes only its marked snapshot build-source file, installs Debian runtime
+sources, disables periodic package mutation and automatic reboot, and records
+`reviewed-signed-D09` as package authority. D09 still requires its existing
+exclusive package-lock and competing-writer checks; these masks do not exclude
+an administrator's manual APT command or confer installation authority.
+
+No operator review cadence has been appointed. The image records
+`review_cadence: not-appointed`, rather than claiming automatic security patching.
+A signed reviewed D09 package transaction and its installed/postboot verification
+remain necessary. Existing nodes are not migrated by the offline helper.

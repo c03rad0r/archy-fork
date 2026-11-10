@@ -15,7 +15,9 @@ MASKED = ('apt-daily.timer', 'apt-daily-upgrade.timer', 'apt-daily.service',
           'archipelago-update.timer', 'archipelago-update.service', 'nftables.service')
 DEPENDENTS = ('NetworkManager.service', 'systemd-networkd.service', 'networking.service',
               'archipelago.service', 'nginx.service', 'ssh.service', 'sshd.service',
-              'archipelago-fips.service', 'archipelago-wg.service', 'tailscaled.service')
+              'archipelago-fips.service', 'archipelago-wg.service', 'tailscaled.service',
+              'ssh.socket', 'sshd.socket', 'podman.socket', 'docker.socket',
+              'nostr-relay.service', 'archipelago-first-boot-containers.service')
 BUILD_MARKER = b'# Archipelago image build sources\n'
 
 
@@ -46,12 +48,20 @@ def provision(root, payload):
     if values.get('ID', '').strip('"') != 'debian' or suite not in ('bookworm', 'trixie'):
         raise ValueError('only reviewed Debian suites are supported')
     keyring = root / 'usr/share/keyrings/debian-archive-keyring.gpg'
-    if not keyring.is_file() or not keyring.stat().st_size:
+    if not keyring.resolve().is_relative_to(root) or not keyring.is_file() or not keyring.stat().st_size:
         raise ValueError('Debian archive keyring required')
     ports = json.loads((payload / 'app-ports.json').read_text())
     files = firewall.render(ports)
     files['usr/libexec/archipelago-host-firewall'] = (payload / 'firewall.py').read_bytes()
     files['etc/systemd/system/archipelago-host-firewall.service'] = (payload / 'archipelago-host-firewall.service').read_bytes()
+    files['usr/libexec/archipelago-app-profiles'] = (payload / 'load-app-profiles.py').read_bytes()
+    files['etc/systemd/system/archipelago-app-profiles.service'] = (payload / 'archipelago-app-profiles.service').read_bytes()
+    for profile in sorted((payload / 'apparmor').iterdir()):
+        if profile.is_symlink() or not profile.is_file():
+            raise ValueError('invalid application profile asset')
+        files['usr/share/archipelago/apparmor/' + profile.name] = profile.read_bytes()
+    for unit in ('archipelago.service', 'podman.service', 'docker.service', 'archipelago-first-boot-containers.service'):
+        files['etc/systemd/system/' + unit + '.d/21-app-profiles.conf'] = b'[Unit]\nRequires=archipelago-app-profiles.service\nAfter=archipelago-app-profiles.service\n'
     dependency = b'[Unit]\nRequires=archipelago-host-firewall.service\nAfter=archipelago-host-firewall.service\n'
     for unit in DEPENDENTS:
         files['etc/systemd/system/' + unit + '.d/20-host-firewall.conf'] = dependency
@@ -82,6 +92,7 @@ Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
     }, indent=2) + '\n').encode()
     links = {'etc/systemd/system/' + name: '/dev/null' for name in MASKED}
     links['etc/systemd/system/multi-user.target.wants/archipelago-host-firewall.service'] = '../archipelago-host-firewall.service'
+    links['etc/systemd/system/multi-user.target.wants/archipelago-app-profiles.service'] = '../archipelago-app-profiles.service'
     # Validate every destination before writing anything; no foreign overwrite.
     for name, contents in files.items():
         path = checked_path(root, name)

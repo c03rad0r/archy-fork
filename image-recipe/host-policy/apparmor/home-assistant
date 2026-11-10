@@ -1,0 +1,23 @@
+# Archipelago application container baseline v1.
+# Names are manifest-bound. OCI mount/capability/seccomp isolation remains required.
+profile home-assistant flags=(attach_disconnected,mediate_deleted) {
+  network,
+  capability,
+  file,
+  umount,
+  signal,
+  ptrace (read, trace, readby, tracedby) peer=home-assistant,
+  deny mount,
+  deny /proc/sys/** wklx,
+  deny /proc/sysrq-trigger rwklx,
+  deny /proc/kcore rwklx,
+  deny /proc/keys rwklx,
+  deny /sys/** wklx,
+  deny /sys/kernel/security/** rwklx,
+  # Host identity, wallets and control keys never belong in application mounts.
+  deny /var/lib/archipelago/identity/** rwklx,
+  deny /var/lib/archipelago/wallets/** rwklx,
+  deny /etc/archipelago/** rwklx,
+  deny /root/.ssh/** rwklx,
+  deny /home/archipelago/.ssh/** rwklx,
+}

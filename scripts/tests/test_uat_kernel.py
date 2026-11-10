@@ -190,7 +190,7 @@ class KernelTests(unittest.TestCase):
 
     def test_both_recipes_order_exact_policy_before_upgrade(self):
         text = (SCRIPTS.parent / 'image-recipe/_archived/build-auto-installer-iso.sh').read_text()
-        docker = text[text.index('FROM debian:trixie'):text.index('# Strip docs, man pages')]
+        docker = text[text.index('FROM docker.io/library/debian:trixie@sha256:'):text.index('# Strip docs, man pages')]
         self.assertLess(docker.index('uat_kernel.py prepare'), docker.index('-y full-upgrade'))
         self.assertIn('"$LINUX_IMAGE_PKG"', docker)
         self.assertIn('LINUX_IMAGE_PKG="$UAT_KERNEL_SPEC"', text)
@@ -208,7 +208,7 @@ class KernelTests(unittest.TestCase):
 
     def test_actual_builder_cli_pin_cannot_be_inherited_or_defaulted(self):
         builder = SCRIPTS.parent / 'image-recipe/_archived/build-auto-installer-iso.sh'
-        prefix = builder.read_text().split('# ── Sequential build numbering', 1)[0]
+        prefix = builder.read_text().split('# Every build starts from explicitly reviewed input bytes', 1)[0]
         bundle = self.root / 'oci'; bundle.mkdir(); (bundle / 'BUNDLE.json').write_text('{}')
         path = self.root / 'pin.json'; path.write_text(json.dumps(self.pin))
         def invoke(args, **env):

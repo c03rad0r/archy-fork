@@ -21,6 +21,7 @@ from pathlib import Path
 parser=argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--receipt',type=Path,required=True)
 parser.add_argument('--apparmor-profile',required=True,help='already loaded profile; never loaded or replaced by this probe')
+parser.add_argument('--policy-source',type=Path,help='load exact selected application policy only into a new disposable AppArmor namespace')
 args=parser.parse_args()
 REPORT=args.receipt
 PROFILE=args.apparmor_profile
@@ -43,6 +44,8 @@ def capture(argv,env=None,timeout=45):
         result={'returncode':None,'timeout':timeout,'stdout':txt(e.stdout)[-12000:],'stderr':txt(e.stderr)[-12000:]}
     result['elapsed']=time.time()-started; report['commands'].append({'argv':argv,**result}); return result
 cleanup_failed=False
+policy_namespace=None
+original_profile=PROFILE
 try:
     work=Path(tempfile.mkdtemp(prefix='archy-private-confinement-'))
     try:
@@ -62,14 +65,30 @@ try:
         if built['returncode']!=0: raise RuntimeError('direct syscall fixture compile failed')
         report['syscall_fixture_source']=source.read_text()
         report['rootfs_inputs']['direct-syscall-fixture']={'sha256':hashlib.sha256((root/'bin/uname-probe').read_bytes()).hexdigest(),'target':'bin/uname-probe'}
+        if args.policy_source:
+            policy=args.policy_source.resolve()
+            report['policy_source_sha256']=hashlib.sha256(policy.read_bytes()).hexdigest()
+            namespace='archy-probe-'+uuid.uuid4().hex
+            policy_namespace=Path('/sys/kernel/security/apparmor/policy/namespaces')/namespace
+            policy_namespace.mkdir()
+            loaded=capture(['/usr/sbin/apparmor_parser','--add','--skip-cache','-n',namespace,str(policy)])
+            if loaded['returncode']!=0: raise RuntimeError('isolated application policy load failed')
+            PROFILE=original_profile
+            report['policy_namespace']=namespace
+            for directory in ('etc/archipelago','data'):
+                (root/directory).mkdir(parents=True,exist_ok=True)
+            (root/'etc/archipelago/probe-secret').write_text('synthetic secret')
+            (root/'data/probe').write_text('application data')
         profiles=Path('/sys/kernel/security/apparmor/profiles').read_text().splitlines()
-        report['apparmor_selected_profile_enforced']=PROFILE+' (enforce)' in profiles
+        report['apparmor_selected_profile_enforced']=((':'+namespace+':'+PROFILE if args.policy_source else PROFILE)+' (enforce)') in profiles
         config=work/'containers.conf'; config.write_text('[engine]\ncgroup_manager="cgroupfs"\nevents_logger="file"\nlock_type="file"\nhooks_dir=[]\n')
         deny=work/'deny-uname.json'; deny.write_text(json.dumps({'defaultAction':'SCMP_ACT_ALLOW','syscalls':[{'names':['uname'],'action':'SCMP_ACT_ERRNO','errnoRet':1}]}))
         env=os.environ.copy()
         for key in ['CONTAINER_HOST','CONTAINER_CONNECTION','DOCKER_HOST','CONTAINERS_CONF','CONTAINERS_CONF_OVERRIDE','CONTAINERS_STORAGE_CONF','STORAGE_DRIVER']: env.pop(key,None)
         env.update(CONTAINERS_CONF=str(config),LC_ALL='C')
         base=['podman','--remote=false','--root',str(work/'store'),'--runroot',str(work/'runroot'),'--tmpdir',str(work/'tmp'),'--storage-driver=vfs','--cgroup-manager=cgroupfs','--events-backend=file']
+        if args.policy_source:
+            base=['aa-exec','-p',':'+namespace+'://unconfined','--',*base]
         def run(options,command):
             global cleanup_failed
             name='archy-confinement-'+uuid.uuid4().hex
@@ -91,6 +110,15 @@ try:
         report['checks']['existing_apparmor_profile_attached']=label['returncode']==0 and PROFILE in label['stdout'].split(' (')[0].split('//&') and report['apparmor_selected_profile_enforced']
         report['apparmor_kernel_label']=label['stdout'].strip()
         report['apparmor_scope']='Existing generic enforced profile attachment only; no Archipelago app policy or negative-access qualification'
+        if args.policy_source:
+            positive=run(['--security-opt=apparmor='+PROFILE],['/bin/cat','/data/probe'])
+            control=run([],['/bin/cat','/etc/archipelago/probe-secret'])
+            negative=run(['--security-opt=apparmor='+PROFILE],['/bin/cat','/etc/archipelago/probe-secret'])
+            report['checks']['application_data_read']=positive['returncode']==0 and positive['stdout']=='application data'
+            report['checks']['secret_read_control']=control['returncode']==0 and control['stdout']=='synthetic secret'
+            report['checks']['application_profile_denies_control_secret']=negative['returncode'] not in (0,None) and 'Permission denied' in negative['stderr']
+            report['apparmor_scope']='Exact selected application baseline in disposable namespace: positive data and denied control-secret access; not full application-image compatibility'
+            report['apparmor_positive_qualified']=all(report['checks'].values())
         missing=run(['--security-opt=apparmor=archipelago-probe-not-installed'],['/bin/true'])
         report['checks']['missing_apparmor_refuses']=missing['returncode'] not in (None,0) and 'apparmor' in missing['stderr'].lower()
         report['checks']['probe_completed']=True
@@ -102,6 +130,13 @@ try:
             report['private_workdir_removed']=not work.exists()
 except Exception as e:
     report['checks']['probe_completed']=False; report['error']=repr(e)
+if policy_namespace is not None:
+    try:
+        policy_namespace.rmdir()
+        report['policy_namespace_removed']=True
+    except OSError as error:
+        report['checks']['policy_namespace_removed']=False
+        report['cleanup_error']=str(error)
 report['finished']=time.time(); report['passed']=all(report['checks'].values())
 with REPORT.open('x') as output:
     json.dump(report,output,indent=2); output.write('\n')

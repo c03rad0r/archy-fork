@@ -5,15 +5,8 @@
 # This creates an ISO that automatically installs to the internal disk
 # with minimal user interaction - similar to StartOS experience.
 #
-# CRITICAL: This script CAPTURES the LIVE SERVER state by default.
-# Set DEV_SERVER to point to your development server.
-#
-# Usage: 
-#   DEV_SERVER=archipelago@192.0.2.10 ./build-auto-installer-iso.sh
-#   OR just: ./build-auto-installer-iso.sh (uses default server)
-#
-# To build from source instead:
-#   BUILD_FROM_SOURCE=1 ./build-auto-installer-iso.sh
+# Requires --source-ref <full reviewed commit> and --input-manifest <JSON>.
+# Inputs are verified before host/build operations. No live-node captures.
 #
 # Features:
 # - Pre-built root filesystem (no network needed during install)
@@ -48,8 +41,12 @@ set -e
 # signed wrappers do not pass this option and retain their existing byte gates.
 UAT_OCI=""
 UAT_KERNEL=""
+INPUT_MANIFEST=""
+SOURCE_REF=""
 while [ "$#" -gt 0 ]; do
     case "$1" in
+        --input-manifest) [ "$#" -ge 2 ] && [ -z "$INPUT_MANIFEST" ] || exit 2; INPUT_MANIFEST="$2"; shift 2 ;;
+        --source-ref) [ "$#" -ge 2 ] && [ -z "$SOURCE_REF" ] || exit 2; SOURCE_REF="$2"; shift 2 ;;
         --unsigned-uat-oci)
             [ "$#" -ge 2 ] && [ -z "$UAT_OCI" ] && [ -f "$2/BUNDLE.json" ] || exit 2
             UAT_OCI="$2"; shift 2 ;;
@@ -79,21 +76,12 @@ if [ -n "$UAT_KERNEL" ]; then
     UAT_KERNEL_SPEC=$(python3 "$SCRIPT_DIR/../../scripts/uat_kernel.py" validate "$UAT_KERNEL" --architecture "$UAT_DEB_ARCH")
 fi
 
-# ── Sequential build numbering ─────────────────────────────────────────
-# Increments on each build. Users see this in UI (Settings, sidebar).
-# Counter persists in /opt/archipelago/build-counter (on build machine).
-BUILD_COUNTER_FILE="/opt/archipelago/build-counter"
-if [ -f "$BUILD_COUNTER_FILE" ]; then
-    BUILD_NUM=$(( $(cat "$BUILD_COUNTER_FILE") + 1 ))
-else
-    BUILD_NUM=1
-fi
-echo "$BUILD_NUM" | sudo tee "$BUILD_COUNTER_FILE" > /dev/null 2>/dev/null || BUILD_NUM=1
-GIT_SHORT=$(cd "$SCRIPT_DIR/.." && git rev-parse --short HEAD 2>/dev/null || echo "dev")
-# Version format: major.minor.patch-prerelease (semver)
-# Read version from Cargo.toml (single source of truth)
-BUILD_VERSION=$(grep '^version' "$SCRIPT_DIR/../../core/archipelago/Cargo.toml" 2>/dev/null | head -1 | sed 's/version = "//;s/"//' || echo "0.0.0")
-echo "Build #${BUILD_NUM} (${BUILD_VERSION}, commit ${GIT_SHORT})"
+# Every build starts from explicitly reviewed input bytes and an immutable source.
+[ -n "$INPUT_MANIFEST" ] && [ -n "$SOURCE_REF" ] || {
+    echo 'Required: --source-ref <full commit> --input-manifest <reviewed JSON>' >&2; exit 2;
+}
+BUILD_VERSION=$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$SCRIPT_DIR/../../core/archipelago/Cargo.toml" | head -1)
+GIT_SHORT=${SOURCE_REF:0:12}
 
 # Architecture-dependent variables
 case "$ARCH" in
@@ -108,7 +96,7 @@ case "$ARCH" in
         GRUB_TARGET="x86_64-efi"
         GRUB_BIOS_TARGET="i386-pc"
         CONTAINER_PLATFORM="linux/amd64"
-        LIB_DIR="${LIB_DIR}"
+        LIB_DIR="x86_64-linux-gnu"
         ;;
     arm64|aarch64)
         ARCH="arm64"
@@ -135,6 +123,16 @@ WORK_DIR="$SCRIPT_DIR/build/auto-installer"
 OUTPUT_DIR="$SCRIPT_DIR/results"
 ROOTFS_DIR="$WORK_DIR/rootfs"
 INSTALLER_DIR="$WORK_DIR/installer"
+mkdir -p "$WORK_DIR"
+INPUT_STAGE=$(mktemp -d "$WORK_DIR/input-stage.XXXXXX")
+rmdir "$INPUT_STAGE"
+python3 "$SCRIPT_DIR/../../scripts/image_inputs.py" --manifest "$INPUT_MANIFEST" \
+    --source-ref "$SOURCE_REF" --repo "$SCRIPT_DIR/../.." --architecture "$DEB_ARCH" --stage "$INPUT_STAGE"
+mkdir "$INPUT_STAGE/source"
+tar -xf "$INPUT_STAGE/source.tar" -C "$INPUT_STAGE/source" image-recipe/host-policy
+BUILD_NUM=$(cat "$INPUT_STAGE/build-number")
+export SOURCE_DATE_EPOCH=$(cat "$INPUT_STAGE/source-date-epoch")
+echo "Build #$BUILD_NUM ($BUILD_VERSION, commit $SOURCE_REF)"
 
 if [ "$UNBUNDLED" = "1" ]; then
     echo "╔════════════════════════════════════════════════════════════════╗"
@@ -190,34 +188,10 @@ check_tools() {
     if [ -n "$missing" ]; then
         echo "Missing required tools:$missing"
 
-        if [ "$can_install" = true ]; then
-            echo "   Auto-installing missing dependencies..."
-            apt-get update -qq
-
-            if [[ "$missing" == *"xorriso"* ]]; then
-                apt-get install -y xorriso
-            fi
-            if [[ "$missing" == *"mksquashfs"* ]]; then
-                apt-get install -y squashfs-tools
-            fi
-            if [[ "$missing" == *"isolinux"* ]]; then
-                apt-get install -y isolinux syslinux-common
-            fi
-
-            if [[ "$missing" == *"docker-or-podman"* ]]; then
-                echo "   Installing podman..."
-                apt-get install -y podman
-                CONTAINER_CMD="podman"
-            fi
-
-            echo "   Dependencies installed successfully!"
-        else
-            echo "   Install with: sudo apt install xorriso squashfs-tools isolinux podman"
-            echo "   Or run this script with sudo to auto-install"
-            exit 1
-        fi
+        echo "Install the reviewed builder prerequisites before running this recipe." >&2
+        exit 1
     fi
-    
+
     # Re-check after potential installation
     if command -v docker >/dev/null 2>&1; then
         CONTAINER_CMD="docker"
@@ -233,33 +207,14 @@ check_tools() {
     # Fix root podman D-Bus issue (sd-bus: Transport endpoint is not connected)
     # When running as sudo, systemd cgroup manager can't reach the user D-Bus session.
     if [ "$CONTAINER_CMD" = "podman" ] && [ "$(id -u)" = "0" ]; then
-        if ! $CONTAINER_CMD run --rm debian:trixie true 2>/dev/null; then
+        if ! $CONTAINER_CMD run --rm docker.io/library/debian:trixie@sha256:9c6e381421d0f48d1b8133e573f33c185ee16cbf505eda9c4a8a4791b25ea8a6 true 2>/dev/null; then
             echo "   Root podman D-Bus issue detected, using cgroupfs manager"
             CONTAINER_CMD="podman --cgroup-manager=cgroupfs"
         fi
     fi
 
-    # Ensure insecure registry config for Archipelago app registries that are
-    # intentionally served over HTTP during ISO builds. Rootless podman reads
-    # the per-user config dir; only root can write /etc. Never fatal — the
-    # node may already carry this config.
-    if [[ "$CONTAINER_CMD" == podman* ]]; then
-        if [ "$(id -u)" = "0" ]; then
-            REGCONF_DIR="/etc/containers/registries.conf.d"
-        else
-            REGCONF_DIR="${HOME}/.config/containers/registries.conf.d"
-        fi
-        if mkdir -p "$REGCONF_DIR" 2>/dev/null && cat > "$REGCONF_DIR/archipelago.conf" 2>/dev/null <<'REGCONF'
-[[registry]]
-location = "source.archipelago-foundation.org"
-insecure = true
-REGCONF
-        then
-            :
-        else
-            echo "   ⚠️  Could not write $REGCONF_DIR/archipelago.conf — assuming registry config already present"
-        fi
-    fi
+    # Registry TLS verification is never disabled by this builder.
+
 }
 
 check_tools
@@ -268,17 +223,11 @@ mkdir -p "$WORK_DIR"
 cp "$SCRIPT_DIR/../../scripts/kernel-security.py" "$WORK_DIR/kernel-security.py"
 cp "$SCRIPT_DIR/../../scripts/secure_boot.py" "$WORK_DIR/secure_boot.py"
 cp "$SCRIPT_DIR/../../scripts/uat_kernel.py" "$WORK_DIR/uat_kernel.py"
+cp "$SCRIPT_DIR/../configs/build-snapshot-sources.sh" "$WORK_DIR/build-snapshot-sources.sh"
+cp "$INPUT_STAGE/artifacts/fips.deb" "$INPUT_STAGE/artifacts/tailscale.deb" "$WORK_DIR/"
+
 if [ -n "$UAT_KERNEL" ]; then cp "$UAT_KERNEL" "$WORK_DIR/uat-kernel.json"; else : > "$WORK_DIR/uat-kernel.json"; fi
 mkdir -p "$OUTPUT_DIR"
-
-container_pull() {
-    local image="$1"
-    if [[ "$CONTAINER_CMD" == podman* && "$image" == source.archipelago-foundation.org/* ]]; then
-        $CONTAINER_CMD pull --tls-verify=false --platform "$CONTAINER_PLATFORM" "$image"
-    else
-        $CONTAINER_CMD pull --platform "$CONTAINER_PLATFORM" "$image"
-    fi
-}
 
 # =============================================================================
 # STEP 1: Build complete root filesystem using Docker
@@ -287,6 +236,7 @@ echo "📦 Step 1: Building root filesystem..."
 
 ROOTFS_TAR="$WORK_DIR/archipelago-rootfs.tar"
 ROOTFS_STAMP="$WORK_DIR/archipelago-rootfs.recipe.sha256"
+ROOTFS_DIGEST="$WORK_DIR/archipelago-rootfs.payload.sha256"
 
 # The cached rootfs must be invalidated when its recipe changes: a stale
 # archipelago-rootfs.tar on the build machine shipped ISOs with NO
@@ -302,10 +252,13 @@ RECIPE_HASH=$(
         cat "$WORK_DIR/secure_boot.py"
         cat "$WORK_DIR/uat_kernel.py"
         cat "$WORK_DIR/uat-kernel.json"
+        cat "$INPUT_STAGE/inputs.json"
+        cat "$WORK_DIR/build-snapshot-sources.sh"
+        find "$INPUT_STAGE/source/image-recipe/host-policy" -type f ! -path "*/__pycache__/*" -print0 | sort -z | xargs -0 sha256sum
     } | sha256sum | cut -d' ' -f1
 )
 
-if [ ! -f "$ROOTFS_TAR" ] || [ "${1:-}" == "--rebuild" ] || [ "$(cat "$ROOTFS_STAMP" 2>/dev/null)" != "$RECIPE_HASH" ]; then
+if [ ! -f "$ROOTFS_TAR" ] || [ "$(sha256sum "$ROOTFS_TAR" 2>/dev/null | cut -d' ' -f1)" != "$(cat "$ROOTFS_DIGEST" 2>/dev/null)" ] || [ "${1:-}" == "--rebuild" ] || [ "$(cat "$ROOTFS_STAMP" 2>/dev/null)" != "$RECIPE_HASH" ]; then
     echo "   Using Docker to create Debian root filesystem..."
     
     # Create a Dockerfile for building the rootfs
@@ -326,45 +279,8 @@ if [ ! -f "$ROOTFS_TAR" ] || [ "${1:-}" == "--rebuild" ] || [ "$(cat "$ROOTFS_ST
     # The whole body needs exactly four build-time values, all package names, and
     # they are interpolated explicitly by the printf between the two halves.
     cat > "$WORK_DIR/Dockerfile.rootfs" <<'DOCKERFILE_HEAD'
-# ─── Stage 1: Build the FIPS mesh daemon .deb at a pinned tag ────────────
-#
-# FIPS (github.com/jmcorgan/fips) is a fast Nostr-keyed mesh routing
-# protocol archipelago uses as its preferred non-Tor transport.
-# Pinned so the shipped version is knowable: an unpinned --depth 1 clone of
-# main made every ISO carry whatever upstream happened to be that day.
-# v0.4.1 is the version fips/config.rs renders its typed config against and
-# the one validated in the field. Bump the two together.
-# The .deb is rebuilt every ISO build; Docker layer caching keeps the
-# incremental cost low. Failure here fails the ISO build on purpose:
-# we don't want to ship an ISO that silently skips FIPS.
-FROM rust:1-slim-bookworm AS fips-builder
-ENV DEBIAN_FRONTEND=noninteractive
-# Build deps tracked as upstream fips adds transitive native deps:
-# - libdbus-1-dev: libdbus-sys (observed 2026-04-19 rebuild)
-# - libssl-dev: openssl dependencies
-# - libnftnl-dev, libmnl-dev, clang, libclang-dev: rustables →
-#   bindgen (the gateway feature enables rustables for nftables
-#   integration). bindgen panics without libclang.so.
-RUN apt-get -o Acquire::ForceIPv4=true update && apt-get -o Acquire::ForceIPv4=true install -y --no-install-recommends \
-    git ca-certificates build-essential pkg-config dpkg-dev \
-    libdbus-1-dev libssl-dev \
-    clang libclang-dev libnftnl-dev libmnl-dev \
-    && rm -rf /var/lib/apt/lists/*
-RUN cargo install --locked cargo-deb
-ARG FIPS_VERSION=v0.4.1
-RUN git clone --depth 1 --branch "$FIPS_VERSION" \
-    https://github.com/jmcorgan/fips.git /src/fips
-WORKDIR /src/fips
-# fips-gateway is gated behind the `gateway` Cargo feature (depends on
-# `rustables`). Without the feature, cargo doesn't build it, and
-# cargo deb --no-build panics hunting for target/release/fips-gateway.
-# Inspected upstream Cargo.toml 2026-04-19 — features.gateway = ["dep:rustables"].
-RUN cargo build --release
-RUN cargo deb --no-build
-RUN cp target/debian/fips_*_amd64.deb /tmp/fips.deb
-
-# ─── Stage 2: The actual Archipelago rootfs ──────────────────────────────
-FROM debian:trixie
+# Exact OCI index and snapshot package indexes bind the rootfs build inputs.
+FROM docker.io/library/debian:trixie@sha256:9c6e381421d0f48d1b8133e573f33c185ee16cbf505eda9c4a8a4791b25ea8a6
 
 ENV DEBIAN_FRONTEND=noninteractive
 COPY uat_kernel.py /usr/local/lib/archipelago/uat_kernel.py
@@ -378,12 +294,8 @@ RUN echo "keyboard-configuration keyboard-configuration/layoutcode string us" | 
     echo "console-setup console-setup/fontface47 select Terminus" | debconf-set-selections && \
     echo "console-setup console-setup/fontsize-fb47 select 16" | debconf-set-selections
 
-# Enable non-free-firmware repo — replace DEB822 sources with traditional format
-# (DEB822 sed was silently failing, so just overwrite with known-good sources.list)
-RUN echo "deb http://deb.debian.org/debian trixie main non-free-firmware" > /etc/apt/sources.list && \
-    echo "deb http://deb.debian.org/debian trixie-updates main non-free-firmware" >> /etc/apt/sources.list && \
-    echo "deb http://deb.debian.org/debian-security trixie-security main non-free-firmware" >> /etc/apt/sources.list && \
-    rm -f /etc/apt/sources.list.d/debian.sources
+COPY build-snapshot-sources.sh /tmp/build-snapshot-sources.sh
+RUN sh /tmp/build-snapshot-sources.sh /
 
 # UAT policy precedes full-upgrade and any kernel install/recommendation. A fresh
 # authenticated index must contain the exact version/hash; no local-deb bypass.
@@ -427,7 +339,7 @@ DOCKERFILE_HEAD
     passt \
     aardvark-dns \
     netavark \
-    nftables \
+    nftables apparmor apparmor-utils \
     fuse-overlayfs \
     tor \
     python3 \
@@ -507,17 +419,10 @@ RUN find /usr/share/doc -depth -type f ! -name copyright -delete 2>/dev/null || 
     rm -rf /usr/share/man /usr/share/info /usr/share/lintian /usr/share/linda && \
     find /usr/share/locale -maxdepth 1 -mindepth 1 ! -name 'en_US' ! -name 'locale.alias' -exec rm -rf {} + 2>/dev/null || true
 
-# Install Tailscale from official repo
-RUN curl -fsSL https://pkgs.tailscale.com/stable/debian/trixie.noarmor.gpg | tee /usr/share/keyrings/tailscale-archive-keyring.gpg >/dev/null && \
-    curl -fsSL https://pkgs.tailscale.com/stable/debian/trixie.tailscale-keyring.list | tee /etc/apt/sources.list.d/tailscale.list && \
-    apt-get -o Acquire::ForceIPv4=true update && apt-get -o Acquire::ForceIPv4=true -y full-upgrade && apt-get -o Acquire::ForceIPv4=true install -y --no-install-recommends tailscale && \
-    apt-get clean && rm -rf /var/lib/apt/lists/*
-
-# Install FIPS mesh daemon from the .deb built in stage 1. apt-get install
-# resolves dependencies from trixie so a cross-dist build still lands cleanly.
-COPY --from=fips-builder /tmp/fips.deb /tmp/fips.deb
-RUN apt-get update && apt-get -y full-upgrade && apt-get install -y --no-install-recommends /tmp/fips.deb && \
-    apt-get clean && rm -rf /var/lib/apt/lists/* && rm /tmp/fips.deb
+# Exact reviewed package artifacts; dependencies resolve only from build snapshots.
+COPY tailscale.deb fips.deb /tmp/
+RUN apt-get update && apt-get install -y --no-install-recommends /tmp/tailscale.deb /tmp/fips.deb && \
+    apt-get clean && rm -rf /var/lib/apt/lists/* /tmp/tailscale.deb /tmp/fips.deb
 
 # Install the pinned Nostr Git runtime. The installer verifies the release
 # archive before copying ngit and git-remote-nostr into /usr/bin.
@@ -929,7 +834,16 @@ SYSTEMDSERVICE
     $CONTAINER_CMD create --platform $CONTAINER_PLATFORM --name archipelago-rootfs-tmp archipelago-rootfs
     $CONTAINER_CMD export archipelago-rootfs-tmp > "$ROOTFS_TAR"
     $CONTAINER_CMD rm archipelago-rootfs-tmp
+    # Apply offline policy after all package/service build operations.
+    POLICY_ROOT=$(mktemp -d "$WORK_DIR/policy-root.XXXXXX")
+    tar --numeric-owner -xf "$ROOTFS_TAR" -C "$POLICY_ROOT"
+    mkdir -p "$POLICY_ROOT/usr/lib/archipelago/host-policy"
+    cp -a "$INPUT_STAGE/source/image-recipe/host-policy/." "$POLICY_ROOT/usr/lib/archipelago/host-policy/"
+    python3 "$INPUT_STAGE/source/image-recipe/host-policy/provision.py" --root "$POLICY_ROOT"
+    tar --numeric-owner -cf "$ROOTFS_TAR" -C "$POLICY_ROOT" .
+    rm -rf "$POLICY_ROOT"
     
+    sha256sum "$ROOTFS_TAR" | cut -d' ' -f1 > "$ROOTFS_DIGEST"
     echo "$RECIPE_HASH" > "$ROOTFS_STAMP"
     echo "✅ Root filesystem created: $(du -h "$ROOTFS_TAR" | cut -f1)"
 else
@@ -967,6 +881,7 @@ set -e
 # per-package fetch fails ("Couldn't download packages", repro'd twice on
 # 2026-08-07). Force v4 for every retrieval tool this script drives.
 APT_V4='-o Acquire::ForceIPv4=true'
+sh /output/build-snapshot-sources.sh /
 
 apt-get $APT_V4 update -qq
 apt-get $APT_V4 install -y -qq debootstrap squashfs-tools initramfs-tools dosfstools mtools python3 \
@@ -997,7 +912,7 @@ ${KERNEL_INCLUDE}grub-efi-${DEB_ARCH},grub-efi-${DEB_ARCH}-signed,shim-signed,sh
 ifupdown,isc-dhcp-client,\
 wpasupplicant,wireless-regdb,iw,rfkill,\
 pciutils,usbutils,less,nano \
-    trixie /installer http://deb.debian.org/debian
+    trixie /installer http://snapshot.debian.org/archive/debian/20261109T224401Z/
 
 # Install live-boot via chroot — debootstrap minbase resolver cannot handle it.
 # The chroot approach works (confirmed in CI run 90) — just needs proc/sys/dev mounts.
@@ -1008,7 +923,7 @@ mount --bind /sys /installer/sys
 mount --bind /dev /installer/dev
 # Same v6-blackhole discipline inside the chroot (its apt reads the
 # chroot's own config, not the container's).
-echo 'deb http://deb.debian.org/debian-security trixie-security main non-free-firmware' > /installer/etc/apt/sources.list.d/archipelago-security.list
+sh /output/build-snapshot-sources.sh /installer
 chroot /installer apt-get -o Acquire::ForceIPv4=true update -qq
 mkdir -p /installer/usr/local/lib/archipelago
 cp /output/uat_kernel.py /output/uat-kernel.json /installer/usr/local/lib/archipelago/
@@ -1236,7 +1151,7 @@ $CONTAINER_CMD run --rm --privileged --platform $CONTAINER_PLATFORM \
     -v "$_INSTALLER_ENV_SCRIPT:/installer-env.sh:ro" \
     -e DEB_ARCH="$DEB_ARCH" \
     -e LIB_DIR="$LIB_DIR" \
-    debian:trixie bash /installer-env.sh
+    docker.io/library/debian:trixie@sha256:9c6e381421d0f48d1b8133e573f33c185ee16cbf505eda9c4a8a4791b25ea8a6 bash /installer-env.sh
 
 # Verify artifacts
 for artifact in vmlinuz initrd.img filesystem.squashfs efi.img isolinux.bin isohdpfx.bin; do
@@ -1324,182 +1239,14 @@ cp "$SCRIPT_DIR/../configs/archipelago.service" "$ARCH_DIR/configs/archipelago.s
 cp "$SCRIPT_DIR/../configs/prepare-terminal-workspace.sh" "$ARCH_DIR/configs/prepare-terminal-workspace.sh"
 echo "   Using archipelago.service from configs/ (installer overrides rootfs copy)"
 
-# Capture backend binary from live server
-if [ "$BUILD_FROM_SOURCE" = "1" ]; then
-    echo "   Building backend binary from source..."
-else
-    echo "   Capturing backend binary from live server..."
-fi
-
-# Try to get backend binary: local release build → local install → remote → container build
-BACKEND_CAPTURED=0
-
-# The captured binary MUST report the same version as the checked-out
-# core/archipelago/Cargo.toml, otherwise we're shipping a stale binary
-# from an earlier version bump (which is what happened with the 14:40
-# ISO — it grabbed an Apr-18 1.4.0 binary and the fleet rejected the
-# fips.yaml it wrote out on Activate). The expected version is the one
-# compiled into this build run.
-EXPECTED_VERSION="$(grep '^version' "$(cd "$SCRIPT_DIR/../.." && pwd)/core/archipelago/Cargo.toml" | head -1 | sed 's/.*"\(.*\)".*/\1/')"
-echo "   Expected backend version (from Cargo.toml): $EXPECTED_VERSION"
-
-verify_backend_version() {
-    local bin="$1"
-    # CARGO_PKG_VERSION is compiled into the binary as a string literal.
-    # `strings` output concatenates adjacent printable bytes, so the
-    # version rarely sits on its own line — a fixed-string substring
-    # match is the right tool. The version is specific enough (e.g.
-    # "1.5.0-alpha") that accidental collisions with unrelated data
-    # are vanishingly unlikely.
-    if strings "$bin" 2>/dev/null | grep -qF "$EXPECTED_VERSION"; then
-        echo "   ✅ Version match: binary contains $EXPECTED_VERSION"
-        return 0
-    fi
-    echo "   ⚠️  Captured binary does NOT contain expected version $EXPECTED_VERSION — it is stale"
-    return 1
-}
-
-# Check for local release binary first (works for both BUILD_FROM_SOURCE and normal mode)
-LOCAL_RELEASE="$(cd "$SCRIPT_DIR/../.." && pwd)/core/target/release/archipelago"
-if [ -f "$LOCAL_RELEASE" ]; then
-    if verify_backend_version "$LOCAL_RELEASE"; then
-        cp "$LOCAL_RELEASE" "$ARCH_DIR/bin/archipelago"
-        chmod +x "$ARCH_DIR/bin/archipelago"
-        echo "   ✅ Backend from local release build ($(du -h "$ARCH_DIR/bin/archipelago" | cut -f1))"
-        BACKEND_CAPTURED=1
-    else
-        echo "   Skipping stale local release binary; trying next source"
-    fi
-fi
-
-if [ "$BACKEND_CAPTURED" = "0" ] && [ "$BUILD_FROM_SOURCE" != "1" ]; then
-    # Direct copy from ARCHIPELAGO_BIN env or local install
-    BIN="${ARCHIPELAGO_BIN:-/usr/local/bin/archipelago}"
-    if [ -f "$BIN" ] && verify_backend_version "$BIN"; then
-        cp "$BIN" "$ARCH_DIR/bin/archipelago"
-        chmod +x "$ARCH_DIR/bin/archipelago"
-        echo "   ✅ Backend captured from local system ($(du -h "$ARCH_DIR/bin/archipelago" | cut -f1))"
-        BACKEND_CAPTURED=1
-    fi
-    # Remote copy via SCP if local failed
-    if [ "$BACKEND_CAPTURED" = "0" ] && [ "$DEV_SERVER" != "localhost" ] && [ "$DEV_SERVER" != "127.0.0.1" ]; then
-        if scp "$DEV_SERVER:/usr/local/bin/archipelago" "$ARCH_DIR/bin/archipelago" 2>/dev/null && verify_backend_version "$ARCH_DIR/bin/archipelago"; then
-            chmod +x "$ARCH_DIR/bin/archipelago"
-            echo "   ✅ Backend captured from remote server ($(du -h "$ARCH_DIR/bin/archipelago" | cut -f1))"
-            BACKEND_CAPTURED=1
-        else
-            rm -f "$ARCH_DIR/bin/archipelago"
-        fi
-    fi
-fi
-
-# Bundle the Reticulum RNode daemon alongside the backend. install-to-disk
-# copies everything in archipelago/bin/ to /usr/local/bin, and the mesh
-# listener spawns /usr/local/bin/archy-reticulum-daemon for RNode radios —
-# a node imaged without it can never connect a Reticulum stick
-# (a test node, 2026-07-22: silent connect failures until hand-copied).
-RETICULUM_DAEMON="${ARCHY_RETICULUM_DAEMON:-/usr/local/bin/archy-reticulum-daemon}"
-if [ -f "$RETICULUM_DAEMON" ]; then
-    cp "$RETICULUM_DAEMON" "$ARCH_DIR/bin/archy-reticulum-daemon"
-    chmod +x "$ARCH_DIR/bin/archy-reticulum-daemon"
-    echo "   ✅ Reticulum daemon bundled ($(du -h "$ARCH_DIR/bin/archy-reticulum-daemon" | cut -f1))"
-else
-    echo "   ⚠️  archy-reticulum-daemon not found at $RETICULUM_DAEMON — ISO nodes won't support RNode radios until it's sideloaded"
-fi
-
-# archy-rnodeconf drives the in-app "Flash LoRa" flow for RNode firmware
-# (mesh/flash.rs spawns /usr/local/bin/archy-rnodeconf --autoinstall). A node
-# imaged without it fails every RNode flash with "No such file or directory"
-# (a test node, 2026-07-29, v1.7.117).
-RNODECONF="${ARCHY_RNODECONF:-/usr/local/bin/archy-rnodeconf}"
-if [ -f "$RNODECONF" ]; then
-    cp "$RNODECONF" "$ARCH_DIR/bin/archy-rnodeconf"
-    chmod +x "$ARCH_DIR/bin/archy-rnodeconf"
-    echo "   ✅ rnodeconf bundled ($(du -h "$ARCH_DIR/bin/archy-rnodeconf" | cut -f1))"
-else
-    echo "   ⚠️  archy-rnodeconf not found at $RNODECONF — ISO nodes can't flash RNode firmware until it's sideloaded"
-fi
-
-# Mandatory offline flasher: cached rootfs images may lack system esptool.
-ESPTOOL_BUNDLE="${ARCHY_ESPTOOL:-$SCRIPT_DIR/../../reticulum-daemon/dist/archy-esptool}"
-if [ ! -x "$ESPTOOL_BUNDLE" ]; then
-    echo "ERROR: packaged archy-esptool missing; build reticulum-daemon/build-esptool.sh" >&2
-    exit 1
-fi
-"$ESPTOOL_BUNDLE" --archy-self-test || exit 1
-install -m 755 "$ESPTOOL_BUNDLE" "$ARCH_DIR/bin/archy-esptool"
-
-if [ "$BACKEND_CAPTURED" = "0" ]; then
-    if [ "$BUILD_FROM_SOURCE" != "1" ]; then
-        echo "   ⚠️  Could not capture from live server, building from source..."
-    fi
-    BACKEND_DOCKERFILE="$WORK_DIR/Dockerfile.backend"
-    cat > "$BACKEND_DOCKERFILE" <<'BACKENDFILE'
-FROM rust:1.93-trixie as builder
-WORKDIR /build
-COPY core ./core
-COPY scripts ./scripts
-COPY image-recipe/configs ./image-recipe/configs
-RUN cd core && cargo build --release --bin archipelago
-BACKENDFILE
-
-    BACKEND_IMAGE="localhost/archipelago-backend:iso"
-    if $CONTAINER_CMD build --platform $CONTAINER_PLATFORM -t "$BACKEND_IMAGE" -f "$BACKEND_DOCKERFILE" "$SCRIPT_DIR/../.."; then
-        echo "   Extracting backend binary..."
-        BACKEND_CONTAINER=$($CONTAINER_CMD create --platform $CONTAINER_PLATFORM "$BACKEND_IMAGE")
-        $CONTAINER_CMD cp "$BACKEND_CONTAINER:/build/core/target/release/archipelago" "$ARCH_DIR/bin/" && \
-            echo "   ✅ Backend binary built ($(du -h "$ARCH_DIR/bin/archipelago" | cut -f1))"
-        $CONTAINER_CMD rm "$BACKEND_CONTAINER"
-    else
-        echo "   ❌ Backend build failed and server capture failed"
-        exit 1
-    fi
-fi
-
-# NostrVPN (the native `nvpn` mesh-VPN daemon) has been removed from the
-# product — the active VPN path is WireGuard/Tailscale (see core vpn.rs). Its
-# service is already masked below (ln -sf /dev/null nostr-vpn.service) and the
-# binary is never spawned at runtime, so we no longer extract it. The
-# nostr-vpn image was deleted from the registry, which is why hard-requiring
-# it here bricked the build. Intentionally left out; do not re-add without
-# restoring the daemon.
-
-# Extract nostr-rs-relay binary from container image (native system service for VPN signaling)
-echo "   Extracting nostr-rs-relay binary..."
-RELAY_IMAGE="$($CONTAINER_CMD images -q source.archipelago-foundation.org/lfg2025/nostr-rs-relay:0.9.0 2>/dev/null)"
-if [ -z "$RELAY_IMAGE" ]; then
-    $CONTAINER_CMD pull source.archipelago-foundation.org/lfg2025/nostr-rs-relay:0.9.0 2>/dev/null || true
-fi
-RELAY_CONTAINER=$($CONTAINER_CMD create source.archipelago-foundation.org/lfg2025/nostr-rs-relay:0.9.0 2>/dev/null) || true
-if [ -n "$RELAY_CONTAINER" ]; then
-    # The relay image builds to its WORKDIR /usr/src/app and execs
-    # ./nostr-rs-relay from there (not /usr/local/bin — that path was from an
-    # older image build and silently broke extraction once the image was
-    # rebuilt to the standard layout).
-    $CONTAINER_CMD cp "$RELAY_CONTAINER:/usr/src/app/nostr-rs-relay" "$ARCH_DIR/bin/nostr-rs-relay" 2>/dev/null && \
-        chmod +x "$ARCH_DIR/bin/nostr-rs-relay" && \
-        echo "   ✅ nostr-rs-relay binary extracted ($(du -h "$ARCH_DIR/bin/nostr-rs-relay" | cut -f1))"
-    $CONTAINER_CMD rm "$RELAY_CONTAINER" 2>/dev/null || true
-else
-    echo "   ⚠  nostr-rs-relay image not available — relay binary will be missing"
-fi
-
-# A missing nostr-rs-relay used to be a warning, and the resulting ISO shipped
-# an enabled nostr-relay unit that crash-looped on every install. Refuse to
-# produce that ISO unless explicitly overridden. (nvpn is intentionally no
-# longer required — NostrVPN was removed; see the note above.)
-MISSING_VPN_BINARIES=""
-[ -f "$ARCH_DIR/bin/nostr-rs-relay" ] || MISSING_VPN_BINARIES="$MISSING_VPN_BINARIES nostr-rs-relay"
-if [ -n "$MISSING_VPN_BINARIES" ]; then
-    if [ "${ALLOW_MISSING_VPN_BINARIES:-0}" = "1" ]; then
-        echo "   ⚠  Building WITHOUT:$MISSING_VPN_BINARIES (ALLOW_MISSING_VPN_BINARIES=1)"
-    else
-        echo "   ❌ Required binaries not extracted:$MISSING_VPN_BINARIES"
-        echo "      The registry (source.archipelago-foundation.org) must be reachable and hold the images,"
-        echo "      or set ALLOW_MISSING_VPN_BINARIES=1 to ship without VPN signaling."
-        exit 1
-    fi
-fi
+# Copy only prequalified bytes selected by the manifest, never installed binaries.
+for name in archipelago archy-reticulum-daemon archy-rnodeconf archy-esptool nostr-rs-relay; do
+    install -m 755 "$INPUT_STAGE/artifacts/$name" "$ARCH_DIR/bin/$name"
+done
+"$ARCH_DIR/bin/archy-esptool" --archy-self-test
+cp "$INPUT_STAGE/inputs.json" "$ARCH_DIR/image-inputs.json"
+cp "$INPUT_STAGE/source.tar" "$ARCH_DIR/source.tar"
+cp -a "$INPUT_STAGE/source/image-recipe/host-policy" "$ARCH_DIR/host-policy"
 
 # Copy WireGuard helper script
 if [ -f "$WORK_DIR/archipelago-wg" ]; then
@@ -1515,123 +1262,9 @@ if [ -d "$SCRIPT_DIR/../../docker/nostr-vpn-ui" ]; then
     echo "   ✅ NostrVPN UI dashboard included"
 fi
 
-# Capture web UI from live server
-if [ "$BUILD_FROM_SOURCE" = "1" ]; then
-    echo "   Building web UI from source..."
-else
-    echo "   Capturing web UI from live server..."
-fi
+# Native AIUI is part of the qualified dashboard graph; no standalone fallback.
 mkdir -p "$ARCH_DIR/web-ui"
-
-# Try to get from live server first (unless BUILD_FROM_SOURCE=1)
-WEBUI_CAPTURED=0
-if [ -n "${ARCHIPELAGO_WEB_UI:-}" ]; then
-    # Release builds supply the qualified payload explicitly. Never substitute
-    # a running node's cached runtime files or an older installed dashboard.
-    if [ ! -f "$ARCHIPELAGO_WEB_UI/index.html" ] || \
-       [ ! -f "$ARCHIPELAGO_WEB_UI/aiui/index.html" ] || \
-       [ ! -f "$ARCHIPELAGO_WEB_UI/aiui/BUILD-INFO" ]; then
-        echo "ERROR: ARCHIPELAGO_WEB_UI must contain the qualified dashboard and AIUI"
-        exit 1
-    fi
-    cp -r "$ARCHIPELAGO_WEB_UI/." "$ARCH_DIR/web-ui/"
-    WEBUI_CAPTURED=1
-fi
-if [ "$WEBUI_CAPTURED" = "0" ] && [ "$BUILD_FROM_SOURCE" != "1" ]; then
-    # Direct copy from local filesystem (when running on target with sudo)
-    if [ -d "/opt/archipelago/web-ui" ] && [ "$(ls -A /opt/archipelago/web-ui 2>/dev/null)" ]; then
-        cp -r /opt/archipelago/web-ui/* "$ARCH_DIR/web-ui/"
-        echo "   ✅ Web UI captured from local system ($(du -sh "$ARCH_DIR/web-ui" | cut -f1))"
-        WEBUI_CAPTURED=1
-    fi
-    # Remote copy via rsync if local failed
-    if [ "$WEBUI_CAPTURED" = "0" ] && [ "$DEV_SERVER" != "localhost" ] && [ "$DEV_SERVER" != "127.0.0.1" ]; then
-        if rsync -az "$DEV_SERVER:/opt/archipelago/web-ui/" "$ARCH_DIR/web-ui/" 2>/dev/null && [ "$(ls -A "$ARCH_DIR/web-ui")" ]; then
-            echo "   ✅ Web UI captured from remote server ($(du -sh "$ARCH_DIR/web-ui" | cut -f1))"
-            WEBUI_CAPTURED=1
-        fi
-    fi
-fi
-
-if [ "$WEBUI_CAPTURED" = "0" ]; then
-    if [ "$BUILD_FROM_SOURCE" != "1" ]; then
-        echo "   ⚠️  Could not capture from live server, building from source..."
-    fi
-    cd "$SCRIPT_DIR/../../neode-ui"
-    echo "   Installing frontend dependencies..."
-    npm ci --prefer-offline 2>&1 | tail -3
-    if npm run build 2>&1 | tail -5; then
-        if [ -d "$SCRIPT_DIR/../../web/dist/neode-ui" ]; then
-            echo "   Including web UI from web/dist/neode-ui..."
-            cp -r "$SCRIPT_DIR/../../web/dist/neode-ui/"* "$ARCH_DIR/web-ui/"
-            echo "   ✅ Web UI built ($(du -sh "$ARCH_DIR/web-ui" | cut -f1))"
-        fi
-    else
-        echo "   ⚠️  Web UI build failed"
-        # Try to use existing build
-        if [ -d "$SCRIPT_DIR/../../web/dist/neode-ui" ]; then
-            echo "   Using existing web UI build..."
-            cp -r "$SCRIPT_DIR/../../web/dist/neode-ui/"* "$ARCH_DIR/web-ui/"
-        elif [ -d "$SCRIPT_DIR/../../neode-ui/dist" ]; then
-            echo "   Using neode-ui/dist..."
-            cp -r "$SCRIPT_DIR/../../neode-ui/dist/"* "$ARCH_DIR/web-ui/"
-        else
-            echo "   ❌ No web UI available"
-            exit 1
-        fi
-    fi
-    cd "$SCRIPT_DIR"
-fi
-
-# Include AIUI web app (Claude chat interface)
-AIUI_INCLUDED=0
-# Pick the NEWEST valid AIUI build across the candidate locations, not the
-# first: demo/aiui is the checked-in fallback so fresh clones can build an
-# ISO, but on a dev box it is older than the tree's dist and silently won —
-# 2026-08-07's RC1 shipped an index.html pointing at the stale demo bundle
-# while the fresh one sat unused beside it. The merge also needs --delete,
-# or yesterday's hashed assets linger next to today's forever.
-AIUI_SRC=""
-AIUI_NEWEST=0
-if [ -n "${ARCHIPELAGO_WEB_UI:-}" ]; then
-    AIUI_SRC="$ARCHIPELAGO_WEB_UI/aiui"
-else
-for AIUI_DIR in \
-    "$SCRIPT_DIR/../../aiui/packages/app/dist" \
-    "$SCRIPT_DIR/../../AIUI/packages/app/dist" \
-    "$HOME/AIUI/packages/app/dist" \
-    "/home/archipelago/AIUI/packages/app/dist" \
-    "/opt/archipelago/web-ui/aiui" \
-    "/home/archipelago/archy/AIUI/packages/app/dist" \
-    "$SCRIPT_DIR/../../demo/aiui"; do
-    if [ -d "$AIUI_DIR" ] && [ -f "$AIUI_DIR/index.html" ]; then
-        m="$(stat -c %Y "$AIUI_DIR/index.html" 2>/dev/null || echo 0)"
-        if [ "$m" -gt "$AIUI_NEWEST" ]; then
-            AIUI_NEWEST="$m"
-            AIUI_SRC="$AIUI_DIR"
-        fi
-    fi
-done
-fi
-if [ -n "$AIUI_SRC" ]; then
-    echo "   Including AIUI from $AIUI_SRC (newest of the candidates)..."
-    mkdir -p "$ARCH_DIR/web-ui/aiui"
-    # Use rsync to handle same-file (CI workspace == /opt/archipelago) gracefully
-    if command -v rsync >/dev/null 2>&1; then
-        rsync -a --delete "$AIUI_SRC/" "$ARCH_DIR/web-ui/aiui/"
-    else
-        rm -rf "${ARCH_DIR:?}/web-ui/aiui"
-        mkdir -p "$ARCH_DIR/web-ui/aiui"
-        cp -r "$AIUI_SRC/"* "$ARCH_DIR/web-ui/aiui/" 2>/dev/null || true
-    fi
-    echo "   ✅ AIUI included ($(du -sh "$ARCH_DIR/web-ui/aiui" | cut -f1))"
-    AIUI_INCLUDED=1
-fi
-if [ "$AIUI_INCLUDED" = "0" ]; then
-    echo "   ⚠️  AIUI not found — build it first:"
-    echo "      cd aiui/packages/app && VITE_BASE_PATH=/aiui/ npx vite build"
-    echo "   Searched: aiui/packages/app/dist, AIUI/packages/app/dist, ~/AIUI, /opt/archipelago/web-ui/aiui, demo/aiui"
-fi
+cp -a "$INPUT_STAGE/web-ui/." "$ARCH_DIR/web-ui/"
 
 # Copy app manifests
 if [ -d "$SCRIPT_DIR/../../apps" ]; then
@@ -1652,129 +1285,11 @@ fi
 # =============================================================================
 echo ""
 
-if [ "$UNBUNDLED" = "1" ]; then
-    echo "📦 Step 3b: Bundling core containers only (UNBUNDLED mode)"
-    echo "   Optional apps will be downloaded on-demand from the Marketplace after install."
-    # Marker file: first-boot-containers.sh checks this to skip app creation
-    touch "$ARCH_DIR/.unbundled"
-    IMAGES_DIR="$ARCH_DIR/container-images"
-    # Clean stale images from previous builds (e.g. bundled build tars leaking into unbundled)
-    rm -rf "$IMAGES_DIR"
-    mkdir -p "$IMAGES_DIR"
-    # Core baseline apps created by first-boot-containers.sh even in
-    # unbundled mode — their images must ride on the ISO so a fresh install
-    # works with no internet: FileBrowser (Cloud file manager) and fmcd
-    # (fedimint-clientd, ecash/sats out of the box).
-    # Shipped zstd-compressed: podman load auto-detects compression, and an
-    # uncompressed fmcd.tar alone added ~220MB to the ISO (RC9 size regression).
-    CORE_BUNDLE="
-${FILEBROWSER_IMAGE} filebrowser.tar.zst
-${FMCD_IMAGE} fmcd.tar.zst
-"
-    echo "$CORE_BUNDLE" | while read -r CORE_IMAGE CORE_FILE; do
-        [ -n "$CORE_IMAGE" ] || continue
-        if [ -f "$IMAGES_DIR/$CORE_FILE" ]; then
-            echo "   ✅ Using cached: $CORE_FILE"
-        else
-            echo "   Pulling $CORE_IMAGE ($CONTAINER_PLATFORM)..."
-            if container_pull "$CORE_IMAGE"; then
-                RAW_TAR="$IMAGES_DIR/${CORE_FILE%.zst}"
-                if $CONTAINER_CMD save "$CORE_IMAGE" -o "$RAW_TAR" 2>/dev/null && \
-                    zstd -q -T0 -15 --rm "$RAW_TAR" -o "$IMAGES_DIR/$CORE_FILE"; then
-                    echo "   ✅ Saved core: $CORE_FILE ($(du -h "$IMAGES_DIR/$CORE_FILE" | cut -f1))"
-                else
-                    rm -f "$RAW_TAR" "$IMAGES_DIR/$CORE_FILE"
-                    echo "   ⚠️  Failed to save $CORE_IMAGE"
-                fi
-            else
-                echo "   ⚠️  Failed to pull $CORE_IMAGE — baseline app won't work offline"
-            fi
-        fi
-    done
-else
-echo "📦 Step 3b: Bundling container images for offline use..."
-
+# Hash-bound offline image archives, with no remote capture/tag pull/cache fallback.
 IMAGES_DIR="$ARCH_DIR/container-images"
 mkdir -p "$IMAGES_DIR"
-
-# When DEV_SERVER is set (and not localhost), try to capture images from live server
-# so the ISO includes the same set as the dev server (including custom UIs: bitcoin-ui, lnd-ui).
-IMAGES_CAPTURED_FROM_SERVER=0
-if [ -n "$DEV_SERVER" ] && [ "$DEV_SERVER" != "localhost" ] && [ "$DEV_SERVER" != "127.0.0.1" ]; then
-    echo "   Capturing container images from live server ($DEV_SERVER)..."
-    # Patterns match against `podman images` repository names (not container names)
-    CAPTURE_PATTERNS="bitcoin-ui bitcoinknots lnd lnd-ui electrs-ui filebrowser mempool backend frontend electrs tailscale homeassistant home-assistant btcpayserver nbxplorer postgres alpine-tor nostr-rs-relay strfry fedimintd gatewayd dwn-server vaultwarden searxng mariadb valkey nginx-alpine portainer nginx-proxy-manager"
-    REMOTE_TMP="/tmp/archipelago-image-capture-$$"
-    SAVED_LIST=$(ssh "$DEV_SERVER" "mkdir -p $REMOTE_TMP && for p in $CAPTURE_PATTERNS; do img=\$(podman images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep -i \"\$p\" | head -1); [ -n \"\$img\" ] && podman save -o \"$REMOTE_TMP/\$p.tar\" \"\$img\" 2>/dev/null && echo \"\$p\"; done" 2>/dev/null) || true
-    for p in $SAVED_LIST; do
-        if [ -n "$p" ] && scp "$DEV_SERVER:$REMOTE_TMP/$p.tar" "$IMAGES_DIR/$p.tar" 2>/dev/null; then
-            echo "   ✅ Captured from server: $p.tar"
-            IMAGES_CAPTURED_FROM_SERVER=1
-        fi
-    done
-    ssh "$DEV_SERVER" "rm -rf $REMOTE_TMP" 2>/dev/null || true
-    if [ "$IMAGES_CAPTURED_FROM_SERVER" = "0" ]; then
-        echo "   ⚠️  No images captured from server, will use registry pull fallback"
-    fi
-fi
-
-# Define images to bundle for fallback (when not from server or missing). Includes filebrowser.
-# bitcoin-ui and lnd-ui are custom and normally captured from server or built separately.
-# Alpha: core Bitcoin/Lightning stack + essential apps. Others pulled on-demand from Marketplace.
-CONTAINER_IMAGES="
-${BITCOIN_KNOTS_IMAGE} bitcoin-knots.tar
-${LND_IMAGE} lnd.tar
-${HOMEASSISTANT_IMAGE} homeassistant.tar
-${BTCPAY_IMAGE} btcpayserver.tar
-${NBXPLORER_IMAGE} nbxplorer.tar
-${POSTGRES_IMAGE} postgres-btcpay.tar
-${MEMPOOL_BACKEND_IMAGE} mempool-backend.tar
-${MEMPOOL_WEB_IMAGE} mempool-frontend.tar
-${ELECTRUMX_IMAGE} electrumx.tar
-${MARIADB_IMAGE} mariadb-mempool.tar
-${FEDIMINT_IMAGE} fedimint.tar
-${FEDIMINT_GATEWAY_IMAGE} fedimint-gateway.tar
-${FMCD_IMAGE} fmcd.tar
-${FILEBROWSER_IMAGE} filebrowser.tar
-${ALPINE_TOR_IMAGE} alpine-tor.tar
-${NGINX_ALPINE_IMAGE} nginx-alpine.tar
-${DWN_SERVER_IMAGE} dwn-server.tar
-${GRAFANA_IMAGE} grafana.tar
-${UPTIME_KUMA_IMAGE} uptime-kuma.tar
-${VAULTWARDEN_IMAGE} vaultwarden.tar
-${SEARXNG_IMAGE} searxng.tar
-${PORTAINER_IMAGE} portainer.tar
-${TAILSCALE_IMAGE} tailscale.tar
-${JELLYFIN_IMAGE} jellyfin.tar
-${PHOTOPRISM_IMAGE} photoprism.tar
-${NEXTCLOUD_IMAGE} nextcloud.tar
-${NPM_IMAGE} nginx-proxy-manager.tar
-${ONLYOFFICE_IMAGE} onlyoffice.tar
-"
-
-# Pull and save each image (force target arch) only if not already present
-echo "$CONTAINER_IMAGES" | while read -r image filename; do
-    [ -z "$image" ] && continue
-    tarpath="$IMAGES_DIR/$filename"
-
-    if [ -f "$tarpath" ]; then
-        echo "   ✅ Using cached: $filename"
-    else
-        echo "   Pulling $image ($CONTAINER_PLATFORM)..."
-        if container_pull "$image"; then
-            echo "   Saving $filename..."
-            if $CONTAINER_CMD save "$image" -o "$tarpath" 2>/dev/null; then
-                echo "   ✅ Saved: $(du -h "$tarpath" | cut -f1)"
-            else
-                echo "   ⚠️  Failed to save $image (zstd/format issue) - skipping"
-                rm -f "$tarpath"
-            fi
-        else
-            echo "   ⚠️  Failed to pull $image - skipping"
-        fi
-    fi
-done
-fi  # end UNBUNDLED check
+cp -a "$INPUT_STAGE/container-images/." "$IMAGES_DIR/"
+if [ "$UNBUNDLED" = "1" ]; then touch "$ARCH_DIR/.unbundled"; fi
 
 # Create first-boot service to load images into Podman
 echo "   Creating first-boot image loader service..."
@@ -3170,11 +2685,11 @@ unqualified-search-registries = ["docker.io"]
 
 [[registry]]
 location = "source.archipelago-foundation.org"
-insecure = true
+insecure = false
 
 [[registry]]
 location = "source.archipelago-foundation.org"
-insecure = true
+insecure = false
 REGCONF
 chown -R 1000:1000 /mnt/target/home/archipelago/.config
 
@@ -3183,7 +2698,7 @@ mkdir -p /mnt/target/var/lib/archipelago/config
 cat > /mnt/target/var/lib/archipelago/config/registries.json <<'DYNREG'
 {
   "registries": [
-    {"url": "source.archipelago-foundation.org/lfg2025", "name": "Archipelago Primary", "tls_verify": false, "enabled": true, "priority": 0},
+    {"url": "source.archipelago-foundation.org/lfg2025", "name": "Archipelago Primary", "tls_verify": true, "enabled": true, "priority": 0},
     {"url": "source.archipelago-foundation.org/lfg2025", "name": "Archipelago Fallback", "tls_verify": true, "enabled": true, "priority": 10}
   ]
 }
@@ -3378,22 +2893,13 @@ if [ -f "$BOOT_MEDIA/archipelago/scripts/image-versions.sh" ]; then
     cp "$BOOT_MEDIA/archipelago/scripts/image-versions.sh" /mnt/target/home/archipelago/archy/scripts/
 fi
 
-# Clone repo for git-based updates (first-boot will have network)
-# Create a script that runs on first boot to clone the repo
+# Bundle the exact reviewed source workspace offline. D09 owns later updates.
+mkdir -p /mnt/target/home/archipelago/archy
+tar -xf "$BOOT_MEDIA/archipelago/source.tar" -C /mnt/target/home/archipelago/archy
 cat > /mnt/target/opt/archipelago/scripts/setup-git-updates.sh <<'GITSETUP'
-#!/bin/bash
-# Clone the Archipelago repo for git-based self-updates
-REPO_DIR="/home/archipelago/archy"
-if [ -d "$REPO_DIR/.git" ]; then
-    exit 0  # Already cloned
-fi
-echo "[update] Cloning Archipelago repo for self-updates..."
-su - archipelago -c "git clone https://source.archipelago-foundation.org/lfg2025/archy $REPO_DIR" 2>/dev/null || {
-    echo "[update] Git clone failed (network?). Updates will retry on next boot."
-    exit 0
-}
-chown -R 1000:1000 "$REPO_DIR"
-echo "[update] Repo cloned. Self-updates enabled."
+#!/bin/sh
+# Source was bundled from the immutable reviewed commit; no first-boot clone.
+exit 0
 GITSETUP
 chmod +x /mnt/target/opt/archipelago/scripts/setup-git-updates.sh
 
@@ -4200,6 +3706,11 @@ RemainAfterExit=yes
 WantedBy=multi-user.target
 DIAGSVC
 chroot /mnt/target systemctl enable archipelago-diag.service 2>/dev/null || true
+
+# Last policy step: service enables above must never undo these masks/dependencies.
+mkdir -p /mnt/target/usr/lib/archipelago/host-policy
+cp -a "$BOOT_MEDIA/archipelago/host-policy/." /mnt/target/usr/lib/archipelago/host-policy/
+python3 /mnt/target/usr/lib/archipelago/host-policy/provision.py --root /mnt/target || exit 1
 
 # Write build info into the installed system
 cat > /mnt/target/opt/archipelago/build-info.txt <<BUILDINFO

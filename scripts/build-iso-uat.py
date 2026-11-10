@@ -210,6 +210,16 @@ def build(root, receipt_path, out):
         raise ValueError('invalid candidate version')
     source_tree = source(root, commit, version)
     paths = inputs(receipt)
+    image_input = receipt['image_inputs']
+    image_manifest = Path(image_input['path']).resolve()
+    if sha(image_manifest) != image_input['sha256']:
+        raise ValueError('reviewed image input manifest changed')
+    image_data = json.loads(image_manifest.read_text())
+    for name, qualified in [('archipelago', 'backend'), ('web-ui.tar', 'frontend'),
+                            ('archy-reticulum-daemon', 'reticulum'), ('archy-rnodeconf', 'rnodeconf'),
+                            ('archy-esptool', 'esptool')]:
+        if image_data['artifacts'][name]['sha256'] != receipt[qualified]['sha256']:
+            raise ValueError('image manifest differs from qualified UAT bytes: ' + name)
     pin = kernel_inputs(receipt['kernel'])
     qualified_payload = json.loads(Path(receipt['kernel']['payload_receipt']['path']).read_text())
     payload.check_native(paths['backend'])
@@ -260,7 +270,8 @@ def build(root, receipt_path, out):
          'ARCH=x86_64', 'RC=1', f'ARCHIPELAGO_BIN={staged / "backend"}',
          f'ARCHIPELAGO_WEB_UI={web}', f'ARCHY_RETICULUM_DAEMON={staged / "reticulum"}',
          f'ARCHY_RNODECONF={staged / "rnodeconf"}', f'ARCHY_ESPTOOL={staged / "esptool"}',
-         'bash', 'image-recipe/build-debian-iso.sh', '--unsigned-uat-oci', oci_bundle,
+         'bash', 'image-recipe/build-debian-iso.sh', '--source-ref', commit,
+         '--input-manifest', image_manifest, '--unsigned-uat-oci', oci_bundle,
          '--uat-kernel', staged / 'kernel-pin.json'], checkout, out / 'build.log', env)
     isos = list((checkout / 'image-recipe/results').glob('*.iso'))
     if len(isos) != 1:

@@ -59,6 +59,27 @@ class ProvisionTests(unittest.TestCase):
         self.assertEqual(os.readlink(mask), '/operator/unit')
         self.assertFalse((self.root / 'etc/archipelago').exists())
 
+    def test_keyring_escape_refused(self):
+        keyring = self.root / 'usr/share/keyrings/debian-archive-keyring.gpg'
+        keyring.unlink(); keyring.symlink_to('/etc/passwd')
+        with self.assertRaises(ValueError): p.provision(self.root, HERE)
+        self.assertFalse((self.root / 'etc/archipelago').exists())
+
+    def test_manifest_profiles_are_shipped(self):
+        repo = HERE.parents[1]
+        paths = subprocess.check_output(['git', '-C', str(repo), 'ls-files', 'apps/*/manifest.yml'], text=True).splitlines()
+        names = set()
+        for path in paths:
+            names.update(re.findall(r'^\s+apparmor_profile:\s*([a-z0-9-]+)\s*$', (repo/path).read_text(), re.M))
+        names.discard('default')
+        self.assertEqual(names, {path.name for path in (HERE/'apparmor').iterdir()})
+        for name in names:
+            self.assertIn('profile '+name+' flags=', (HERE/'apparmor'/name).read_text())
+        p.provision(self.root, HERE)
+        dependency = (self.root/'etc/systemd/system/archipelago.service.d/21-app-profiles.conf').read_text()
+        self.assertIn('Requires=archipelago-app-profiles.service', dependency)
+        self.assertIn('After=archipelago-app-profiles.service', dependency)
+
     def test_catalog_inventory(self):
         source = (HERE.parents[1] / 'core/archipelago/src/fips/app_ports.rs').read_text()
         ports = list(map(int, re.findall(r'^\s+(\d+),$', source, re.M)))
