@@ -306,7 +306,6 @@ function updateModelPickerPosition() {
         right: 'auto',
         left: `${Math.max(8, Math.min(r.left, window.innerWidth - 228))}px`,
         width: `${Math.min(Math.max(r.width + 24, 220), window.innerWidth - 16)}px`,
-        maxHeight: `${Math.max(120, window.innerHeight - r.bottom - 16)}px`,
       }
     }
   })
