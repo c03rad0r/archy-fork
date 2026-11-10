@@ -6,9 +6,12 @@ use serde_json::{json, Value};
 use std::path::Path;
 use tokio::sync::Mutex;
 
+#[path = "feedback/outbox.rs"]
+pub mod outbox;
+
 static LOCK: Mutex<()> = Mutex::const_new(());
 const MAX_TEXT: usize = 24 * 1024;
-const MAX_FILE: usize = 96 * 1024;
+const MAX_FILE: usize = 256 * 1024;
 const MAX_DRAFTS: usize = 20;
 const OWNER: &str = "npub1w3sqdkrhn0gyuvsex32effzgnfpyde6qrrc4u467flg5e9txh4wsfn5vjg";
 
@@ -24,22 +27,41 @@ pub struct Description {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct OperationContext {
+    pub method: String,
+    pub error_code: Option<i64>,
+    pub correlation_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Draft {
     pub id: String,
     pub created_at: i64,
     pub author_pubkey: String,
+    #[serde(default)]
+    pub private_operation: Option<OperationContext>,
     pub description: Description,
     pub diagnostics: Value,
+    #[serde(default)]
+    pub diagnostic_sections: Vec<String>,
     pub preview: Value,
     pub review_digest: String,
     pub signed_event: Option<nostr_sdk::Event>,
+    #[serde(default)]
+    pub destination: Option<outbox::Destination>,
+    #[serde(default)]
+    pub attachments: Vec<outbox::Attachment>,
+    #[serde(default)]
+    pub attempts: Vec<outbox::SendAttempt>,
 }
 
 /// Drop whole suspect lines rather than attempting to surgically preserve secrets.
 /// This is defence in depth, not a promise that arbitrary prose is anonymous.
 /// The caller must display these exact resulting bytes for explicit owner review.
 pub fn redact(input: &str) -> String {
-    let sensitive = regex::Regex::new(r"(?i)(password|passwd|secret|token|cookie|authorization|bearer|mnemonic|seed phrase|private.?key|nsec1|cashu[ab]|lnbc|lntb|lnurl|https?://|wss?://|\.onion|\.local\b|(?:[0-9]{1,3}\.){3}[0-9]{1,3}|[0-9a-f]{0,4}:[0-9a-f:]{2,}|/home/|/Users/|@|did:key|npub1|[0-9a-f]{64}|bc1[ac-hj-np-z02-9]{10,})").expect("constant redaction expression");
+    static SENSITIVE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let sensitive = SENSITIVE.get_or_init(|| regex::Regex::new(r"(?i)(password|passwd|secret|token|cookie|authorization|bearer|address|(?:invoice|payment|balance|transaction)\s*[:=]|sats|txid|preimage|macaroon|mnemonic|seed phrase|private.?key|nsec1|cashu[ab]|lnbc|lntb|lnurl|https?://|wss?://|\.onion|\.local\b|[a-z0-9-]+\.[a-z]{2,}\b|[0-9a-f]{8}-[0-9a-f-]{20,}|(?:^|\s)/[^\s]+|(?:[0-9]{1,3}\.){3}[0-9]{1,3}|[0-9a-f]{0,4}:[0-9a-f:]{2,}|/home/|/Users/|@|did:key|npub1|[0-9a-f]{64}|bc1[ac-hj-np-z02-9]{10,})").expect("constant redaction expression"));
     input
         .lines()
         .map(|line| {
@@ -81,29 +103,8 @@ fn reviewed_description(mut d: Description) -> Result<Description> {
     Ok(d)
 }
 
-/// Fixed public facts only. Values come from the running process, not browser claims.
-/// Missing probes stay unavailable; no zero values stand in for failed capture.
-async fn diagnostics() -> Value {
-    let uptime = match tokio::fs::read_to_string("/proc/uptime").await {
-        Ok(text) => text
-            .split_whitespace()
-            .next()
-            .and_then(|s| s.parse::<f64>().ok())
-            .filter(|n| n.is_finite() && *n >= 0.0)
-            .map(|n| json!({"status":"captured", "seconds":n as u64})),
-        Err(_) => None,
-    }
-    .unwrap_or_else(|| json!({"status":"unavailable"}));
-    json!({
-        "release": env!("CARGO_PKG_VERSION"),
-        "architecture": std::env::consts::ARCH,
-        "os": std::env::consts::OS,
-        "uptime": uptime,
-        "install_verification": "not performed",
-        "logs": {"status":"not captured", "reason":"raw logs require a bounded allowlisted collector"},
-        "screenshots": {"status":"not captured", "reason":"explicit capture and pixel review required"}
-    })
-}
+#[path = "feedback/diagnostics.rs"]
+mod diagnostics;
 
 fn preview(d: &Description, facts: &Value, now: i64) -> Result<Value> {
     let owner = nostr_sdk::PublicKey::parse(OWNER)?.to_hex();
@@ -123,6 +124,11 @@ async fn save(root: &Path, draft: &Draft) -> Result<()> {
     let destination = path(root, &draft.id)?;
     let dir = root.join("feedback");
     tokio::fs::create_dir_all(&dir).await?;
+    let metadata = tokio::fs::symlink_metadata(&dir).await?;
+    ensure!(
+        metadata.is_dir() && !metadata.file_type().is_symlink(),
+        "Private feedback directory must not be a symlink"
+    );
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -163,19 +169,38 @@ pub async fn load(root: &Path, id: &str) -> Result<Draft> {
     let draft: Draft = serde_json::from_slice(&tokio::fs::read(file).await?)?;
     ensure!(draft.id == id, "Feedback draft binding mismatch");
     ensure!(
-        draft.review_digest
-            == blake3::hash(&serde_json::to_vec(&draft.preview)?)
-                .to_hex()
-                .to_string(),
+        draft.review_digest == digest(&draft)?,
         "Feedback preview changed"
     );
     Ok(draft)
 }
 
-pub async fn collect(root: &Path, description: Description, author_pubkey: &str) -> Result<Draft> {
+pub async fn collect(
+    root: &Path,
+    description: Description,
+    author_pubkey: &str,
+    app_snapshot: Value,
+    operation: Option<OperationContext>,
+) -> Result<Draft> {
     let author_pubkey = nostr_sdk::PublicKey::from_hex(author_pubkey)?.to_hex();
     let _lock = LOCK.lock().await;
     let description = reviewed_description(description)?;
+    if let Some(operation) = &operation {
+        ensure!(
+            operation.method.len() <= 80
+                && operation
+                    .method
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b".-".contains(&b)),
+            "Invalid failed method"
+        );
+        ensure!(
+            operation.correlation_id.as_ref().is_none_or(
+                |id| id.len() <= 80 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+            ),
+            "Invalid private correlation reference"
+        );
+    }
     let now = chrono::Utc::now().timestamp();
     let directory = root.join("feedback");
     let mut count = 0;
@@ -203,23 +228,42 @@ pub async fn collect(root: &Path, description: Description, author_pubkey: &str)
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
         Err(e) => return Err(e.into()),
     }
-    let facts = diagnostics().await;
+    let mut facts = diagnostics::collect(root).await;
+    facts["apps"] = app_snapshot;
+    facts["failed_operation"] = operation.as_ref().map(|op|json!({"method":op.method,"error_code":op.error_code,"correlation_reference_retained_privately":op.correlation_id.is_some()})).unwrap_or_else(||json!({"status":"unavailable","reason":"no triggering operation supplied"}));
     let mut event = preview(&description, &facts, now)?;
     event["pubkey"] = json!(author_pubkey);
-    let draft = Draft {
+    let mut draft = Draft {
         id: uuid::Uuid::new_v4().to_string(),
         created_at: now,
         author_pubkey,
+        private_operation: operation,
         description,
+        diagnostic_sections: facts
+            .as_object()
+            .map(|v| v.keys().cloned().collect())
+            .unwrap_or_default(),
         diagnostics: facts,
         review_digest: blake3::hash(&serde_json::to_vec(&event)?)
             .to_hex()
             .to_string(),
         preview: event,
         signed_event: None,
+        destination: None,
+        attachments: Vec::new(),
+        attempts: Vec::new(),
     };
+    draft.review_digest = digest(&draft)?;
     save(root, &draft).await?;
     Ok(draft)
+}
+
+fn digest(draft: &Draft) -> Result<String> {
+    Ok(blake3::hash(&serde_json::to_vec(
+        &json!({"event":draft.preview,"destination":draft.destination}),
+    )?)
+    .to_hex()
+    .to_string())
 }
 
 /// Persist the exact reviewed signed event BEFORE any network send. A retry can
@@ -240,6 +284,10 @@ pub async fn retain_reviewed(
     ensure!(
         draft.review_digest == digest,
         "Report changed; review the current preview"
+    );
+    ensure!(
+        draft.destination.is_some() && draft.attachments.iter().all(|a| a.uploaded),
+        "Choose a verified repository and complete reviewed uploads before signing"
     );
     event.verify().context("Invalid feedback signature")?;
     validate_event_fields(&draft.preview, &serde_json::to_value(&event)?)?;

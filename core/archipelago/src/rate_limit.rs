@@ -112,6 +112,7 @@ impl EndpointRateLimiter {
         limits.insert("publishing.generate".to_string(), (5, 300));
         // Private feedback capture and reviewed-event retention. No public send is implicit.
         limits.insert("feedback.collect".to_string(), (1, 60));
+        limits.insert("feedback.manage".to_string(), (30, 60));
         limits.insert("feedback.get".to_string(), (30, 60));
         limits.insert("feedback.retain-reviewed".to_string(), (5, 300));
         // Backup operations (resource-intensive)
