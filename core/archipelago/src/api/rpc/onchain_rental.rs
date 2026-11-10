@@ -157,7 +157,9 @@ impl RpcHandler {
                 if external {
                     "expose"
                 } else if original.as_ref().is_some_and(|r| r.offer.is_some()) {
-                    "status"
+                    // Finish only the retained signed transaction; the exact
+                    // rental selection is verified before this call.
+                    "recover"
                 } else {
                     "create"
                 },

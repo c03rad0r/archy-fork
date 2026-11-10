@@ -467,7 +467,7 @@ impl RpcHandler {
             "content.onchain-expose" => self.handle_onchain_operation(params, "expose").await,
             "content.onchain-prepare" => self.handle_onchain_operation(params, "prepare").await,
             "content.onchain-pay" => self.handle_onchain_operation(params, "pay").await,
-            "content.onchain-recover" => self.handle_onchain_operation(params, "status").await,
+            "content.onchain-recover" => self.handle_onchain_operation(params, "recover").await,
             "content.onchain-download" => self.handle_onchain_operation(params, "download").await,
             "content.invoice-pay" => self.handle_lightning_operation(params, "pay").await,
             "content.invoice-download" => self.handle_lightning_operation(params, "download").await,

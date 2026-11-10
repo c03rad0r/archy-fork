@@ -20,6 +20,32 @@ struct Params {
     template_sha256: Option<String>,
     plan_sha256: Option<String>,
 }
+fn may_resume_signed(record: &Record) -> bool {
+    !record.externally_exposed
+        && !record.settled
+        && record.retirement.is_none()
+        && record.signed.is_some()
+        && matches!(
+            record.phase,
+            Phase::Signed | Phase::BroadcastDispatched | Phase::Published
+        )
+}
+
+// Recovery may finish an already-authorized signed transaction, but cannot
+// select inputs, lease, fund, sign or create an operation.
+pub(super) async fn resume_signed_transaction(
+    journal: &Journal,
+    wallet: &impl engine::Wallet,
+) -> Result<Record> {
+    let record = journal
+        .load()?
+        .context("Original on-chain operation missing")?;
+    if !may_resume_signed(&record) {
+        return Ok(record);
+    }
+    engine::drive(journal, wallet, engine::Action::Publish, None).await
+}
+
 fn public(record: &Record) -> Result<Value> {
     let fee = record
         .template
@@ -227,7 +253,10 @@ impl RpcHandler {
         if action == "cancel" {
             anyhow::ensure!(params.operation_id.is_some() && record.can_retire_unallocated(),"An allocated or mutated on-chain purchase cannot be canceled; recover its original payment");
         }
-        if matches!(action, "create" | "expose" | "prepare" | "pay") && !record.settled {
+        if (matches!(action, "create" | "expose" | "prepare" | "pay")
+            || action == "recover" && may_resume_signed(&record))
+            && !record.settled
+        {
             // Recheck while the same admission guard is held, including resumes
             // from another window and records predating this owner flow.
             self.ensure_invoice_allows_other_rail(
@@ -245,6 +274,10 @@ impl RpcHandler {
                     .all(|r| r.phase == crate::content_purchase::BuyerPhase::Cancelled),
                 "Another saved Cashu liability must be recovered before on-chain dispatch"
             );
+        }
+        if action == "recover" && may_resume_signed(&record) {
+            let wallet = self.onchain_purchase_wallet().await?;
+            record = resume_signed_transaction(&journal, &wallet).await?;
         }
         if action == "prepare" {
             anyhow::ensure!(
@@ -343,7 +376,7 @@ impl RpcHandler {
         anyhow::ensure!(
             matches!(
                 action,
-                "create" | "status" | "expose" | "download" | "cancel"
+                "create" | "status" | "recover" | "expose" | "download" | "cancel"
             ),
             "Unsupported on-chain action"
         );
@@ -362,7 +395,7 @@ impl RpcHandler {
         }
         let remote_action = if action == "create" || action == "expose" && record.offer.is_none() {
             "offer"
-        } else if action == "expose" {
+        } else if matches!(action, "expose" | "recover") {
             "status"
         } else {
             action

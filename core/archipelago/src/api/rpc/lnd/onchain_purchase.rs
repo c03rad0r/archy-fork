@@ -696,23 +696,30 @@ impl Wallet for LndPurchaseWallet {
         Ok(())
     }
     async fn transaction_known(&self, txid: &str) -> Result<bool> {
-        let _: bitcoin::Txid = txid.parse()?;
-        let response = self
-            .raw(&format!("/v2/wallet/tx?txid={txid}"), None)
+        let target: bitcoin::Txid = txid.parse()?;
+        // WalletKit GetTransaction returns HTTP 500/code 2 for an unknown
+        // transaction on supported LND versions. Never treat an arbitrary
+        // wallet error as absence. Request the complete confirmed+unconfirmed
+        // history explicitly (max_transactions=0 disables pagination).
+        let body = self
+            .json(
+                "/v1/transactions?start_height=0&end_height=-1&index_offset=0&max_transactions=0",
+                None,
+            )
             .await?;
-        if response.status() == reqwest::StatusCode::NOT_FOUND {
-            return Ok(false);
+        let rows = body["transactions"]
+            .as_array()
+            .context("Wallet omitted complete transaction history")?;
+        let mut seen = HashSet::new();
+        for row in rows {
+            let hash: bitcoin::Txid = row["tx_hash"]
+                .as_str()
+                .context("Wallet history omitted transaction hash")?
+                .parse()
+                .context("Wallet history returned invalid transaction hash")?;
+            anyhow::ensure!(seen.insert(hash), "Wallet history repeated a transaction");
         }
-        anyhow::ensure!(
-            response.status().is_success(),
-            "Original transaction lookup unavailable"
-        );
-        let body = Self::read_json(response).await?;
-        anyhow::ensure!(
-            body["tx_hash"].as_str() == Some(txid),
-            "Wallet returned a different transaction"
-        );
-        Ok(true)
+        Ok(seen.contains(&target))
     }
 }
 
@@ -836,6 +843,7 @@ mod tests {
         lose_lease: AtomicBool,
         lose_sign: AtomicBool,
         lose_publish: AtomicBool,
+        history_response: Mutex<Option<(u16, Value)>>,
         reserve: u64,
         rate: u64,
         record_path: std::path::PathBuf,
@@ -939,6 +947,7 @@ mod tests {
             lose_lease: AtomicBool::new(false),
             lose_sign: AtomicBool::new(false),
             lose_publish: AtomicBool::new(false),
+            history_response: Mutex::new(None),
             rate,
             reserve,
             record_path: data
@@ -1101,6 +1110,25 @@ mod tests {
                                 lost = state.lose_publish.swap(false, Ordering::SeqCst);
                                 json!({})
                             }
+                            "/v1/transactions" => {
+                                assert_eq!(query, "start_height=0&end_height=-1&index_offset=0&max_transactions=0");
+                                if let Some((code, body)) =
+                                    state.history_response.lock().unwrap().clone()
+                                {
+                                    status = StatusCode::from_u16(code).unwrap();
+                                    body
+                                } else {
+                                    let mut rows: Vec<Value> = state
+                                        .previous
+                                        .iter()
+                                        .map(|tx| json!({"tx_hash":tx.compute_txid().to_string()}))
+                                        .collect();
+                                    if let Some(tx) = state.published.lock().unwrap().as_ref() {
+                                        rows.push(json!({"tx_hash":tx.compute_txid().to_string()}));
+                                    }
+                                    json!({"transactions":rows})
+                                }
+                            }
                             "/v2/wallet/tx" => {
                                 let requested = query.strip_prefix("txid=").unwrap();
                                 let tx = state
@@ -1120,8 +1148,8 @@ mod tests {
                                 if let Some(tx) = tx {
                                     json!({"tx_hash":tx.compute_txid().to_string(),"raw_tx_hex":hex::encode(consensus::serialize(&tx))})
                                 } else {
-                                    status = StatusCode::NOT_FOUND;
-                                    json!({"error":"not found"})
+                                    status = StatusCode::INTERNAL_SERVER_ERROR;
+                                    json!({"code":2,"message":format!("can not find transaction: txid {requested}"),"details":[]})
                                 }
                             }
                             _ => panic!("Unexpected wallet route {path}"),
@@ -1163,6 +1191,89 @@ mod tests {
             max_fee_sats: 1000,
             sat_per_vbyte: None,
         }
+    }
+    #[tokio::test]
+    async fn external_address_recovery_never_dispatches_wallet_operations() {
+        let (_data, journal, wallet, state, server) = fixture(2, 0).await;
+        let mut record = journal.load().unwrap().unwrap();
+        record.externally_exposed = true;
+        journal.save(&record).unwrap();
+        let result =
+            crate::api::rpc::onchain_purchase::resume_signed_transaction(&journal, &wallet)
+                .await
+                .unwrap();
+        assert!(result.externally_exposed);
+        assert_eq!(result.phase, record.phase);
+        assert!(state.calls.lock().unwrap().is_empty());
+        server.abort();
+    }
+    #[tokio::test]
+    async fn recovery_publishes_only_original_signed_bytes_without_leasing_or_signing() {
+        use crate::api::rpc::onchain_purchase::resume_signed_transaction;
+        let (_data, journal, wallet, state, server) = fixture(2, 0).await;
+        wallet.prepare_exact(&journal, request()).await.unwrap();
+        let unapproved = journal.load().unwrap().unwrap();
+        let unchanged = resume_signed_transaction(&journal, &wallet).await.unwrap();
+        assert_eq!(unchanged.phase, unapproved.phase);
+        assert_eq!(state.count("/v2/wallet/utxos/lease"), 0);
+        assert_eq!(state.count("/v2/wallet/psbt/finalize"), 0);
+        assert!(state.published.lock().unwrap().is_none());
+        engine::drive(&journal, &wallet, engine::Action::Lease, None)
+            .await
+            .unwrap();
+        let funded = resume_signed_transaction(&journal, &wallet).await.unwrap();
+        assert_eq!(funded.phase, engine::Phase::Funded);
+        assert_eq!(state.count("/v2/wallet/psbt/finalize"), 0);
+        let signed = engine::drive(&journal, &wallet, engine::Action::Sign, None)
+            .await
+            .unwrap();
+        let original = signed.signed.unwrap();
+        let leases = state.count("/v2/wallet/utxos/lease");
+        let publishes = state.count("/v2/wallet/tx");
+        let resumed = resume_signed_transaction(&journal, &wallet).await.unwrap();
+        assert_eq!(resumed.phase, engine::Phase::Published);
+        assert_eq!(resumed.signed.unwrap(), original);
+        let after_publish = state.count("/v2/wallet/tx");
+        assert_eq!(after_publish, publishes + 1);
+        let again = resume_signed_transaction(&journal, &wallet).await.unwrap();
+        assert_eq!(again.signed.unwrap(), original);
+        assert_eq!(state.count("/v2/wallet/tx"), after_publish);
+        assert_eq!(state.count("/v2/wallet/utxos/lease"), leases);
+        assert_eq!(state.count("/v2/wallet/psbt/finalize"), 1);
+        server.abort();
+    }
+    #[tokio::test]
+    async fn complete_history_proves_absence_but_wallet_failures_never_do() {
+        let (_data, _journal, wallet, state, server) = fixture(2, 0).await;
+        let target = previous(99, 546).compute_txid().to_string();
+        assert!(!wallet.transaction_known(&target).await.unwrap());
+        assert!(wallet
+            .transaction_known(&state.previous[0].compute_txid().to_string())
+            .await
+            .unwrap());
+        for (status, body) in [
+            (500, json!({"code":2,"message":"can not find transaction"})),
+            (401, json!({"error":"unauthorized"})),
+            (404, json!({"error":"route unavailable"})),
+            (200, json!({})),
+            (200, json!({"transactions":[{}]})),
+            (200, json!({"transactions":[{"tx_hash":"invalid"}]})),
+            (
+                200,
+                json!({"transactions":[{"tx_hash":target},{"tx_hash":target}]}),
+            ),
+        ] {
+            *state.history_response.lock().unwrap() = Some((status, body));
+            assert!(wallet.transaction_known(&target).await.is_err());
+        }
+        *state.history_response.lock().unwrap() = Some((200, json!({"transactions":[]})));
+        assert!(!wallet.transaction_known(&target).await.unwrap());
+        *state.history_response.lock().unwrap() =
+            Some((200, json!({"transactions":[{"tx_hash":target}]})));
+        assert!(wallet.transaction_known(&target).await.unwrap());
+        assert_eq!(state.count("/v2/wallet/tx"), 0);
+        assert_eq!(state.count("/v2/wallet/psbt/finalize"), 0);
+        server.abort();
     }
     #[tokio::test]
     async fn exact_template_is_saved_before_lease_and_all_lost_replies_recover_same_transaction() {

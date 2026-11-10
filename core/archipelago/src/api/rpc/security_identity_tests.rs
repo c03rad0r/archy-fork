@@ -416,7 +416,7 @@ async fn security_identity_app_http_auth_binds_installed_app_session_without_gen
         )
         .await
         .unwrap();
-    let pubkey = manager.create_nostr_key(&identity.id).await.unwrap();
+    let pubkey = identity.nostr_pubkey.clone().expect("new profile Nostr key");
     let (mut state, _) = handler.state_manager.get_snapshot().await;
     let package: crate::data_model::PackageDataEntry = serde_json::from_value(json!({
         "state":"running","static-files":{"license":"","instructions":"","icon":""},
