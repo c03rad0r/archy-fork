@@ -20,6 +20,22 @@ afterEach(() => { disposeFixtures.splice(0).forEach(dispose => dispose()); vi.un
 beforeEach(() => { HTMLDialogElement.prototype.showModal = vi.fn() })
 beforeEach(() => { vi.stubGlobal('location', new URL('https://node.test')); vi.clearAllMocks(); rpc.call.mockImplementation(async ({ method }) => method === 'media.registration.context' ? installed : method === 'content.native-rental-checkout' ? quote : { handle: 'd'.repeat(64), expires_at: null }) })
 describe('native rental confirmation', () => {
+ it('binds rental calls to one local app scope and aborts it on close', async () => {
+  const f=fixture(), other=fixture()
+  expect(f.bridge.authorizationScope).not.toBe(other.bridge.authorizationScope)
+  await f.send();await f.bridge.review()
+  const first=rpc.call.mock.calls.filter(([v])=>v.method==='content.native-rental-checkout')[0]![0]
+  expect(first.authorizationScope).toBe(f.bridge.authorizationScope)
+  expect(first.signal.aborted).toBe(false)
+  expect(first.params.authorizationScope).toBeUndefined()
+  f.bridge.cancel();expect(first.signal.aborted).toBe(true)
+  await f.send();await f.bridge.review()
+  const calls=rpc.call.mock.calls.filter(([v])=>v.method==='content.native-rental-checkout')
+  const next=calls[calls.length-1]![0]
+  expect(next.authorizationScope).toBe(f.bridge.authorizationScope)
+  expect(next.signal).not.toBe(first.signal);expect(next.signal.aborted).toBe(false)
+ })
+
  it('loads history read-only and strips private provider fields',async()=>{
   const f=fixture()
   rpc.call.mockImplementation(async({method})=>method==='media.registration.context'?installed:{items:[{operation_id:quote.operation_id,publication:signedEvent,rented_at:1100,ended:false,payment_method:'cashu',capability:'private-secret',token:'private-token'}],has_more:false})

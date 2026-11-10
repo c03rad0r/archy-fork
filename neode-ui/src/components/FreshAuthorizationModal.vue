@@ -1,10 +1,11 @@
 <template>
   <BaseModal
     :show="!!state"
+    :contained="!!scope"
     title="Confirm with your password"
     z-index="z-[20000]"
     trap-focus
-    @close="cancelFreshAuthorization"
+    @close="cancel"
   >
     <form id="fresh-authorization-form" class="space-y-4" @submit.prevent="submit">
       <p class="text-sm text-white/80">{{ state?.title }}</p>
@@ -36,7 +37,7 @@
     </form>
     <template #footer>
       <div class="flex gap-2">
-        <button type="button" class="flex-1 rounded-lg bg-white/10 px-4 py-2.5 text-white" @click="cancelFreshAuthorization">Cancel</button>
+        <button type="button" class="flex-1 rounded-lg bg-white/10 px-4 py-2.5 text-white" @click="cancel">Cancel</button>
         <button
           type="submit" form="fresh-authorization-form" :disabled="!password || state?.busy"
           class="flex-1 glass-button rounded-lg px-4 py-2.5 disabled:opacity-50"
@@ -47,30 +48,38 @@
 </template>
 
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import BaseModal from '@/components/BaseModal.vue'
 import {
-  freshAuthorizationState as state, cancelFreshAuthorization,
+  freshAuthorizationState, cancelFreshAuthorizationForScope, type FreshAuthorizationScope,
   registerFreshAuthorizationUI, submitFreshAuthorization,
 } from '@/services/freshAuthorization'
 
+const props = defineProps<{ scope?: FreshAuthorizationScope }>()
+const state = computed(() => freshAuthorizationState.value?.scope === props.scope ? freshAuthorizationState.value : null)
+const cancel = () => cancelFreshAuthorizationForScope(props.scope)
 const password = ref('')
 const code = ref('')
 const passwordInput = ref<HTMLInputElement | null>(null)
-const unregister = registerFreshAuthorizationUI()
-onBeforeUnmount(unregister)
-watch(() => !!state.value, async (open) => {
+let unregister = registerFreshAuthorizationUI(props.scope)
+watch(() => props.scope, scope => {
+  unregister()
+  unregister = registerFreshAuthorizationUI(scope)
+}, { flush: 'sync' })
+onBeforeUnmount(() => unregister())
+watch(() => state.value?.requestId, async (requestId) => {
   password.value = ''
   code.value = ''
-  if (open) {
+  if (requestId) {
     await nextTick()
-    passwordInput.value?.focus()
+    if (state.value?.requestId === requestId) passwordInput.value?.focus()
   }
-})
+}, { flush: 'sync' })
 
 function submit() {
-  if (!password.value || state.value?.busy) return
-  const proof = submitFreshAuthorization(password.value, code.value.trim())
+  const current = state.value
+  if (!password.value || !current || current.busy) return
+  const proof = submitFreshAuthorization(password.value, code.value.trim(), current.requestId, props.scope)
   // Do not retain proof in the form while the request or original operation runs.
   password.value = ''
   code.value = ''

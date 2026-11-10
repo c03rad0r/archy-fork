@@ -183,7 +183,8 @@
               </div>
             </Transition>
 
-            <RentalPurchaseConsent v-if="!store.showConsent && !showIdentityPicker && !store.registrationRequest" :request="store.rentalRequest" :quote="store.rentalQuote" :phase="store.rentalPhase" :payment-method="store.rentalPaymentMethod" :fee-limit="store.rentalFeeLimit" :selection-locked="store.rentalSelectionLocked" @select-method="store.selectRentalMethod" @set-fee-limit="store.setRentalFeeLimit" :progress="store.rentalProgress" :error="store.rentalError" @cancel-unpaid="store.cancelUnpaidRental" @review="store.reviewRental" @approve="store.approveRental" @cancel="store.cancelRental" />
+            <FreshAuthorizationModal :scope="store.rentalAuthorizationScope" />
+      <RentalPurchaseConsent v-if="!store.showConsent && !showIdentityPicker && !store.registrationRequest" :request="store.rentalRequest" :quote="store.rentalQuote" :phase="store.rentalPhase" :payment-method="store.rentalPaymentMethod" :fee-limit="store.rentalFeeLimit" :selection-locked="store.rentalSelectionLocked" @select-method="store.selectRentalMethod" @set-fee-limit="store.setRentalFeeLimit" :progress="store.rentalProgress" :error="store.rentalError" @cancel-unpaid="store.cancelUnpaidRental" @review="store.reviewRental" @approve="store.approveRental" @cancel="store.cancelRental" />
             <MediaRegistrationConsent v-if="!store.showConsent"
               :request="store.registrationRequest" :phase="store.registrationPhase" :error="store.registrationError"
               @approve="store.approveRegistration" @resolve="store.approveRegistrationResolution" @cancel="store.cancelRegistration" />
@@ -224,6 +225,7 @@ import MediaRegistrationConsent from '@/components/MediaRegistrationConsent.vue'
 import { appIdentityTargetOrigin, freshAppLoginChallenge } from '@/api/appLoginProof'
 import AppLoginDetails from '@/components/AppLoginDetails.vue'
 import RentalPurchaseConsent from '@/components/RentalPurchaseConsent.vue'
+import FreshAuthorizationModal from '@/components/FreshAuthorizationModal.vue'
 import NostrIdentityPicker from '@/components/NostrIdentityPicker.vue'
 import AppLoadingScreen from '@/components/AppLoadingScreen.vue'
 import AppSlowLoadNotice from '@/components/AppSlowLoadNotice.vue'
@@ -614,6 +616,7 @@ async function approvePayment() {
   paymentProcessing.value = true
   paymentError.value = ''
 
+  const authorization = store.rentalAuthorizationOptions()
   const pay = pendingPayment.value
   const method = resolvePaymentMethod(pay)
 
@@ -622,7 +625,7 @@ async function approvePayment() {
 
     if (method === 'ecash') {
       const res = await rpcClient.call<{ token: string; amount_sats: number }>({
-        method: 'wallet.ecash-send',
+        ...authorization, method: 'wallet.ecash-send',
         params: { amount_sats: pay.amount_sats },
       })
       receipt = { method: 'ecash', token: res.token, amount_sats: res.amount_sats }
@@ -632,7 +635,7 @@ async function approvePayment() {
       if (!(await lightning.requireLightningReady('send'))) return
       if (pay.invoice) {
         // Tracked to a real terminal state — slow routing is not a failure.
-        const res = await rpcClient.payLightningInvoice({ payment_request: pay.invoice })
+        const res = await rpcClient.payLightningInvoice({ payment_request: pay.invoice }, undefined, authorization)
         if (res.status === 'failed') throw new Error(res.failure_reason || 'Payment failed')
         if (res.status === 'pending') throw new Error('Payment is still settling — check your wallet transactions before retrying.')
         receipt = { method: 'lightning', payment_hash: res.payment_hash, amount_sats: res.amount_sats }
@@ -650,7 +653,7 @@ async function approvePayment() {
         return
       }
       const res = await rpcClient.call<{ txid: string }>({
-        method: 'lnd.sendcoins',
+        ...authorization, method: 'lnd.sendcoins',
         params: { addr: pay.address, amount: pay.amount_sats },
       })
       receipt = { method: 'onchain', txid: res.txid, amount_sats: pay.amount_sats }

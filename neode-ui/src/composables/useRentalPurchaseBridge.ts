@@ -2,6 +2,7 @@ import { useFilmBridge } from './useFilmBridge'
 import { ref, shallowRef } from 'vue'
 import { validCashuIdentity } from './peerCashuPurchase'
 import { rpcClient } from '@/api/rpc-client'
+import { createFreshAuthorizationScope, cancelFreshAuthorizationForScope } from '@/services/freshAuthorization'
 import { installedOriginMatches } from './useMediaRegistrationBridge'
 import { checkedRentalOffer, type RentalOffer } from './signedRentalOffer'
 export type { RentalOffer } from './signedRentalOffer'
@@ -9,7 +10,7 @@ export type { RentalOffer } from './signedRentalOffer'
  * either the native consent surface or the app response. Keep detailed errors
  * on their existing authorized backend diagnostic path, not in customer UI.
  */
-async function rentalRpc<T>(options: Parameters<typeof rpcClient.call>[0]): Promise<T> {
+async function callRentalRpc<T>(options: Parameters<typeof rpcClient.call>[0]): Promise<T> {
   try { return await rpcClient.call<T>(options) }
   catch {
     const message = options.method === 'media.registration.context'
@@ -78,6 +79,11 @@ export function supportsRentalPlaybackOrigin(appOrigin: string, dashboardOrigin:
   } catch { return false }
 }
 export function useRentalPurchaseBridge(context: FrameContext) {
+  const authorizationScope = createFreshAuthorizationScope()
+  let authorizationController = new AbortController()
+  const rentalRpc = <T>(options: Parameters<typeof rpcClient.call>[0]) => callRentalRpc<T>({
+    ...options, authorizationScope, signal: authorizationController.signal,
+  })
   const request = shallowRef<RentalOffer | null>(null), quote = shallowRef<Quote | null>(null)
   const phase = ref<'review' | 'loading' | 'preparing' | 'confirm' | 'paying' | 'external'>('review'), error = ref('')
   const progress = ref('')
@@ -111,6 +117,9 @@ export function useRentalPurchaseBridge(context: FrameContext) {
     if (pending && current(pending)) pending.source.postMessage({ type: 'archipelago-rental-progress', id: pending.id, stage: value }, pending.origin)
   }
   function cancel() {
+    authorizationController.abort()
+    cancelFreshAuthorizationForScope(authorizationScope)
+    authorizationController = new AbortController()
     if (paymentPoll) clearTimeout(paymentPoll)
     paymentPoll = undefined
     film.cancel()
@@ -388,6 +397,6 @@ export function useRentalPurchaseBridge(context: FrameContext) {
     }
     catch (cause) { reply(item, undefined, String(cause)); if (pending === item) pending = null }
   }
-  return { filmRequest: film.request, isBusy: () => pending !== null || film.isBusy(), request, quote, phase, error, progress, paymentMethod, feeLimit, selectionLocked, selectMethod, setFeeLimit, handle, cancelUnpaid, review: (token?: string) => { if (typeof token === 'string') { if (token.length > 512 * 1024) { error.value = 'The ecash token is too large.'; return } externalToken = token.trim() } return run(false) }, approve: () => run(true), cancel,
+  return { authorizationScope, authorizationOptions: () => ({ authorizationScope, signal: authorizationController.signal }), filmRequest: film.request, isBusy: () => pending !== null || film.isBusy(), request, quote, phase, error, progress, paymentMethod, feeLimit, selectionLocked, selectMethod, setFeeLimit, handle, cancelUnpaid, review: (token?: string) => { if (typeof token === 'string') { if (token.length > 512 * 1024) { error.value = 'The ecash token is too large.'; return } externalToken = token.trim() } return run(false) }, approve: () => run(true), cancel,
     dispose: () => { film.dispose(); cancel(); disposed = true } }
 }

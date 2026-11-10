@@ -95,6 +95,7 @@
 
       <!-- Host-owned signer stays inside the active app surface. This keeps
            the context visible and works unchanged in the companion WebView. -->
+      <FreshAuthorizationModal :scope="rentalBridge.authorizationScope" />
       <RentalPurchaseConsent v-if="!nostrBridge.showConsent.value && !showIdentityPicker && !registrationBridge.request.value" :request="rentalBridge.request.value" :quote="rentalBridge.quote.value" :phase="rentalBridge.phase.value" :progress="rentalBridge.progress.value" :error="rentalBridge.error.value" :payment-method="rentalBridge.paymentMethod.value" :fee-limit="rentalBridge.feeLimit.value" :selection-locked="rentalBridge.selectionLocked.value" @select-method="rentalBridge.selectMethod" @set-fee-limit="rentalBridge.setFeeLimit" @cancel-unpaid="rentalBridge.cancelUnpaid" @review="rentalBridge.review" @approve="rentalBridge.approve" @cancel="rentalBridge.cancel" />
       <MediaRegistrationConsent v-if="!nostrBridge.showConsent.value"
         :request="registrationBridge.request.value" :phase="registrationBridge.phase.value"
@@ -138,6 +139,7 @@ import NostrIdentityPicker from '@/components/NostrIdentityPicker.vue'
 import NostrSignConsent from '@/components/NostrSignConsent.vue'
 import MediaRegistrationConsent from '@/components/MediaRegistrationConsent.vue'
 import RentalPurchaseConsent from '@/components/RentalPurchaseConsent.vue'
+import FreshAuthorizationModal from '@/components/FreshAuthorizationModal.vue'
 import { useMediaRegistrationBridge } from '@/composables/useMediaRegistrationBridge'
 import { useRentalPurchaseBridge } from '@/composables/useRentalPurchaseBridge'
 import { isAutoTabApp, rememberAutoTabApp, forgetAutoTabApp } from '@/utils/autoTabApps'

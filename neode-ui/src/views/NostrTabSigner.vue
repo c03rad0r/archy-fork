@@ -6,7 +6,8 @@
       @select="onIdentitySelected"
       @cancel="cancelIdentitySelection"
     />
-    <RentalPurchaseConsent v-if="!bridge.showConsent.value && !showIdentityPicker && !registrationBridge.request.value" :request="rentalBridge.request.value" :quote="rentalBridge.quote.value" :phase="rentalBridge.phase.value" :progress="rentalBridge.progress.value" :error="rentalBridge.error.value" :payment-method="rentalBridge.paymentMethod.value" :fee-limit="rentalBridge.feeLimit.value" :selection-locked="rentalBridge.selectionLocked.value" @select-method="rentalBridge.selectMethod" @set-fee-limit="rentalBridge.setFeeLimit" @cancel-unpaid="rentalBridge.cancelUnpaid" @review="rentalBridge.review" @approve="rentalBridge.approve" @cancel="rentalBridge.cancel" />
+    <FreshAuthorizationModal :scope="rentalBridge.authorizationScope" />
+      <RentalPurchaseConsent v-if="!bridge.showConsent.value && !showIdentityPicker && !registrationBridge.request.value" :request="rentalBridge.request.value" :quote="rentalBridge.quote.value" :phase="rentalBridge.phase.value" :progress="rentalBridge.progress.value" :error="rentalBridge.error.value" :payment-method="rentalBridge.paymentMethod.value" :fee-limit="rentalBridge.feeLimit.value" :selection-locked="rentalBridge.selectionLocked.value" @select-method="rentalBridge.selectMethod" @set-fee-limit="rentalBridge.setFeeLimit" @cancel-unpaid="rentalBridge.cancelUnpaid" @review="rentalBridge.review" @approve="rentalBridge.approve" @cancel="rentalBridge.cancel" />
       <MediaRegistrationConsent v-if="!bridge.showConsent.value && !showIdentityPicker"
       :request="registrationBridge.request.value" :phase="registrationBridge.phase.value"
       :error="registrationBridge.error.value" @approve="registrationBridge.approve" @resolve="registrationBridge.approveResolution" @cancel="registrationBridge.cancel" />
@@ -33,6 +34,7 @@ import NostrIdentityPicker from '@/components/NostrIdentityPicker.vue'
 import NostrSignConsent from '@/components/NostrSignConsent.vue'
 import MediaRegistrationConsent from '@/components/MediaRegistrationConsent.vue'
 import RentalPurchaseConsent from '@/components/RentalPurchaseConsent.vue'
+import FreshAuthorizationModal from '@/components/FreshAuthorizationModal.vue'
 import { useMediaRegistrationBridge } from '@/composables/useMediaRegistrationBridge'
 import { useRentalPurchaseBridge } from '@/composables/useRentalPurchaseBridge'
 import { useNostrBridge } from '@/views/appSession/useNostrBridge'

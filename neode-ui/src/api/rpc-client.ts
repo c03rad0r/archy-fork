@@ -1,6 +1,6 @@
 // RPC Client for connecting to Archipelago backend
 import {
-  cancelFreshAuthorization, protectedOperationLabels, requestFreshAuthorization,
+  cancelFreshAuthorization, protectedOperationLabels, requestFreshAuthorization, freshAuthorizationScopeLease, type FreshAuthorizationScope,
 } from '@/services/freshAuthorization'
 
 // Emitted only by the HTTP boundary before any protected operation is dispatched.
@@ -8,6 +8,8 @@ const FRESH_AUTHORIZATION_REQUIRED = -32041
 class FreshAuthorizationRequired extends Error {}
 
 export interface RPCOptions {
+  /** Local UI ownership only; never serialized into the RPC request. */
+  authorizationScope?: FreshAuthorizationScope
   method: string
   params?: Record<string, unknown>
   timeout?: number
@@ -125,7 +127,7 @@ class RPCClient {
       ...options,
       params: JSON.parse(JSON.stringify(options.params ?? {})) as Record<string, unknown>,
     }
-    if (options.dedup) {
+    if (options.dedup && !options.authorizationScope) {
       const key = `${options.method}:${JSON.stringify(options.params ?? {})}`
       const existing = this.inflight.get(key)
       if (existing) return existing as Promise<T>
@@ -144,8 +146,9 @@ class RPCClient {
         || !Object.prototype.hasOwnProperty.call(protectedOperationLabels, options.method)
         || Object.prototype.hasOwnProperty.call(options.params ?? {}, 'reauth_token')) throw error
       const params = options.params ?? {}
+      const authorizationLease = freshAuthorizationScopeLease(options.authorizationScope)
       const token = await requestFreshAuthorization({
-        method: options.method, params, signal: options.signal,
+        method: options.method, params, signal: options.signal, scope: options.authorizationScope,
         authorize: async (password, code, signal) => {
           const proof = await this.callInner<{ reauth_token: string }>({
             method: 'auth.reauthenticate',
@@ -158,7 +161,7 @@ class RPCClient {
           return proof.reauth_token
         },
       })
-      if (options.signal?.aborted) throw new Error('Authorization cancelled')
+      if (options.signal?.aborted || freshAuthorizationScopeLease(options.authorizationScope) !== authorizationLease) throw new Error('Authorization cancelled')
       // Exactly one authorized dispatch. A lost response can mean payment
       // succeeded: never replay it or obtain another grant automatically.
       return this.callInner<T>({
@@ -534,7 +537,7 @@ class RPCClient {
   async payLightningInvoice(params: {
     payment_request: string
     amount_sats?: number
-  }, onPending?: (payment_hash: string) => void): Promise<{
+  }, onPending?: (payment_hash: string) => void, authorization?: Pick<RPCOptions, 'authorizationScope' | 'signal'>): Promise<{
     status: 'succeeded' | 'failed' | 'pending'
     payment_hash: string
     amount_sats: number
@@ -547,6 +550,7 @@ class RPCClient {
       failure_reason?: string
     }>({
       method: 'lnd.payinvoice',
+      authorizationScope: authorization?.authorizationScope, signal: authorization?.signal,
       params,
       // Above the backend's 120s wait so the backend always answers first.
       timeout: 130000,
