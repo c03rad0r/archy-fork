@@ -109,7 +109,7 @@ fn logs(text: Option<String>) -> Value {
     let Some(text) = text else {
         return unavailable();
     };
-    let mut messages = Vec::new();
+    let mut observations = Vec::new();
     let mut omitted = 0;
     for line in text.lines().take(200) {
         let Ok(event) = serde_json::from_str::<Value>(line) else {
@@ -120,36 +120,60 @@ fn logs(text: Option<String>) -> Value {
             omitted += 1;
             continue;
         };
-        if message.len() > 256 {
-            omitted += 1;
-            continue;
-        }
-        let clean = super::redact(message);
-        // Drop suspect lines completely in diagnostics; redaction markers don't
-        // need to fill the report. Count omissions so capture isn't overstated.
-        if clean.contains("[private details removed]") {
-            omitted += 1;
-            continue;
-        }
-        let category = if message.to_ascii_lowercase().contains("out of memory")
-            || message.contains("oom-kill")
-        {
+        // No arbitrary MESSAGE bytes leave this local capture, even if they
+        // happen not to match a secret pattern. Bare hostnames/names are not
+        // reliably redactable. Only finite vocabulary and numeric evidence
+        // may enter the public preview.
+        let lower = message.to_ascii_lowercase();
+        let category = if lower.contains("out of memory") || lower.contains("oom-kill") {
             "memory"
-        } else if message.to_ascii_lowercase().contains("restart") {
+        } else if lower.contains("restart") {
             "restart"
-        } else if message.to_ascii_lowercase().contains("panic")
-            || message.to_ascii_lowercase().contains("crash")
-        {
+        } else if lower.contains("panic") || lower.contains("crash") {
             "crash"
+        } else if lower.contains("timed out") || lower.contains("timeout") {
+            "timeout"
+        } else if lower.contains("connection refused") {
+            "connection-refused"
+        } else if lower.contains("permission denied") {
+            "permission-denied"
         } else {
             "service"
         };
-        messages.push(json!({"category":category,"message":clean}));
-        if messages.len() >= 20 {
+        let codes: Vec<&str> = [
+            "ENOMEM",
+            "ECONNREFUSED",
+            "ETIMEDOUT",
+            "EADDRINUSE",
+            "EIO",
+            "ENOENT",
+            "SIGTERM",
+            "SIGKILL",
+            "CSRF",
+        ]
+        .into_iter()
+        .filter(|code| {
+            message
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|word| word == *code)
+        })
+        .collect();
+        let priority = event
+            .get("PRIORITY")
+            .and_then(Value::as_str)
+            .and_then(|s| s.parse::<u8>().ok())
+            .filter(|n| *n <= 7);
+        let micros = event
+            .get("__REALTIME_TIMESTAMP")
+            .and_then(Value::as_str)
+            .and_then(|s| s.parse::<u64>().ok())
+            .filter(|n| *n <= i64::MAX as u64);
+        observations.push(json!({"category":category,"codes":codes,"priority":priority,"timestamp_unix_microseconds":micros}));
+        if observations.len() >= 40 {
             break;
         }
     }
-    json!({"status":"captured", "window_seconds":900, "maximum_lines":200,"messages":messages,"omitted":omitted})
+    json!({"status":"captured", "window_seconds":900,"maximum_lines":200,"observations":observations,"omitted":omitted,"message_text":"excluded from public diagnostics"})
 }
 
 async fn updater() -> Value {
@@ -287,6 +311,16 @@ mod tests {
         assert_eq!(logs(None)["status"], "unavailable");
     }
     #[test]
+    fn arbitrary_identifiers_and_unlabelled_secrets_never_leave_log_capture() {
+        let marker = "private-machine-name-unique";
+        let value = logs(Some(format!(
+            r#"{{"MESSAGE":"worker started on {marker} opaque-unlabelled-secret","_HOSTNAME":"{marker}"}}"#
+        )));
+        assert!(!value.to_string().contains(marker));
+        assert!(!value.to_string().contains("opaque-unlabelled-secret"));
+        assert_eq!(value["observations"][0]["category"], "service");
+    }
+    #[test]
     fn disk_devices_and_log_host_identifiers_are_not_retained() {
         let d = disk(Some(
             "Filesystem total used avail use mount\\n/dev/private 100 20 80 20% /secret"
@@ -295,7 +329,7 @@ mod tests {
         assert_eq!(d["total"], 100);
         assert!(!d.to_string().contains("private"));
         let result = logs(Some("{\"MESSAGE\":\"token=secret\",\"_HOSTNAME\":\"private\"}\n{\"MESSAGE\":\"service crashed\",\"_HOSTNAME\":\"private\"}".into()));
-        assert_eq!(result["omitted"], 1);
+        assert_eq!(result["observations"].as_array().unwrap().len(), 2);
         assert!(!result.to_string().contains("secret"));
         assert!(!result.to_string().contains("private"));
     }

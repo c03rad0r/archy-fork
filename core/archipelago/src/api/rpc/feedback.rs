@@ -38,10 +38,27 @@ impl RpcHandler {
                 && request.browser_errors.iter().all(|s| s.len() <= 512),
             "Browser error capture exceeds the limit"
         );
-        let browser_errors: Vec<String> = request
+        let browser_errors: Vec<Value> = request
             .browser_errors
             .iter()
-            .map(|s| crate::feedback::redact(s))
+            .map(|message| {
+                let codes: Vec<&str> = [
+                    "TypeError",
+                    "ReferenceError",
+                    "SyntaxError",
+                    "RangeError",
+                    "AbortError",
+                    "NetworkError",
+                ]
+                .into_iter()
+                .filter(|code| {
+                    message
+                        .split(|c: char| !c.is_ascii_alphanumeric())
+                        .any(|word| word == *code)
+                })
+                .collect();
+                serde_json::json!({"category":"browser-error","codes":codes})
+            })
             .collect();
         let mut apps = Vec::new();
         for (index, (id, package)) in snapshot.package_data.iter().take(32).enumerate() {
@@ -64,7 +81,7 @@ impl RpcHandler {
             };
             apps.push(serde_json::json!({"slot":index + 1,"kind":kind,"version":version,"state":package.state,"ui_ready":package.ui_ready,"exit_code":package.exit_code,"health":package.health.as_deref().filter(|s| matches!(*s,"healthy"|"unhealthy"|"starting")),"restart_count":{"status":"unavailable"}}));
         }
-        let app_snapshot = serde_json::json!({"status":if snapshot.server_info.status_info.containers_scanned {"captured"} else {"not scanned"},"maximum_apps":32,"total_apps":snapshot.package_data.len(),"apps":apps,"browser_errors":{"status":"captured","messages":browser_errors},"capabilities":{"crash_recovery_complete":crate::crash_recovery::is_recovery_complete(),"tor_running":snapshot.server_info.tor_running,"zram_enabled":snapshot.server_info.zram_enabled}});
+        let app_snapshot = serde_json::json!({"status":if snapshot.server_info.status_info.containers_scanned {"captured"} else {"not scanned"},"maximum_apps":32,"total_apps":snapshot.package_data.len(),"apps":apps,"browser_errors":{"status":"captured","observations":browser_errors},"capabilities":{"crash_recovery_complete":crate::crash_recovery::is_recovery_complete(),"tor_running":snapshot.server_info.tor_running,"zram_enabled":snapshot.server_info.zram_enabled}});
         let draft = crate::feedback::collect(
             &self.config.data_dir,
             request.description,

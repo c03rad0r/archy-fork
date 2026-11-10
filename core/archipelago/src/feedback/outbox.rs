@@ -18,7 +18,9 @@ pub struct Destination {
     pub relays: Vec<String>,
     pub server: Option<String>,
     pub repository_event: String,
+    pub repository_proof: nostr_sdk::Event,
     pub server_list_event: Option<String>,
+    pub server_list_proof: Option<nostr_sdk::Event>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -98,6 +100,7 @@ fn destination(
         "Repository must advertise between one and eight secure public relays"
     );
     let mut server_list_event = None;
+    let mut server_list_proof = None;
     let server = if let Some(selected) = selected_server {
         let selected = public_url(&selected, "https")?;
         let list =
@@ -121,6 +124,7 @@ fn destination(
             "Selected server is not in the author's signed server list"
         );
         server_list_event = Some(list.id.to_hex());
+        server_list_proof = Some(list);
         Some(selected)
     } else {
         None
@@ -129,8 +133,99 @@ fn destination(
         relays,
         server,
         repository_event: repository.id.to_hex(),
+        repository_proof: repository,
         server_list_event,
+        server_list_proof,
     })
+}
+
+pub(super) fn validate_retained(draft: &Draft) -> Result<()> {
+    ensure!(
+        nostr_sdk::PublicKey::from_hex(&draft.author_pubkey)?.to_hex() == draft.author_pubkey,
+        "Invalid retained public author"
+    );
+    ensure!(
+        draft.attachments.len() <= 3 && draft.attempts.len() <= 8,
+        "Retained report bounds exceeded"
+    );
+    let mut hashes = std::collections::BTreeSet::new();
+    for image in &draft.attachments {
+        ensure!(
+            image.sha256.len() == 64
+                && image
+                    .sha256
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                && hashes.insert(&image.sha256),
+            "Invalid retained screenshot hash"
+        );
+        ensure!(
+            image.bytes > 0
+                && image.bytes <= 1024 * 1024
+                && image.width > 0
+                && image.height > 0
+                && image.width <= 1920
+                && image.height <= 1080,
+            "Invalid retained screenshot dimensions/size"
+        );
+    }
+    if let Some(saved) = &draft.destination {
+        let verified = destination(
+            &draft.author_pubkey,
+            saved.repository_proof.clone(),
+            saved.server_list_proof.clone(),
+            saved.server.clone(),
+        )?;
+        ensure!(
+            serde_json::to_value(&verified)? == serde_json::to_value(saved)?,
+            "Retained destinations differ from signed metadata"
+        );
+        for attempt in &draft.attempts {
+            ensure!(
+                uuid::Uuid::parse_str(&attempt.id)?.to_string() == attempt.id
+                    && attempt.results.len() <= saved.relays.len(),
+                "Invalid retained send attempt"
+            );
+            let mut seen = std::collections::BTreeSet::new();
+            for result in &attempt.results {
+                ensure!(
+                    saved.relays.contains(&result.relay)
+                        && seen.insert(&result.relay)
+                        && matches!(result.outcome.as_str(), "accepted" | "rejected" | "timeout"),
+                    "Invalid retained relay receipt"
+                );
+            }
+        }
+    } else {
+        ensure!(
+            draft.attachments.is_empty()
+                && draft.signed_event.is_none()
+                && draft.attempts.is_empty(),
+            "Retained public actions lack a destination"
+        );
+    }
+    let mut expected = draft.clone();
+    rebuild(&mut expected)?;
+    ensure!(
+        expected.preview == draft.preview && expected.review_digest == draft.review_digest,
+        "Retained attachment metadata or reviewed event changed"
+    );
+    if let Some(event) = &draft.signed_event {
+        event
+            .verify()
+            .context("Retained feedback signature is invalid")?;
+        validate_event_fields(&draft.preview, &serde_json::to_value(event)?)?;
+        ensure!(
+            draft.attachments.iter().all(|a| a.uploaded),
+            "Retained signed report has incomplete attachment uploads"
+        );
+    } else {
+        ensure!(
+            draft.attempts.is_empty(),
+            "Unsigned report has send attempts"
+        );
+    }
+    Ok(())
 }
 
 fn rebuild(draft: &mut Draft) -> Result<()> {
@@ -310,7 +405,7 @@ pub async fn screenshot_store(root: &Path, id: &str, digest: &str, encoded: &str
             file.sync_all().await?;
         }
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => ensure!(
-            tokio::fs::read(&file_path).await? == bytes,
+            read_private(&file_path, 1024 * 1024).await? == bytes,
             "Retained screenshot differs"
         ),
         Err(e) => return Err(e.into()),
@@ -334,7 +429,11 @@ pub async fn screenshot_get(root: &Path, id: &str, hash: &str) -> Result<Value> 
         .iter()
         .find(|a| a.sha256 == hash)
         .context("Screenshot is not attached")?;
-    let bytes = tokio::fs::read(root.join("feedback").join(format!("{id}-{hash}.png"))).await?;
+    let bytes = read_private(
+        &root.join("feedback").join(format!("{id}-{hash}.png")),
+        1024 * 1024,
+    )
+    .await?;
     ensure!(
         bytes.len() == image.bytes && crate::publishing::nsite::hash(&bytes) == hash,
         "Retained screenshot differs"

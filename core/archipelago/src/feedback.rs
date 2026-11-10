@@ -159,19 +159,45 @@ async fn save(root: &Path, draft: &Draft) -> Result<()> {
     result
 }
 
-pub async fn load(root: &Path, id: &str) -> Result<Draft> {
-    let file = path(root, id)?;
-    let metadata = tokio::fs::symlink_metadata(&file).await?;
+async fn read_private(path: &Path, maximum: usize) -> Result<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+    let mut options = tokio::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    let file = options
+        .open(path)
+        .await
+        .context("Private feedback file unavailable")?;
+    let metadata = file.metadata().await?;
     ensure!(
-        metadata.is_file() && metadata.len() <= MAX_FILE as u64,
-        "Invalid feedback draft file"
+        metadata.is_file() && metadata.len() <= maximum as u64,
+        "Private feedback file exceeds its bound or is not regular"
     );
-    let draft: Draft = serde_json::from_slice(&tokio::fs::read(file).await?)?;
+    let mut bytes = Vec::new();
+    file.take(maximum as u64 + 1)
+        .read_to_end(&mut bytes)
+        .await?;
+    ensure!(
+        bytes.len() <= maximum,
+        "Private feedback file grew beyond its bound"
+    );
+    Ok(bytes)
+}
+
+pub async fn load(root: &Path, id: &str) -> Result<Draft> {
+    let directory = tokio::fs::symlink_metadata(root.join("feedback")).await?;
+    ensure!(
+        directory.is_dir() && !directory.file_type().is_symlink(),
+        "Invalid private feedback directory"
+    );
+    let draft: Draft = serde_json::from_slice(&read_private(&path(root, id)?, MAX_FILE).await?)?;
     ensure!(draft.id == id, "Feedback draft binding mismatch");
     ensure!(
         draft.review_digest == digest(&draft)?,
         "Feedback preview changed"
     );
+    outbox::validate_retained(&draft)?;
     Ok(draft)
 }
 
