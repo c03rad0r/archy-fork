@@ -66,6 +66,7 @@ pub(super) fn protected(method: &str, funds: bool) -> bool {
                 | "wallet.ark-send"
                 | "wallet.ark-board"
                 | "wallet.ark-offboard"
+                | "film.approve"
                 | "streaming.pay"
                 | "streaming.prepare-payment"
                 | "content.download-peer-paid"
@@ -285,6 +286,7 @@ mod tests {
             "lnd.openchannel",
             "lnd.create-psbt",
             "content.invoice-pay",
+            "film.approve",
         ] {
             assert!(protected(method, true));
             assert!(!protected(method, false));
@@ -301,6 +303,50 @@ mod tests {
         // Recovery never pays again and must not be coupled to a new grant.
         assert!(!protected("content.invoice-recover", true));
         assert!(!protected("content.onchain-download", true));
+    }
+
+    #[tokio::test]
+    async fn film_allowance_approval_requires_bound_one_time_funds_authority() {
+        let (handler, _dir) = test_rpc_handler().await;
+        handler
+            .auth_manager
+            .setup_user("fixture-password")
+            .await
+            .unwrap();
+        let session = Some(handler.session_store.create().await);
+        let selection = serde_json::json!({"handle":"original-film-handle"});
+        for method in ["film.quote", "film.status", "film.stop"] {
+            assert!(!protected(method, true));
+            handler
+                .enforce_fresh_authorization(method, &mut Some(selection.clone()), &session)
+                .await
+                .unwrap();
+        }
+        assert!(handler
+            .enforce_fresh_authorization("film.approve", &mut Some(selection.clone()), &session)
+            .await
+            .is_err());
+        let grant = handler.handle_reauthenticate(Some(serde_json::json!({"method":"film.approve","params":selection,"password":"fixture-password"})), &session).await.unwrap();
+        let mut authorized = selection.clone();
+        authorized["reauth_token"] = grant["reauth_token"].clone();
+        let mut request = Some(authorized.clone());
+        handler
+            .enforce_fresh_authorization("film.approve", &mut request, &session)
+            .await
+            .unwrap();
+        assert_eq!(request, Some(selection.clone()));
+        assert!(handler
+            .enforce_fresh_authorization("film.approve", &mut Some(authorized), &session)
+            .await
+            .is_err());
+        let grant = handler.handle_reauthenticate(Some(serde_json::json!({"method":"film.approve","params":selection,"password":"fixture-password"})), &session).await.unwrap();
+        let mut changed = Some(
+            serde_json::json!({"handle":"different-film-handle","reauth_token":grant["reauth_token"]}),
+        );
+        assert!(handler
+            .enforce_fresh_authorization("film.approve", &mut changed, &session)
+            .await
+            .is_err());
     }
 
     #[tokio::test]

@@ -15,6 +15,7 @@ mod dispatcher;
 mod dwn;
 mod federation;
 mod fedimint;
+mod film;
 mod fips;
 mod handshake;
 mod identity;
@@ -26,7 +27,6 @@ mod media_registration;
 mod onchain_purchase;
 mod onchain_rental;
 mod playback;
-mod film;
 mod purchase;
 mod reauth;
 // pub(crate): 13-10's `assistant::backends::select_backend` reuses
@@ -178,6 +178,10 @@ fn native_consent_origin_allowed(method: &str, headers: &hyper::HeaderMap, dev_m
             | "media.registration.context"
             | "media.registration.resolve"
             | "media.master.resolve"
+            | "film.quote"
+            | "film.approve"
+            | "film.stop"
+            | "film.status"
             | "media.stream.prepare"
             | "media.master.prepare"
             | "media.master.recover"
@@ -1387,6 +1391,10 @@ mod nostr_signing_origin_tests {
             "media.registration.context",
             "media.registration.resolve",
             "media.master.resolve",
+            "film.quote",
+            "film.approve",
+            "film.stop",
+            "film.status",
             "media.stream.prepare",
             "media.master.prepare",
             "media.master.recover",
