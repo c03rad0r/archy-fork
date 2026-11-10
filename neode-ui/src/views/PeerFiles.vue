@@ -826,7 +826,8 @@ async function lookupCashuPurchase(onion: string, item: CatalogItem, generation:
       try {
         const local = readCashuAttempt(onion,item.id)
         const active = state.attempts.filter(attempt => attempt.state !== 'cancelled_unspent')
-        const intent = active.length === 1 && active[0].state === 'intent' ? active[0].operation_id : null
+        const onlyAttempt = active.length === 1 ? active[0] : undefined
+        const intent = onlyAttempt?.state === 'intent' ? onlyAttempt.operation_id : null
         unspentCashuIntent.value = intent && /^[a-f0-9-]{36}$/i.test(intent) && (!local || (local.quote.operation_id === intent && !local.dispatched)) ? intent : null
         cashuRecoveryError.value = false
         cashuRecoveryRequired.value = Boolean(local) || state.attempts.some(attempt => attempt.state !== 'cancelled_unspent')
