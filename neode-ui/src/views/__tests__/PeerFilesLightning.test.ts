@@ -1069,3 +1069,22 @@ describe('Automatic continuation isolation', () => {
     } finally { vi.useRealTimers() }
   })
 })
+
+it('cancels a rejected invoice with no hash through its original operation before changing methods', async () => {
+  const id='11111111-1111-4111-8111-111111111111'
+  vi.mocked(rpcClient.call).mockImplementation(async ({method})=>{
+    if(method==='content.invoice-attempt')return {attempt:{operation_id:id,price_sats:5,external_exposure:true,status:null}}
+    if(method==='content.invoice-cancel')return {operation_id:id,paid:false,state:'canceled',can_switch_method:true}
+    return {items:[],attempts:[],attempt:null}
+  })
+  const {wrapper,vm}=await open()
+  expect(vm.hasBlockingLightningReceipt).toBe(true)
+  expect(wrapper.text()).toContain('Cancel payment')
+  await vm.cancelExternalInvoice()
+  expect(vm.hasBlockingLightningReceipt).toBe(false)
+  expect(vm.invoiceOperationId).toBeNull()
+  const calls=vi.mocked(rpcClient.call).mock.calls.map(([call])=>call)
+  expect(calls.find(call=>call.method==='content.invoice-cancel')?.params).toMatchObject({operation_id:id})
+  expect(calls.some(call=>['content.invoice-create','content.invoice-pay'].includes(call.method))).toBe(false)
+  wrapper.unmount()
+})

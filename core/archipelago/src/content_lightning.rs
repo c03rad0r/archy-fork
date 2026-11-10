@@ -445,6 +445,42 @@ impl Journal {
         }
         Ok(record)
     }
+    /// A buyer may cancel after its request was rejected before seller admission.
+    /// Commit a terminal record under the same journal lock so a delayed create
+    /// can never issue an invoice after the buyer switches payment methods.
+    pub fn cancel_uncreated_seller(&self, binding: Binding) -> Result<SellerRecord> {
+        binding.validate()?;
+        anyhow::ensure!(
+            binding.rental.is_none() && !binding.content_id.starts_with("registered_"),
+            "Native rentals require their original cancellation protocol"
+        );
+        if let Some(saved) = self.seller(&binding)? {
+            anyhow::ensure!(
+                saved.phase == Phase::CanceledUnpaid
+                    && saved.source.is_none()
+                    && saved.bolt11.is_none(),
+                "Original invoice already exists"
+            );
+            return Ok(saved);
+        }
+        use rand::RngCore;
+        let mut secret = [0u8; 32];
+        rand::rngs::OsRng.fill_bytes(&mut secret);
+        let record = SellerRecord {
+            payment_hash: hex::encode(Sha256::digest(secret)),
+            preimage: hex::encode(secret),
+            binding,
+            phase: Phase::CanceledUnpaid,
+            source: None,
+            bolt11: None,
+            rental_capability: None,
+        };
+        // One atomic terminal write: never leave a prepared-but-unsourced record
+        // if the process stops between cancellation and persistence.
+        self.save_seller(&record)?;
+        Ok(record)
+    }
+
     pub fn prepare_seller(&self, binding: Binding) -> Result<SellerRecord> {
         self.prepare_seller_source(binding, None)
     }
@@ -1343,6 +1379,26 @@ mod tests {
             ..binding()
         }
     }
+    #[tokio::test]
+    async fn cancel_uncreated_invoice_never_replaces_an_existing_invoice_or_rental() {
+        let directory = tempfile::tempdir().unwrap();
+        let journal = Journal::open(directory.path()).await.unwrap();
+        let original = binding();
+        let prepared = journal.prepare_seller(original.clone()).unwrap();
+        assert!(journal.cancel_uncreated_seller(original.clone()).is_err());
+        let after = journal.seller(&original).unwrap().unwrap();
+        assert_eq!(after.payment_hash, prepared.payment_hash);
+        assert_eq!(after.phase, Phase::Prepared);
+        assert!(journal.cancel_uncreated_seller(rental_binding()).is_err());
+        let canceled = binding();
+        let first = journal.cancel_uncreated_seller(canceled.clone()).unwrap();
+        drop(journal);
+        let reopened = Journal::open(directory.path()).await.unwrap();
+        let repeated = reopened.cancel_uncreated_seller(canceled).unwrap();
+        assert_eq!(repeated.payment_hash, first.payment_hash);
+        assert_eq!(repeated.phase, Phase::CanceledUnpaid);
+    }
+
     #[tokio::test]
     async fn creation_commit_check_runs_after_preflight_and_never_replays_dispatched_add() {
         struct BoundaryNode<'a> {

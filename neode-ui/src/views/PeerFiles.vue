@@ -260,7 +260,7 @@
 
             <button v-if="lnReceiptReadError && invoiceOperationId" type="button" class="glass-button w-full min-h-11 rounded-xl mb-3" :disabled="paymentActionBusy" @click="recoverOriginalInvoice">Try again</button>
             <p v-if="lnReceipt?.operation_id" class="text-xs text-white/60 mb-3">Original Lightning purchase · {{ lnReceipt.price_sats }} sats</p>
-            <button v-if="lnReceipt?.operation_id && lnReceipt.state !== 'succeeded' && lnReceipt.state !== 'failed'" class="glass-button w-full min-h-11 rounded-xl mb-3" :disabled="paymentActionBusy" @click="cancelExternalInvoice">Cancel original unpaid invoice</button>
+            <button v-if="invoiceOperationId && lnReceipt?.state !== 'succeeded' && lnReceipt?.state !== 'failed'" class="glass-button w-full min-h-11 rounded-xl mb-3" :disabled="paymentActionBusy" @click="cancelExternalInvoice">Cancel payment</button>
             <!-- Step 1: choose a payment method — only the methods the SELLER
                  accepts for this item are offered -->
             <div v-if="payMode === 'choose'" class="space-y-3">
@@ -1683,11 +1683,17 @@ async function recoverOriginalInvoice() {
 /** Only authenticated seller terminal evidence releases an externally payable invoice. */
 async function cancelExternalInvoice() {
   const item=payItem.value,onion=props.peerId||currentPeer.value?.onion,receipt=lnReceipt.value
-  if(!item||!onion||!receipt?.operation_id||receipt.state==='succeeded'||paymentActionBusy.value)return
+  const id=receipt?.operation_id || invoiceOperationId.value
+  if(!item||!onion||!id||receipt?.state==='succeeded'||paymentActionBusy.value)return
   const operation=paymentOperations.begin('invoice-cancel',onion,item.id);if(!operation)return
   const selected=()=>paymentOperations.selected(operation)
   try {
-    const result=await invoiceCustomerRpc<InvoiceLifecycle>({method:'content.invoice-cancel',params:{onion,content_id:item.id,operation_id:receipt.operation_id},timeout:45000,maxRetries:1}, 'Invoice cancellation could not be confirmed. Recover the original invoice before trying another payment.')
+    const result=await invoiceCustomerRpc<InvoiceLifecycle & {operation_id?:string}>({method:'content.invoice-cancel',params:{onion,content_id:item.id,operation_id:id},timeout:45000,maxRetries:1}, 'Could not cancel payment. Please try again.')
+    if (!receipt) {
+      if(result.operation_id!==id || result.paid!==false || result.state!=='canceled' || result.can_switch_method!==true) throw Error('Cancellation is still pending.')
+      if(selected()){invoiceOperationId.value=null;lnReceiptReadError.value=false;invoiceData.value=null;invoiceQr.value='';lnError.value='';payMode.value='choose'}
+      return
+    }
     if(keepCanceledInvoice(onion,item.id,receipt,result,selected)){if(selected()){invoiceData.value=null;invoiceQr.value='';payMode.value='choose'}}
     else if(result.paid===true){keepReceipt(onion,item.id,{...receipt,state:'succeeded'},selected);if(selected())lnError.value='This invoice settled before cancellation. Recover its paid file.'}
     else if(selected())lnError.value='Cancellation is not confirmed. Recover this original invoice before choosing another payment method.'

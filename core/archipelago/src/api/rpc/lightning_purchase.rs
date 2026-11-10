@@ -426,7 +426,8 @@ impl RpcHandler {
         let status: Status = serde_json::from_slice(&bytes)?;
         anyhow::ensure!(
             status.binding == record.binding
-                && status.source.is_some()
+                && (status.source.is_some()
+                    || (status.state == Phase::CanceledUnpaid && status.bolt11.is_none()))
                 && status.payment_hash.len() == 64
                 && status.payment_hash.bytes().all(|b| b.is_ascii_hexdigit())
                 && status.can_switch_method == (status.state == Phase::CanceledUnpaid),

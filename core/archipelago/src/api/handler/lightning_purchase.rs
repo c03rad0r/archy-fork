@@ -75,6 +75,55 @@ mod retained_source_tests {
         }
     }
     #[tokio::test]
+    async fn cancellation_before_seller_admission_is_durable_and_blocks_late_creation() {
+        let fixture = Fixture::new().await;
+        let binding = fixture.binding();
+        let mut first = None;
+        for action in ["cancel", "create", "status", "cancel"] {
+            let operation = Operation {
+                binding: binding.clone(),
+                action: action.into(),
+            };
+            // The actual public router must handle this without touching a wallet.
+            let response = fixture
+                .handler
+                .handle_request(fixture.request(ROUTE, &operation))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = hyper::body::to_bytes(response.into_body()).await.unwrap();
+            let status: Status = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(status.state, Phase::CanceledUnpaid);
+            assert!(status.can_switch_method && status.bolt11.is_none() && status.source.is_none());
+            if let Some(hash) = &first {
+                assert_eq!(&status.payment_hash, hash);
+            } else {
+                first = Some(status.payment_hash);
+            }
+        }
+        let download = Operation {
+            binding: binding.clone(),
+            action: "download".into(),
+        };
+        assert!(fixture
+            .handler
+            .handle_request(fixture.request(ROUTE, &download))
+            .await
+            .is_err());
+        let mut changed = binding;
+        changed.price_sats += 1;
+        let replay = Operation {
+            binding: changed,
+            action: "create".into(),
+        };
+        assert!(fixture
+            .handler
+            .handle_request(fixture.request(ROUTE, &replay))
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
     async fn invoice_boundary_retains_admitted_bytes_and_never_reissues_after_root_swap() {
         for swap in [Swap::FileBrowserRoot, Swap::RuntimeAncestor] {
             let fixture = Fixture::new().await;
@@ -240,6 +289,24 @@ impl ApiHandler {
         let binding = &operation.binding;
         let journal = Journal::open(&self.config.data_dir).await?;
         let mut saved = journal.seller(binding)?;
+        if saved.is_none() && operation.action == "cancel" {
+            saved = Some(journal.cancel_uncreated_seller(binding.clone())?);
+        }
+        if let Some(record) = saved.as_ref().filter(|record| {
+            record.phase == Phase::CanceledUnpaid
+                && record.source.is_none()
+                && record.bolt11.is_none()
+        }) {
+            anyhow::ensure!(
+                operation.action != "download",
+                "Canceled invoice has no purchased file"
+            );
+            return Ok(build_response(
+                StatusCode::OK,
+                "application/json",
+                Body::from(serde_json::to_vec(&record.status())?),
+            ));
+        }
         if saved.is_none() {
             anyhow::ensure!(
                 operation.action == "create",
