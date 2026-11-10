@@ -253,10 +253,19 @@
               </svg>
             </button>
 
-            <h3 class="text-base font-semibold text-white mb-1">Buy this file</h3>
-            <p class="text-xs text-white/50 mb-4 truncate">
-              {{ payItem.filename.split('/').pop() }} · {{ getItemPrice(payItem.access) }} sats
-            </p>
+            <h3 class="text-base font-semibold text-white mb-3 pr-8">Buy this file</h3>
+            <div class="payment-file-preview mx-auto w-24 h-16 rounded-xl overflow-hidden flex items-center justify-center" :class="fileIconBg(payItem.mime_type)">
+              <img v-if="payItem.mime_type.startsWith('image/') && previewUrls[payItem.id]"
+                :src="previewUrls[payItem.id]" :alt="payItem.filename" class="w-full h-full object-cover"
+                :style="(isPaidItem(payItem.access) && !isOwned(payItem)) ? 'filter: blur(16px); transform: scale(1.15);' : ''" />
+              <video v-else-if="payItem.mime_type.startsWith('video/') && previewUrls[payItem.id]"
+                :src="previewUrls[payItem.id]" class="w-full h-full object-cover pointer-events-none" muted autoplay loop playsinline />
+              <svg v-else class="w-8 h-8" :class="fileIconColor(payItem.mime_type)" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" :d="fileIconPath(payItem.mime_type)" />
+              </svg>
+            </div>
+            <p class="payment-file-name text-sm text-white text-center mt-2 break-words">{{ payItem.filename.split('/').pop() }}</p>
+            <p class="text-xs text-white/50 text-center mt-1 mb-4">{{ getItemPrice(payItem.access) }} sats</p>
 
             <div v-if="paymentLookupPending || automaticDeliveryPending" role="status" aria-live="polite" class="py-10 flex flex-col items-center gap-3 text-center">
               <svg class="w-7 h-7 animate-spin text-white/80" fill="none" viewBox="0 0 24 24" aria-hidden="true">
@@ -267,7 +276,6 @@
               <span v-if="automaticDeliveryPending" class="text-xs text-white/50">You can close this window and open the file again later.</span>
             </div>
             <template v-else>
-            <button v-if="payMode === 'choose' && invoiceOperationId && lnReceipt?.state !== 'succeeded' && lnReceipt?.state !== 'failed'" class="glass-button w-full min-h-11 rounded-xl mb-3" :disabled="paymentActionBusy" @click="cancelExternalInvoice">Cancel</button>
             <!-- Step 1: choose a payment method — only the methods the SELLER
                  accepts for this item are offered -->
             <div v-if="payMode === 'choose'" class="space-y-3">
@@ -482,6 +490,7 @@
               </div>
             </div>
             </template>
+            <button v-if="payMode === 'choose'" type="button" class="payment-dismiss glass-button w-full min-h-11 mt-3 rounded-xl text-sm" @click="closePayModal">Cancel</button>
           </div>
         </div>
       </Transition>

@@ -1220,3 +1220,37 @@ it.each(['confirmed', 'lost-cancel-reply', 'locally-dispatched'])('switches a fr
   }
   wrapper.unmount()
 })
+
+it.each([false, true])('dismisses payment choices without cancelling an original invoice: retained=%s', async retained => {
+  const id = '11111111-1111-4111-8111-111111111111'
+  vi.mocked(rpcClient.call).mockImplementation(async ({ method }) => {
+    if (method === 'content.invoice-attempt' && retained) return { attempt: { operation_id: id, price_sats: 5, external_exposure: true, status: null } }
+    return { items: [], attempts: [], attempt: null }
+  })
+  const { wrapper, vm } = await open()
+  const before = vi.mocked(rpcClient.call).mock.calls.length
+  await wrapper.get('.payment-dismiss').trigger('click')
+  expect(vm.payItem).toBeNull()
+  expect(vi.mocked(rpcClient.call).mock.calls).toHaveLength(before)
+  vm.openPayModal(item)
+  await flushPromises()
+  expect(vm.invoiceOperationId).toBe(retained ? id : null)
+  expect(vm.hasBlockingLightningReceipt).toBe(retained)
+  expect(vi.mocked(rpcClient.call).mock.calls.some(([call]) => ['content.invoice-cancel', 'content.cancel-purchase', 'content.invoice-create', 'content.invoice-pay', 'content.purchase'].includes(call.method))).toBe(false)
+  wrapper.unmount()
+})
+
+it('reuses the existing preview with paid-image protection and falls back to the folder file icon', async () => {
+  const { wrapper, vm } = await open()
+  expect(wrapper.get('.payment-file-preview path').attributes('d')).toBe(vm.fileIconPath(item.mime_type))
+  expect(wrapper.get('.payment-file-name').text()).toBe(item.filename)
+  vm.payItem = { ...item, filename: 'folder/photo.png', mime_type: 'image/png' }
+  vm.previewUrls[item.id] = 'blob:existing-preview'
+  const before = vi.mocked(rpcClient.call).mock.calls.length
+  await flushPromises()
+  expect(wrapper.get('.payment-file-preview img').attributes('src')).toBe('blob:existing-preview')
+  expect(wrapper.get('.payment-file-preview img').attributes('style')).toContain('blur(16px)')
+  expect(wrapper.get('.payment-file-name').text()).toBe('photo.png')
+  expect(vi.mocked(rpcClient.call).mock.calls).toHaveLength(before)
+  wrapper.unmount()
+})
