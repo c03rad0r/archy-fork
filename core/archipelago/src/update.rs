@@ -2058,19 +2058,63 @@ pub(crate) fn public_update_owner(args: &[String]) -> Result<()> {
         include_str!("../../../scripts/public_update_worker.py")
     );
     let code = format!("BUNDLE = {}\n{}", serde_json::to_string(&bundle)?, bundle);
-    let status = std::process::Command::new("/usr/bin/python3")
-        .args(["-I", "-c", &code])
-        .args(args)
-        .env_clear()
-        .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
-        .env("HOME", "/nonexistent")
-        .env("LANG", "C")
-        .status()?;
+    let status = run_public_owner_python(&code, args)?;
     anyhow::ensure!(
         status.success(),
         "public application owner refused or failed; protected evidence retained"
     );
     Ok(())
+}
+
+fn run_public_owner_python(code: &str, args: &[String]) -> Result<std::process::ExitStatus> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    // The bundled owner exceeds Linux's per-argument limit once BUNDLE embeds
+    // its recovery source. Keep trusted source in an anonymous pipe, not argv
+    // or a mutable executable file. Python retains the same sys.argv[1:] API.
+    let mut child = Command::new("/usr/bin/python3")
+        .args(["-I", "-"])
+        .args(args)
+        .env_clear()
+        .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+        .env("HOME", "/nonexistent")
+        .env("LANG", "C")
+        .stdin(Stdio::piped())
+        .spawn()?;
+    let written = child
+        .stdin
+        .take()
+        .context("owner source pipe missing")?
+        .write_all(code.as_bytes());
+    if let Err(error) = written {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(error).context("write trusted public owner source");
+    }
+    child.wait().context("wait for public owner")
+}
+
+#[cfg(test)]
+mod public_owner_transport_tests {
+    use super::run_public_owner_python;
+
+    #[test]
+    fn owner_source_larger_than_linux_argument_limit_executes() {
+        let code = format!(
+            "#{}\nimport sys\nassert sys.flags.isolated == 1\nassert sys.argv[1:] == ['status']\n",
+            "x".repeat(256 * 1024)
+        );
+        assert!(run_public_owner_python(&code, &["status".into()])
+            .unwrap()
+            .success());
+    }
+
+    #[test]
+    fn owner_failure_is_not_reported_as_success() {
+        let status = run_public_owner_python("raise SystemExit(23)\n", &["status".into()]).unwrap();
+        assert_eq!(status.code(), Some(23));
+    }
 }
 
 /// Rollback to the previous version from backup.
