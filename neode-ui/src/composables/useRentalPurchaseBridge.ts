@@ -96,7 +96,7 @@ export function useRentalPurchaseBridge(context: FrameContext) {
   }
   function setFeeLimit(value: string) { if (phase.value === 'review' && (!selectionLocked.value || paymentMethod.value === 'onchain' && !pending?.quote)) feeLimit.value = value }
   const playbackBindings = new Map<string, PlaybackBinding>()
-  const originalPayments = new Map<string, {method:RentalMethod;feeLimit?:number}>()
+  const originalPayments = new Map<string, {method:RentalMethod;feeLimit?:number;settledOperation?:string}>()
   let externalToken = ''
   let stopWait: (() => void) | undefined
   let paymentPoll: ReturnType<typeof setTimeout> | undefined
@@ -316,7 +316,7 @@ export function useRentalPurchaseBridge(context: FrameContext) {
           if (method === 'lightning' && (!Number.isSafeInteger(fee) || (fee as number) < 0 || !Number.isSafeInteger((fee as number) + signed.terms.priceSats))) throw new Error('Original fee limit changed.')
           if (result.payment_origin !== undefined && !['node','external'].includes(result.payment_origin as string)) throw new Error('Original payment origin changed.')
           const originalMethod:RentalMethod = result.payment_origin === 'external' ? (method === 'onchain' ? 'external-onchain' : method === 'lightning' ? 'external-lightning' : 'external-cashu') : method as 'cashu'|'lightning'|'onchain'
-          originalPayments.set(signed.eventId, {method:originalMethod,...(['lightning','onchain'].includes(method as string) && Number.isSafeInteger(fee) ? {feeLimit:fee as number} : {})})
+          originalPayments.set(signed.eventId, {method:originalMethod,...(['active','expired'].includes(result.state as string) ? {settledOperation:result.operation_id as string} : {}),...(['lightning','onchain'].includes(method as string) && Number.isSafeInteger(fee) ? {feeLimit:fee as number} : {})})
           safe.payment_method = method
           safe.payment_origin = result.payment_origin
         }
@@ -376,7 +376,13 @@ export function useRentalPurchaseBridge(context: FrameContext) {
     pending = item
     paymentMethod.value = requestedMethod ?? (signed.terms.paymentMethods.includes('cashu') ? 'cashu' : signed.terms.paymentMethods.includes('lightning') ? 'lightning' : 'onchain')
     const originalPayment = originalPayments.get(signed.eventId)
-    if (originalPayment) paymentMethod.value = originalPayment.method
+    if (originalPayment) {
+      paymentMethod.value = originalPayment.method
+      // A verified paid viewing window resumes the original operation without
+      // a new debit allowance or preparation retry. Explicit renewal stays a
+      // separate quote/consent flow after the expiry check below.
+      if (!item.renewExpired) item.approvedOperation = originalPayment.settledOperation
+    }
     feeLimit.value = originalPayment?.feeLimit === undefined ? '' : String(originalPayment.feeLimit)
     selectionLocked.value = !!originalPayment
     stage('connecting')

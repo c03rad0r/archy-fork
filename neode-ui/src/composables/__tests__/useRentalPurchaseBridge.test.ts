@@ -118,10 +118,23 @@ describe('native rental confirmation', () => {
   const resumed=f.send()
   await vi.waitFor(()=>expect(finish).toBeTypeOf('function'))
   expect(f.bridge.request.value).toBeNull()
+  const checkout=rpc.call.mock.calls.find(([v])=>v.method==='content.native-rental-checkout')![0]
+  expect(checkout.params.max_wallet_debit).toBe(0)
+  expect(checkout.params.renew_expired).toBe(false)
+  expect(checkout.params.retry_preparation).toBeUndefined()
   finish({state:'entitled',operation_id:quote.operation_id})
   await resumed
   expect(f.bridge.request.value).toBeNull()
   expect(f.child.postMessage.mock.lastCall![0].result.handle).toBe('d'.repeat(64))
+  expect(rpc.call.mock.calls.some(([v])=>v.params?.consent)).toBe(false)
+ })
+ it('rejects a different operation when reopening an inspected paid rental', async()=>{
+  const f=fixture()
+  rpc.call.mockImplementation(async({method})=>method==='media.registration.context'?installed:method==='content.native-rental-inspect'?{state:'active',operation_id:quote.operation_id,started_at:null,expires_at:null,payment_method:'cashu'}:{state:'entitled',operation_id:'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'})
+  await f.bridge.handle({data:{type:'archipelago-rental-request',playbackProtocol:2,id:'cccccccc-cccc-4ccc-8ccc-cccccccccccc',action:'inspect',offer},origin:'https://node.test:7778',source:f.child} as unknown as MessageEvent)
+  await f.send()
+  expect(f.child.postMessage.mock.lastCall![0].error).toContain('Original payment operation changed')
+  expect(rpc.call.mock.calls.some(([v])=>v.method==='content.playback-handle')).toBe(false)
   expect(rpc.call.mock.calls.some(([v])=>v.params?.consent)).toBe(false)
  })
  it('quotes an explicit Ecash choice without displaying a second wallet selection', async () => {

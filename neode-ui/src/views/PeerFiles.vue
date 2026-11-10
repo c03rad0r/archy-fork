@@ -32,7 +32,7 @@
         </div>
       </div>
       <div class="mode-switcher peer-files-connections shrink-0">
-        <RouterLink :to="{ name: 'federation', query: { view: 'connected', from: 'peer-files', peer: peerOnion, node: currentPeer?.did } }" class="mode-switcher-btn">Node connections</RouterLink>
+        <RouterLink :to="{ name: 'federation', query: { view: 'connected', from: 'peer-files', peer: peerOnion, node: currentPeer?.did } }" class="mode-switcher-btn"><span class="md:hidden">Nodes</span><span class="hidden md:inline">Node connections</span></RouterLink>
       </div>
     </div>
 
