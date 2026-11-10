@@ -1132,3 +1132,45 @@ it('clears a stale in-memory Cashu block after an authoritative empty lookup', a
   expect(vm.cashuRecoveryRequired).toBe(false)
   wrapper.unmount()
 })
+
+it('cancels an unspent Cashu quote before the explicitly chosen Lightning payment', async () => {
+  const original = vi.mocked(rpcClient.call).getMockImplementation()!
+  vi.mocked(rpcClient.call).mockImplementation(async args => {
+    if (args.method === 'content.payment-status') return { attempts: [{operation_id:cashuQuoteFixture.operation_id,state:'intent'}] }
+    if (args.method === 'content.cancel-purchase') return {operation_id:cashuQuoteFixture.operation_id,state:'cancelled_unspent'}
+    return original(args)
+  })
+  const {wrapper,vm} = await open()
+  expect(nativePay).not.toHaveBeenCalled()
+  await vm.payWithLightning()
+  const methods = vi.mocked(rpcClient.call).mock.calls.map(([v])=>v.method)
+  expect(methods.indexOf('content.cancel-purchase')).toBeLessThan(methods.indexOf('content.invoice-create'))
+  expect(nativePay).toHaveBeenCalledTimes(1)
+  wrapper.unmount()
+})
+
+it('does not switch rails after an uncertain quote cancellation', async () => {
+  const original = vi.mocked(rpcClient.call).getMockImplementation()!
+  vi.mocked(rpcClient.call).mockImplementation(async args => {
+    if (args.method === 'content.payment-status') return { attempts: [{operation_id:cashuQuoteFixture.operation_id,state:'intent'}] }
+    if (args.method === 'content.cancel-purchase') throw Error('lost cancellation reply')
+    return original(args)
+  })
+  const {wrapper,vm} = await open()
+  await vm.payWithLightning()
+  expect(vm.cashuRecoveryRequired).toBe(true)
+  expect(nativePay).not.toHaveBeenCalled()
+  expect(vi.mocked(rpcClient.call).mock.calls.some(([v])=>v.method==='content.invoice-create')).toBe(false)
+  wrapper.unmount()
+})
+
+it('never cancels a Cashu quote whose browser payment was dispatched', async () => {
+  localStorage.setItem('peer-file-cashu:peer.onion:paid-file', JSON.stringify({version:1,peer:'peer.onion',contentId:item.id,quote:cashuQuoteFixture,dispatched:true}))
+  const original = vi.mocked(rpcClient.call).getMockImplementation()!
+  vi.mocked(rpcClient.call).mockImplementation(async args => args.method==='content.payment-status' ? {attempts:[{operation_id:cashuQuoteFixture.operation_id,state:'intent'}]} : original(args))
+  const {wrapper,vm} = await open()
+  await vm.payWithLightning()
+  expect(vi.mocked(rpcClient.call).mock.calls.some(([v])=>v.method==='content.cancel-purchase')).toBe(false)
+  expect(nativePay).not.toHaveBeenCalled()
+  wrapper.unmount()
+})

@@ -735,6 +735,7 @@ const ecashPlan = ref<{
 const ecashPreparing = ref(false)
 const cashuQuote = ref<CashuQuote | null>(null)
 const cashuRecoveryRequired = ref(false)
+const unspentCashuIntent = ref<string | null>(null)
 const cashuRecoveryError = ref(false)
 const hasBlockingCashuPurchase = computed(() => cashuRecoveryRequired.value || cashuRecoveryError.value)
 let cashuLookup: Promise<void> = Promise.resolve()
@@ -824,6 +825,9 @@ async function lookupCashuPurchase(onion: string, item: CatalogItem, generation:
       // A readable node response cannot erase an unreadable local payment marker.
       try {
         const local = readCashuAttempt(onion,item.id)
+        const active = state.attempts.filter(attempt => attempt.state !== 'cancelled_unspent')
+        const intent = active.length === 1 && active[0].state === 'intent' ? active[0].operation_id : null
+        unspentCashuIntent.value = intent && /^[a-f0-9-]{36}$/i.test(intent) && (!local || (local.quote.operation_id === intent && !local.dispatched)) ? intent : null
         cashuRecoveryError.value = false
         cashuRecoveryRequired.value = Boolean(local) || state.attempts.some(attempt => attempt.state !== 'cancelled_unspent')
       } catch { cashuRecoveryError.value = true }
@@ -833,7 +837,7 @@ async function lookupCashuPurchase(onion: string, item: CatalogItem, generation:
       savedCashuPayment.value = state.attempts.some(attempt => ['accepted_payment_unconfirmed','token_prepared_settlement_unconfirmed','settled_delivery_pending','delivered'].includes(attempt.state ?? ''))
     }
   } catch (error) {
-    if (selected()) { cashuRecoveryError.value=true;lnError.value=error instanceof Error?error.message:'Could not verify saved purchases' }
+    if (selected()) { unspentCashuIntent.value=null;cashuRecoveryError.value=true;lnError.value=error instanceof Error?error.message:'Could not verify saved purchases' }
   }
 }
 async function lookupNodeInvoice(onion:string,item:CatalogItem,generation:number) {
@@ -867,6 +871,30 @@ async function permitFreshOtherRail(item: CatalogItem, onion: string, recoverInv
   await cashuLookup
   if (paymentGeneration.value!==generation || !activePaymentMatches(onion,item.id)) return false
   if (!recoverOnchain && (onchainAttempt.value || onchainLookupError.value)) { lnError.value='Your Bitcoin payment is still being checked.'; return false }
+  // Choosing a different rail is an explicit request to abandon an unspent
+  // quote. Only authoritative cancellation permits the new payment; a lost
+  // reply or concurrent spend keeps the original operation blocked.
+  const intent = unspentCashuIntent.value
+  if (intent && !cashuRecoveryError.value && !savedCashuPayment.value) {
+    const operation = paymentOperations.begin('cashu-switch', onion, item.id)
+    if (!operation) return false
+    try {
+      const local = readCashuAttempt(onion, item.id)
+      if (local && (local.dispatched || local.quote.operation_id !== intent)) return false
+      const result = await cashuCustomerRpc<{state?: string; operation_id?: string}>({
+        method: 'content.cancel-purchase', params: {onion, operation_id: intent}, timeout: 60000, maxRetries: 1,
+      }, 'Could not switch payment method yet. Please try again.')
+      if (result.state !== 'cancelled_unspent' || result.operation_id !== intent) throw Error('Could not switch payment method yet. Please try again.')
+      const latest = readCashuAttempt(onion, item.id)
+      if (latest && (latest.dispatched || latest.quote.operation_id !== intent)) return false
+      if (latest) clearCashuAttempt(onion, item.id)
+      if (!paymentOperations.selected(operation)) return false
+      unspentCashuIntent.value = null; cashuQuote.value = null; cashuRecoveryRequired.value = false
+    } catch (error) {
+      if (paymentOperations.selected(operation)) lnError.value = error instanceof Error ? error.message : 'Could not switch payment method yet. Please try again.'
+      return false
+    } finally { paymentOperations.finish(operation) }
+  }
   if (hasBlockingCashuPurchase.value) { lnError.value = cashuRecoveryError.value ? 'Could not check your saved payments. Reconnecting…' : 'Finishing your existing Cashu purchase…'; return false }
   if (!recoverInvoice && hasBlockingLightningReceipt.value) {lnError.value='Your Lightning payment is still being checked.';return false}
   return true
@@ -1205,6 +1233,7 @@ function openPayModal(item: CatalogItem) {
   paymentGeneration.value++
   cashuQuote.value = null
   cashuRecoveryRequired.value = false
+  unspentCashuIntent.value = null
   cashuRecoveryError.value = false
   try {
     const saved = readCashuAttempt(props.peerId || currentPeer.value?.onion || '', item.id)
@@ -1256,6 +1285,7 @@ function closePayModal() {
   ecashPlan.value = null
   cashuQuote.value = null
   cashuRecoveryRequired.value = false
+  unspentCashuIntent.value = null
   cashuRecoveryError.value = false
   ecashPreparing.value = false
   invoiceWaiting.value = false
