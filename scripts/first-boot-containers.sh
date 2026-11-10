@@ -939,8 +939,8 @@ noseedbackup=true
 tlsextraip=0.0.0.0
 tlsextradomain=lnd
 tor.active=true
-tor.socks=host.containers.internal:9050
-tor.streamisolation=true
+tor.socks=lnd-tor:9050
+tor.skip-proxy-for-clearnet-targets=true
 
 [Bitcoin]
 bitcoin.mainnet=true
@@ -956,7 +956,7 @@ bitcoind.estimatemode=ECONOMICAL
 [autopilot]
 autopilot.active=false
 LNDCONF
-    log "LND config created (rpcauth credentials, Tor via system)"
+    log "LND config created (rpcauth credentials, Tor via managed lnd-tor dependency)"
   fi
   $DOCKER run --pull=never -d --name lnd --restart unless-stopped \
     --health-cmd="curl -sf --insecure https://localhost:8080/v1/getinfo || exit 1" --health-interval=120s --health-timeout=5s --health-retries=3 \
