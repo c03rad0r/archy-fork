@@ -19,6 +19,8 @@
             class="w-full h-full"
           />
 
+          <p v-if="playerError" role="alert" class="absolute inset-x-4 top-4 text-center text-sm text-white/80">{{ playerError }}</p>
+
           <!-- Big center play/pause indicator (flashes on toggle) -->
           <Transition name="center-icon">
             <div
@@ -184,6 +186,7 @@ const containerRef = ref<HTMLElement | null>(null)
 const playerRef = ref<HTMLElement | null>(null)
 const scrubberRef = ref<HTMLElement | null>(null)
 
+const playerError = ref('')
 const isPlaying = ref(false)
 const isBuffering = ref(false)
 const currentTime = ref(0)
@@ -210,9 +213,49 @@ function extractYouTubeId(url: string): string | null {
   return null
 }
 
-async function initPlayer(url: string) {
-  const videoId = extractYouTubeId(url)
-  if (!videoId || !playerRef.value) return
+function initPlayer(url: string) {
+  if (!playerRef.value) return
+  let source: URL
+  try { source = new URL(url, window.location.origin) } catch { playerError.value = 'This video source is not supported.'; return }
+  if (!['http:', 'https:'].includes(source.protocol) || source.username || source.password) {
+    playerError.value = 'This video source is not supported.'
+    return
+  }
+  if (source.origin === window.location.origin && (source.pathname.startsWith('/content/') || source.pathname.startsWith('/api/peer-content/'))) {
+    const video = document.createElement('video')
+    video.playsInline = true
+    video.preload = 'metadata'
+    video.className = 'w-full h-full object-contain'
+    video.style.cssText = 'width:100%;height:100%;object-fit:contain'
+    video.setAttribute('aria-label', store.title || 'Video')
+    let active = true
+    const listeners: [string, EventListener][] = []
+    const on = (name: string, handler: () => void) => { listeners.push([name, handler]); video.addEventListener(name, handler) }
+    const play = () => { void video.play().catch(() => { if (active) { isPlaying.value = false; isBuffering.value = false; controlsVisible.value = true } }) }
+    on('playing', () => { isPlaying.value = true; isBuffering.value = false; playerError.value = '' })
+    on('pause', () => { isPlaying.value = false })
+    on('waiting', () => { isBuffering.value = true })
+    on('canplay', () => { isBuffering.value = false })
+    on('ended', () => { isPlaying.value = false; isBuffering.value = false; controlsVisible.value = true })
+    on('error', () => { isPlaying.value = false; isBuffering.value = false; playerError.value = 'This video could not be loaded.'; controlsVisible.value = true })
+    ytPlayer = {
+      playVideo: play,
+      pauseVideo: () => video.pause(),
+      seekTo: seconds => { if (Number.isFinite(seconds)) video.currentTime = Math.max(0, Math.min(seconds, Number.isFinite(video.duration) ? video.duration : seconds)) },
+      getCurrentTime: () => Number.isFinite(video.currentTime) ? video.currentTime : 0,
+      getDuration: () => Number.isFinite(video.duration) ? video.duration : 0,
+      destroy: () => { active = false; for (const [name, listener] of listeners) video.removeEventListener(name, listener); video.pause(); video.removeAttribute('src'); video.load(); video.remove() },
+    }
+    video.src = source.href
+    playerRef.value.replaceChildren(video)
+    isBuffering.value = true
+    startPolling()
+    play()
+    return
+  }
+  const youtubeHost = ['youtube.com', 'www.youtube.com', 'm.youtube.com', 'youtube-nocookie.com', 'www.youtube-nocookie.com', 'youtu.be'].includes(source.hostname)
+  const videoId = youtubeHost ? extractYouTubeId(source.href) : null
+  if (!videoId) { playerError.value = 'This video source is not supported.'; return }
 
   isBuffering.value = true
   ytPlayer = createYouTubeSandbox(playerRef.value, videoId, {
@@ -252,6 +295,7 @@ function stopPolling() {
 
 function destroyPlayer() {
   stopPolling()
+  playerError.value = ''
   if (ytPlayer?.destroy) {
     try { ytPlayer.destroy() } catch {}
   }
@@ -403,22 +447,24 @@ function onGlobalKeydown(e: KeyboardEvent) {
 }
 
 // Watch store open/close
-watch(() => store.isOpen, async (open) => {
-  if (open) {
-    await nextTick()
-    containerRef.value?.focus()
-    initPlayer(store.videoUrl)
-    showControls()
-  } else {
-    destroyPlayer()
-  }
-})
+let playerGeneration = 0
+watch(() => [store.isOpen, store.videoUrl] as const, async ([open, url]) => {
+  const generation = ++playerGeneration
+  destroyPlayer()
+  if (!open) return
+  await nextTick()
+  if (generation !== playerGeneration || !store.isOpen || store.videoUrl !== url) return
+  containerRef.value?.focus()
+  initPlayer(url)
+  showControls()
+}, { immediate: true })
 
 onMounted(() => {
   window.addEventListener('keydown', onGlobalKeydown, true)
 })
 
 onBeforeUnmount(() => {
+  playerGeneration += 1
   destroyPlayer()
   window.removeEventListener('keydown', onGlobalKeydown, true)
   if (hideTimer) clearTimeout(hideTimer)
