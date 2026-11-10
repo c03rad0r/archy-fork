@@ -52,6 +52,18 @@ describe('useNostrBridge consent presentation', () => {
     await vi.runAllTimersAsync()
   })
 
+  it('rejects a frame whose scheme no longer matches the mounted application', async () => {
+    const source = { postMessage: vi.fn() } as unknown as Window
+    const bridge = useNostrBridge(() => null, {
+      appId: () => 'indeedhub', appName: () => 'IndeeHub',
+      appUrl: () => 'https://node.test/', frameWindow: () => source,
+    })
+    await bridge.handleNostrRequest({ source, origin: 'http://node.test',
+      data: { type: 'nostr-request', id: 'wrong-scheme', method: 'getPublicKey' } } as MessageEvent)
+    expect(bridge.showConsent.value).toBe(false)
+    expect(source.postMessage).not.toHaveBeenCalled()
+  })
+
   it('keeps the contained identity loader visible through signing and completion', async () => {
     const source = { postMessage: vi.fn() } as unknown as Window
     const bridge = useNostrBridge(

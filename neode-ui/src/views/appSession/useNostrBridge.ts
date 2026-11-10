@@ -44,7 +44,7 @@ function senderMatches(expectedUrl: string, senderOrigin: string): boolean {
     // accepting `null` here does not broaden authority to another window.
     if (senderOrigin === 'null') return expected.origin === window.location.origin
     const sender = new URL(senderOrigin)
-    return expected.hostname === sender.hostname && expected.port === sender.port
+    return expected.origin === sender.origin
   } catch {
     return false
   }
