@@ -85,6 +85,9 @@ impl RpcHandler {
             "publishing.gateway-disconnect" => {
                 crate::publishing::gateway::disconnect(&self.config.data_dir).await
             },
+            "feedback.collect" => self.handle_feedback_collect(params).await,
+            "feedback.get" => self.handle_feedback_get(params).await,
+            "feedback.retain-reviewed" => self.handle_feedback_retain(params).await,
             "publishing.status" => self.handle_publishing_status().await,
             "publishing.verify-https" => self.handle_publishing_verify_https(params).await,
             "publishing.update" => self.handle_publishing_update(params).await,

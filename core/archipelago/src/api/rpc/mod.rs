@@ -1,3 +1,4 @@
+mod feedback;
 mod analytics;
 mod appgate;
 mod ark;
@@ -740,16 +741,18 @@ impl RpcHandler {
         // a still-valid session outlives a missing/unreadable user record.
         if !is_unauthenticated {
             let user = self.auth_manager.get_user().await;
-            if matches!(
-                rpc_req.method.as_str(),
-                "identity.create"
-                    | "package.credentials"
-                    | "package.credentials-authorize"
-                    | "lnd.connectpeer"
-                    | "handshake.discover"
-                    | "handshake.connect"
-                    | "handshake.poll"
-            ) && !matches!(&user, Ok(Some(user)) if user.role == crate::auth::UserRole::Admin)
+            if (rpc_req.method.starts_with("feedback.")
+                || matches!(
+                    rpc_req.method.as_str(),
+                    "identity.create"
+                        | "package.credentials"
+                        | "package.credentials-authorize"
+                        | "lnd.connectpeer"
+                        | "handshake.discover"
+                        | "handshake.connect"
+                        | "handshake.poll"
+                ))
+                && !matches!(&user, Ok(Some(user)) if user.role == crate::auth::UserRole::Admin)
             {
                 return Ok(self.error_response(
                     403,

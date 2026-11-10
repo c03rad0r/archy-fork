@@ -1,0 +1,68 @@
+Beta feedback — private draft boundary (incomplete feature)
+
+No trigger, automatic screenshot, upload or public publication is installed by
+this change. feedback.collect/get/retain-reviewed are authenticated admin RPCs
+with CSRF and endpoint budgets. Collect accepts an explicit public profile
+identity; node identities and missing node identity information fail closed.
+The selected public author's key is part of the exact preview, not a private
+node DID. No private key enters a report.
+
+feedback.collect accepts {identity_id, description:{subject, description,
+reproduction, expected, actual}}. It writes a private draft and returns its
+exact unsigned NIP-34 event preview, review_digest and report id.
+feedback.get accepts {id}. feedback.retain-reviewed accepts
+{id, review_digest, acknowledge_public, event}. It verifies the signature and
+all reviewed event fields including author before retaining the identical
+signed event. Replacing an existing signed event is rejected. None sends it.
+
+Target: canonical Archipelago repository announcement, d=archy, owned by
+npub1w3sqdkrhn0gyuvsex32effzgnfpyde6qrrc4u467flg5e9txh4wsfn5vjg.
+NIP-34 kind 1621, a/p/subject tags and exact t="feedback from beta".
+Reference: https://github.com/nostr-protocol/nips/blob/master/34.md
+
+Upstream GitWorkshop main checked 2026-11-10:
+- src/factories/IssueFactory.ts retains supplied label strings as t tags and
+  accepts NIP-94 imeta through extraTags.
+- src/components/LabelBadge.tsx displays the label directly.
+- CreateIssueForm.tsx restricts manually entered labels to letters/numbers,
+  so the required spaced label cannot be entered through that input.
+- useBlossomUpload.ts uses kind-10063 owner server lists and Blossom upload.
+  It also supplies fallback servers and mirrors in the background; those
+  behaviors must NOT be adopted for private feedback.
+- Existing nsitePublishing.ts provides bounded receipt/readback and relay OK
+  acknowledgement patterns. Do not reuse website-project storage for reports.
+
+Privacy boundary:
+Draft files are 0600 in a 0700 directory; atomic write+fsync before any future
+send. Maximum 20 reports, 96 KiB each, 24 KiB description text, 60-second
+node-wide collection cooldown. No automatic eviction or deletion. Suspect
+prose lines are dropped whole. Redaction is defence in depth, never a claim
+that arbitrary prose or screenshot pixels are anonymous. Exact output needs
+owner review. Review author, target, text and each attachment before sharing.
+Only process version, OS family, architecture and measured uptime currently
+enter diagnostics. Failed/missing probes remain explicitly unavailable.
+Version is not proof of installed artifact identity. No hostname, IP, onion,
+hardware unique identifier, financial state or raw log is collected.
+
+captureFeedbackScreenshot is an explicit reusable browser action. Capture
+permission is user-controlled, audio is disabled, frame dimensions and bytes
+are bounded, metadata is removed by PNG re-encoding, and every capture track
+stops on success or failure. The returned Blob/preview remains in memory;
+remove() releases the preview URL. Pixel contents still need explicit review.
+No upload or signing occurs. Future selected upload server must be an owner-
+configured Blossom service, shown before upload, with no fallback/mirroring.
+
+Remaining acceptance and implementation (task NOT complete):
+- Compile/backend isolated tests, full dashboard typecheck before integration.
+- Bounded relevant log/resource/app/update/artifact capture with explicit
+  unavailable states; no arbitrary raw-log public passthrough.
+- Editable reusable review UI and optional screenshot removal/attachment list.
+- Explicit reviewed upload to configured Blossom, exact hash readback and imeta;
+  no automatic spending, no cookies, no upload merely to generate a preview.
+- Fetch/verify repository announcement relay policy; explicit send/retry of
+  the already retained signed event, durable per-relay receipt/error, node-wide
+  submission cooldown and crash/ambiguous ACK tests. A retry must never create
+  another signed event/issue.
+- Installed owner/CSRF/rate tests and GitWorkshop actual issue label render and
+  filtering. No public test issue without separate publication authorization.
+- Final trigger placement is deferred to the user.

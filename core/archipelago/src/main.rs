@@ -106,6 +106,7 @@ mod peers;
 mod port_allocator;
 mod prepared_media;
 mod publishing;
+mod feedback;
 mod rate_limit;
 mod registered_media;
 mod registered_rental_terms;

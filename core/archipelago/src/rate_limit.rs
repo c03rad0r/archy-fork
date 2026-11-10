@@ -110,6 +110,10 @@ impl EndpointRateLimiter {
         limits.insert("publishing.verify-https".to_string(), (10, 60));
         limits.insert("publishing.blossom-store".to_string(), (10, 60));
         limits.insert("publishing.generate".to_string(), (5, 300));
+        // Private feedback capture and reviewed-event retention. No public send is implicit.
+        limits.insert("feedback.collect".to_string(), (1, 60));
+        limits.insert("feedback.get".to_string(), (30, 60));
+        limits.insert("feedback.retain-reviewed".to_string(), (5, 300));
         // Backup operations (resource-intensive)
         limits.insert("backup.create".to_string(), (10, 600));
         limits.insert("backup.restore".to_string(), (5, 600));
