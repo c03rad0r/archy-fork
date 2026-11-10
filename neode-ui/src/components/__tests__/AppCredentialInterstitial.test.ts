@@ -27,6 +27,14 @@ function render() { return mount(AppCredentialInterstitial, { global: { stubs: {
 function button(wrapper: ReturnType<typeof render>, text: string) { return wrapper.findAll('button').find(item => item.text() === text)! }
 
 describe('managed app login interstitial', () => {
+  it('continues the requested launch when this app has no managed credentials', async () => {
+    vi.mocked(fetchPackageCredentials).mockResolvedValueOnce({ credentials: [] })
+    const wrapper = render()
+    await flushPromises()
+    expect(launch.current.continueCredentialLaunch).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
   it('loads copyable credentials directly and continues without another reveal step', async () => {
     const wrapper = render()
     await flushPromises()

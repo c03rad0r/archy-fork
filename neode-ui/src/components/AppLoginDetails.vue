@@ -42,6 +42,7 @@ import { useAuthStore } from '@/stores/auth'
 import type { AppCredential } from '@/types/api'
 
 const props = defineProps<{ appId: string; compact?: boolean; toolbar?: boolean; initiallyOpen?: boolean }>()
+const emit = defineEmits<{ empty: [] }>()
 const auth = useAuthStore()
 const eligible = computed(() => APP_LOGIN_CREDENTIALS.has(props.appId) || (!props.toolbar && props.appId === 'qortal'))
 const open = ref(false)
@@ -71,7 +72,10 @@ async function reveal() {
   loading.value = true
   try {
     const result = await fetchPackageCredentials(props.appId, { signal: request.signal })
-    if (controller === request && !auth.sessionClosed) credentials.value = result.credentials ?? []
+    if (controller === request && !auth.sessionClosed) {
+      credentials.value = result.credentials ?? []
+      if (props.initiallyOpen && credentials.value.length === 0) emit('empty')
+    }
   } catch (cause) {
     if (controller === request) error.value = cause instanceof Error ? cause.message : 'Could not show login details'
   } finally {
