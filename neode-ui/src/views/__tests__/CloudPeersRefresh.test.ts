@@ -4,11 +4,13 @@ import { describe, expect, it, vi } from 'vitest'
 import Cloud from '../Cloud.vue'
 import { rpcClient } from '@/api/rpc-client'
 
-const routeFixture = vi.hoisted(() => ({ name: 'cloud', query: {} as Record<string, string> }))
+const routeFixture = vi.hoisted(() => ({ name: 'cloud', path: '/dashboard/cloud', fullPath: '/dashboard/cloud', query: {} as Record<string, string> }))
 
 vi.mock('vue-router', () => ({
   useRoute: () => routeFixture,
-  useRouter: () => ({ push: vi.fn() }),
+  useRouter: () => ({ push: vi.fn(), afterEach: vi.fn() }),
+  onBeforeRouteLeave: vi.fn(),
+  onBeforeRouteUpdate: vi.fn(),
   RouterLink: { name: 'RouterLink', props: ['to'], template: '<a><slot /></a>' },
 }))
 
