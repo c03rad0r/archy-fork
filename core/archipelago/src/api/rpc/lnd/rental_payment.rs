@@ -66,17 +66,14 @@ impl RentalPayer {
 impl NativeInvoiceNode for RentalPayer {
     type Prepared = Prepared;
     async fn prepare(&self, raw: &str, hash: &str, amount: u64) -> Result<Prepared> {
-        let invoice: lightning_invoice::Bolt11Invoice = raw.parse()?;
-        invoice.check_signature()?;
-        anyhow::ensure!(
-            invoice.payment_hash().to_string() == hash
-                && invoice.amount_milli_satoshis() == amount.checked_mul(1000)
-                && invoice.recover_payee_pub_key().to_string() == self.0.metadata.payee
-                && crate::content_lightning::rental_network_name(&invoice.currency())
-                    == self.0.metadata.network
-                && !invoice.is_expired(),
-            "Original invoice terms or expiry changed"
-        );
+        validate_receive_invoice(
+            raw,
+            hash,
+            amount,
+            &self.0.metadata.network,
+            &self.0.metadata.payee,
+            self.0.metadata.cashu_receive,
+        )?;
         let (client, macaroon) = self.client().await?;
         let request = client
             .post(format!("{LND_REST_BASE_URL}/v2/router/send"))
@@ -111,5 +108,99 @@ impl NativeInvoiceNode for RentalPayer {
         outcome(response, hash)
             .await
             .context("Recover original native payment")
+    }
+}
+
+/// Used by the actual payer immediately before preparing its bounded send.
+/// Cashu receiving is explicit retained metadata, never an error-time fallback.
+fn validate_receive_invoice(
+    raw: &str,
+    hash: &str,
+    amount: u64,
+    network: &str,
+    native_payee: &str,
+    cashu_receive: bool,
+) -> Result<()> {
+    let invoice: lightning_invoice::Bolt11Invoice = raw.parse()?;
+    invoice.check_signature()?;
+    anyhow::ensure!(
+        invoice.payment_hash().to_string() == hash
+            && invoice.amount_milli_satoshis() == amount.checked_mul(1000)
+            && ((!cashu_receive && invoice.recover_payee_pub_key().to_string() == native_payee)
+                || (cashu_receive && network == "mainnet"))
+            && crate::content_lightning::rental_network_name(&invoice.currency()) == network
+            && !invoice.is_expired(),
+        "Original invoice terms or expiry changed"
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::str::FromStr;
+    fn fixture(currency: lightning_invoice::Currency, timestamp: u64) -> String {
+        lightning_invoice::InvoiceBuilder::new(currency)
+            .description("rental provider fixture".into())
+            .payment_hash(bitcoin::hashes::sha256::Hash::from_str(&"ab".repeat(32)).unwrap())
+            .payment_secret(lightning_invoice::PaymentSecret([42; 32]))
+            .amount_milli_satoshis(2000)
+            .duration_since_epoch(std::time::Duration::from_secs(timestamp))
+            .expiry_time(std::time::Duration::from_secs(3600))
+            .min_final_cltv_expiry_delta(144)
+            .build_signed(|m| {
+                bitcoin::secp256k1::Secp256k1::new().sign_ecdsa_recoverable(
+                    m,
+                    &bitcoin::secp256k1::SecretKey::from_slice(&[8; 32]).unwrap(),
+                )
+            })
+            .unwrap()
+            .to_string()
+    }
+    #[test]
+    fn actual_rental_payer_accepts_only_explicit_mainnet_receive_provider() {
+        let now = chrono::Utc::now().timestamp() as u64;
+        let invoice = fixture(lightning_invoice::Currency::Bitcoin, now);
+        let native = bitcoin::secp256k1::PublicKey::from_secret_key(
+            &bitcoin::secp256k1::Secp256k1::new(),
+            &bitcoin::secp256k1::SecretKey::from_slice(&[7; 32]).unwrap(),
+        )
+        .to_string();
+        let hash = "ab".repeat(32);
+        validate_receive_invoice(&invoice, &hash, 2, "mainnet", &native, true).unwrap();
+        assert!(validate_receive_invoice(&invoice, &hash, 2, "mainnet", &native, false).is_err());
+        assert!(
+            validate_receive_invoice(&invoice, &"cd".repeat(32), 2, "mainnet", &native, true)
+                .is_err()
+        );
+        assert!(validate_receive_invoice(&invoice, &hash, 3, "mainnet", &native, true).is_err());
+        assert!(validate_receive_invoice(
+            &fixture(lightning_invoice::Currency::Regtest, now),
+            &hash,
+            2,
+            "regtest",
+            &native,
+            true
+        )
+        .is_err());
+        assert!(validate_receive_invoice(
+            &fixture(lightning_invoice::Currency::Bitcoin, 1000),
+            &hash,
+            2,
+            "mainnet",
+            &native,
+            true
+        )
+        .is_err());
+        let signed: lightning_invoice::Bolt11Invoice = invoice.parse().unwrap();
+        validate_receive_invoice(
+            &invoice,
+            &hash,
+            2,
+            "mainnet",
+            &signed.recover_payee_pub_key().to_string(),
+            false,
+        )
+        .unwrap();
     }
 }
