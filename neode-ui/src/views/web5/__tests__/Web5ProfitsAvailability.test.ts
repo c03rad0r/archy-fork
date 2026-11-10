@@ -74,3 +74,14 @@ it('labels verified forward receipts without promoting earlier reported totals',
   expect(wrapper.text()).not.toContain('5,000')
   expect(wrapper.text()).not.toContain('Earnings are temporarily unavailable.')
 })
+
+
+it('keeps confirmed earnings separate from original payments awaiting header verification', () => {
+  result.data = { schema_version: 2, availability: 'forward_verified', history_complete: false,
+    total_sats: 7, content_file_sale_sats: 7, fixed_film_sale_sats: 0, routing_fees_sats: null, unknown_sats: 546 }
+  const wrapper = render()
+  expect(wrapper.text()).toContain('Verified earnings')
+  expect(wrapper.text()).toContain('7 sats')
+  expect(wrapper.text()).toContain('546 sats awaiting verification.')
+  expect(wrapper.text()).not.toContain('553 sats')
+})

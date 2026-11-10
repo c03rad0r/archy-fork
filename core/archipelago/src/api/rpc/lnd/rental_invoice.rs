@@ -276,6 +276,7 @@ fn parse_invoice(
         state: state.into(),
         paid_sats: optional_number("amt_paid_sat")?,
         paid_msats: optional_number("amt_paid_msat")?,
+        settle_date: number(&body["settle_date"]),
     })
 }
 
@@ -300,7 +301,7 @@ mod tests {
             .unwrap()
             .to_string();
         serde_json::json!({"r_hash": base64::engine::general_purpose::STANDARD.encode([2; 32]),
-            "payment_request": invoice, "value": "8", "state": "SETTLED", "amt_paid_sat": "8", "amt_paid_msat": "8000"})
+            "payment_request": invoice, "value": "8", "state": "SETTLED", "amt_paid_sat": "8", "amt_paid_msat": "8000", "settle_date":"1234"})
     }
 
     #[test]
@@ -310,6 +311,7 @@ mod tests {
         assert_eq!(parsed.state, "SETTLED");
         assert_eq!(parsed.paid_sats, Some(8));
         assert_eq!(parsed.paid_msats, Some(8000));
+        assert_eq!(parsed.settle_date, Some(1234));
         assert_eq!(parsed.bolt11, original["payment_request"].as_str().unwrap());
     }
 

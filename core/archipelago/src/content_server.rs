@@ -2108,7 +2108,11 @@ pub(crate) async fn publish_snapshot_invoice(
         Availability::Specific { peers } => peers.contains(&binding.buyer_did),
     };
     anyhow::ensure!(visible, "Item is not shared with this invoice buyer");
-    journal.prepare_seller_source(binding, Some(retained))
+    journal.prepare_revenue_seller_source(
+        binding,
+        Some(retained),
+        Some(crate::wallet::profits::ProfitSource::ContentFileSale),
+    )
 }
 
 pub(crate) async fn publish_snapshot_onchain(
@@ -2145,7 +2149,13 @@ pub(crate) async fn publish_snapshot_onchain(
         Availability::Specific { peers } => peers.contains(&binding.buyer_did),
     };
     anyhow::ensure!(visible, "Item is not shared with this invoice buyer");
-    journal.prepare(binding, retained, network)
+    journal.prepare_revenue_selected(
+        binding,
+        retained,
+        network,
+        None,
+        Some(crate::wallet::profits::ProfitSource::ContentFileSale),
+    )
 }
 
 /// Serialize the first allocation with catalog changes. Previously allocated

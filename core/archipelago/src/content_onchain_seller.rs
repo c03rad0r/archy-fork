@@ -1,4 +1,6 @@
 //! Buyer-bound seller address allocation. Unknown allocation never creates a replacement.
+#[path = "content_onchain_profits.rs"]
+pub(crate) mod profits;
 use crate::{
     content_lightning::{Binding, RetainedFile},
     content_onchain::{ChainNetwork, Quote},
@@ -27,6 +29,10 @@ pub(crate) struct Record {
     pub allocation: Allocation,
     pub paid: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) revenue_source: Option<crate::wallet::profits::ProfitSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) settlement: Option<profits::Settlement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rental_selection: Option<crate::content_onchain_rental::Selection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rental_authority: Option<crate::content_onchain_rental::Authority>,
@@ -34,6 +40,7 @@ pub(crate) struct Record {
 impl Record {
     pub(crate) fn validate(&self) -> Result<()> {
         self.binding.validate()?;
+        profits::validate_record(self)?;
         self.source.validate()?;
         crate::content_onchain_rental::verify_source(&self.binding, &self.source)?;
         if let Some(selected) = &self.rental_selection {
@@ -129,6 +136,12 @@ pub(crate) struct Journal {
 impl Journal {
     /// Inspect existing on-chain seller state without creating a wallet or journal.
     pub async fn inspect(data_dir: &Path) -> Result<Option<Self>> {
+        Self::existing(data_dir, false).await
+    }
+    pub(super) async fn update_existing(data_dir: &Path) -> Result<Option<Self>> {
+        Self::existing(data_dir, true).await
+    }
+    async fn existing(data_dir: &Path, exclusive: bool) -> Result<Option<Self>> {
         let data = data_dir.to_path_buf();
         tokio::task::spawn_blocking(move || {
             use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
@@ -148,7 +161,17 @@ impl Journal {
                 .open(directory.join(".lock"))?;
             anyhow::ensure!(lock.metadata()?.is_file(), "Invalid on-chain seller lock");
             loop {
-                if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_SH) } == 0 {
+                if unsafe {
+                    libc::flock(
+                        lock.as_raw_fd(),
+                        if exclusive {
+                            libc::LOCK_EX
+                        } else {
+                            libc::LOCK_SH
+                        },
+                    )
+                } == 0
+                {
                     break;
                 }
                 let error = std::io::Error::last_os_error();
@@ -330,7 +353,12 @@ impl Journal {
         );
         if let Some(old) = self.load(&record.binding)? {
             anyhow::ensure!(
-                old.source == record.source
+                old.revenue_source == record.revenue_source
+                    && old.settlement.as_ref().is_none_or(|proof| record
+                        .settlement
+                        .as_ref()
+                        .is_some_and(|next| next.preserves(proof)))
+                    && old.source == record.source
                     && old.network == record.network
                     && old.rental_selection == record.rental_selection
                     && old
@@ -372,6 +400,16 @@ impl Journal {
         network: ChainNetwork,
         rental_selection: Option<crate::content_onchain_rental::Selection>,
     ) -> Result<Record> {
+        self.prepare_revenue_selected(binding, source, network, rental_selection, None)
+    }
+    pub(crate) fn prepare_revenue_selected(
+        &self,
+        binding: Binding,
+        source: RetainedFile,
+        network: ChainNetwork,
+        rental_selection: Option<crate::content_onchain_rental::Selection>,
+        revenue_source: Option<crate::wallet::profits::ProfitSource>,
+    ) -> Result<Record> {
         anyhow::ensure!(
             self.retirement(&binding)?.is_none(),
             "Original address operation is retired"
@@ -391,6 +429,8 @@ impl Journal {
             network,
             allocation: Allocation::Prepared,
             paid: false,
+            revenue_source,
+            settlement: None,
             rental_selection,
             rental_authority: None,
         };
@@ -405,6 +445,13 @@ pub(crate) trait Wallet {
     async fn preflight(&self, network: ChainNetwork) -> Result<()>;
     async fn allocate(&self) -> Result<String>;
     async fn received(&self, address: &str, amount: u64) -> Result<bool>;
+    async fn received_with_evidence(
+        &self,
+        address: &str,
+        amount: u64,
+    ) -> Result<(bool, Option<profits::Settlement>)> {
+        Ok((self.received(address, amount).await?, None))
+    }
 }
 pub(crate) async fn drive<W: Wallet>(
     journal: &Journal,
@@ -429,8 +476,29 @@ pub(crate) async fn drive<W: Wallet>(
     }
     if !saved.paid {
         if let Allocation::Ready { address } = &saved.allocation {
-            if wallet.received(address, saved.binding.price_sats).await? {
+            let (paid, evidence) = if saved.revenue_source.is_some() {
+                wallet
+                    .received_with_evidence(address, saved.binding.price_sats)
+                    .await?
+            } else {
+                (
+                    wallet.received(address, saved.binding.price_sats).await?,
+                    None,
+                )
+            };
+            if paid {
                 saved.paid = true;
+                if let Some(proof) = evidence {
+                    // Evidence absence or damage cannot withhold confirmed delivery.
+                    if proof.validate(&saved).is_ok() {
+                        let mut with_proof = saved.clone();
+                        with_proof.settlement = Some(proof);
+                        if serde_json::to_vec(&with_proof).is_ok_and(|bytes| bytes.len() <= 48_000)
+                        {
+                            saved = with_proof;
+                        }
+                    }
+                }
                 journal.save(&saved)?;
             }
         }

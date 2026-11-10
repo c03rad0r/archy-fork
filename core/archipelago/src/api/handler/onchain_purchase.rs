@@ -351,7 +351,7 @@ impl ApiHandler {
                     filename: "film.mp4".into(),
                     mime_type: "video/mp4".into(),
                 };
-                saved = Some(journal.prepare_selected(
+                saved = Some(journal.prepare_revenue_selected(
                     binding.clone(),
                     source,
                     network,
@@ -360,6 +360,7 @@ impl ApiHandler {
                         metadata: crate::content_onchain_rental::Metadata { receipt, network },
                         external: false,
                     }),
+                    Some(crate::wallet::profits::ProfitSource::FixedFilmSale),
                 )?);
             } else {
                 let catalog = crate::content_server::load_catalog(&self.config.data_dir).await?;

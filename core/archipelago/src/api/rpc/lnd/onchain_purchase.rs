@@ -939,6 +939,134 @@ impl crate::content_onchain_seller::Wallet for LndPurchaseWallet {
         let body = self.json("/v1/transactions", None).await?;
         Ok(super::wallet::confirmed_address_sats(&body, address)? >= amount)
     }
+    async fn received_with_evidence(
+        &self,
+        address: &str,
+        amount: u64,
+    ) -> Result<(
+        bool,
+        Option<crate::content_onchain_seller::profits::Settlement>,
+    )> {
+        let body = self.json("/v1/transactions", None).await?;
+        let paid = super::wallet::confirmed_address_sats(&body, address)? >= amount;
+        if !paid {
+            return Ok((false, None));
+        }
+        // The confirmed output already authorizes delivery. Extra accounting
+        // evidence must not turn a paid purchase into a recovery/error state.
+        let evidence = Self::original_income_outputs(&body, address, amount).ok();
+        Ok((true, evidence))
+    }
+}
+
+impl LndPurchaseWallet {
+    fn original_income_outputs(
+        body: &Value,
+        address: &str,
+        amount: u64,
+    ) -> Result<crate::content_onchain_seller::profits::Settlement> {
+        use crate::content_onchain_seller::profits::{ConfirmedOutput, Settlement};
+        let mut outputs = Vec::new();
+        let mut total = 0u64;
+        let mut seen = HashSet::new();
+        for tx in body["transactions"]
+            .as_array()
+            .context("Missing transactions")?
+        {
+            if integer(&tx["num_confirmations"]).unwrap_or(0) < 1 {
+                continue;
+            }
+            let txid = tx["tx_hash"].as_str().context("Missing original txid")?;
+            if !seen.insert(txid) {
+                continue;
+            }
+            for output in tx["output_details"]
+                .as_array()
+                .context("Missing original outputs")?
+            {
+                if output["address"].as_str() != Some(address) {
+                    continue;
+                }
+                let value = integer(&output["amount"])?;
+                if value == 0 {
+                    continue;
+                }
+                let block_hash = tx["block_hash"]
+                    .as_str()
+                    .context("Missing original confirmed block")?;
+                let block_height = integer(&tx["block_height"])?;
+                let raw_tx_hex = tx["raw_tx_hex"]
+                    .as_str()
+                    .context("Missing original transaction")?;
+                anyhow::ensure!(
+                    raw_tx_hex.len() <= 16_000 && outputs.len() < 64,
+                    "Accounting evidence too large"
+                );
+                outputs.push(ConfirmedOutput {
+                    txid: txid.into(),
+                    raw_tx_hex: raw_tx_hex.into(),
+                    output_index: u32::try_from(integer(&output["output_index"])?)?,
+                    amount_sats: value,
+                    block_hash: block_hash.into(),
+                    block_height,
+                    raw_header_hex: None,
+                });
+                total = total
+                    .checked_add(value)
+                    .context("Original output overflow")?;
+                if total >= amount {
+                    let proof = Settlement { outputs };
+                    anyhow::ensure!(
+                        serde_json::to_vec(&proof)?.len() <= 24_000,
+                        "Accounting evidence too large"
+                    );
+                    return Ok(proof);
+                }
+            }
+        }
+        anyhow::bail!("Original confirmed output evidence missing")
+    }
+}
+
+impl LndPurchaseWallet {
+    pub(crate) async fn enrich_income_headers(
+        &self,
+        original: &crate::content_onchain_seller::profits::Settlement,
+    ) -> Result<crate::content_onchain_seller::profits::Settlement> {
+        use bitcoin::hashes::Hash;
+        use std::str::FromStr;
+        let mut proof = original.clone();
+        let mut headers = std::collections::HashMap::new();
+        for output in &mut proof.outputs {
+            if output.raw_header_hex.is_some() {
+                continue;
+            }
+            if !headers.contains_key(&output.block_hash) {
+                let hash = bitcoin::BlockHash::from_str(&output.block_hash)?;
+                let encoded =
+                    base64::engine::general_purpose::STANDARD.encode(hash.to_byte_array());
+                let mut url = reqwest::Url::parse("http://unused.invalid/")?;
+                url.query_pairs_mut().append_pair("block_hash", &encoded);
+                let header = self
+                    .json(
+                        &format!("/v2/chainkit/blockheader?{}", url.query().unwrap()),
+                        None,
+                    )
+                    .await?;
+                let raw = base64::engine::general_purpose::STANDARD.decode(
+                    header["raw_block_header"]
+                        .as_str()
+                        .context("Missing original block header")?,
+                )?;
+                anyhow::ensure!(raw.len() == 80, "Invalid original block header");
+                let parsed: bitcoin::block::Header = consensus::deserialize(&raw)?;
+                anyhow::ensure!(parsed.block_hash() == hash, "Original block header changed");
+                headers.insert(output.block_hash.clone(), hex::encode(raw));
+            }
+            output.raw_header_hex = headers.get(&output.block_hash).cloned();
+        }
+        Ok(proof)
+    }
 }
 
 #[cfg(test)]

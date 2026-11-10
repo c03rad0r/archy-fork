@@ -72,6 +72,7 @@ impl ln::InvoiceNode for InvoiceNode {
             state: "OPEN".into(),
             paid_sats: Some(0),
             paid_msats: Some(0),
+            settle_date: None,
         });
         anyhow::bail!("lost seller invoice response after commit")
     }

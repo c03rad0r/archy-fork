@@ -49,6 +49,7 @@ mod retained_source_tests {
                 state: "SETTLED".into(),
                 paid_sats: Some(binding.price_sats),
                 paid_msats: Some(binding.price_sats * 1000),
+                settle_date: None,
             });
             anyhow::bail!("simulated lost AddInvoice reply")
         }

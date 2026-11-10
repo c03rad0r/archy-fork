@@ -45,7 +45,10 @@ pub struct ProfitEntry {
     pub operation_id: String,
     pub source: ProfitSource,
     pub status: ReceiptStatus,
+    /// Contracted gross revenue; unclassified excess is never sale revenue.
     pub gross_sats: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unclassified_excess_sats: Option<u64>,
     pub fee_sats: Option<u64>,
     pub net_sats: Option<u64>,
     pub currency: String,
@@ -53,7 +56,18 @@ pub struct ProfitEntry {
     pub network: String,
     pub rail: String,
     pub timestamp: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification: Option<ReceiptVerification>,
     pub reverses_receipt_id: Option<String>,
+}
+
+/// Custodial verification is an observation time, never an invented paid time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReceiptVerification {
+    pub time_basis: String,
+    pub verified_at: String,
+    pub proof_basis: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -141,6 +155,30 @@ impl ProfitEntry {
         ensure!(self.timestamp.len() <= 64, "invalid effective timestamp");
         chrono::DateTime::parse_from_rfc3339(&self.timestamp)
             .context("invalid effective timestamp")?;
+        if let Some(verification) = &self.verification {
+            ensure!(
+                verification.time_basis == "first_verified"
+                    && verification.verified_at == self.timestamp
+                    && matches!(
+                        verification.proof_basis.as_str(),
+                        "provider_attestation" | "invoice_preimage"
+                    )
+                    && self.rail == "lightning"
+                    && self.fee_sats.is_none()
+                    && self.net_sats.is_none(),
+                "Invalid custodial receipt verification"
+            );
+        }
+        if let Some(excess) = self.unclassified_excess_sats {
+            ensure!(
+                self.rail == "onchain"
+                    && self
+                        .gross_sats
+                        .checked_add(excess)
+                        .is_some_and(|n| n <= 2_100_000_000_000_000),
+                "Invalid unclassified excess"
+            );
+        }
         if let Some(fee) = self.fee_sats {
             ensure!(fee <= self.gross_sats, "fee exceeds gross");
         }
@@ -432,7 +470,15 @@ pub(crate) fn recorded_receipt_ids(data_dir: &Path) -> Result<HashSet<String>> {
 }
 
 pub async fn get_networking_profits(data_dir: &Path) -> Result<ProfitsSummary> {
-    crate::content_purchase::profits_adapter::reconcile_forward_profits(data_dir).await?;
+    let cashu_pending =
+        crate::content_purchase::profits_adapter::reconcile_forward_profits(data_dir).await?;
+    let pending_sats = add(
+        cashu_pending,
+        add(
+            crate::content_lightning::profits::reconcile(data_dir).await?,
+            crate::content_onchain_seller::profits::reconcile(data_dir).await?,
+        )?,
+    )?;
     let dir = data_dir.to_owned();
     tokio::task::spawn_blocking(move || {
         ensure!(
@@ -444,7 +490,12 @@ pub async fn get_networking_profits(data_dir: &Path) -> Result<ProfitsSummary> {
             read_optional(&dir.join(PENDING_FILE))?.is_none(),
             "unfinished receipt write; reconciliation required"
         );
-        load_summary(&dir)
+        let mut summary = load_summary(&dir)?;
+        if pending_sats > 0 {
+            summary.unknown_sats = Some(add(summary.unknown_sats.unwrap_or(0), pending_sats)?);
+            summary.history_complete = false;
+        }
+        Ok(summary)
     })
     .await
     .context("profits read task failed")?
@@ -532,6 +583,7 @@ mod receipt_tests {
             source: category,
             status: ReceiptStatus::Confirmed,
             gross_sats: 100,
+            unclassified_excess_sats: None,
             fee_sats: Some(3),
             net_sats: Some(97),
             currency: "BTC".into(),
@@ -539,6 +591,7 @@ mod receipt_tests {
             network: "mainnet".into(),
             rail: "cashu".into(),
             timestamp: "2026-10-24T00:00:00Z".into(),
+            verification: None,
             reverses_receipt_id: None,
         }
     }

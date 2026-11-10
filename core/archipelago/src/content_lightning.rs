@@ -1,5 +1,8 @@
 //! Durable external-invoice operations. Browser storage is supplemental only.
 //! An ambiguous AddInvoice is never replayed: lookup the saved hash instead.
+#[path = "content_lightning_profits.rs"]
+pub(crate) mod profits;
+
 pub(crate) const OPERATION_ROUTE: &str = "/content/lightning/v1/operation";
 
 #[path = "content_rental_checkout.rs"]
@@ -276,7 +279,7 @@ impl CashuReceivePin {
 /// Custodial provider attestation, deliberately distinct from a hash preimage.
 /// Created only from the original pinned HTTPS verification endpoint. It does
 /// not assert wallet credit: the receiver independently redeems tokens.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CashuProviderAttestation {
     binding: Binding,
@@ -306,6 +309,12 @@ impl CashuProviderAttestation {
 #[serde(deny_unknown_fields)]
 pub(crate) struct SellerRecord {
     pub binding: Binding,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    revenue_source: Option<crate::wallet::profits::ProfitSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    native_settlement: Option<profits::NativeSettlement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    provider_settlement: Option<profits::ProviderSettlement>,
     preimage: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cashu_receive: Option<CashuReceivePin>,
@@ -401,6 +410,7 @@ pub(crate) struct Invoice {
     pub state: String,
     pub paid_sats: Option<u64>,
     pub paid_msats: Option<u64>,
+    pub settle_date: Option<u64>,
 }
 pub(crate) trait InvoiceNode {
     async fn prepare_creation(&self) -> Result<()>;
@@ -660,6 +670,7 @@ impl Journal {
         let record: Option<SellerRecord> = self.read("seller", &binding.id)?;
         if let Some(v) = &record {
             anyhow::ensure!(&v.binding == binding, "Invoice operation binding changed");
+            profits::validate_record(v)?;
             if let Some(pin) = &v.cashu_receive {
                 pin.validate(binding, &v.payment_hash)?;
                 anyhow::ensure!(
@@ -742,6 +753,9 @@ impl Journal {
             preimage: hex::encode(secret),
             cashu_receive: None,
             cashu_provider_attestation: None,
+            revenue_source: None,
+            native_settlement: None,
+            provider_settlement: None,
             binding,
             phase: Phase::CanceledUnpaid,
             source: None,
@@ -762,6 +776,14 @@ impl Journal {
         binding: Binding,
         source: Option<RetainedFile>,
     ) -> Result<SellerRecord> {
+        self.prepare_revenue_seller_source(binding, source, None)
+    }
+    pub(crate) fn prepare_revenue_seller_source(
+        &self,
+        binding: Binding,
+        source: Option<RetainedFile>,
+        revenue_source: Option<crate::wallet::profits::ProfitSource>,
+    ) -> Result<SellerRecord> {
         if let Some(source) = &source {
             source.validate()?;
         }
@@ -777,6 +799,9 @@ impl Journal {
             preimage: hex::encode(secret),
             cashu_receive: None,
             cashu_provider_attestation: None,
+            revenue_source,
+            native_settlement: None,
+            provider_settlement: None,
             binding,
             phase: Phase::Prepared,
             source,
@@ -935,10 +960,37 @@ impl Journal {
             // cancelled. Keep its original liability; no replacement is allowed.
             record.phase = Phase::CancelRequested;
         }
+        if record.revenue_source.is_some()
+            && record.phase == Phase::Settled
+            && record.provider_settlement.is_none()
+        {
+            if let Ok(proof) = profits::ProviderSettlement::capture(&record) {
+                let mut with_proof = record.clone();
+                with_proof.provider_settlement = Some(proof);
+                if serde_json::to_vec(&with_proof).is_ok_and(|bytes| bytes.len() <= 48_000) {
+                    record = with_proof;
+                }
+            }
+        }
         self.save_seller(&record)?;
         Ok(record)
     }
     pub fn save_seller(&self, record: &SellerRecord) -> Result<()> {
+        profits::validate_record(record)?;
+        if let Some(old) = self.read::<SellerRecord>("seller", &record.binding.id)? {
+            anyhow::ensure!(
+                old.revenue_source == record.revenue_source
+                    && old
+                        .native_settlement
+                        .as_ref()
+                        .is_none_or(|proof| record.native_settlement.as_ref() == Some(proof))
+                    && old
+                        .provider_settlement
+                        .as_ref()
+                        .is_none_or(|proof| record.provider_settlement.as_ref() == Some(proof)),
+                "Original invoice accounting evidence changed"
+            );
+        }
         self.write("seller", &record.binding.id, record)
     }
     pub fn buyer(&self, id: &str) -> Result<Option<BuyerRecord>> {
@@ -1101,7 +1153,11 @@ impl Journal {
             );
             self.write("rental-seller-network", &binding.id, &expected)?;
         }
-        let seller = self.prepare_seller(binding.clone())?;
+        let seller = self.prepare_revenue_seller_source(
+            binding.clone(),
+            None,
+            Some(crate::wallet::profits::ProfitSource::FixedFilmSale),
+        )?;
         expected.committed = true;
         self.write("rental-seller-network", &binding.id, &expected)?;
         Ok(seller)
@@ -1495,7 +1551,7 @@ impl SellerRecord {
         if let Some(original) = &self.bolt11 {
             anyhow::ensure!(original == &invoice.bolt11, "Original invoice changed");
         }
-        self.bolt11 = Some(invoice.bolt11);
+        self.bolt11 = Some(invoice.bolt11.clone());
         let settled = invoice.state == "SETTLED"
             && invoice
                 .paid_sats
@@ -1507,7 +1563,12 @@ impl SellerRecord {
                     .is_some_and(|required| v >= required)
             });
         if settled {
-            self.phase = Phase::Settled
+            self.phase = Phase::Settled;
+            if self.revenue_source.is_some() && self.native_settlement.is_none() {
+                // Missing accounting evidence never withholds paid delivery.
+                self.native_settlement =
+                    profits::NativeSettlement::from_invoice(self, &invoice).ok();
+            }
         } else if self.phase != Phase::Settled
             && invoice.state == "CANCELED"
             && invoice.paid_sats == Some(0)
@@ -1740,6 +1801,7 @@ mod tests {
                 state: "OPEN".into(),
                 paid_sats: Some(0),
                 paid_msats: Some(0),
+                settle_date: None,
             });
             if self.lost_reply {
                 anyhow::bail!("reply lost after LND stored invoice")
@@ -1782,7 +1844,10 @@ mod tests {
             ..binding()
         }
     }
-    fn cashu_pin(binding: &Binding, currency: lightning_invoice::Currency) -> CashuReceivePin {
+    pub(super) fn cashu_pin(
+        binding: &Binding,
+        currency: lightning_invoice::Currency,
+    ) -> CashuReceivePin {
         cashu_pin_description(binding, currency, None)
     }
     fn cashu_pin_description(

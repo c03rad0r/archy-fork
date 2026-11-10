@@ -207,6 +207,7 @@ interface ProfitsSummary {
   schema_version?: number
   availability?: string
   history_complete?: boolean
+  unknown_sats?: number | null
   content_file_sale_sats?: number | null
   fixed_film_sale_sats?: number | null
   metered_film_stream_sats?: number | null
@@ -374,6 +375,7 @@ onUnmounted(() => {
 
     <!-- ============ DASHBOARD ============ -->
     <div v-show="tab === 'dashboard'">
+      <p v-if="(profits?.unknown_sats ?? 0) > 0" class="text-xs text-white/50 mb-4">{{ formatSats(profits?.unknown_sats) }} sats awaiting verification.</p>
       <div v-if="dashboardLoading" class="glass-card p-6 text-white/60 text-sm">Loading earnings…</div>
       <div v-else-if="!profits" class="glass-card p-6 text-white/70" role="alert">
         Earnings are unavailable right now.
@@ -400,7 +402,7 @@ onUnmounted(() => {
         <!-- Stat tiles -->
         <div class="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
           <div class="glass-card p-5">
-            <p class="text-xs text-white/50 uppercase tracking-wide">Total earned</p>
+            <p class="text-xs text-white/50 uppercase tracking-wide">{{ profits?.history_complete === false ? 'Verified earnings' : 'Total earned' }}</p>
             <p class="text-2xl font-bold text-white">{{ formatSats(profits?.total_sats) }}</p>
             <p class="text-xs text-white/40">{{ profits?.history_complete === false ? 'sats, verified receipts only' : 'sats, all time' }}</p>
           </div>

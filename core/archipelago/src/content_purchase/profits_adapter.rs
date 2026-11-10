@@ -179,11 +179,11 @@ impl Journal {
 /// This closes the crash window after payment completion without another debit.
 /// A bounded pass skips already-accounted receipts; old wallet history is never
 /// scanned or reclassified. Original journal errors remain visible, not zero.
-pub(crate) async fn reconcile_forward_profits(data_dir: &std::path::Path) -> Result<()> {
+pub(crate) async fn reconcile_forward_profits(data_dir: &std::path::Path) -> Result<u64> {
     let directory = data_dir.join("content-purchases");
     let mut entries = match tokio::fs::read_dir(&directory).await {
         Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
         Err(error) => return Err(error.into()),
     };
     let dir = data_dir.to_owned();
@@ -233,20 +233,34 @@ pub(crate) async fn reconcile_forward_profits(data_dir: &std::path::Path) -> Res
         }
     }
     let mut recorded = 0usize;
+    let mut unknown = 0u64;
     for id in pending {
-        if record_forward_profit(data_dir, &id).await? {
+        let Some(entry) = prepare_forward_receipt(data_dir, &id).await? else {
+            continue;
+        };
+        if recorded == 64 {
+            unknown = unknown
+                .checked_add(entry.gross_sats)
+                .context("Pending Cashu earnings overflow")?;
+        } else if crate::wallet::profits::record_receipt(data_dir, entry).await? {
             recorded += 1;
-            if recorded == 64 {
-                break;
-            }
         }
     }
-    Ok(())
+    Ok(unknown)
 }
 
 /// Best-effort accounting AFTER durable payment and delivery receipt. Failures
 /// never withdraw delivery or cause another debit. Replays use the same IDs.
 pub(crate) async fn record_forward_profit(data_dir: &std::path::Path, id: &str) -> Result<bool> {
+    let Some(entry) = prepare_forward_receipt(data_dir, id).await? else {
+        return Ok(false);
+    };
+    crate::wallet::profits::record_receipt(data_dir, entry).await
+}
+async fn prepare_forward_receipt(
+    data_dir: &std::path::Path,
+    id: &str,
+) -> Result<Option<ProfitEntry>> {
     use crate::wallet::profits::{ProfitSource, ReceiptStatus};
     let identity = crate::identity::NodeIdentity::load_existing(&data_dir.join("identity")).await?;
     // Release purchase lock before acquiring wallet lock: wallet -> purchase is
@@ -257,7 +271,7 @@ pub(crate) async fn record_forward_profit(data_dir: &std::path::Path, id: &str) 
             .read::<ForwardProfitTerms>("profit-terms", id)
             .await?
         else {
-            return Ok(false);
+            return Ok(None);
         };
         let record = journal.seller(id).await?.context("Original sale missing")?;
         let binding = settlement_binding(&record, &identity.did_key()?)?;
@@ -295,7 +309,7 @@ pub(crate) async fn record_forward_profit(data_dir: &std::path::Path, id: &str) 
     )
     .await?
     else {
-        return Ok(false);
+        return Ok(None);
     };
     ensure!(
         received == binding.amount_received_sats && received >= terms.offer.seller_net_sats,
@@ -309,6 +323,7 @@ pub(crate) async fn record_forward_profit(data_dir: &std::path::Path, id: &str) 
         source: terms.source,
         status: ReceiptStatus::Confirmed,
         gross_sats: terms.offer.seller_net_sats,
+        unclassified_excess_sats: None,
         fee_sats: None,
         net_sats: None,
         currency: "BTC".into(),
@@ -316,9 +331,10 @@ pub(crate) async fn record_forward_profit(data_dir: &std::path::Path, id: &str) 
         network: "mainnet".into(),
         rail: "cashu".into(),
         timestamp: at,
+        verification: None,
         reverses_receipt_id: None,
     };
-    crate::wallet::profits::record_receipt(data_dir, entry).await
+    Ok(Some(entry))
 }
 
 // Actual child-module tests; native execution UNRUN pending admission.

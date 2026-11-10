@@ -36,13 +36,14 @@
     <section class="glass-card p-6 mb-6 grid grid-cols-1 md:grid-cols-[1fr_auto] gap-5" aria-label="Networking Profits preview">
       <div class="flex items-center gap-3"><Web5CardIcon kind="profits" /><div><h2 class="web5-card-title">Networking Profits</h2><p class="text-sm text-white/60 mt-1">Earnings from content and routing.</p></div></div>
       <p v-if="profitsBreakdown?.availability === 'forward_verified'" class="text-xs text-white/50 md:col-span-2">Verified earnings since tracking began. Earlier earnings aren’t included.</p>
+      <p v-if="(profitsBreakdown?.unknown_sats ?? 0) > 0" class="text-xs text-white/50 md:col-span-2">{{ formatProfitSats(profitsBreakdown?.unknown_sats) }} awaiting verification.</p>
       <p v-if="profitsUnavailable" class="text-white/60 md:row-start-2 md:col-span-2">Earnings are temporarily unavailable.</p>
       <div v-else-if="profitsBreakdown?.availability === 'migration_required'" class="md:row-start-2 md:col-span-2">
         <template v-if="knownProfit(previousEarnings)"><p class="text-sm text-white/60">Previously recorded earnings</p><p class="text-2xl text-orange-400 mt-1">{{ formatProfitSats(previousEarnings) }}</p><p class="text-xs text-white/50 mt-1">Unverified · separate from verified earnings.</p></template>
         <p v-else class="text-sm text-white/60">No recorded earnings yet.</p>
       </div>
       <dl v-else class="grid grid-cols-1 md:grid-cols-3 gap-5 md:row-start-2 md:col-span-2">
-        <div><dt class="text-sm text-white/60">Total earned</dt><dd class="text-2xl text-orange-400 mt-1">{{ networkingProfitsDisplay }}</dd></div>
+        <div><dt class="text-sm text-white/60">{{ profitsBreakdown?.history_complete === false ? 'Verified earnings' : 'Total earned' }}</dt><dd class="text-2xl text-orange-400 mt-1">{{ networkingProfitsDisplay }}</dd></div>
         <div><dt class="text-sm text-white/60">Content sales</dt><dd class="text-xl mt-1">{{ profitsBreakdown ? formatProfitSats(confirmedContentSales) : '…' }}</dd></div>
         <div><dt class="text-sm text-white/60">Routing fees</dt><dd class="text-xl mt-1">{{ profitsBreakdown ? formatProfitSats(profitsBreakdown.routing_fees_sats) : '…' }}</dd></div>
       </dl>
@@ -115,7 +116,7 @@ function showToast(text: string) {
 // --- Networking Profits ---
 // Schema 2 deliberately returns null while legacy earnings are unverified.
 // Keep that unavailable state distinct from a confirmed zero.
-type ProfitsResponse = { [K in keyof ProfitsData]: ProfitsData[K] | null } & { availability?: string; history_complete?: boolean; content_file_sale_sats?: number | null; fixed_film_sale_sats?: number | null; legacy_reported?: { total_sats?: number | null } | null }
+type ProfitsResponse = { [K in keyof ProfitsData]: ProfitsData[K] | null } & { availability?: string; history_complete?: boolean; unknown_sats?: number | null; content_file_sale_sats?: number | null; fixed_film_sale_sats?: number | null; legacy_reported?: { total_sats?: number | null } | null }
 const profitsRes = useCachedResource<ProfitsResponse>({
   key: 'web5.networking-profits',
   fetcher: (signal) => rpcClient.call<ProfitsResponse>({ method: 'wallet.networking-profits', signal, dedup: true, maxRetries: 1 }),

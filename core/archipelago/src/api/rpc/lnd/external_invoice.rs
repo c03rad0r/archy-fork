@@ -77,6 +77,7 @@ impl InvoiceNode for Node {
                 .into(),
             paid_sats: number(&body["amt_paid_sat"]),
             paid_msats: number(&body["amt_paid_msat"]),
+            settle_date: number(&body["settle_date"]),
         }))
     }
     async fn add(&self, binding: &Binding, preimage_hex: &str) -> Result<()> {
