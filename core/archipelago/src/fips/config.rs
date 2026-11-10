@@ -265,6 +265,7 @@ pub async fn install(identity_dir: &Path) -> Result<()> {
          # Allows the web UI + peer API through the fips0\n\
          # default-deny inbound baseline (fips.nft).\n\
          tcp dport 80 accept\n\
+         tcp dport 443 accept\n\
          tcp dport 8443 accept\n\
          tcp dport {peer_port} accept\n",
         peer_port = crate::fips::dial::PEER_PORT

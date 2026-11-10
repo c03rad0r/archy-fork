@@ -33,7 +33,7 @@ def checked_path(root, relative):
 
 def provision(root, payload):
     root = root.absolute()
-    if root == Path('/') or root.is_symlink() or not root.is_dir():
+    if root == Path('/') or root.resolve() != root or not root.is_dir():
         raise ValueError('an existing offline image directory is required; / is forbidden')
     info = root.stat()
     if info.st_uid != os.geteuid() or info.st_mode & 0o022:

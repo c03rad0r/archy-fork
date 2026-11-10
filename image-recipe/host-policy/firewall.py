@@ -30,6 +30,7 @@ table inet fips {
         ct state established,related accept
         meta l4proto ipv6-icmp accept
         ip protocol icmp accept
+        udp dport 51820 accept
         include "/etc/fips/fips.d/*.nft"
         drop
     }
