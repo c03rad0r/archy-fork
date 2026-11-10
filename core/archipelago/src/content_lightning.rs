@@ -116,12 +116,22 @@ impl RetainedFile {
 }
 /// A foreign invoice is explicit authority, never a substitute local preimage.
 /// The only supported provider pays this node's configured Cashu receive address.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum CashuDescriptionBinding {
+    #[default]
+    MetadataHash,
+    ProviderVerifiedEmptyDescription,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "provider", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum CashuReceivePin {
     Minibits {
         address_sha256: String,
         metadata_sha256: String,
+        #[serde(default)]
+        description_binding: CashuDescriptionBinding,
         bolt11: String,
         verification_url: String,
     },
@@ -161,6 +171,7 @@ impl CashuReceivePin {
         let Self::Minibits {
             address_sha256,
             metadata_sha256,
+            description_binding,
             bolt11,
             verification_url,
         } = self;
@@ -181,12 +192,59 @@ impl CashuReceivePin {
             "Cashu receive invoice amount, network or hash changed"
         );
         anyhow::ensure!(
-            matches!(invoice.description(), lightning_invoice::Bolt11InvoiceDescriptionRef::Hash(hash)
-            if hash.0.to_string() == *metadata_sha256),
+            match (description_binding, invoice.description()) {
+                (
+                    CashuDescriptionBinding::MetadataHash,
+                    lightning_invoice::Bolt11InvoiceDescriptionRef::Hash(hash),
+                ) => hash.0.to_string() == *metadata_sha256,
+                (
+                    CashuDescriptionBinding::ProviderVerifiedEmptyDescription,
+                    lightning_invoice::Bolt11InvoiceDescriptionRef::Direct(description),
+                ) => description.to_string().is_empty(),
+                _ => false,
+            },
             "Cashu receive metadata binding changed"
         );
         Ok(())
     }
+    pub(crate) fn has_empty_direct_description(&self) -> Result<bool> {
+        let invoice: lightning_invoice::Bolt11Invoice = self.invoice().parse()?;
+        Ok(
+            matches!(invoice.description(), lightning_invoice::Bolt11InvoiceDescriptionRef::Direct(description) if description.to_string().is_empty()),
+        )
+    }
+
+    /// Minibits currently returns an empty d-tag rather than LNURL's metadata
+    /// h-tag. Permit only that exact shape, after its pinned HTTPS verification
+    /// endpoint confirms this exact invoice is still unpaid, before exposure.
+    pub(crate) fn bind_verified_empty_description(
+        &mut self,
+        binding: &Binding,
+        response: &serde_json::Value,
+    ) -> Result<()> {
+        anyhow::ensure!(
+            self.has_empty_direct_description()?,
+            "Cashu receive description is not empty"
+        );
+        anyhow::ensure!(
+            response["status"] == "OK"
+                && response["pr"].as_str() == Some(self.invoice())
+                && response["settled"].as_bool() == Some(false)
+                && response["preimage"].is_null(),
+            "Cashu receive initial verification did not prove the original unpaid invoice"
+        );
+        let mut candidate = self.clone();
+        let Self::Minibits {
+            description_binding,
+            ..
+        } = &mut candidate;
+        *description_binding = CashuDescriptionBinding::ProviderVerifiedEmptyDescription;
+        let invoice: lightning_invoice::Bolt11Invoice = candidate.invoice().parse()?;
+        candidate.validate(binding, &invoice.payment_hash().to_string())?;
+        *self = candidate;
+        Ok(())
+    }
+
     pub(crate) fn verified_preimage(
         &self,
         binding: &Binding,
@@ -1569,12 +1627,24 @@ mod tests {
         }
     }
     fn cashu_pin(binding: &Binding, currency: lightning_invoice::Currency) -> CashuReceivePin {
+        cashu_pin_description(binding, currency, None)
+    }
+    fn cashu_pin_description(
+        binding: &Binding,
+        currency: lightning_invoice::Currency,
+        direct: Option<&str>,
+    ) -> CashuReceivePin {
         use std::str::FromStr;
         let key = bitcoin::secp256k1::SecretKey::from_slice(&[7; 32]).unwrap();
         let hash = hex::encode(Sha256::digest([9; 32]));
         let metadata = hex::encode(Sha256::digest(b"fixture metadata"));
-        let invoice = lightning_invoice::InvoiceBuilder::new(currency)
-            .description_hash(bitcoin::hashes::sha256::Hash::from_str(&metadata).unwrap())
+        let builder = lightning_invoice::InvoiceBuilder::new(currency);
+        let builder = match direct {
+            Some(description) => builder.description(description.to_owned()),
+            None => builder
+                .description_hash(bitcoin::hashes::sha256::Hash::from_str(&metadata).unwrap()),
+        };
+        let invoice = builder
             .payment_hash(bitcoin::hashes::sha256::Hash::from_str(&hash).unwrap())
             .payment_secret(lightning_invoice::PaymentSecret([42; 32]))
             .amount_milli_satoshis(binding.price_sats * 1000)
@@ -1590,6 +1660,7 @@ mod tests {
         CashuReceivePin::Minibits {
             address_sha256: "a".repeat(64),
             metadata_sha256: metadata,
+            description_binding: CashuDescriptionBinding::MetadataHash,
             bolt11: invoice,
             verification_url: "https://minibits.cash/fixture/verify".into(),
         }
@@ -1602,6 +1673,94 @@ mod tests {
             mime_type: "text/plain".into(),
         }
     }
+    #[test]
+    fn cashu_empty_description_requires_exact_initial_unpaid_provider_proof() {
+        let binding = binding();
+        let hash = hex::encode(Sha256::digest([9; 32]));
+        let pin = cashu_pin_description(&binding, lightning_invoice::Currency::Bitcoin, Some(""));
+        assert!(pin.validate(&binding, &hash).is_err());
+        let unpaid =
+            serde_json::json!({"status":"OK","pr":pin.invoice(),"settled":false,"preimage":null});
+        for (key, value) in [
+            ("pr", serde_json::json!("another invoice")),
+            ("status", serde_json::json!("ERROR")),
+            ("settled", serde_json::json!(true)),
+            ("settled", serde_json::Value::Null),
+            ("preimage", serde_json::json!(hex::encode([9; 32]))),
+        ] {
+            let mut changed = unpaid.clone();
+            changed[key] = value;
+            let mut rejected = pin.clone();
+            assert!(
+                rejected
+                    .bind_verified_empty_description(&binding, &changed)
+                    .is_err(),
+                "{key}"
+            );
+            assert!(
+                rejected.validate(&binding, &hash).is_err(),
+                "failed proof must not change binding mode"
+            );
+        }
+        let mut verified = pin.clone();
+        verified
+            .bind_verified_empty_description(&binding, &unpaid)
+            .unwrap();
+        verified.validate(&binding, &hash).unwrap();
+        let stored = serde_json::to_value(&verified).unwrap();
+        assert_eq!(
+            stored["description_binding"],
+            "provider_verified_empty_description"
+        );
+        let reopened: CashuReceivePin = serde_json::from_value(stored.clone()).unwrap();
+        reopened.validate(&binding, &hash).unwrap();
+        let paid = serde_json::json!({"status":"OK","pr":pin.invoice(),"settled":true,"preimage":hex::encode([9;32])});
+        assert_eq!(
+            reopened.verified_preimage(&binding, &hash, &paid).unwrap(),
+            Some(hex::encode([9; 32]))
+        );
+        let mut bad_payment = paid;
+        bad_payment["preimage"] = serde_json::json!(hex::encode([8; 32]));
+        assert!(reopened
+            .verified_preimage(&binding, &hash, &bad_payment)
+            .is_err());
+        let mut unbound = stored;
+        unbound
+            .as_object_mut()
+            .unwrap()
+            .remove("description_binding");
+        assert!(serde_json::from_value::<CashuReceivePin>(unbound)
+            .unwrap()
+            .validate(&binding, &hash)
+            .is_err());
+        let mut nonempty = cashu_pin_description(
+            &binding,
+            lightning_invoice::Currency::Bitcoin,
+            Some("untrusted description"),
+        );
+        let reply = serde_json::json!({"status":"OK","pr":nonempty.invoice(),"settled":false,"preimage":null});
+        assert!(nonempty
+            .bind_verified_empty_description(&binding, &reply)
+            .is_err());
+        let hashed = cashu_pin(&binding, lightning_invoice::Currency::Bitcoin);
+        let mut old = serde_json::to_value(&hashed).unwrap();
+        old.as_object_mut().unwrap().remove("description_binding");
+        serde_json::from_value::<CashuReceivePin>(old)
+            .unwrap()
+            .validate(&binding, &hash)
+            .unwrap();
+        let mut mismatched = hashed.clone();
+        let CashuReceivePin::Minibits {
+            metadata_sha256, ..
+        } = &mut mismatched;
+        *metadata_sha256 = "c".repeat(64);
+        let reply = serde_json::json!({"status":"OK","pr":mismatched.invoice(),"settled":false,"preimage":null});
+        assert!(mismatched.validate(&binding, &hash).is_err());
+        assert!(mismatched
+            .bind_verified_empty_description(&binding, &reply)
+            .is_err());
+    }
+
     #[test]
     fn cashu_receive_requires_exact_invoice_amount_network_metadata_and_preimage() {
         let binding = binding();

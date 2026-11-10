@@ -117,9 +117,10 @@ pub(super) async fn create(
     // lost, no invoice can reach a buyer: only the following atomic pin exposes
     // it. Once pinned, every subsequent call goes exclusively to recovery.
     let reply = json(&client, callback).await?;
-    let pin = CashuReceivePin::Minibits {
+    let mut pin = CashuReceivePin::Minibits {
         address_sha256: hex::encode(Sha256::digest(address.as_bytes())),
         metadata_sha256: hex::encode(Sha256::digest(description.as_bytes())),
+        description_binding: crate::content_lightning::CashuDescriptionBinding::MetadataHash,
         bolt11: reply["pr"]
             .as_str()
             .context("Cashu receive invoice missing")?
@@ -129,6 +130,14 @@ pub(super) async fn create(
             .context("Cashu receive verification unsupported")?
             .to_owned(),
     };
+    if pin.has_empty_direct_description()? {
+        let proof = json(
+            &client,
+            CashuReceivePin::provider_url(pin.verification_url())?,
+        )
+        .await?;
+        pin.bind_verified_empty_description(binding, &proof)?;
+    }
     let saved = journal.pin_cashu_receive(binding, pin)?;
     Ok(saved.status())
 }
