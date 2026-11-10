@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import postcss from 'postcss'
 import type { Plugin } from 'vite'
@@ -20,6 +20,7 @@ export async function filterNativePrecache<T extends { url: string }>(manifest: 
 export function nativeAIUIStyles(): Plugin {
   const root = path.resolve(import.meta.dirname, '../aiui/packages/app')
   let css: string | undefined
+  let nativeReceipt: { schema: number; mode: string; source_commit: string; source_dirty: boolean; native_chunk: string; sha256: string; dynamic_entry: boolean } | undefined
   return {
     name: 'native-aiui-styles',
     resolveId(id) { if (id === 'virtual:aiui-native.css') return '\0aiui-native.css' },
@@ -76,11 +77,18 @@ export function nativeAIUIStyles(): Plugin {
       const repo = path.resolve(root, '../../..')
       const sourceCommit = execFileSync('git', ['-C', repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()
       const sourceDirty = execFileSync('git', ['-C', repo, 'status', '--porcelain', '--untracked-files=all'], { encoding: 'utf8' }).trim().length > 0
-      this.emitFile({ type: 'asset', fileName: 'NATIVE-AIUI.json', source: JSON.stringify({
+      nativeReceipt = {
         schema: 1, mode: 'native', source_commit: sourceCommit, source_dirty: sourceDirty,
-        native_chunk: shell.fileName, sha256: createHash('sha256').update(shell.code).digest('hex'),
-        dynamic_entry: shell.isDynamicEntry,
-      }, null, 2) + '\n' })
+        native_chunk: shell.fileName, sha256: '0'.repeat(64), dynamic_entry: shell.isDynamicEntry,
+      }
+      this.emitFile({ type: 'asset', fileName: 'NATIVE-AIUI.json', source: JSON.stringify(nativeReceipt, null, 2) + '\n' })
+    },
+    writeBundle(options) {
+      if (!nativeReceipt || !options.dir) return
+      // Vite's later generateBundle hooks rewrite preload/import bytes. Bind
+      // the finished file after those hooks, not an intermediate Rollup chunk.
+      nativeReceipt.sha256 = createHash('sha256').update(readFileSync(path.join(options.dir, nativeReceipt.native_chunk))).digest('hex')
+      writeFileSync(path.join(options.dir, 'NATIVE-AIUI.json'), JSON.stringify(nativeReceipt, null, 2) + '\n')
     },
     handleHotUpdate(ctx) { if (ctx.file.startsWith(path.join(root, 'src'))) css = undefined },
   }
