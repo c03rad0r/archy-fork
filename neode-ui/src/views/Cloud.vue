@@ -1065,7 +1065,7 @@ async function runSearch() {
   }
 }
 
-const combinedSearchResults = computed(() => [
+const combinedSearchResults = computed<SearchResult[]>(() => [
   ...searchResults.value.filter(result => !result.item?.source),
   ...connected.files.filter(item => item.name.toLowerCase().includes(searchQuery.value.trim().toLowerCase())).map(item => ({ key: sourceFile(item).path, name: item.name, detail: sourceAppName(item.source.kind), category: categoryOf(item.mime_type || item.name), item: sourceFile(item) })),
 ])

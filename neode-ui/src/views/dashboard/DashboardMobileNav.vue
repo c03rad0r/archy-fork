@@ -163,7 +163,7 @@ function updateTopTabsScrolled(event?: Event) {
   }
   const panels = Array.from(document.querySelectorAll<HTMLElement>('.dashboard-scroll-panel'))
   const visible = panels.filter(panel => panel.getClientRects().length)
-  topTabsScrolled.value = (visible.at(-1)?.scrollTop ?? 0) > 0
+  topTabsScrolled.value = (visible[visible.length - 1]?.scrollTop ?? 0) > 0
 }
 const MOBILE_LAYOUT_MAX_WIDTH = 920
 const viewportWidth = ref(typeof window === 'undefined' ? 1024 : window.innerWidth)

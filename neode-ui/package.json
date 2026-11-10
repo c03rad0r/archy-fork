@@ -20,7 +20,7 @@
     "build:docker": "vite build",
     "build:production": "NODE_ENV=production vue-tsc -b && vite build --mode production",
     "preview": "vite preview",
-    "type-check": "vue-tsc --noEmit",
+    "type-check": "vue-tsc -b",
     "generate-pwa-icons": "pwa-assets-generator --preset minimal-2023 public/assets/icon/favico-black.svg && cp public/assets/icon/favicon.ico public/favicon.ico",
     "generate-welcome-speech": "node scripts/generate-welcome-speech.js",
     "prebuild:production": "npm run prebuild",

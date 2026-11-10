@@ -377,7 +377,6 @@ let appsAnimationDone = false
 
 <script setup lang="ts">
 import { useUIModeStore } from '@/stores/uiMode'
-const uiMode = useUIModeStore()
 import { useStickyAppsHeader } from '@/composables/useStickyAppsHeader'
 import EasyHome from '@/components/EasyHome.vue'
 import AppSearchField from '@/components/AppSearchField.vue'
@@ -408,6 +407,8 @@ import {
 } from './apps/appsConfig'
 import { getCuratedAppList, INSTALLED_ALIASES, type MarketplaceApp } from './marketplace/marketplaceData'
 import { IS_DEMO, isDemoApp } from '@/composables/useDemoIntro'
+
+const uiMode = useUIModeStore()
 
 const stickyHeaderRef = ref<HTMLElement | null>(null)
 const { contentUnderHeader } = useStickyAppsHeader(stickyHeaderRef)

@@ -340,7 +340,6 @@ let discoverAnimationDone = false
 
 <script setup lang="ts">
 import { useUIModeStore } from '@/stores/uiMode'
-const uiMode = useUIModeStore()
 import { useStickyAppsHeader } from '@/composables/useStickyAppsHeader'
 import { normalizeStoreApps } from './apps/serviceNames'
 import AppSearchField from '@/components/AppSearchField.vue'
@@ -365,6 +364,8 @@ import InstallVersionModal from '@/components/InstallVersionModal.vue'
 import type { MarketplaceApp, FeaturedApp } from './discover/types'
 import { INSTALLED_ALIASES, FEATURED_DEFINITIONS, categorizeCommunityApp, fetchAppCatalog, type CatalogFeatured, type CatalogStorefront } from './discover/curatedApps'
 import { isServiceContainer } from './apps/serviceNames'
+
+const uiMode = useUIModeStore()
 
 const stickyHeaderRef = ref<HTMLElement | null>(null)
 const { contentUnderHeader } = useStickyAppsHeader(stickyHeaderRef)

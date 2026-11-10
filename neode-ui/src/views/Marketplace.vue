@@ -169,7 +169,6 @@ let marketplaceAnimationDone = false
 
 <script setup lang="ts">
 import { useUIModeStore } from '@/stores/uiMode'
-const uiMode = useUIModeStore()
 import { useStickyAppsHeader } from '@/composables/useStickyAppsHeader'
 import { normalizeStoreApps } from './apps/serviceNames'
 import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
@@ -198,6 +197,8 @@ import {
 } from './marketplace/marketplaceData'
 import { fetchAppCatalog } from './discover/curatedApps'
 import { isServiceContainer } from './apps/serviceNames'
+
+const uiMode = useUIModeStore()
 
 const stickyHeaderRef = ref<HTMLElement | null>(null)
 const { contentUnderHeader } = useStickyAppsHeader(stickyHeaderRef)
