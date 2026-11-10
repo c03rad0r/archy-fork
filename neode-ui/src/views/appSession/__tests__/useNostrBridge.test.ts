@@ -1,8 +1,29 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { rpcClient } from '@/api/rpc-client'
-import { useNostrBridge } from '../useNostrBridge'
+import { isAppHttpLogin, useNostrBridge } from '../useNostrBridge'
 
 vi.mock('@/api/rpc-client', () => ({ rpcClient: { call: vi.fn() } }))
+
+describe('typed application HTTP login scope', () => {
+  const app = 'https://node.test:7778/'
+  const event = () => ({ kind: 27235, content: '', created_at: Math.floor(Date.now() / 1000),
+    tags: [['u', `${app}api/auth/nostr/session`], ['method', 'POST']] })
+  it('recognizes only the selected installed app session request', () => {
+    expect(isAppHttpLogin('indeedhub', app, 'selected', event())).toBe(true)
+    expect(isAppHttpLogin('archipelago-source', app, 'selected', event())).toBe(false)
+    expect(isAppHttpLogin('indeedhub', app, undefined, event())).toBe(false)
+  })
+  it.each([
+    { kind: 1 }, { content: 'publish this' }, { pubkey: 'other' }, { created_at: 1 },
+    { tags: [['u', 'https://other.test/api/auth/nostr/session'], ['method', 'POST']] },
+    { tags: [['u', `${app}api/auth/nostr/session?scope=admin`], ['method', 'POST']] },
+    { tags: [['u', `${app}api/auth/nostr/session`], ['method', 'DELETE']] },
+    { tags: [['u', `${app}api/auth/nostr/session`], ['u', `${app}api/auth/nostr/session`]] },
+    { tags: [['u', `${app}api/auth/nostr/session`], ['method', 'POST'], ['payload', 'abc']] },
+  ])('retains generic signing protection for invalid scope %j', patch => {
+    expect(isAppHttpLogin('indeedhub', app, 'selected', { ...event(), ...patch })).toBe(false)
+  })
+})
 
 describe('useNostrBridge consent presentation', () => {
   beforeEach(() => {
@@ -11,6 +32,25 @@ describe('useNostrBridge consent presentation', () => {
     vi.mocked(rpcClient.call).mockResolvedValue({ id: 'signed-event' })
   })
   afterEach(() => vi.useRealTimers())
+
+  it('uses typed login after the existing app consent without generic signing', async () => {
+    const source = { postMessage: vi.fn() } as unknown as Window
+    const bridge = useNostrBridge(
+      () => ({ id: 'identity-a', name: 'Alice', nostr_pubkey: 'selected' } as never),
+      { appId: () => 'indeedhub', appName: () => 'IndeeHub',
+        appUrl: () => 'https://node.test:7778/', frameWindow: () => source },
+    )
+    const event = { kind: 27235, content: '', created_at: Math.floor(Date.now() / 1000),
+      tags: [['u', 'https://node.test:7778/api/auth/nostr/session'], ['method', 'POST']] }
+    const pending = bridge.handleNostrRequest({ source, origin: 'https://node.test:7778',
+      data: { type: 'nostr-request', id: 'login', method: 'signEvent', params: { event } } } as MessageEvent)
+    expect(bridge.showConsent.value).toBe(true)
+    bridge.approveConsent(false)
+    await pending
+    expect(rpcClient.call).toHaveBeenCalledExactlyOnceWith({ method: 'identity.app-http-auth',
+      params: { id: 'identity-a', app_id: 'indeedhub', event } })
+    await vi.runAllTimersAsync()
+  })
 
   it('keeps the contained identity loader visible through signing and completion', async () => {
     const source = { postMessage: vi.fn() } as unknown as Window
