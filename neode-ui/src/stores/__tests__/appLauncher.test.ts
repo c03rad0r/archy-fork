@@ -378,6 +378,57 @@ describe('useAppLauncherStore', () => {
     expect(mockRpcCall).not.toHaveBeenCalled()
   })
 
+  it.each([
+    { id: 'portainer', url: 'http://localhost:9000/#!/2/docker/containers?search=a%2Fb', expected: 'http://192.0.2.10:9000/#!/2/docker/containers?search=a%2Fb', explicit: true },
+    { id: 'photoprism', url: 'http://localhost:2342/library/browse?q=cat%20dog#album', expected: 'http://192.0.2.10:2342/library/browse?q=cat%20dog#album', explicit: false },
+    { id: 'filebrowser', url: 'http://192.0.2.10:8083/files/docs?sort=asc#selected', expected: 'http://192.0.2.10:8083/files/docs?sort=asc#selected', explicit: true },
+  ])('preserves the exact $id desktop tab URL through optional login details', ({ id, url, expected, explicit }) => {
+    const store = useAppLauncherStore()
+    store.open({ url, title: id, openInNewTab: explicit })
+    expect(store.credentialPrompt).toMatchObject({ show: true, appId: id })
+    expect(mockWindowOpen).not.toHaveBeenCalled()
+    expect(mockRpcCall).not.toHaveBeenCalled()
+    store.continueCredentialLaunch()
+    // No await: the Continue gesture must open the tab synchronously.
+    expect(mockWindowOpen).toHaveBeenCalledExactlyOnceWith(expected, '_blank', 'noopener,noreferrer')
+    expect(store.credentialPrompt.show).toBe(false)
+    expect(store.panelAppId).toBeNull()
+    expect(mockRpcCall).not.toHaveBeenCalled()
+  })
+
+  it.each(['cancel', 'readiness-lost'])('does not open an interstitial desktop tab after %s', action => {
+    const store = useAppLauncherStore()
+    store.open({ url: 'http://192.0.2.10:9000/#!/settings', title: 'Portainer', openInNewTab: true })
+    expect(store.credentialPrompt.show).toBe(true)
+    if (action === 'cancel') store.cancelCredentialLaunch()
+    else useAppStore().data = { 'package-data': { portainer: { state: 'running', 'ui-ready': false, manifest: { id: 'portainer', title: 'Portainer' } } } } as never
+    store.continueCredentialLaunch()
+    expect(mockWindowOpen).not.toHaveBeenCalled()
+    expect(mockRpcCall).not.toHaveBeenCalled()
+    expect(store.credentialPrompt.show).toBe(false)
+  })
+
+  it('does not add a login interstitial to an explicit Nostr app tab', () => {
+    const store = useAppLauncherStore()
+    const url = 'http://192.0.2.10/app/archipelago-source/project?ref=beta#changes'
+    store.open({ url, title: 'GitWorkshop', openInNewTab: true })
+    expect(store.credentialPrompt.show).toBe(false)
+    expect(mockWindowOpen).toHaveBeenCalledExactlyOnceWith(url, '_blank', 'noopener,noreferrer')
+    expect(mockRpcCall).not.toHaveBeenCalled()
+  })
+
+  it('retains a mobile iframe launch despite the desktop tab hint', () => {
+    Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true })
+    const store = useAppLauncherStore()
+    store.open({ url: 'http://192.0.2.10:8083/files/docs?sort=asc#selected', title: 'File Browser', openInNewTab: true })
+    expect(store.credentialPrompt.show).toBe(true)
+    store.continueCredentialLaunch()
+    expect(store.panelAppId).toBe('filebrowser')
+    expect(store.panelPath).toBe('/files/docs?sort=asc#selected')
+    expect(mockWindowOpen).not.toHaveBeenCalled()
+    expect(mockRpcCall).not.toHaveBeenCalled()
+  })
+
   it('uses the store-driven panel on mobile (no route change, no background swap)', () => {
     Object.defineProperty(window, 'innerWidth', {
       value: 390,

@@ -89,6 +89,8 @@ const NEW_TAB_APP_IDS = new Set([
 interface LaunchOptions {
   /** Basic offline launch grants no optional media integration. */
   basicFrameOnly?: boolean
+  /** Preserve the caller’s normalized desktop tab URL across the login interstitial. */
+  desktopExternalUrl?: string
   path?: string
 }
 
@@ -228,6 +230,10 @@ export const useAppLauncherStore = defineStore('appLauncher', () => {
     }
     recordAppLaunch(appId)
     const mobile = isMobileViewport()
+    if (!IS_DEMO && !mobile && opts.desktopExternalUrl) {
+      openExternal(opts.desktopExternalUrl)
+      return
+    }
 
     // Companion app: ordinary apps open in the native in-app WebView for the
     // phone controls and better performance. Apps with manifest-declared host
@@ -383,6 +389,15 @@ export const useAppLauncherStore = defineStore('appLauncher', () => {
         launchUrl = launchUrl.replace(/^http:\/\//i, 'https://')
       }
     } catch { /* leave as-is */ }
+
+    // Details pages can request an explicit tab, and some apps always need
+    // one. Keep their normal login interstitial without losing the exact URL
+    // or the Continue click’s synchronous browser-opening gesture.
+    if (!IS_DEMO && !isMobileViewport() && resolvedId && CREDENTIAL_INTERSTITIAL_APPS.has(resolvedId)
+      && (payload.openInNewTab || NEW_TAB_APP_IDS.has(resolvedId))) {
+      openSession(resolvedId, { desktopExternalUrl: launchUrl })
+      return
+    }
 
     if (!isMobileViewport() && payload.openInNewTab) {
       if (resolvedId) recordAppLaunch(resolvedId)
