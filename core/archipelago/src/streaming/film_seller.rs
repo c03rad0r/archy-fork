@@ -247,7 +247,14 @@ where
             expires_at: now.checked_add(120).context("Film quote clock overflow")?,
         };
         verify_offer(&offered, &account, &credit, registered)?;
-        protocol::save_offer(data, &offered, authenticated_buyer, now).await?
+        protocol::save_revenue_offer(
+            data,
+            &offered,
+            authenticated_buyer,
+            now,
+            crate::wallet::profits::ProfitSource::MeteredFilmStream,
+        )
+        .await?
     };
     Ok(Prepared::Payment {
         credit,

@@ -2063,11 +2063,12 @@ pub(crate) async fn publish_snapshot_offer(
         serde_json::to_value(item)? == serde_json::to_value(original)?,
         "Shared content terms changed before offer publication"
     );
-    crate::content_purchase_protocol::save_offer(
+    crate::content_purchase_protocol::save_revenue_offer(
         data_dir,
         offer,
         &offer.buyer_did,
         chrono::Utc::now().timestamp(),
+        crate::wallet::profits::ProfitSource::ContentFileSale,
     )
     .await
 }

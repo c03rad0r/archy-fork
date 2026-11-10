@@ -18,7 +18,7 @@ use tokio::{
 
 use crate::wallet::{cashu::CashuToken, ecash::EcashNetwork};
 
-mod profits_adapter;
+pub(crate) mod profits_adapter;
 const VERSION: u8 = 1;
 const MAX_RECORD_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_TOKEN_BYTES: usize = 512 * 1024;
@@ -580,6 +580,7 @@ impl Journal {
                     | "envelope-seller"
                     | "plan-buyer"
                     | "rental-publication"
+                    | "profit-terms"
             ),
             "Invalid purchase journal role"
         );
@@ -756,6 +757,13 @@ impl Journal {
         &self,
         offer: &crate::content_purchase_protocol::Offer,
     ) -> Result<()> {
+        self.save_protocol_offer_with_revenue(offer, None).await
+    }
+    pub(crate) async fn save_protocol_offer_with_revenue(
+        &self,
+        offer: &crate::content_purchase_protocol::Offer,
+        source: Option<crate::wallet::profits::ProfitSource>,
+    ) -> Result<()> {
         offer.validate()?;
         let retired: Option<RetiredOffer> = self.read("offer-retired", &offer.id).await?;
         anyhow::ensure!(
@@ -805,6 +813,10 @@ impl Journal {
                     "Buyer offer storage limit reached; recover an existing operation"
                 );
             }
+        }
+        // Enrollment follows admission/quota checks, but precedes exposure.
+        if let Some(source) = source {
+            self.pin_forward_profit_offer(offer, source).await?;
         }
         self.write("protocol-offer", &offer.id, offer).await
     }

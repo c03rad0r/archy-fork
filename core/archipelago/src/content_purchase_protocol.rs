@@ -178,6 +178,25 @@ pub(crate) async fn save_offer(
     verified_buyer: &str,
     now: i64,
 ) -> Result<Offer> {
+    save_offer_inner(data_dir, offered, verified_buyer, now, None).await
+}
+/// Only trusted catalog/registered-film producer call sites choose this source.
+pub(crate) async fn save_revenue_offer(
+    data_dir: &Path,
+    offered: &Offer,
+    verified_buyer: &str,
+    now: i64,
+    source: crate::wallet::profits::ProfitSource,
+) -> Result<Offer> {
+    save_offer_inner(data_dir, offered, verified_buyer, now, Some(source)).await
+}
+async fn save_offer_inner(
+    data_dir: &Path,
+    offered: &Offer,
+    verified_buyer: &str,
+    now: i64,
+    source: Option<crate::wallet::profits::ProfitSource>,
+) -> Result<Offer> {
     anyhow::ensure!(offered.buyer_did == verified_buyer, "Offer buyer mismatch");
     ensure_seller_mint_policy(data_dir, offered.network, &offered.mint_url).await?;
     let journal = Journal::open(data_dir).await?;
@@ -192,7 +211,9 @@ pub(crate) async fn save_offer(
         now >= offered.offered_at && now < offered.expires_at,
         "Offer is expired"
     );
-    journal.save_protocol_offer(offered).await?;
+    journal
+        .save_protocol_offer_with_revenue(offered, source)
+        .await?;
     Ok(offered.clone())
 }
 /// POST ACCEPT_ROUTE. Persist both fee commitment and liability before replying.
@@ -269,13 +290,20 @@ pub(crate) async fn settle(
         );
     }
     request.envelope.fee_plan.validate_token(&request.token)?;
-    crate::content_purchase_executor::settle_seller_token(
+    let receipt = crate::content_purchase_executor::settle_seller_token(
         data_dir,
         &contract,
         &request.token,
         verified_buyer,
     )
-    .await
+    .await?;
+    if let Err(error) =
+        crate::content_purchase::profits_adapter::record_forward_profit(data_dir, &contract.id)
+            .await
+    {
+        tracing::warn!("Original content earnings receipt deferred: {error}");
+    }
+    Ok(receipt)
 }
 /// POST STATUS_ROUTE. Read-only, bound to buyer and exact accepted envelope.
 pub(crate) async fn status(

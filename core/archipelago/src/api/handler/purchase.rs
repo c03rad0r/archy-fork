@@ -297,7 +297,14 @@ impl ApiHandler {
                         offered_at: now,
                         expires_at: deadline,
                     };
-                    protocol::save_offer(data_dir, &offer, &buyer, now).await?
+                    protocol::save_revenue_offer(
+                        data_dir,
+                        &offer,
+                        &buyer,
+                        now,
+                        crate::wallet::profits::ProfitSource::FixedFilmSale,
+                    )
+                    .await?
                 };
                 protocol::ensure_seller_mint_policy(data_dir, offer.network, &offer.mint_url)
                     .await?;

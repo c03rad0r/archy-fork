@@ -86,6 +86,11 @@ pub(super) struct Record {
     pub binding: Binding,
     pub request: PreparedSwap,
     pub phase: Phase,
+    /// Only receive operations created with forward accounting may capture time.
+    #[serde(default)]
+    pub forward_accounting: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled_at: Option<String>,
 }
 impl std::fmt::Debug for Record {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -121,6 +126,13 @@ impl<'a> Journal<'a> {
     }
     fn validate(record: &Record) -> Result<()> {
         record.binding.validate()?;
+        if let Some(at) = &record.settled_at {
+            anyhow::ensure!(
+                record.forward_accounting && matches!(record.phase, Phase::Committed { .. }),
+                "Invalid forward settlement timestamp"
+            );
+            chrono::DateTime::parse_from_rfc3339(at).context("Invalid settlement timestamp")?;
+        }
         record.request.validate_for_mint(&record.binding.mint_url)?;
         anyhow::ensure!(
             record.request.covers_payment(record.binding.minimum_sats),
@@ -280,6 +292,8 @@ impl<'a> Journal<'a> {
             binding,
             request,
             phase: Phase::Prepared,
+            forward_accounting: true,
+            settled_at: None,
         };
         Self::validate(&record)?;
         self.write(&record).await?;
@@ -396,6 +410,21 @@ impl<'a> Journal<'a> {
                 .receive_commits
                 .insert(history_id, commitment.clone());
             save_wallet(&self.guard.data_dir, &wallet).await?;
+        }
+        // Copy the original transaction's durable time, including after a crash
+        // between purse commit and journal commit. Never use recovery wall time.
+        // If history is missing, delivery remains valid but earnings stay unknown.
+        if record.forward_accounting {
+            record.settled_at = wallet
+                .transactions
+                .iter()
+                .find(|tx| {
+                    tx.id == binding.history_id()
+                        && tx.amount_sats == amount
+                        && tx.mint_url == binding.mint_url
+                        && matches!(tx.tx_type, TransactionType::Receive)
+                })
+                .map(|tx| tx.timestamp.clone());
         }
         record.phase = Phase::Committed {
             amount_sats: amount,

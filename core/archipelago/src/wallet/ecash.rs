@@ -1555,6 +1555,57 @@ fn target_liquidity_score(liq: &SwapLiquidity, to_mint: &str) -> i64 {
         .sum()
 }
 
+/// Read-only original receive evidence. Legacy records without retained time
+/// remain unknown; this neither redeems tokens nor infers income from balance.
+pub(crate) async fn original_receive_evidence(
+    data_dir: &Path,
+    operation_id: &str,
+    network: EcashNetwork,
+    mint_url: &str,
+    token_hash: &str,
+    context_hash: &str,
+    minimum_sats: u64,
+) -> Result<Option<(u64, String)>> {
+    use super::receive_journal::{Binding, Journal, Phase};
+    let held = super::mutation::guard(data_dir).await?;
+    let binding = Binding {
+        id: operation_id.into(),
+        network,
+        mint_url: mint_url.into(),
+        token_hash: token_hash.into(),
+        context_hash: context_hash.into(),
+        minimum_sats,
+    };
+    binding.validate()?;
+    let Some(record) = Journal::new(&held).load(operation_id).await? else {
+        return Ok(None);
+    };
+    anyhow::ensure!(
+        record.binding == binding,
+        "Original earnings settlement changed"
+    );
+    let Phase::Committed {
+        amount_sats,
+        commitment,
+    } = record.phase
+    else {
+        return Ok(None);
+    };
+    let Some(at) = record.settled_at else {
+        return Ok(None);
+    };
+    // The wallet-wide commit marker is durable even if visible history is pruned.
+    let wallet = load_wallet(data_dir).await?;
+    anyhow::ensure!(
+        wallet
+            .receive_commits
+            .get(&format!("received:{operation_id}"))
+            == Some(&commitment),
+        "Original earnings wallet commit missing"
+    );
+    Ok(Some((amount_sats, at)))
+}
+
 /// Settle one caller-owned incoming token without losing an ambiguous mint
 /// response. Persist and reuse operation_id/context_hash for the same purchase.
 /// This is not a delivery receipt, refund authorization, or purchase protocol.

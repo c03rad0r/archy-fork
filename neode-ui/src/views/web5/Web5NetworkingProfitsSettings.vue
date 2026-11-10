@@ -199,11 +199,18 @@ interface ProfitEntry {
 }
 
 interface ProfitsSummary {
-  total_sats: number
-  content_sales_sats: number
-  routing_fees_sats: number
-  streaming_revenue_sats?: number
+  total_sats: number | null
+  content_sales_sats: number | null
+  routing_fees_sats: number | null
+  streaming_revenue_sats?: number | null
   recent?: ProfitEntry[]
+  schema_version?: number
+  availability?: string
+  history_complete?: boolean
+  content_file_sale_sats?: number | null
+  fixed_film_sale_sats?: number | null
+  metered_film_stream_sats?: number | null
+  legacy_reported?: { total_sats?: number } | null
 }
 
 interface SessionsSummary {
@@ -215,7 +222,12 @@ interface SessionsSummary {
 const profits = ref<ProfitsSummary | null>(null)
 const sessionsSummary = ref<SessionsSummary | null>(null)
 const dashboardLoading = ref(true)
+const previousEarnings = computed(() => {
+  const total = profits.value?.legacy_reported?.total_sats
+  return typeof total === 'number' && Number.isFinite(total) ? total : null
+})
 const noEarnings = computed(() => profits.value !== null && profits.value.total_sats === 0
+  && profits.value.history_complete !== false
   && (profits.value.recent?.length ?? 0) === 0 && sessionsSummary.value !== null
   && sessionsSummary.value.total_active === 0 && sessionsSummary.value.total_revenue_sats === 0)
 
@@ -226,7 +238,24 @@ async function loadDashboard() {
       rpcClient.call<ProfitsSummary>({ method: 'wallet.networking-profits' }).catch(() => null),
       rpcClient.call<SessionsSummary>({ method: 'streaming.list-sessions' }).catch(() => null),
     ])
-    profits.value = p
+    if (p?.schema_version === 2) {
+      const addKnown = (a: unknown, b: unknown): number | null => typeof a === 'number' && typeof b === 'number' && Number.isFinite(a + b) ? a + b : null
+      const reversed = new Set((p.recent || []).flatMap(raw => {
+        const id = (raw as unknown as { reverses_receipt_id?: string }).reverses_receipt_id
+        return id ? [id] : []
+      }))
+      profits.value = { ...p,
+        content_sales_sats: addKnown(p.content_file_sale_sats, p.fixed_film_sale_sats),
+        streaming_revenue_sats: p.metered_film_stream_sats,
+        recent: (p.recent || []).flatMap(raw => {
+          const e = raw as unknown as { receipt_id?: string; source: string; gross_sats?: number; timestamp: string; status?: string; reverses_receipt_id?: string }
+          // Do not graph reversal adjustments as additional positive earnings.
+          if (e.status !== 'confirmed' || e.reverses_receipt_id || (e.receipt_id && reversed.has(e.receipt_id)) || typeof e.gross_sats !== 'number') return []
+          const source: ProfitSource | null = ['content_file_sale', 'fixed_film_sale'].includes(e.source) ? 'content_sale' : e.source === 'metered_film_stream' ? 'streaming_revenue' : null
+          return source ? [{ source, amount_sats: e.gross_sats, timestamp: e.timestamp }] : []
+        }),
+      }
+    } else profits.value = p
     sessionsSummary.value = s
   } finally {
     dashboardLoading.value = false
@@ -234,7 +263,7 @@ async function loadDashboard() {
 }
 
 function formatSats(n: number | undefined | null): string {
-  return (n ?? 0).toLocaleString()
+  return typeof n === 'number' && Number.isFinite(n) ? n.toLocaleString() : '—'
 }
 
 // 7 daily buckets, oldest → newest, one series per earning source. A week of
@@ -350,6 +379,10 @@ onUnmounted(() => {
         Earnings are unavailable right now.
         <button class="glass-button ml-3 px-4 py-2 rounded-lg" @click="loadDashboard">Try again</button>
       </div>
+      <section v-else-if="profits.availability === 'migration_required'" class="glass-card p-6">
+        <template v-if="previousEarnings !== null"><h2 class="text-sm text-white/60">Previously recorded earnings</h2><p class="text-2xl text-orange-400 mt-1">{{ formatSats(previousEarnings) }} sats</p><p class="text-xs text-white/50 mt-2">Unverified · separate from verified earnings.</p></template>
+        <p v-else class="text-sm text-white/60">No recorded earnings yet.</p>
+      </section>
       <section v-else-if="noEarnings" class="glass-card p-6 sm:p-10" aria-label="Start earning">
         <h2 class="text-xl font-semibold text-white mb-3">Put your node to work</h2>
         <p class="text-white/70 max-w-2xl mb-4">You haven’t earned any sats yet. Choose which services your node offers and set a price for other peers to use them.</p>
@@ -362,12 +395,14 @@ onUnmounted(() => {
         <button class="glass-button glass-button-warning px-5 py-3 rounded-lg text-sm font-medium" @click="tab = 'configure'">Configure services</button>
       </section>
       <template v-else>
+        <p v-if="profits?.availability === 'forward_verified'" class="text-sm text-white/60 mb-4">Verified earnings since tracking began. Earlier earnings aren’t included.</p>
+        <p v-if="previousEarnings !== null" class="text-xs text-white/50 mb-4">Previously recorded earnings: {{ formatSats(previousEarnings) }} sats · unverified, separate from verified totals.</p>
         <!-- Stat tiles -->
         <div class="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
           <div class="glass-card p-5">
             <p class="text-xs text-white/50 uppercase tracking-wide">Total earned</p>
             <p class="text-2xl font-bold text-white">{{ formatSats(profits?.total_sats) }}</p>
-            <p class="text-xs text-white/40">sats, all time</p>
+            <p class="text-xs text-white/40">{{ profits?.history_complete === false ? 'sats, verified receipts only' : 'sats, all time' }}</p>
           </div>
           <div class="glass-card p-5">
             <p class="text-xs text-white/50 uppercase tracking-wide">Streaming</p>
@@ -405,7 +440,7 @@ onUnmounted(() => {
             :height="200"
           />
           <div v-else class="py-10 text-center text-white/40 text-sm">
-            No earnings in the last 7 days — enable a paid service under Configure to start earning.
+            No recorded earnings in the last 7 days.
           </div>
         </div>
 

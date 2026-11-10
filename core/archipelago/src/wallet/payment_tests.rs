@@ -1188,6 +1188,56 @@ async fn recoverable_receive_lost_reply_claims_inputs_and_recovers_once() {
         .await
         .is_err());
     }
+    use sha2::Digest;
+    let token_hash = hex::encode(sha2::Sha256::digest(token.as_bytes()));
+    let evidence = original_receive_evidence(
+        root.path(),
+        &id,
+        EcashNetwork::Mainnet,
+        &mint.url,
+        &token_hash,
+        &context,
+        12,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(evidence.0, 12);
+    let history = load_wallet(root.path()).await.unwrap();
+    assert_eq!(
+        evidence.1,
+        history
+            .transactions
+            .iter()
+            .find(|tx| tx.id == format!("received:{id}"))
+            .unwrap()
+            .timestamp
+    );
+    assert_eq!(
+        original_receive_evidence(
+            root.path(),
+            &id,
+            EcashNetwork::Mainnet,
+            &mint.url,
+            &token_hash,
+            &context,
+            12
+        )
+        .await
+        .unwrap(),
+        Some(evidence)
+    );
+    assert!(original_receive_evidence(
+        root.path(),
+        &id,
+        EcashNetwork::Mainnet,
+        &mint.url,
+        &token_hash,
+        &"ef".repeat(32),
+        12
+    )
+    .await
+    .is_err());
     // Completed receipts remain valid without re-crediting a pruned wallet.
     std::fs::remove_file(root.path().join("wallet/ecash.json")).unwrap();
     assert_eq!(
@@ -1306,6 +1356,9 @@ fn rewrite_receive_phase(root: &std::path::Path, id: &str, phase: Value) {
     let mut envelope: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     let mut record: Value = serde_json::from_str(envelope["payload"].as_str().unwrap()).unwrap();
     record["phase"] = phase;
+    // Simulate the actual pre-commit journal, before its settlement timestamp
+    // could have been durably captured from the original wallet transaction.
+    record.as_object_mut().unwrap().remove("settled_at");
     let payload = serde_json::to_string(&record).unwrap();
     envelope["checksum"] = json!(hex::encode(Sha256::digest(payload.as_bytes())));
     envelope["payload"] = json!(payload);
@@ -2235,11 +2288,12 @@ impl crate::content_purchase_caller::PurchaseTransport for PurchaseTestTransport
         let mut offer = self.template.clone();
         offer.id = id.into();
         offer.content_id = content_id.into();
-        let saved = crate::content_purchase_protocol::save_offer(
+        let saved = crate::content_purchase_protocol::save_revenue_offer(
             &self.seller_root,
             &offer,
             &offer.buyer_did,
             chrono::Utc::now().timestamp(),
+            crate::wallet::profits::ProfitSource::ContentFileSale,
         )
         .await?;
         anyhow::ensure!(
@@ -2320,7 +2374,11 @@ async fn full_caller_recovers_lost_acceptance_and_settlement_without_another_pay
     let buyer = tempfile::tempdir().unwrap();
     let seller = mint.wallet().await;
     let buyer_did = crate::identity::did_key_from_pubkey_hex(&hex::encode([1u8; 32])).unwrap();
-    let seller_did = crate::identity::did_key_from_pubkey_hex(&hex::encode([2u8; 32])).unwrap();
+    let seller_did = crate::identity::NodeIdentity::load_or_create(&seller.path().join("identity"))
+        .await
+        .unwrap()
+        .did_key()
+        .unwrap();
     let mut wallet = WalletState::default();
     wallet.mint_url = mint.url.clone();
     wallet.add_proofs(&mint.url, vec![proof(ACTIVE, 8)]);
@@ -2328,6 +2386,13 @@ async fn full_caller_recovers_lost_acceptance_and_settlement_without_another_pay
     let mut wallet = WalletState::default();
     wallet.mint_url = mint.url.clone();
     save_wallet(seller.path(), &wallet).await.unwrap();
+    // Force the after-settlement accounting hook to defer; delivery must still
+    // succeed. The ordinary earnings read later reconciles the original receipt.
+    let earnings_lock = seller.path().join("wallet/profits-receipts-v2.lock");
+    std::fs::write(&earnings_lock, b"other writer").unwrap();
+    let old_profits =
+        br#"{"total_sats":7,"content_sales_sats":7,"routing_fees_sats":0,"recent":[]}"#;
+    std::fs::write(seller.path().join("wallet/profits.json"), old_profits).unwrap();
     let now = chrono::Utc::now().timestamp();
     let mut transport = PurchaseTestTransport {
         seller_root: seller.path().into(),
@@ -2657,6 +2722,82 @@ async fn full_caller_recovers_lost_acceptance_and_settlement_without_another_pay
     assert_eq!(
         load_wallet(seller.path()).await.unwrap().transactions.len(),
         1
+    );
+    // More than one reconciliation page of seller records WITHOUT original
+    // wallet evidence must neither mint income nor starve a later real receipt.
+    let encoded = {
+        let j = crate::content_purchase::Journal::open(buyer.path())
+            .await
+            .unwrap();
+        j.buyer(&consent.operation_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .token()
+            .unwrap()
+            .to_owned()
+    };
+    {
+        let j = crate::content_purchase::Journal::open(seller.path())
+            .await
+            .unwrap();
+        let original_envelope = j
+            .protocol_envelope("seller", &consent.operation_id)
+            .await
+            .unwrap()
+            .unwrap();
+        for n in 0..65 {
+            let mut e = original_envelope.clone();
+            e.offer.id = format!("00000000-0000-4000-8000-{n:012x}");
+            j.save_protocol_offer_with_revenue(
+                &e.offer,
+                Some(crate::wallet::profits::ProfitSource::ContentFileSale),
+            )
+            .await
+            .unwrap();
+            j.save_protocol_envelope("seller", &e).await.unwrap();
+            let c = e.contract().unwrap();
+            j.prepare_seller(&c, now).await.unwrap();
+            j.record_incoming_token(&c, &encoded).await.unwrap();
+            j.record_settlement(&c, 8).await.unwrap();
+        }
+    }
+    assert!(!seller
+        .path()
+        .join("wallet/profits-receipts-v2.json")
+        .exists());
+    std::fs::remove_file(&earnings_lock).unwrap();
+    let profits = crate::wallet::profits::get_networking_profits(seller.path())
+        .await
+        .unwrap();
+    assert_eq!(profits.availability, "forward_verified");
+    assert_eq!(profits.total_sats, Some(8));
+    assert_eq!(profits.legacy_reported.as_ref().unwrap().total_sats, 7);
+    assert_eq!(
+        std::fs::read(seller.path().join("wallet/profits.json")).unwrap(),
+        old_profits
+    );
+    assert_eq!(profits.content_file_sale_sats, Some(8));
+    assert_eq!(profits.fixed_film_sale_sats, Some(0));
+    assert_eq!(profits.recent.len(), 1);
+    assert!(!profits.history_complete);
+    assert_eq!(profits.fee_sats, None);
+    assert_eq!(
+        profits.recent[0].timestamp,
+        load_wallet(seller.path()).await.unwrap().transactions[0].timestamp
+    );
+    let before = std::fs::read(seller.path().join("wallet/profits-receipts-v2.json")).unwrap();
+    assert!(
+        !crate::content_purchase::profits_adapter::record_forward_profit(
+            seller.path(),
+            &consent.operation_id
+        )
+        .await
+        .unwrap()
+    );
+    assert_eq!(
+        std::fs::read(seller.path().join("wallet/profits-receipts-v2.json")).unwrap(),
+        before
     );
     assert!(!transport.lose_accept.load(Ordering::SeqCst));
 }
