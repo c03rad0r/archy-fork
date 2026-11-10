@@ -1,24 +1,21 @@
-Beta feedback — private draft boundary (incomplete feature)
+Beta feedback — reviewed private draft and exact-event outbox
 
-No trigger, automatic screenshot, upload or public publication is installed by
-this change. feedback.collect/get/retain-reviewed are authenticated admin RPCs
-with CSRF and endpoint budgets. Collect accepts an explicit public profile
-identity; node identities and missing node identity information fail closed.
-The selected public author's key is part of the exact preview, not a private
-node DID. No private key enters a report.
+Source implementation only until isolated backend, project typecheck and installed
+acceptance pass. Trigger placement remains deferred; no global feedback button.
+No public issue or screenshot has been sent during qualification.
 
-feedback.collect accepts {identity_id, description:{subject, description,
-reproduction, expected, actual}}. It writes a private draft and returns its
-exact unsigned NIP-34 event preview, review_digest and report id.
-feedback.get accepts {id}. feedback.retain-reviewed accepts
-{id, review_digest, acknowledge_public, event}. It verifies the signature and
-all reviewed event fields including author before retaining the identical
-signed event. Replacing an existing signed event is rejected. None sends it.
+Authenticated admin feedback.collect/get/retain-reviewed/manage RPCs retain existing
+CSRF and rate controls. collect selects an explicit public profile, rejecting node
+identities and unavailable node identity information. It retains a private draft
+with bounded diagnostics and an exact unsigned event preview. manage supports list,
+prepare, screenshot-store/get/remove, upload-receipt, begin-send and finish-send.
 
-Target: canonical Archipelago repository announcement, d=archy, owned by
+Canonical target: signed kind30617 repository announcement d=archy owned by
 npub1w3sqdkrhn0gyuvsex32effzgnfpyde6qrrc4u467flg5e9txh4wsfn5vjg.
-NIP-34 kind 1621, a/p/subject tags and exact t="feedback from beta".
+NIP34 issue kind1621 uses exact a/p/subject tags and t="feedback from beta".
 Reference: https://github.com/nostr-protocol/nips/blob/master/34.md
+Only verified repository-announced relays and the selected public author's signed
+kind10063 Blossom server list qualify destinations. No fallback store or mirroring.
 
 Upstream GitWorkshop main checked 2026-11-10:
 - src/factories/IssueFactory.ts retains supplied label strings as t tags and
@@ -32,37 +29,49 @@ Upstream GitWorkshop main checked 2026-11-10:
 - Existing nsitePublishing.ts provides bounded receipt/readback and relay OK
   acknowledgement patterns. Do not reuse website-project storage for reports.
 
-Privacy boundary:
-Draft files are 0600 in a 0700 directory; atomic write+fsync before any future
-send. Maximum 20 reports, 96 KiB each, 24 KiB description text, 60-second
-node-wide collection cooldown. No automatic eviction or deletion. Suspect
-prose lines are dropped whole. Redaction is defence in depth, never a claim
-that arbitrary prose or screenshot pixels are anonymous. Exact output needs
-owner review. Review author, target, text and each attachment before sharing.
-Only process version, OS family, architecture and measured uptime currently
-enter diagnostics. Failed/missing probes remain explicitly unavailable.
-Version is not proof of installed artifact identity. No hostname, IP, onion,
-hardware unique identifier, financial state or raw log is collected.
+Privacy and bounds:
+Draft directories0700/files0600; atomic writes and fsync precede sends. Maximum20
+reports,256KiB/report,24KiB description,64KiB public event,60s node-wide collection
+and submission cooldowns,8 send attempts. No automatic eviction. Reads enforce
+O_NOFOLLOW, regular files and byte limits, including existing screenshot paths.
+No hostname/IP/onion/hardware unique identifier or wallet state belongs in public
+diagnostics. Public journal/browser error output contains only fixed categories,
+codes, numeric timestamps/priorities and counts; arbitrary MESSAGE strings are
+never copied. Private operation correlation remains private; public diagnostics
+show only method/code/presence. Human-authored prose still requires owner review.
 
-captureFeedbackScreenshot is an explicit reusable browser action. Capture
-permission is user-controlled, audio is disabled, frame dimensions and bytes
-are bounded, metadata is removed by PNG re-encoding, and every capture track
-stops on success or failure. The returned Blob/preview remains in memory;
-remove() releases the preview URL. Pixel contents still need explicit review.
-No upload or signing occurs. Future selected upload server must be an owner-
-configured Blossom service, shown before upload, with no fallback/mirroring.
+Collector includes bounded OS/kernel/resource/disk/inode/restart/update/app status,
+known app kinds with pseudonym slots, connectivity capability booleans, and a
+bounded measured running-executable hash (not attestation). Probes have byte/time
+limits; unavailable evidence is explicitly unavailable. Review can omit sections
+without deleting the private capture. No raw logs are automatically public.
 
-Remaining acceptance and implementation (task NOT complete):
-- Compile/backend isolated tests, full dashboard typecheck before integration.
-- Bounded relevant log/resource/app/update/artifact capture with explicit
-  unavailable states; no arbitrary raw-log public passthrough.
-- Editable reusable review UI and optional screenshot removal/attachment list.
-- Explicit reviewed upload to configured Blossom, exact hash readback and imeta;
-  no automatic spending, no cookies, no upload merely to generate a preview.
-- Fetch/verify repository announcement relay policy; explicit send/retry of
-  the already retained signed event, durable per-relay receipt/error, node-wide
-  submission cooldown and crash/ambiguous ACK tests. A retry must never create
-  another signed event/issue.
-- Installed owner/CSRF/rate tests and GitWorkshop actual issue label render and
-  filtering. No public test issue without separate publication authorization.
-- Final trigger placement is deferred to the user.
+Reusable review UI selects author, descriptions, diagnostic sections and verified
+destinations, displays exact event JSON, and requires explicit confirmation before
+public action. Capture is explicit browser display permission with audio disabled;
+tracks always stop. Crop/opaque mask editor and removal precede retained pixels.
+At most3 PNG attachments,1MiB each,1920x1080; metadata rejected/removed. Users must
+review pixels because image contents cannot be guaranteed anonymous automatically.
+
+Uploads occur only after review to the selected owner-configured Blossom server,
+with exact author-signed kind24242 hash/size/server/expiry authorization, cookies
+omitted and redirects rejected. HTTP402 never triggers payment. Descriptor and
+bounded readback must match exact bytes/hash before an upload receipt is retained.
+An upload may remain public if a later step fails; errors say so.
+
+The outbox verifies the complete retained repository/store signed proofs, author,
+attachment metadata and reconstructed review digest on every load/begin/retry.
+Retained event signature/id and exact pubkey/kind/content/tags/created_at must match
+the reviewed preview. Timestamp binds the original draft/signing context, never a
+fresh retry TTL. Browser revalidates retained bindings before uploads and after
+begin-send. A retry sends the same event; it never signs a replacement issue.
+Durable per-relay attempt receipts precede/record network action. Only matching
+Nostr OK event IDs count as accepted. Lost ACK remains retryable with the same ID;
+already accepted reports do not resend. Receipts are browser-observed, not native
+independent relay attestations. Failed drafts remain private and resumable.
+
+Remaining qualification: isolated native compile/tests; full project typecheck;
+installed owner/CSRF/rate, screenshot/review and relay-failure acceptance; actual
+GitWorkshop render/filter of the spaced label (source supports literal tags).
+No public test issue without separate explicit authority. Trigger placement is
+still a user decision and is not required to reuse the review component.

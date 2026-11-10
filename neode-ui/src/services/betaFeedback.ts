@@ -115,11 +115,30 @@ async function boundedBytes(response: Response, maximum: number): Promise<Uint8A
   } finally { await reader.cancel() }
 }
 
+/** Reject corrupted retained state before any upload or relay connection. */
+export function validateReviewedFeedback(draft: FeedbackDraft, reviewed: FeedbackDraft): void {
+  if (draft.id !== reviewed.id || draft.author_pubkey !== reviewed.author_pubkey || draft.review_digest !== reviewed.review_digest
+    || JSON.stringify(draft.preview) !== JSON.stringify(reviewed.preview)
+    || JSON.stringify(draft.destination) !== JSON.stringify(reviewed.destination)
+    || JSON.stringify(draft.attachments.map(({ uploaded: _uploaded, ...image }) => image)) !== JSON.stringify(reviewed.attachments.map(({ uploaded: _uploaded, ...image }) => image))) {
+    throw new Error('Report changed. Review its saved preview again.')
+  }
+  if (draft.signed_event) {
+    // Clone removes nostr-tools verification cache symbols from mutable objects.
+    const event: Event = JSON.parse(JSON.stringify(draft.signed_event))
+    if (!verifyEvent(event) || event.pubkey !== draft.author_pubkey) throw new Error('Retained report signature or author is invalid')
+    for (const field of ['pubkey', 'kind', 'created_at', 'content', 'tags'] as const) {
+      if (JSON.stringify(event[field]) !== JSON.stringify(draft.preview[field])) throw new Error('Retained signed report differs from the reviewed event')
+    }
+    if (reviewed.signed_event && event.id !== reviewed.signed_event.id) throw new Error('Retained report identity changed')
+  }
+}
+
 /** The caller must have displayed exact preview, author, destinations and pixels. */
 export async function publishFeedback(initial: FeedbackDraft, identity: NsiteIdentity, acknowledged: boolean, changed: (draft: FeedbackDraft) => void): Promise<FeedbackDraft> {
   if (!acknowledged || identity.is_node || identity.nostr_pubkey !== initial.author_pubkey) throw new Error('Review the report and selected public author before publishing')
   let draft = await loadFeedback(initial.id)
-  if (draft.review_digest !== initial.review_digest) throw new Error('Report changed. Review its saved preview again.')
+  validateReviewedFeedback(draft, initial)
   const destination = draft.destination
   if (!destination) throw new Error('Choose verified destinations first')
   for (const image of draft.attachments.filter(a => !a.uploaded)) {
@@ -144,6 +163,7 @@ export async function publishFeedback(initial: FeedbackDraft, identity: NsiteIde
     changed(draft)
   }
   draft = await manage<FeedbackDraft>('begin-send', { id: draft.id, review_digest: draft.review_digest, acknowledge_public: true })
+  validateReviewedFeedback(draft, initial)
   changed(draft)
   if (draft.attempts.some(a => a.results.some(r => r.outcome === 'accepted'))) return draft
   const attempt = draft.attempts[draft.attempts.length - 1]

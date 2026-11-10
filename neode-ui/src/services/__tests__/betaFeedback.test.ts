@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { finalizeEvent, generateSecretKey } from 'nostr-tools'
 import { rpcClient } from '@/api/rpc-client'
-import { publicDestination, publishFeedback, sendFeedbackEvent, type FeedbackDraft } from '../betaFeedback'
+import { publicDestination, publishFeedback, validateReviewedFeedback, sendFeedbackEvent, type FeedbackDraft } from '../betaFeedback'
 
 vi.mock('@/api/rpc-client', () => ({ rpcClient: { call: vi.fn() } }))
 vi.mock('../nsitePublishing', () => ({ nsiteIdentities: vi.fn() }))
@@ -63,6 +63,21 @@ describe('reviewed feedback publication', () => {
     await expect(publishFeedback(original, identity, true, vi.fn())).rejects.toThrow('Signer changed')
     expect(RelaySocket.sent).toEqual([])
     expect(vi.mocked(rpcClient.call).mock.calls.some(([r]) => r.method === 'feedback.retain-reviewed')).toBe(false)
+  })
+  it('rejects changed retained signatures, preview bindings and attachments before sending', () => {
+    const original = draft()
+    const wrong = finalizeEvent({ kind: event.kind, created_at: event.created_at, tags: event.tags, content: 'changed' }, keys)
+    expect(() => validateReviewedFeedback({ ...original, signed_event: wrong }, original)).toThrow('differs')
+    expect(() => validateReviewedFeedback({ ...original, signed_event: { ...event, sig: '0'.repeat(128) } }, original)).toThrow('signature')
+    expect(() => validateReviewedFeedback({ ...original, destination: { ...original.destination!, relays: ['wss://other.example.org'] } }, original)).toThrow('changed')
+    expect(() => validateReviewedFeedback({ ...original, attachments: [{ sha256: 'a'.repeat(64), bytes: 1, width: 1, height: 1, uploaded: false }] }, original)).toThrow('changed')
+    expect(RelaySocket.sent).toEqual([])
+  })
+  it('revalidates begin-send response before opening a relay', async () => {
+    const original = draft()
+    vi.mocked(rpcClient.call).mockImplementation(async request => request.method === 'feedback.get' ? original : { ...original, signed_event: { ...event, sig: '0'.repeat(128) } })
+    await expect(publishFeedback(original, identity, true, vi.fn())).rejects.toThrow('signature')
+    expect(RelaySocket.sent).toEqual([])
   })
   it('does not accept an acknowledgement for another event', async () => {
     vi.useFakeTimers()

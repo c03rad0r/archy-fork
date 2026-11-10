@@ -787,6 +787,43 @@ mod tests {
         assert_eq!(accepted.attempts.len(), no_send.attempts.len());
     }
     #[tokio::test]
+    async fn retained_corruption_is_rejected_before_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let (draft, keys) = fixture(dir.path()).await;
+        let mut retained = draft.clone();
+        retained.signed_event = Some(signed(&draft, &keys));
+        save(dir.path(), &retained).await.unwrap();
+        assert!(load(dir.path(), &draft.id).await.is_ok());
+        // Validly signed but different author must never leave the retained outbox.
+        retained.signed_event = Some(signed(&draft, &nostr_sdk::Keys::generate()));
+        save(dir.path(), &retained).await.unwrap();
+        assert!(load(dir.path(), &draft.id).await.is_err());
+        assert!(begin(dir.path(), &draft.id, &draft.review_digest, true)
+            .await
+            .is_err());
+        let mut changed = draft.clone();
+        changed.destination.as_mut().unwrap().relays = vec!["wss://unreviewed.example.org".into()];
+        save(dir.path(), &changed).await.unwrap();
+        assert!(load(dir.path(), &draft.id).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn private_attachment_reader_rejects_oversize_nonregular_and_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("image.png");
+        tokio::fs::write(&file, [1u8, 2, 3, 4]).await.unwrap();
+        assert_eq!(read_private(&file, 4).await.unwrap(), [1, 2, 3, 4]);
+        assert!(read_private(&file, 3).await.is_err());
+        assert!(read_private(dir.path(), 4).await.is_err());
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("linked.png");
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+            assert!(read_private(&link, 4).await.is_err());
+        }
+    }
+
+    #[tokio::test]
     async fn diagnostic_omission_changes_review_digest_without_destroying_private_capture() {
         let dir = tempfile::tempdir().unwrap();
         let (draft, _keys) = fixture(dir.path()).await;
