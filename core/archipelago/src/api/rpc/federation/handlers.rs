@@ -1498,6 +1498,12 @@ impl RpcHandler {
             .get("notify")
             .and_then(|v| v.as_bool())
             .unwrap_or(cancel);
+        if !cancel && !notify && pending::reject_legacy_locally(&self.config.data_dir, id).await? {
+            return Ok(
+                serde_json::json!({"rejected": true, "cancelled": false, "id": id,
+                "notified": false, "delivery_pending": false}),
+            );
+        }
         nostr_handshake::require_activation_for(&self.config.data_dir).await?;
         let _decision = pending::outbound_decision_guard().await;
         let decision = if cancel {

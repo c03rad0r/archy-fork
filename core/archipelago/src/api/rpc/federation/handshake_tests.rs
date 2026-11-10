@@ -212,3 +212,94 @@ async fn legacy_senders_get_explicit_migration_refusal_before_transport() {
 // C01 restored positive controls: UNRUN until admitted isolated backend run.
 #[path = "positive_regression_tests.rs"]
 mod positive_regression_tests;
+
+#[tokio::test]
+async fn local_legacy_rejection_needs_no_protected_activation_and_retains_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let row = pending::insert_inbound(
+        dir.path(),
+        "22".repeat(32),
+        String::new(),
+        "did:key:fixture".into(),
+        None,
+        None,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let handler = protected_handler(dir.path()).await;
+    for _ in 0..2 {
+        let result = handler
+            .handle_federation_reject_request(Some(serde_json::json!({"id":row.id})))
+            .await
+            .unwrap();
+        assert_eq!(result["rejected"], true);
+        assert_eq!(result["notified"], false);
+        assert_eq!(result["delivery_pending"], false);
+    }
+    let retained = pending::find_by_id(dir.path(), &row.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(retained.state, pending::PendingState::Rejected);
+    assert_eq!(retained.from_nostr_pubkey, row.from_nostr_pubkey);
+    assert!(crate::federation::load_nodes(dir.path())
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(!dir.path().join("identity").exists());
+}
+
+#[tokio::test]
+async fn local_legacy_rejection_cannot_change_outbound_or_approved_requests() {
+    let dir = tempfile::tempdir().unwrap();
+    let row = pending::insert_outbound(
+        dir.path(),
+        "22".repeat(32),
+        String::new(),
+        String::new(),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let handler = protected_handler(dir.path()).await;
+    assert!(handler
+        .handle_federation_reject_request(Some(serde_json::json!({"id":row.id})))
+        .await
+        .is_err());
+    assert_eq!(
+        pending::find_by_id(dir.path(), &row.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        pending::PendingState::Sent
+    );
+    let inbound = pending::insert_inbound(
+        dir.path(),
+        "33".repeat(32),
+        String::new(),
+        "did:key:fixture".into(),
+        None,
+        None,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    pending::decide(dir.path(), &inbound.id, pending::PendingState::Approved)
+        .await
+        .unwrap();
+    assert!(handler
+        .handle_federation_reject_request(Some(serde_json::json!({"id":inbound.id})))
+        .await
+        .is_err());
+    assert_eq!(
+        pending::find_by_id(dir.path(), &inbound.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        pending::PendingState::Approved
+    );
+}
