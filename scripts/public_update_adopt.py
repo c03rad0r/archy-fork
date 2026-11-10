@@ -143,12 +143,15 @@ def adopt_legacy_pair(bundle):
                         component['size_bytes'], component['sha256'])
         extract(tx / 'previous-frontend.tar.gz', tx / 'old-expected', require_declaration=False)
         historical_frontend_modes(tx / 'old-expected')
-        # The prior daemon deliberately carries accepted root-owned routing
-        # into its frontend runtime. Reconstruct only that documented mutation.
+        # Retain the signed template when it is unchanged. Some prior daemons
+        # instead carry accepted root-owned routing into the frontend runtime;
+        # permit only that exact alternative, never an arbitrary local edit.
         relative = Path('archipelago-runtime/image-recipe/configs/nginx-archipelago.conf')
         routing = Path(RUNTIME_OBJECTS['routing'][0])
-        if (tx / 'old-expected' / relative).exists() and routing.exists():
-            atomic(tx / 'old-expected' / relative, secure_read(routing, 1024**2), 0o444)
+        retained, expected = LEGACY_FRONTEND / relative, tx / 'old-expected' / relative
+        if (retained.is_file() and expected.is_file() and routing.exists()
+                and digest_file(retained) != digest_file(expected)):
+            atomic(expected, secure_read(routing, 1024**2), 0o444)
         # Companion may have been independently updated to this same signed
         # release's APK. Accept only the old or incoming signed artifact bytes.
         for name in ('archipelago-companion.apk', 'archipelago-companion.json'):

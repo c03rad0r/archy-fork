@@ -33,7 +33,11 @@ import Web5Monitoring from '@/views/web5/Web5Monitoring.vue'
 // the four Server.vue needs) without having to enumerate them all by name.
 vi.mock('@/api/rpc-client', () => {
   const base: Record<string, unknown> = {
-    call: vi.fn().mockResolvedValue({}),
+    call: vi.fn().mockImplementation(({ method }) => Promise.resolve(
+      method === 'wallet.networking-profits'
+        ? { total_sats: 0, content_sales_sats: 0, routing_fees_sats: 0 }
+        : {},
+    )),
     vpnStatus: vi.fn().mockResolvedValue({ connected: false }),
     dnsStatus: vi.fn().mockResolvedValue({ provider: 'system', resolv_conf_servers: [], doh_enabled: false }),
     diskStatus: vi.fn().mockResolvedValue({ encrypted: false, warnings: [] }),

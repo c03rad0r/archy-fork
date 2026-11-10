@@ -40,7 +40,8 @@ describe('mobile navigation clearance across app sessions', () => {
   it('restores measured space without a route change after closing an app', async () => {
     const wrapper = mount(DashboardMobileNav, { props: { showZoomIn: false } })
     await nextTick()
-    expect(clearance()).toBe('72px')
+    // The approved floating navigation adds a 12px gap below its measured height.
+    expect(clearance()).toBe('84px')
     state.launcher.panelAppId = 'node-demo-v4v'
     await nextTick()
     expect(wrapper.find('[data-mobile-tab-bar]').exists()).toBe(false)
@@ -50,10 +51,10 @@ describe('mobile navigation clearance across app sessions', () => {
     state.launcher.panelAppId = null
     await nextTick()
     expect(wrapper.find('[data-mobile-tab-bar]').exists()).toBe(true)
-    expect(clearance()).toBe('88px')
+    expect(clearance()).toBe('100px')
     height = 104
     observers[observers.length - 1]!.callback()
-    expect(clearance()).toBe('104px')
+    expect(clearance()).toBe('116px')
     wrapper.unmount()
     expect(observers[observers.length - 1]!.disconnect).toHaveBeenCalledOnce()
   })

@@ -120,6 +120,34 @@ class LegacyAdoption(unittest.TestCase):
         self.ns['BINARY'].write_bytes(b'foreign current binary')
         with self.assertRaisesRegex(ValueError, 'exact signed incoming pair'): self.adopt()
 
+    def routing_fixture(self, retained):
+        relative = 'archipelago-runtime/image-recipe/configs/nginx-archipelago.conf'
+        self.install_release('1.9.1-alpha', b'old binary', {
+            'index.html': b'old UI', 'aiui/extra.html': b'accepted UI extra',
+            relative: b'signed original routing\n'})
+        path = self.ns['LEGACY_FRONTEND'] / relative
+        path.parent.mkdir(parents=True)
+        path.write_bytes(retained)
+        self.ns['historical_frontend_modes'](self.ns['LEGACY_FRONTEND'])
+        (self.root / 'routing').write_bytes(b'root authorized live routing\n')
+        return relative
+
+    def test_accepts_original_signed_template_when_live_routing_differs(self):
+        relative = self.routing_fixture(b'signed original routing\n')
+        state = self.adopt()
+        self.assertEqual((Path(state['transaction_path']) / 'old-frontend' / relative).read_bytes(),
+                         b'signed original routing\n')
+
+    def test_accepts_exact_root_authorized_routing_in_retained_template(self):
+        relative = self.routing_fixture(b'root authorized live routing\n')
+        state = self.adopt()
+        self.assertEqual((Path(state['transaction_path']) / 'old-frontend' / relative).read_bytes(),
+                         b'root authorized live routing\n')
+
+    def test_rejects_template_that_matches_neither_signed_nor_live_routing(self):
+        self.routing_fixture(b'foreign routing mutation\n')
+        with self.assertRaisesRegex(ValueError, 'historical frontend backup contains'): self.adopt()
+
     def test_rejects_previous_manifest_signature_failure(self):
         self.documents.pop('1.9.1-alpha')
         with self.assertRaisesRegex(ValueError, 'signature refusal'): self.adopt()

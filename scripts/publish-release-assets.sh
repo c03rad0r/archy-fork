@@ -52,7 +52,7 @@ from release_payload import component_asset_name
 m = json.load(open(sys.argv[1]))
 c = next((c for c in m['components'] if c['name'] == 'os-update-plan.json'), None)
 if c is None:
-    assert not sys.argv[3] and m.get('application_update') == {'version': 1, 'mode': 'signed-application-only'}, 'public application policy required'
+    assert not sys.argv[3] and m.get('application_update') in ({'version': 1, 'mode': 'signed-application-only'}, {'version': 2, 'mode': 'signed-application-runtime'}), 'public application policy required'
     print('')
     raise SystemExit(0)
 name = component_asset_name(c, m['version'])
