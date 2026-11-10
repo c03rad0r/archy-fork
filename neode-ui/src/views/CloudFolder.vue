@@ -1,5 +1,5 @@
 <template>
-  <div class="cloud-folder-container flex flex-col h-full">
+  <div ref="cloudScrollRoot" class="cloud-folder-container flex flex-col h-full">
     <!-- Desktop Back Button + Header -->
     <div class="shrink-0 mb-4">
       <BackButton :label="backLabel" @click="goBack" />
@@ -145,7 +145,7 @@
     />
 
     <!-- Media Lightbox -->
-    <MediaLightbox
+    <MediaLightbox track-recent
       v-if="lightboxIndex !== null"
       :items="cloudStore.sortedItems"
       :start-index="lightboxIndex"
@@ -162,6 +162,8 @@
 </template>
 
 <script setup lang="ts">
+import { rememberRecentFile } from '@/composables/useRecentFiles'
+import { useCloudScrollMemory } from '@/composables/useCloudScrollMemory'
 import UploadProgress from '@/components/cloud/UploadProgress.vue'
 import { ref, computed, watch } from 'vue'
 import { useRouter, useRoute, RouterLink } from 'vue-router'
@@ -178,10 +180,12 @@ import { useAudioPlayer } from '../composables/useAudioPlayer'
 import { getFileCategory } from '../composables/useFileType'
 import { normalizeCloudPath, parentCloudPath } from './cloudPath'
 
+const cloudScrollRoot = ref<HTMLElement | null>(null)
 const router = useRouter()
 const route = useRoute()
 const store = useAppStore()
 const cloudStore = useCloudStore()
+useCloudScrollMemory(cloudScrollRoot, () => !cloudStore.loading)
 const CLOUD_VIEW_KEY = 'archy.cloud.view-mode'
 function savedViewMode(): 'list' | 'grid' {
   try { return localStorage.getItem(CLOUD_VIEW_KEY) === 'list' ? 'list' : 'grid' }
@@ -407,6 +411,8 @@ async function handleDelete(path: string) {
 async function handlePlay(path: string, name: string) {
   const url = await cloudStore.streamUrl(path)
   audioPlayer.play(url, name)
+  const item = cloudStore.items.find(item => item.path === path)
+  if (item) rememberRecentFile(item)
 }
 
 function openExternal() {

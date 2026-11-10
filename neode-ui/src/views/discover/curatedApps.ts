@@ -1,4 +1,5 @@
 import { shallowRef } from 'vue'
+import type { AppScreenshot } from '../../types/api'
 import type { MarketplaceApp } from './types'
 import { isStoreListedApp, normalizeStoreApps } from '../apps/serviceNames'
 
@@ -70,7 +71,7 @@ export interface SignedAppEntry {
       description?: string
       category?: string
       container?: { image?: string; build?: { tag?: string } }
-      metadata?: { icon?: string; author?: string; repo?: string; launch?: { media_controls?: string; video_pip?: string; iframe_permissions?: unknown; requires_host_frame?: boolean; open_in_new_tab?: boolean } }
+      metadata?: { screenshots?: AppScreenshot[]; icon?: string; author?: string; repo?: string; launch?: { media_controls?: string; video_pip?: string; iframe_permissions?: unknown; requires_host_frame?: boolean; open_in_new_tab?: boolean } }
       ports?: { host?: number | string; container?: number | string; auth?: string }[]
     }
   }
@@ -94,6 +95,7 @@ export function signedCatalogToApps(catalog: SignedAppCatalog): MarketplaceApp[]
       description: app?.description || '',
       icon: app?.metadata?.icon || '/assets/icon/favico-black-v2.svg',
       author: app?.metadata?.author,
+      screenshots: app?.metadata?.screenshots,
       dockerImage: entry.image || app?.container?.image || app?.container?.build?.tag || '',
       repoUrl: app?.metadata?.repo,
       category: app?.category,

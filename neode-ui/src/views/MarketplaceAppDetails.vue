@@ -209,28 +209,11 @@
 
       <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <!-- Main Content -->
-        <div class="lg:col-span-2 space-y-6">
+        <div class="lg:col-span-2 min-w-0 space-y-6">
           <!-- Screenshots Gallery -->
           <div class="glass-card p-6">
             <h2 class="text-2xl font-bold text-white mb-4">{{ t('marketplaceDetails.screenshots') }}</h2>
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <img
-                v-for="screenshot in screenshots"
-                :key="screenshot.src"
-                :src="screenshot.src"
-                :alt="screenshot.alt"
-                class="aspect-video w-full rounded-xl border border-white/10 object-cover"
-                loading="lazy"
-              />
-              <template v-if="screenshots.length === 0">
-                <div v-for="index in 2" :key="index" class="screenshot-placeholder aspect-video rounded-xl border border-white/10 bg-white/5 flex items-center justify-center" aria-hidden="true">
-                  <svg class="w-12 h-12 text-white/20" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M4 3h16a1 1 0 011 1v16a1 1 0 01-1 1H4a1 1 0 01-1-1V4a1 1 0 011-1zm-1 13l5-5 4 4 3-3 6 6M16 7h.01" />
-                  </svg>
-                </div>
-              </template>
-            </div>
-            <p v-if="screenshots.length === 0" class="text-sm text-white/40 mt-4">{{ t('marketplaceDetails.screenshotPlaceholder') }}</p>
+            <AppScreenshotGallery :screenshots="screenshots" :label="t('marketplaceDetails.screenshots')" :empty-label="t('marketplaceDetails.screenshotPlaceholder')" />
           </div>
 
           <!-- Description -->
@@ -389,6 +372,7 @@
 </template>
 
 <script setup lang="ts">
+import AppScreenshotGallery from '@/components/AppScreenshotGallery.vue'
 import BitcoinPruningChoice from '@/components/BitcoinPruningChoice.vue'
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { IS_DEMO, isDemoApp } from '@/composables/useDemoIntro'
@@ -403,6 +387,7 @@ import { useAppLauncherStore } from '../stores/appLauncher'
 import BackButton from '@/components/BackButton.vue'
 import { useToast } from '../composables/useToast'
 import { handleImageError } from './apps/appsConfig'
+import { fetchAppCatalog } from './discover/curatedApps'
 
 const { t } = useI18n()
 const toast = useToast()
@@ -410,7 +395,7 @@ const toast = useToast()
 const router = useRouter()
 const route = useRoute()
 const store = useAppStore()
-const { getCurrentApp } = useMarketplaceApp()
+const { getCurrentApp, setCurrentApp } = useMarketplaceApp()
 
 const app = ref<MarketplaceAppInfo | null>(null)
 const installing = ref(false)
@@ -574,12 +559,24 @@ const installBlockedReason = computed(() => {
 const demoNoInstall = computed(() => IS_DEMO && !!app.value?.id && !isDemoApp(app.value.id))
 
 let pendingRedirect: ReturnType<typeof setTimeout> | null = null
+let disposed = false
 
-onMounted(() => {
+onMounted(async () => {
   if (import.meta.env.DEV) console.log('[MarketplaceAppDetails] Loading app ID:', appId.value)
   
   try {
-    const loadedApp = getCurrentApp()
+    let loadedApp = getCurrentApp()
+    // A direct link or reload has no in-memory selection. Resolve it from the
+    // same verified catalogue used by the store, including its screenshots.
+    if (!loadedApp || loadedApp.id !== appId.value) {
+      const catalog = await fetchAppCatalog()
+      if (disposed) return
+      const entry = catalog?.apps.find(item => item.id === appId.value)
+      if (entry) {
+        setCurrentApp(entry)
+        loadedApp = getCurrentApp()
+      }
+    }
     
     if (loadedApp && loadedApp.id === appId.value) {
       app.value = loadedApp
@@ -634,6 +631,7 @@ async function loadBitcoinPruneStatus() {
 }
 
 onBeforeUnmount(() => {
+  disposed = true
   if (pendingRedirect) { clearTimeout(pendingRedirect); pendingRedirect = null }
 })
 

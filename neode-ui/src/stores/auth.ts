@@ -1,3 +1,4 @@
+import { clearRecentFiles } from '@/composables/useRecentFiles'
 import { useCloudStore } from './cloud'
 import { useCloudSourcesStore } from './cloudSources'
 // Authentication store — login, logout, session management
@@ -159,6 +160,7 @@ export const useAuthStore = defineStore('auth', () => {
       useResourcesStore().clearAll()
       useCloudSourcesStore().reset()
       useCloudStore().reset()
+      clearRecentFiles()
       --pendingLogouts
     }
   }

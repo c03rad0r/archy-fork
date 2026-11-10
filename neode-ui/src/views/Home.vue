@@ -108,7 +108,7 @@
               </div>
               <div class="home-card-stats grid grid-cols-1 sm:grid-cols-2 gap-4 mb-4 flex-1 min-h-0">
                 <div class="p-4 bg-white/5 rounded-lg"><p class="text-xs text-white/60 mb-1">{{ t('home.storageUsed') }}</p><p class="text-2xl font-bold text-white">{{ cloudStorageDisplay }}</p></div>
-                <div class="p-4 bg-white/5 rounded-lg"><p class="text-xs text-white/60 mb-1">{{ t('home.folders') }}</p><p class="text-2xl font-bold text-white">{{ cloudFolderDisplay }}</p></div>
+                <HomeRecentFiles />
               </div>
               <div class="home-card-buttons flex gap-2 mt-auto pt-4 shrink-0">
                 <RouterLink to="/dashboard/cloud" class="home-card-btn flex-1 px-4 py-2 glass-button rounded-lg text-sm font-medium text-center transition-colors">{{ t('home.viewFolders') }}</RouterLink>
@@ -291,6 +291,7 @@
 </template>
 
 <script setup lang="ts">
+import HomeRecentFiles from './home/HomeRecentFiles.vue'
 import { computed, ref, watch, onActivated, onBeforeUnmount, onDeactivated, onMounted } from 'vue'
 import { useCachedResource } from '@/composables/useCachedResource'
 import RefreshIndicator from '@/components/RefreshIndicator.vue'
@@ -519,10 +520,9 @@ async function checkUpdateStatus() {
 async function dismissUpdate() { updateDismissed.value = true; try { await rpcClient.call({ method: 'update.dismiss' }) } catch { /* ignore */ } }
 
 // Cloud data
-const cloudStorageUsed = ref<number | null>(null); const cloudFolderCount = ref<number | null>(null)
+const cloudStorageUsed = ref<number | null>(null)
 function formatBytes(bytes: number): string { if (bytes === 0) return '0 B'; const units = ['B', 'KB', 'MB', 'GB', 'TB']; const i = Math.floor(Math.log(bytes) / Math.log(1024)); const val = bytes / Math.pow(1024, i); return `${val < 10 ? val.toFixed(1) : Math.round(val)} ${units[i]}` }
 const cloudStorageDisplay = computed(() => cloudStorageUsed.value !== null ? formatBytes(cloudStorageUsed.value) : '...')
-const cloudFolderDisplay = computed(() => cloudFolderCount.value !== null ? String(cloudFolderCount.value) : '...')
 
 // 02-06: system stats, update status and cloud storage usage on keyed
 // useCachedResource entries (side-effect-only, per the Mesh.vue/02-05
@@ -567,7 +567,6 @@ const cloudUsageRes = useCachedResource<number>({
     try {
       const usage = await fileBrowserClient.getUsage()
       cloudStorageUsed.value = usage.totalSize
-      cloudFolderCount.value = usage.folderCount
     } catch { /* not running */ }
     return Date.now()
   },

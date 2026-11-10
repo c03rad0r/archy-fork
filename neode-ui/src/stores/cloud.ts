@@ -1,3 +1,4 @@
+import { rememberRecentFile } from '@/composables/useRecentFiles'
 import { cloudSources } from '@/api/cloud-sources'
 import { sourceFile, sourceRoot } from '@/api/source-files'
 import { useCloudSourcesStore, sourceAppName } from './cloudSources'
@@ -218,9 +219,11 @@ export const useCloudStore = defineStore('cloud', () => {
       const url = await cloudSources.stream(item, true, signal)
       if (signal?.aborted) { void cloudSources.release(url); return }
       const anchor = document.createElement('a'); anchor.href = url; anchor.download = item.name
-      document.body.append(anchor); anchor.click(); anchor.remove(); return
+      document.body.append(anchor); anchor.click(); anchor.remove(); rememberRecentFile(sourceFile(item), 'downloaded'); return
     }
-    return fileBrowserClient.downloadFile(path, signal)
+    await fileBrowserClient.downloadFile(path, signal)
+    const item = items.value.find(item => item.path === path)
+    if (item && !signal?.aborted) rememberRecentFile(item, 'downloaded')
   }
 
   function reset(): void {

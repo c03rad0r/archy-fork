@@ -299,6 +299,17 @@ public_catalog_path = os.environ.get("PUBLIC_CATALOG")
 if public_catalog_path:
     with open(public_catalog_path, encoding="utf-8") as fh:
         public_catalog = json.load(fh)
+    # Screenshot URLs travel in the signed manifest, independently of UI builds.
+    for presentation in public_catalog.get("apps", []):
+        entry = catalog["apps"].get(presentation.get("id"))
+        if entry and entry.get("manifest"):
+            manifests = [entry["manifest"]] + [v["manifest"] for v in entry.get("manifest_variants", [])]
+            for manifest in manifests:
+                metadata = manifest.setdefault("app", {}).setdefault("metadata", {})
+                if presentation.get("screenshots"):
+                    metadata["screenshots"] = presentation["screenshots"]
+                else:
+                    metadata.pop("screenshots", None)
     for key in ("featured", "storefront"):
         if key in public_catalog:
             catalog[key] = public_catalog[key]
