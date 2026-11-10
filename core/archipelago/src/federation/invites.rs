@@ -3,7 +3,7 @@
 use anyhow::{Context, Result};
 use std::path::Path;
 
-use super::storage::{add_node, load_invites, load_nodes, save_invites, save_nodes};
+use super::storage::{add_invited_node, load_invites, save_invites};
 use super::types::{FederatedNode, FederationInvite, TrustLevel};
 
 /// Parsed contents of a federation invite code.
@@ -197,28 +197,6 @@ pub async fn accept_invite(
         );
     }
 
-    // Make accept idempotent: drop any existing entry that conflicts with
-    // this invite — same DID (same node, refreshing the link), same onion
-    // (node rotated identity but kept its hidden service), or same pubkey
-    // (DID and onion reformatted but the underlying key is the same).
-    // Whatever is there gets replaced so re-accepting an invite is always
-    // safe and the user never has to manually remove an entry first.
-    let mut nodes = load_nodes(data_dir).await?;
-    let onion_norm = onion.trim_end_matches(".onion");
-    let before = nodes.len();
-    nodes.retain(|n| {
-        n.did != did && n.onion.trim_end_matches(".onion") != onion_norm && n.pubkey != pubkey
-    });
-    if nodes.len() != before {
-        save_nodes(data_dir, &nodes).await?;
-        tracing::info!(
-            removed = before - nodes.len(),
-            new_did = %did,
-            onion = %onion,
-            "Replaced stale federation entry on re-accept"
-        );
-    }
-
     let node = FederatedNode {
         trust_source: Some(super::types::TrustSource::Invite),
         did: did.clone(),
@@ -238,7 +216,7 @@ pub async fn accept_invite(
         last_sync_error_at: None,
     };
 
-    add_node(data_dir, node.clone()).await?;
+    let node = add_invited_node(data_dir, node).await?;
 
     // Record as incoming accepted invite
     let mut invites = load_invites(data_dir).await?;
