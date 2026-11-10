@@ -1174,3 +1174,49 @@ it('never cancels a Cashu quote whose browser payment was dispatched', async () 
   expect(nativePay).not.toHaveBeenCalled()
   wrapper.unmount()
 })
+
+
+it.each(['confirmed', 'lost-cancel-reply', 'locally-dispatched'])('switches a freshly requested quote through Back only after owner cancellation: %s', async outcome => {
+  const original = vi.mocked(rpcClient.call).getMockImplementation()!
+  let quoted = false
+  vi.mocked(rpcClient.call).mockImplementation(async args => {
+    if (args.method === 'content.payment-status') return {attempts: quoted ? [{operation_id:cashuQuoteFixture.operation_id,state:'intent'}] : []}
+    if (args.method === 'content.purchase') { quoted = true; return cashuQuoteFixture }
+    if (args.method === 'content.cancel-purchase') {
+      if (outcome === 'lost-cancel-reply') throw Error('lost cancellation reply')
+      return {operation_id:cashuQuoteFixture.operation_id,state:'cancelled_unspent'}
+    }
+    return original(args)
+  })
+  const {wrapper,vm} = await open()
+  expect(vm.unspentCashuIntent).toBeNull()
+  await wrapper.findAll('button').find(button => button.text().includes('Pay from this node’s ecash wallet'))!.trigger('click')
+  await flushPromises()
+  expect(vm.cashuQuote.operation_id).toBe(cashuQuoteFixture.operation_id)
+  expect(vm.unspentCashuIntent).toBeNull()
+  if (outcome === 'locally-dispatched') {
+    const key = 'peer-file-cashu:peer.onion:paid-file'
+    localStorage.setItem(key, JSON.stringify({...JSON.parse(localStorage.getItem(key)!), dispatched:true}))
+  }
+  await wrapper.findAll('button').find(button => button.text() === 'Back')!.trigger('click')
+  await wrapper.findAll('button').find(button => button.text().includes('Pay from another wallet'))!.trigger('click')
+  await flushPromises()
+  const calls = vi.mocked(rpcClient.call).mock.calls.map(([args]) => args)
+  expect(calls.filter(args => args.method === 'content.purchase')).toHaveLength(1)
+  expect(calls.filter(args => args.method === 'content.purchase')[0]?.params).not.toHaveProperty('consent')
+  expect(nativePay).not.toHaveBeenCalled()
+  const cancellation = calls.findIndex(args => args.method === 'content.cancel-purchase')
+  const invoice = calls.findIndex(args => args.method === 'content.invoice-create')
+  if (outcome === 'confirmed') {
+    expect(calls.filter(args => args.method === 'content.payment-status')).toHaveLength(2)
+    expect(cancellation).toBeGreaterThan(-1)
+    expect(invoice).toBeGreaterThan(cancellation)
+    expect(localStorage.getItem('peer-file-cashu:peer.onion:paid-file')).toBeNull()
+  } else {
+    expect(invoice).toBe(-1)
+    expect(vm.cashuRecoveryRequired).toBe(true)
+    expect(localStorage.getItem('peer-file-cashu:peer.onion:paid-file')).not.toBeNull()
+    if (outcome === 'locally-dispatched') expect(cancellation).toBe(-1)
+  }
+  wrapper.unmount()
+})

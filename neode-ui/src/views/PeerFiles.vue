@@ -872,6 +872,18 @@ async function permitFreshOtherRail(item: CatalogItem, onion: string, recoverInv
   await cashuLookup
   if (paymentGeneration.value!==generation || !activePaymentMatches(onion,item.id)) return false
   if (!recoverOnchain && (onchainAttempt.value || onchainLookupError.value)) { lnError.value='Your Bitcoin payment is still being checked.'; return false }
+  // The initial lookup predates a quote created in this open dialog. Refresh
+  // its owner state before switching, rather than treating that fresh quote
+  // as an indefinitely pending payment. A dispatched local marker still wins.
+  if (!unspentCashuIntent.value && cashuQuote.value && !savedCashuPayment.value && !cashuRecoveryError.value) {
+    try {
+      const local = readCashuAttempt(onion, item.id)
+      if (local && !local.dispatched && local.quote.operation_id === cashuQuote.value.operation_id) {
+        await lookupCashuPurchase(onion, item, generation)
+        if (paymentGeneration.value !== generation || !activePaymentMatches(onion, item.id)) return false
+      }
+    } catch { cashuRecoveryError.value = true }
+  }
   // Choosing a different rail is an explicit request to abandon an unspent
   // quote. Only authoritative cancellation permits the new payment; a lost
   // reply or concurrent spend keeps the original operation blocked.
