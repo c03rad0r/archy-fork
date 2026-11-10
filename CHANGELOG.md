@@ -1,5 +1,10 @@
 # Changelog
 
+## v2.0.4-alpha.1 (2026-11-09)
+
+- Fix the signed application updater's root-owner launch exceeding Linux's argument-size limit; retain the same authenticated owner and recovery checks.
+- Include the approved 2.0.4 dashboard UX. The later mini-player change remains deferred.
+
 ## v2.0.4-alpha (2026-11-09)
 
 - Restore public upgrades from supported older nodes using authenticated release files.
