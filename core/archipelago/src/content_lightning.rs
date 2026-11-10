@@ -107,11 +107,115 @@ impl RetainedFile {
         Ok(())
     }
 }
+/// A foreign invoice is explicit authority, never a substitute local preimage.
+/// The only supported provider pays this node's configured Cashu receive address.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(tag = "provider", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum CashuReceivePin {
+    Minibits {
+        address_sha256: String,
+        metadata_sha256: String,
+        bolt11: String,
+        verification_url: String,
+    },
+}
+impl CashuReceivePin {
+    pub(crate) fn invoice(&self) -> &str {
+        match self {
+            Self::Minibits { bolt11, .. } => bolt11,
+        }
+    }
+    pub(crate) fn verification_url(&self) -> &str {
+        match self {
+            Self::Minibits {
+                verification_url, ..
+            } => verification_url,
+        }
+    }
+    pub(crate) fn provider_url(value: &str) -> Result<reqwest::Url> {
+        let url = reqwest::Url::parse(value)?;
+        anyhow::ensure!(
+            url.scheme() == "https"
+                && url.host_str() == Some("minibits.cash")
+                && url.port().is_none_or(|p| p == 443)
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.fragment().is_none()
+                && value.len() <= 4096,
+            "Invalid Cashu receive provider URL"
+        );
+        Ok(url)
+    }
+    pub(crate) fn validate(&self, binding: &Binding, payment_hash: &str) -> Result<()> {
+        anyhow::ensure!(
+            binding.rental.is_none() && !binding.content_id.starts_with("registered_"),
+            "Cashu receive invoices are limited to permanent files"
+        );
+        let Self::Minibits {
+            address_sha256,
+            metadata_sha256,
+            bolt11,
+            verification_url,
+        } = self;
+        anyhow::ensure!(
+            canonical_secret(address_sha256)
+                && canonical_secret(metadata_sha256)
+                && canonical_secret(payment_hash)
+                && bolt11.len() <= 16384,
+            "Invalid Cashu receive pin"
+        );
+        Self::provider_url(verification_url)?;
+        let invoice: lightning_invoice::Bolt11Invoice = bolt11.parse()?;
+        invoice.check_signature()?;
+        anyhow::ensure!(
+            invoice.currency() == lightning_invoice::Currency::Bitcoin
+                && invoice.payment_hash().to_string() == payment_hash
+                && invoice.amount_milli_satoshis() == binding.price_sats.checked_mul(1000),
+            "Cashu receive invoice amount, network or hash changed"
+        );
+        anyhow::ensure!(
+            matches!(invoice.description(), lightning_invoice::Bolt11InvoiceDescriptionRef::Hash(hash)
+            if hash.0.to_string() == *metadata_sha256),
+            "Cashu receive metadata binding changed"
+        );
+        Ok(())
+    }
+    pub(crate) fn verified_preimage(
+        &self,
+        binding: &Binding,
+        payment_hash: &str,
+        response: &serde_json::Value,
+    ) -> Result<Option<String>> {
+        self.validate(binding, payment_hash)?;
+        anyhow::ensure!(
+            response["status"] == "OK" && response["pr"].as_str() == Some(self.invoice()),
+            "Cashu receive verification changed the invoice"
+        );
+        match response["settled"].as_bool() {
+            Some(false) => Ok(None),
+            Some(true) => {
+                let preimage = response["preimage"]
+                    .as_str()
+                    .context("Cashu receive settlement proof missing")?;
+                anyhow::ensure!(
+                    canonical_secret(preimage)
+                        && hex::encode(Sha256::digest(hex::decode(preimage)?)) == payment_hash,
+                    "Cashu receive settlement proof does not match invoice"
+                );
+                Ok(Some(preimage.to_owned()))
+            }
+            None => anyhow::bail!("Cashu receive verification has no settlement state"),
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SellerRecord {
     pub binding: Binding,
     preimage: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cashu_receive: Option<CashuReceivePin>,
     pub payment_hash: String,
     pub phase: Phase,
     pub source: Option<RetainedFile>,
@@ -426,11 +530,36 @@ impl Journal {
         let record: Option<SellerRecord> = self.read("seller", &binding.id)?;
         if let Some(v) = &record {
             anyhow::ensure!(&v.binding == binding, "Invoice operation binding changed");
-            let secret = hex::decode(&v.preimage)?;
-            anyhow::ensure!(
-                secret.len() == 32 && hex::encode(Sha256::digest(secret)) == v.payment_hash,
-                "Invoice preimage binding damaged"
-            );
+            if let Some(pin) = &v.cashu_receive {
+                pin.validate(binding, &v.payment_hash)?;
+                anyhow::ensure!(
+                    v.bolt11.as_deref() == Some(pin.invoice())
+                        && matches!(
+                            v.phase,
+                            Phase::Issued | Phase::CancelRequested | Phase::Settled
+                        ),
+                    "Cashu receive journal phase or invoice changed"
+                );
+                if v.phase == Phase::Settled {
+                    anyhow::ensure!(
+                        canonical_secret(&v.preimage)
+                            && hex::encode(Sha256::digest(hex::decode(&v.preimage)?))
+                                == v.payment_hash,
+                        "Cashu receive settled proof damaged"
+                    );
+                } else {
+                    anyhow::ensure!(
+                        v.preimage.is_empty(),
+                        "Unexpected Cashu receive settlement proof"
+                    );
+                }
+            } else {
+                let secret = hex::decode(&v.preimage)?;
+                anyhow::ensure!(
+                    secret.len() == 32 && hex::encode(Sha256::digest(secret)) == v.payment_hash,
+                    "Invoice preimage binding damaged"
+                );
+            }
             if let Some(capability) = &v.rental_capability {
                 anyhow::ensure!(
                     v.phase == Phase::Settled
@@ -469,6 +598,7 @@ impl Journal {
         let record = SellerRecord {
             payment_hash: hex::encode(Sha256::digest(secret)),
             preimage: hex::encode(secret),
+            cashu_receive: None,
             binding,
             phase: Phase::CanceledUnpaid,
             source: None,
@@ -502,6 +632,7 @@ impl Journal {
         let record = SellerRecord {
             payment_hash: hex::encode(Sha256::digest(secret)),
             preimage: hex::encode(secret),
+            cashu_receive: None,
             binding,
             phase: Phase::Prepared,
             source,
@@ -571,6 +702,63 @@ impl Journal {
                 .rental_capability
                 .context("Original rental capability was not issued")?,
         }))
+    }
+    /// Only an undispatched, unpublished permanent-file preparation can choose
+    /// this provider. Persist its exact invoice before any caller can expose it.
+    pub(crate) fn pin_cashu_receive(
+        &self,
+        binding: &Binding,
+        pin: CashuReceivePin,
+    ) -> Result<SellerRecord> {
+        let mut record = self
+            .seller(binding)?
+            .context("Original invoice preparation missing")?;
+        anyhow::ensure!(
+            record.phase == Phase::Prepared
+                && record.cashu_receive.is_none()
+                && record.bolt11.is_none()
+                && record.source.is_some()
+                && !self.has_published_preparation(binding)?,
+            "Existing invoice cannot change provider"
+        );
+        let invoice: lightning_invoice::Bolt11Invoice = pin.invoice().parse()?;
+        let hash = invoice.payment_hash().to_string();
+        pin.validate(binding, &hash)?;
+        anyhow::ensure!(
+            !invoice.is_expired(),
+            "Cashu receive invoice already expired"
+        );
+        record.preimage.clear();
+        record.payment_hash = hash;
+        record.bolt11 = Some(pin.invoice().to_owned());
+        record.cashu_receive = Some(pin);
+        record.phase = Phase::Issued;
+        self.save_seller(&record)?;
+        Ok(record)
+    }
+    pub(crate) fn observe_cashu_receive(
+        &self,
+        binding: &Binding,
+        response: &serde_json::Value,
+        cancel: bool,
+    ) -> Result<SellerRecord> {
+        let mut record = self
+            .seller(binding)?
+            .context("Original Cashu receive invoice missing")?;
+        let pin = record
+            .cashu_receive
+            .as_ref()
+            .context("Original invoice is not Cashu receive")?;
+        if let Some(preimage) = pin.verified_preimage(binding, &record.payment_hash, response)? {
+            record.preimage = preimage;
+            record.phase = Phase::Settled;
+        } else if cancel && record.phase != Phase::Settled {
+            // LUD-21's unsettled reply is not proof that an exposed invoice was
+            // cancelled. Keep its original liability; no replacement is allowed.
+            record.phase = Phase::CancelRequested;
+        }
+        self.save_seller(&record)?;
+        Ok(record)
     }
     pub fn save_seller(&self, record: &SellerRecord) -> Result<()> {
         self.write("seller", &record.binding.id, record)
@@ -1378,6 +1566,172 @@ mod tests {
             }),
             ..binding()
         }
+    }
+    fn cashu_pin(binding: &Binding, currency: lightning_invoice::Currency) -> CashuReceivePin {
+        use std::str::FromStr;
+        let key = bitcoin::secp256k1::SecretKey::from_slice(&[7; 32]).unwrap();
+        let hash = hex::encode(Sha256::digest([9; 32]));
+        let metadata = hex::encode(Sha256::digest(b"fixture metadata"));
+        let invoice = lightning_invoice::InvoiceBuilder::new(currency)
+            .description_hash(bitcoin::hashes::sha256::Hash::from_str(&metadata).unwrap())
+            .payment_hash(bitcoin::hashes::sha256::Hash::from_str(&hash).unwrap())
+            .payment_secret(lightning_invoice::PaymentSecret([42; 32]))
+            .amount_milli_satoshis(binding.price_sats * 1000)
+            .duration_since_epoch(std::time::Duration::from_secs(
+                chrono::Utc::now().timestamp() as u64,
+            ))
+            .min_final_cltv_expiry_delta(144)
+            .build_signed(|message| {
+                bitcoin::secp256k1::Secp256k1::new().sign_ecdsa_recoverable(message, &key)
+            })
+            .unwrap()
+            .to_string();
+        CashuReceivePin::Minibits {
+            address_sha256: "a".repeat(64),
+            metadata_sha256: metadata,
+            bolt11: invoice,
+            verification_url: "https://minibits.cash/fixture/verify".into(),
+        }
+    }
+    fn source_fixture() -> RetainedFile {
+        RetainedFile {
+            sha256: "b".repeat(64),
+            size: 12,
+            filename: "fixture.txt".into(),
+            mime_type: "text/plain".into(),
+        }
+    }
+    #[test]
+    fn cashu_receive_requires_exact_invoice_amount_network_metadata_and_preimage() {
+        let binding = binding();
+        let pin = cashu_pin(&binding, lightning_invoice::Currency::Bitcoin);
+        let hash = hex::encode(Sha256::digest([9; 32]));
+        pin.validate(&binding, &hash).unwrap();
+        assert!(pin
+            .validate(
+                &Binding {
+                    price_sats: binding.price_sats + 1,
+                    ..binding.clone()
+                },
+                &hash
+            )
+            .is_err());
+        assert!(pin.validate(&binding, &"c".repeat(64)).is_err());
+        assert!(
+            cashu_pin(&binding, lightning_invoice::Currency::BitcoinTestnet)
+                .validate(&binding, &hash)
+                .is_err()
+        );
+        let mut changed = pin.clone();
+        let CashuReceivePin::Minibits {
+            metadata_sha256, ..
+        } = &mut changed;
+        *metadata_sha256 = "c".repeat(64);
+        assert!(changed.validate(&binding, &hash).is_err());
+        let valid = serde_json::json!({"status":"OK","pr":pin.invoice(),"settled":true,"preimage":hex::encode([9;32])});
+        assert_eq!(
+            pin.verified_preimage(&binding, &hash, &valid).unwrap(),
+            Some(hex::encode([9; 32]))
+        );
+        for (key, value) in [
+            ("pr", serde_json::json!("another invoice")),
+            ("preimage", serde_json::json!(hex::encode([8; 32]))),
+            ("preimage", serde_json::Value::Null),
+            ("status", serde_json::json!("ERROR")),
+        ] {
+            let mut bad = valid.clone();
+            bad[key] = value;
+            assert!(
+                pin.verified_preimage(&binding, &hash, &bad).is_err(),
+                "{key}"
+            );
+        }
+        for url in [
+            "http://minibits.cash/verify",
+            "https://other.example/verify",
+            "https://minibits.cash.evil.example/verify",
+            "https://user@minibits.cash/verify",
+            "https://minibits.cash:444/verify",
+            "https://minibits.cash/verify#fragment",
+        ] {
+            assert!(CashuReceivePin::provider_url(url).is_err());
+        }
+    }
+    #[tokio::test]
+    async fn cashu_receive_persists_provider_and_recovers_only_original_receipt() {
+        let directory = tempfile::tempdir().unwrap();
+        let binding = binding();
+        let journal = Journal::open(directory.path()).await.unwrap();
+        journal
+            .prepare_seller_source(binding.clone(), Some(source_fixture()))
+            .unwrap();
+        let pin = cashu_pin(&binding, lightning_invoice::Currency::Bitcoin);
+        let saved = journal.pin_cashu_receive(&binding, pin.clone()).unwrap();
+        assert_eq!(saved.phase, Phase::Issued);
+        assert!(saved.preimage.is_empty());
+        assert!(journal.pin_cashu_receive(&binding, pin.clone()).is_err());
+        let unpaid =
+            serde_json::json!({"status":"OK","pr":pin.invoice(),"settled":false,"preimage":null});
+        let canceled = journal
+            .observe_cashu_receive(&binding, &unpaid, true)
+            .unwrap();
+        assert_eq!(canceled.phase, Phase::CancelRequested);
+        assert!(!canceled.status().can_switch_method);
+        drop(journal);
+        let journal = Journal::open(directory.path()).await.unwrap();
+        let reopened = journal.seller(&binding).unwrap().unwrap();
+        assert_eq!(reopened.payment_hash, saved.payment_hash);
+        assert_eq!(reopened.bolt11.as_deref(), Some(pin.invoice()));
+        let paid = serde_json::json!({"status":"OK","pr":pin.invoice(),"settled":true,"preimage":hex::encode([9;32])});
+        assert_eq!(
+            journal
+                .observe_cashu_receive(&binding, &paid, false)
+                .unwrap()
+                .phase,
+            Phase::Settled
+        );
+        assert_eq!(
+            journal.seller(&binding).unwrap().unwrap().phase,
+            Phase::Settled
+        );
+        // Later stale unpaid provider replies cannot undo settlement.
+        assert_eq!(
+            journal
+                .observe_cashu_receive(&binding, &unpaid, true)
+                .unwrap()
+                .phase,
+            Phase::Settled
+        );
+    }
+    #[tokio::test]
+    async fn cashu_receive_never_replaces_dispatched_native_or_registered_invoice() {
+        let directory = tempfile::tempdir().unwrap();
+        let journal = Journal::open(directory.path()).await.unwrap();
+        let binding = binding();
+        let mut native = journal
+            .prepare_seller_source(binding.clone(), Some(source_fixture()))
+            .unwrap();
+        native.phase = Phase::Dispatched;
+        journal.save_seller(&native).unwrap();
+        assert!(journal
+            .pin_cashu_receive(
+                &binding,
+                cashu_pin(&binding, lightning_invoice::Currency::Bitcoin)
+            )
+            .is_err());
+        let preserved = journal.seller(&binding).unwrap().unwrap();
+        assert_eq!(preserved.payment_hash, native.payment_hash);
+        assert_eq!(preserved.preimage, native.preimage);
+        let rental = rental_binding();
+        journal
+            .prepare_seller_source(rental.clone(), Some(source_fixture()))
+            .unwrap();
+        assert!(journal
+            .pin_cashu_receive(
+                &rental,
+                cashu_pin(&rental, lightning_invoice::Currency::Bitcoin)
+            )
+            .is_err());
     }
     #[tokio::test]
     async fn cancel_uncreated_invoice_never_replaces_an_existing_invoice_or_rental() {
