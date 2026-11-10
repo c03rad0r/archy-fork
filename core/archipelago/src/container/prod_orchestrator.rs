@@ -2326,6 +2326,13 @@ impl ProdContainerOrchestrator {
             }
         }
 
+        // ExistingOnly has finished observation/recovery of saved runtimes.
+        // Ownership rewrites and dependent restart cascades are lifecycle work,
+        // not permission granted by starting a newer management binary.
+        if mode == ReconcileMode::ExistingOnly {
+            return report;
+        }
+
         // App-agnostic volume-ownership self-heal. Sweep EVERY running container
         // (registry/manifest apps AND legacy compose stacks like immich) and
         // repair any that can't write their bind mounts — the durable, app-
@@ -2492,6 +2499,106 @@ impl ProdContainerOrchestrator {
         self.ensure_running_locked(lm, mode).await
     }
 
+    /// Ordinary manager startup may start the saved runtime, never rebuild it
+    /// from the current catalog. In particular, a pending renderer obligation
+    /// is not operator authorization to restart an already-running application.
+    async fn recover_existing_runtime(&self, lm: &LoadedManifest) -> Result<ReconcileAction> {
+        let app_id = &lm.manifest.app.id;
+        let name = compute_container_name(&lm.manifest);
+        for (markers, reason) in [
+            (
+                crate::crash_recovery::load_user_stopped(&self.data_dir).await,
+                "user-stopped",
+            ),
+            (
+                crate::crash_recovery::load_user_uninstalled(&self.data_dir).await,
+                "user-uninstalled",
+            ),
+        ] {
+            if markers.contains(app_id) || markers.contains(&name) {
+                return Ok(ReconcileAction::Left(reason.into()));
+            }
+        }
+        if crate::app_ops::lifecycle_op_in_flight(app_id) {
+            return Ok(ReconcileAction::Left("lifecycle-op-in-flight".into()));
+        }
+        if app_id == "lnd-tor" {
+            return self.observe_lnd_tor(lm).await;
+        }
+        let status = self.runtime.get_container_status(&name).await;
+        match &status {
+            Ok(status) if matches!(status.state, ContainerState::Running) => {
+                // Unlock the existing wallet, but do not acquire dependencies or
+                // re-render its configuration from a newly downloaded manifest.
+                if app_id == "lnd" && !cfg!(test) {
+                    lnd::ensure_wallet_initialized_at(&self.data_dir, &self.runtime_data_dir)
+                        .await?;
+                }
+                self.clear_repair_attempts(&name).await;
+                return Ok(ReconcileAction::NoOp);
+            }
+            Ok(status)
+                if !matches!(
+                    status.state,
+                    ContainerState::Stopped | ContainerState::Exited
+                ) =>
+            {
+                return Ok(ReconcileAction::Left(
+                    "existing-runtime-not-recoverable".into(),
+                ));
+            }
+            _ => {}
+        }
+        // An unavailable runtime is not evidence that a container disappeared.
+        if status.is_err()
+            && self
+                .runtime
+                .list_containers()
+                .await?
+                .iter()
+                .any(|c| c.name.trim_start_matches('/') == name)
+        {
+            anyhow::bail!("Existing runtime could not be inspected; leaving it unchanged");
+        }
+        let unit_dir = quadlet::unit_dir().await?;
+        let unit_path = unit_dir.join(format!("{name}.container"));
+        if tokio::fs::try_exists(unit_path.with_extension("restart-pending")).await? {
+            return Ok(ReconcileAction::Left(
+                "pending-runtime-change-requires-explicit-update".into(),
+            ));
+        }
+        let has_unit = tokio::fs::try_exists(&unit_path).await?;
+        if status.is_err() && !has_unit {
+            // Preserve first-boot baseline provisioning, but do not confuse
+            // an existing installation's lost runtime with a fresh install.
+            let installed = crate::crash_recovery::load_installed_apps(&self.data_dir).await;
+            let previous = crate::crash_recovery::load_last_running_names(&self.data_dir).await;
+            if is_required_baseline_app(app_id)
+                && !installed.contains(app_id)
+                && !installed.contains(&name)
+                && !previous.contains(&name)
+            {
+                self.install_fresh(lm).await?;
+                return Ok(ReconcileAction::Installed);
+            }
+            // Neither a saved container nor a saved unit exists. A catalog
+            // manifest alone cannot reconstruct the operator's installed recipe.
+            return Ok(ReconcileAction::Left("missing-saved-runtime".into()));
+        }
+        if !self.should_attempt_repair(&name).await {
+            return Ok(ReconcileAction::Left("repair-attempts-exhausted".into()));
+        }
+        if has_unit && !cfg!(test) {
+            // start (not restart): systemd owns the retained recipe/cgroup.
+            // Never daemon-reload, rewrite the unit, clear a pending obligation,
+            // pull an image, remove a container, or modify mounted app data here.
+            quadlet::enable_now(&format!("{name}.service")).await?;
+        } else {
+            self.runtime.start_container(&name).await?;
+        }
+        Ok(ReconcileAction::Started)
+    }
+
     /// Caller holds the manifest's app lock. Explicit start uses this entry so
     /// installation validation and marker edits cannot race a direct removal.
     async fn ensure_running_locked(
@@ -2500,6 +2607,12 @@ impl ProdContainerOrchestrator {
         mode: ReconcileMode,
     ) -> Result<ReconcileAction> {
         let app_id = lm.manifest.app.id.clone();
+
+        // A manager restart/OTA is not an app update. This boundary precedes
+        // secret rotation, hooks, migration, unit rendering and drift repair.
+        if mode == ReconcileMode::ExistingOnly {
+            return self.recover_existing_runtime(lm).await;
+        }
 
         // Background dependency reconciliation is observational. In particular a
         // stopped/paused sidecar is not a fault to repair, even without a marker.
@@ -9580,6 +9693,46 @@ app:
     }
 
     #[tokio::test]
+    async fn ordinary_reconcile_preserves_changed_renderer_and_pending_restart_obligations() {
+        let units = tempfile::tempdir().unwrap();
+        quadlet::TEST_UNIT_DIR.scope(units.path().to_path_buf(), async {
+            for app in ["gitea", "lnd", "bitcoin-knots", "indeedhub", "filebrowser"] {
+                for (state, pending) in [(ContainerState::Running, false), (ContainerState::Running, true), (ContainerState::Exited, false), (ContainerState::Exited, true)] {
+                    let rt = Arc::new(MockRuntime::default());
+                    let mut orch = orch_with(rt.clone()).await;
+                    orch.set_disk_gb_for_test(2000);
+                    orch.use_quadlet_backends = true;
+                    let manifest = pull_manifest(app, "localhost/new-catalog:2");
+                    let name = compute_container_name(&manifest);
+                    let path = units.path().join(format!("{name}.container"));
+                    // Reproduces the production trigger: old health gate plus
+                    // exec/network/resource/security shape unlike new renderer.
+                    let old = format!("[Container]\nImage=localhost/operator-pinned:1\nExec=/operator/start\nNotify=healthy\nNetwork=host\nPodmanArgs=--security-opt=label=disable\n[Service]\nMemoryMax=512M\n# retained {app}\n");
+                    std::fs::write(&path, &old).unwrap();
+                    let obligation = path.with_extension("restart-pending");
+                    if pending { std::fs::write(&obligation, "retained-obligation\n").unwrap(); }
+                    let config = orch.data_dir.join("operator-config");
+                    std::fs::write(&config, "retained mounted data\n").unwrap();
+                    rt.set_state(&name, state.clone());
+                    orch.insert_manifest_for_test(manifest, units.path().to_path_buf()).await;
+                    for _ in 0..2 {
+                        let report = fixture_reconcile_when_idle(&orch).await;
+                        assert!(report.failures.is_empty(), "{app}: {report:?}");
+                        assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
+                        assert_eq!(std::fs::read_to_string(&config).unwrap(), "retained mounted data\n");
+                        assert_eq!(obligation.exists(), pending);
+                    }
+                    let calls = rt.calls();
+                    assert!(!calls.iter().any(|c| ["stop_container:", "remove_container:", "create_container:", "pull_image:", "build_image:"].iter().any(|prefix| c.starts_with(prefix))), "{app}: {calls:?}");
+                    assert_eq!(calls.iter().filter(|c| c.starts_with("start_container:")).count(), usize::from(matches!(state, ContainerState::Exited) && !pending), "{app}: {calls:?}");
+                    std::fs::remove_file(path).unwrap();
+                    if pending { std::fs::remove_file(obligation).unwrap(); }
+                }
+            }
+        }).await;
+    }
+
+    #[tokio::test]
     async fn installed_quadlet_reconcile_preserves_legacy_runtime_matrix() {
         let units = tempfile::tempdir().unwrap();
         quadlet::TEST_UNIT_DIR
@@ -9927,7 +10080,7 @@ app:
     }
 
     #[tokio::test]
-    async fn reconcile_rewrites_security_config_for_a_user_uninstalled_but_running_app() {
+    async fn explicit_reconcile_rewrites_security_config_for_a_user_uninstalled_but_running_app() {
         // Regression, a test node 2026-08-02: `bitcoin-ui` carried a durable
         // user-uninstalled marker WHILE systemd/Quadlet kept archy-bitcoin-ui
         // running and publishing :8334. Reconcile returned on the marker before
@@ -9964,7 +10117,7 @@ app:
         rt.set_state("archy-bitcoin-ui", ContainerState::Running);
         crate::crash_recovery::mark_user_uninstalled(&orch.data_dir, "bitcoin-ui").await;
 
-        let report = orch.reconcile_existing().await;
+        let report = orch.reconcile_all().await;
 
         let contents = std::fs::read_to_string(&rendered_path)
             .expect("nginx.conf must still exist after reconcile");
@@ -10040,7 +10193,7 @@ app:
         assert!(report.failures.is_empty(), "{:?}", report.failures);
         assert!(report.actions.contains(&(
             "catalog-only".to_string(),
-            ReconcileAction::Left("absent".into())
+            ReconcileAction::Left("missing-saved-runtime".into())
         )));
     }
 
@@ -10145,14 +10298,10 @@ app:
     }
 
     #[tokio::test]
-    async fn reconcile_existing_self_heals_missing_optional_installed_app() {
-        // A non-baseline app (gitea) self-heals ONLY with installation
-        // evidence: its container was running at the last periodic snapshot
-        // (desired-state recovery). Manifest presence alone must NOT install
-        // — the catalog ships manifests for every app, and treating them as
-        // installed mass-installed the catalog on a fresh node (2026-07-14).
-        // The indeedhub/immich vanished-container cases are exactly the
-        // snapshot-covered scenario exercised here.
+    async fn reconcile_existing_does_not_reconstruct_lost_recipe_from_catalog() {
+        // A previous snapshot proves installation, not its exact runtime recipe.
+        // Without the saved container/unit, today's catalog may point at a
+        // different image/configuration. Recovery must not silently upgrade it.
         let rt = Arc::new(MockRuntime::default());
         let mut orch = orch_with(rt.clone()).await;
         orch.set_disk_gb_for_test(500);
@@ -10168,13 +10317,16 @@ app:
 
         assert_eq!(
             report.actions,
-            vec![("gitea".to_string(), ReconcileAction::Installed)]
+            vec![(
+                "gitea".to_string(),
+                ReconcileAction::Left("missing-saved-runtime".into())
+            )]
         );
         assert!(report.failures.is_empty());
         let calls = rt.calls();
-        assert!(calls.iter().any(|c| c.starts_with("pull_image:")));
-        assert!(calls.iter().any(|c| c.starts_with("create_container:")));
-        assert!(calls.iter().any(|c| c.starts_with("start_container:")));
+        assert!(!calls.iter().any(|c| c.starts_with("pull_image:")));
+        assert!(!calls.iter().any(|c| c.starts_with("create_container:")));
+        assert!(!calls.iter().any(|c| c.starts_with("start_container:")));
     }
 
     #[tokio::test]

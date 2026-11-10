@@ -641,7 +641,7 @@ pub async fn reconcile(installed_apps: &[String]) -> Vec<(String, anyhow::Error)
                         companion = spec.name,
                         "reconcile: companion not active, repairing"
                     );
-                    match install_one(spec).await {
+                    match recover_saved_or_install_new(spec).await {
                         Ok(()) => {
                             REPAIR_FAILED_AT.lock().unwrap().remove(spec.name);
                         }
@@ -662,6 +662,27 @@ pub async fn reconcile(installed_apps: &[String]) -> Vec<(String, anyhow::Error)
         }
     }
     failures
+}
+
+/// A stopped installed companion starts from its saved unit; only a genuinely
+/// new companion uses today's renderer/image/config. Explicit install_for still
+/// owns updates, including image rebuilding and unit drift.
+async fn recover_saved_or_install_new(spec: &CompanionSpec) -> Result<()> {
+    let path = quadlet::unit_dir()
+        .await?
+        .join(format!("{}.container", spec.name));
+    if fs::try_exists(&path).await? {
+        anyhow::ensure!(
+            !fs::try_exists(path.with_extension("restart-pending")).await?,
+            "Companion has a pending runtime change; explicit update required"
+        );
+        return quadlet::enable_now(&format!("{}.service", spec.name)).await;
+    }
+    // A lost unit must not trigger rebuilding/restarting a retained container.
+    if container_image_id(spec.name).await.is_some() {
+        return Ok(());
+    }
+    install_one(spec).await
 }
 
 /// Companions this build knows about that no app in `installed_apps` claims.
@@ -844,31 +865,12 @@ async fn needs_repair(spec: &CompanionSpec) -> Result<bool> {
             );
         }
     }
-    // Service is running. Flag it stale only on definitive, cheap signals:
-    // the on-disk unit matching none of the image refs install_one could
-    // have written, or a local build context newer than the built image.
-    let on_disk = fs::read_to_string(&unit_path).await.unwrap_or_default();
-    let local_image = format!("localhost/{}:latest", spec.image_base);
-    let local_image_compat = format!("localhost/{}:local", spec.image_base);
-    let registry_image = format!("{}/{}:latest", COMPANION_REGISTRY, spec.image_base);
-    let matches_known_shape = [&local_image, &local_image_compat, &registry_image]
-        .iter()
-        .any(|img| build_unit(spec, img).render() == on_disk);
-    if !matches_known_shape {
-        return Ok(true);
-    }
-    if let Some(image) = managed_local_image(spec, &on_disk) {
-        for dir in spec.build_dir_candidates {
-            let dockerfile = PathBuf::from(dir).join("Dockerfile");
-            if fs::try_exists(&dockerfile).await.unwrap_or(false) {
-                // Conservative on any timeout/error inside: reuse the cache.
-                return Ok(context_is_newer_than_image(dir, &image).await);
-            }
-        }
-    }
+    // A running companion is not an update request. Changed renderer, image
+    // references and newer bundled build contexts wait for explicit app update.
     Ok(false)
 }
 
+#[cfg(test)]
 fn managed_local_image(spec: &CompanionSpec, unit: &str) -> Option<String> {
     ["latest", "local"]
         .iter()
@@ -878,6 +880,36 @@ fn managed_local_image(spec: &CompanionSpec, unit: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn background_companion_recovery_preserves_pending_unit_and_obligation() {
+        let dir = tempfile::tempdir().unwrap();
+        quadlet::TEST_UNIT_DIR
+            .scope(dir.path().to_path_buf(), async {
+                let spec = ALL_COMPANIONS
+                    .iter()
+                    .flat_map(|group| group.iter())
+                    .next()
+                    .unwrap();
+                let path = dir.path().join(format!("{}.container", spec.name));
+                let pending = path.with_extension("restart-pending");
+                fs::write(
+                    &path,
+                    "[Container]\nImage=operator-pinned\nExec=operator-start\n",
+                )
+                .await
+                .unwrap();
+                fs::write(&pending, "operator review pending\n")
+                    .await
+                    .unwrap();
+                let before = fs::read(&path).await.unwrap();
+                let obligation = fs::read(&pending).await.unwrap();
+                assert!(recover_saved_or_install_new(spec).await.is_err());
+                assert_eq!(fs::read(&path).await.unwrap(), before);
+                assert_eq!(fs::read(&pending).await.unwrap(), obligation);
+            })
+            .await;
+    }
+
     #[test]
     fn legacy_installer_local_tag_is_checked_for_source_updates_like_latest() {
         for spec in ALL_COMPANIONS.iter().flat_map(|group| group.iter()) {
