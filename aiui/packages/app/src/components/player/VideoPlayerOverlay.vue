@@ -203,13 +203,13 @@ let centerIconTimer: ReturnType<typeof setTimeout> | null = null
 function extractYouTubeId(url: string): string | null {
   // Handle embed URLs: youtube.com/embed/VIDEO_ID
   const embedMatch = url.match(/\/embed\/([a-zA-Z0-9_-]{11})/)
-  if (embedMatch) return embedMatch[1]
+  if (embedMatch) return embedMatch[1] ?? null
   // Handle watch URLs: youtube.com/watch?v=VIDEO_ID
   const watchMatch = url.match(/[?&]v=([a-zA-Z0-9_-]{11})/)
-  if (watchMatch) return watchMatch[1]
+  if (watchMatch) return watchMatch[1] ?? null
   // Handle youtu.be/VIDEO_ID
   const shortMatch = url.match(/youtu\.be\/([a-zA-Z0-9_-]{11})/)
-  if (shortMatch) return shortMatch[1]
+  if (shortMatch) return shortMatch[1] ?? null
   return null
 }
 

@@ -1,4 +1,4 @@
-import { mount, flushPromises } from '@vue/test-utils'
+import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import VideoPlayerOverlay from '../../../../aiui/packages/app/src/components/player/VideoPlayerOverlay.vue'
@@ -6,7 +6,7 @@ import { useVideoPlayerStore } from '@aiui/app/stores/videoPlayer'
 const youtube = vi.hoisted(() => ({ create: vi.fn() }))
 vi.mock('@aiui/app/runtime', () => ({ isNativeUI: () => true, uiTeleportTarget: () => 'body' }))
 vi.mock('@aiui/app/services/youtubeSandbox', () => ({ createYouTubeSandbox: youtube.create }))
-let wrapper: ReturnType<typeof mount>
+let wrapper: VueWrapper<any>
 let play: ReturnType<typeof vi.spyOn>, pause: ReturnType<typeof vi.spyOn>, load: ReturnType<typeof vi.spyOn>
 beforeEach(() => {
   setActivePinia(createPinia())

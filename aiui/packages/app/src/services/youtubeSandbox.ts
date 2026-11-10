@@ -42,7 +42,7 @@ export function createYouTubeSandbox(container: HTMLElement, videoId: string, ev
     if (typeof data.duration === 'number' && Number.isFinite(data.duration) && data.duration >= 0) duration = Math.min(data.duration, 31_536_000)
   }
   window.addEventListener('message', receive)
-  const parentOrigin = JSON.stringify(window.location.origin).replaceAll('<', '\\u003c')
+  const parentOrigin = JSON.stringify(window.location.origin).replace(/</g, '\\u003c')
   frame.srcdoc = `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https://www.youtube.com https://s.ytimg.com; frame-src https://www.youtube.com https://www.youtube-nocookie.com; style-src 'unsafe-inline'; img-src https: data:; connect-src https://www.youtube.com https://www.youtube-nocookie.com; form-action 'none'; base-uri 'none'"><style>html,body,#player{width:100%;height:100%;margin:0;background:#000;overflow:hidden}</style></head><body><div id="player"></div><script>
 const targetOrigin=${parentOrigin};let player=null;
 const report=data=>parent.postMessage({type:'aiui:video-state',...data},targetOrigin);
