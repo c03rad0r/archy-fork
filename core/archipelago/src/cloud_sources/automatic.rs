@@ -16,7 +16,15 @@ pub(crate) struct SetupIssue {
 
 async fn provision(target: &InstalledTarget) -> Result<SourceCredential> {
     let mut command = tokio::process::Command::new("podman");
-    command.args(["exec", "-i"]);
+    // Execute through the same local rootless engine used for installed-runtime
+    // verification. A local CLI exec inherits the system manager's cgroup and
+    // cannot move its payload into the app's delegated user-service cgroup.
+    // Explicit remote mode also prevents environment-selected remote contexts
+    // or a silent fallback to a different local container store.
+    // SAFETY: geteuid only reads this service's operating-system identity.
+    let uid = unsafe { libc::geteuid() };
+    let endpoint = format!("unix:///run/user/{uid}/podman/podman.sock");
+    command.args(["--remote", "--url", &endpoint, "exec", "-i"]);
     let script = match target.kind {
         SourceKind::Nextcloud => {
             command.args([
