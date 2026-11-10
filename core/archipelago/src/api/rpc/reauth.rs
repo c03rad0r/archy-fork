@@ -203,11 +203,13 @@ impl RpcHandler {
         // Quotes and recovery reuse the purchase journal; only explicit consent
         // can move a new intent into payment. Do not demand payment authority
         // merely to inspect a quote or recover an already authorized attempt.
-        let purchase_without_consent = method == "content.purchase"
-            && params
-                .as_ref()
-                .and_then(|p| p.get("consent"))
-                .map_or(true, Value::is_null);
+        let purchase_without_consent = matches!(
+            method,
+            "content.purchase" | "content.native-rental-checkout" | "content.rental-purchase"
+        ) && params
+            .as_ref()
+            .and_then(|p| p.get("consent"))
+            .map_or(true, Value::is_null);
         if !protected(method, policy.reauth_for_funds) || purchase_without_consent {
             return Ok(());
         }
@@ -250,31 +252,79 @@ mod tests {
     #[tokio::test]
     async fn purchase_quote_and_recovery_do_not_request_fresh_payment_authority() {
         let (handler, _directory) = test_rpc_handler().await;
-        for params in [
-            None,
-            Some(serde_json::json!({})),
-            Some(serde_json::json!({"consent":null})),
+        for method in [
+            "content.purchase",
+            "content.native-rental-checkout",
+            "content.rental-purchase",
         ] {
-            handler
-                .enforce_fresh_authorization("content.purchase", &mut params.clone(), &None)
-                .await
-                .unwrap();
+            for params in [
+                None,
+                Some(serde_json::json!({})),
+                Some(serde_json::json!({"consent":null})),
+            ] {
+                handler
+                    .enforce_fresh_authorization(method, &mut params.clone(), &None)
+                    .await
+                    .unwrap();
+            }
+            for consent in [
+                serde_json::json!({"operation_id":"fixture"}),
+                serde_json::json!(false),
+                serde_json::json!(0),
+                serde_json::json!({}),
+                serde_json::json!(""),
+            ] {
+                let error = handler
+                    .enforce_fresh_authorization(
+                        method,
+                        &mut Some(serde_json::json!({"consent":consent})),
+                        &None,
+                    )
+                    .await
+                    .unwrap_err();
+                assert!(error.to_string().contains(REQUIRED));
+            }
         }
-        for consent in [
-            serde_json::json!({"operation_id":"fixture"}),
-            serde_json::json!(false),
-            serde_json::json!(""),
-        ] {
-            let error = handler
-                .enforce_fresh_authorization(
-                    "content.purchase",
-                    &mut Some(serde_json::json!({"consent":consent})),
-                    &None,
-                )
-                .await
-                .unwrap_err();
-            assert!(error.to_string().contains(REQUIRED));
-        }
+    }
+
+    #[tokio::test]
+    async fn native_rental_payment_keeps_exact_single_use_funds_authorization() {
+        let (handler, _directory) = test_rpc_handler().await;
+        handler
+            .auth_manager
+            .setup_user("fixture-password")
+            .await
+            .unwrap();
+        let session = Some(handler.session_store.create().await);
+        let method = "content.native-rental-checkout";
+        let selection = serde_json::json!({"payment_method":"cashu","max_wallet_debit":2,
+            "renew_expired":false,"consent":{"operation_id":"original-rental",
+                "envelope_sha256":"original-terms","wallet_debit_sats":2}});
+        assert!(handler
+            .enforce_fresh_authorization(method, &mut Some(selection.clone()), &session)
+            .await
+            .is_err());
+        let grant = handler.handle_reauthenticate(Some(serde_json::json!({"method":method,"params":selection,"password":"fixture-password"})),&session).await.unwrap();
+        let mut authorized = selection.clone();
+        authorized["reauth_token"] = grant["reauth_token"].clone();
+        let mut request = Some(authorized.clone());
+        handler
+            .enforce_fresh_authorization(method, &mut request, &session)
+            .await
+            .unwrap();
+        assert_eq!(request, Some(selection.clone()));
+        assert!(handler
+            .enforce_fresh_authorization(method, &mut Some(authorized), &session)
+            .await
+            .is_err());
+        let grant = handler.handle_reauthenticate(Some(serde_json::json!({"method":method,"params":selection,"password":"fixture-password"})),&session).await.unwrap();
+        let mut changed = selection.clone();
+        changed["consent"]["wallet_debit_sats"] = serde_json::json!(3);
+        changed["reauth_token"] = grant["reauth_token"].clone();
+        assert!(handler
+            .enforce_fresh_authorization(method, &mut Some(changed), &session)
+            .await
+            .is_err());
     }
 
     #[test]
