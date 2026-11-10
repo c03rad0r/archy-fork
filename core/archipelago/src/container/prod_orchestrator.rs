@@ -2516,6 +2516,19 @@ impl ProdContainerOrchestrator {
             ),
         ] {
             if markers.contains(app_id) || markers.contains(&name) {
+                if reason == "user-uninstalled"
+                    && matches!(self.runtime.get_container_status(&name).await,
+                    Ok(status) if matches!(status.state, ContainerState::Running))
+                {
+                    // A removed app that systemd brought back must not remain
+                    // an exposed stale service. Enforce the removal intent by
+                    // stopping its original owner, never rewriting/restarting it.
+                    if !cfg!(test) && quadlet::unit_exists(&name).await {
+                        quadlet::stop_service(&format!("{name}.service")).await?;
+                    } else {
+                        self.runtime.stop_container(&name).await?;
+                    }
+                }
                 return Ok(ReconcileAction::Left(reason.into()));
             }
         }
@@ -10080,7 +10093,7 @@ app:
     }
 
     #[tokio::test]
-    async fn explicit_reconcile_rewrites_security_config_for_a_user_uninstalled_but_running_app() {
+    async fn ordinary_reconcile_stops_original_user_uninstalled_exposed_app_without_rewriting() {
         // Regression, a test node 2026-08-02: `bitcoin-ui` carried a durable
         // user-uninstalled marker WHILE systemd/Quadlet kept archy-bitcoin-ui
         // running and publishing :8334. Reconcile returned on the marker before
@@ -10117,32 +10130,30 @@ app:
         rt.set_state("archy-bitcoin-ui", ContainerState::Running);
         crate::crash_recovery::mark_user_uninstalled(&orch.data_dir, "bitcoin-ui").await;
 
-        let report = orch.reconcile_all().await;
+        let report = orch.reconcile_existing().await;
 
         let contents = std::fs::read_to_string(&rendered_path)
             .expect("nginx.conf must still exist after reconcile");
-        assert!(
-            contents.contains("auth_request /_session_check"),
-            "the session gate must reach a running container even when the app \
-             carries an uninstall marker:\n{contents}"
-        );
-        assert!(
-            !contents.contains("{{BITCOIN_RPC_AUTH}}"),
-            "placeholder was not substituted:\n{contents}"
-        );
-
-        // Rewriting the file is not enough — nginx only loads it on restart.
+        assert_eq!(contents, "# pre-fix config: no auth_request gate\n");
         let calls = rt.calls();
         assert!(
-            calls
-                .iter()
-                .any(|c| c == "start_container:archy-bitcoin-ui"),
-            "container must be restarted so nginx picks the new config up: {calls:?}"
+            calls.iter().any(|c| c == "stop_container:archy-bitcoin-ui"),
+            "{calls:?}"
+        );
+        assert!(
+            !calls.iter().any(|c| c.starts_with("start_container:")),
+            "{calls:?}"
         );
         assert_eq!(
             report.actions,
-            vec![("bitcoin-ui".to_string(), ReconcileAction::Started)]
+            vec![(
+                "bitcoin-ui".to_string(),
+                ReconcileAction::Left("user-uninstalled".into())
+            )]
         );
+        assert!(crate::crash_recovery::load_user_uninstalled(&orch.data_dir)
+            .await
+            .contains("bitcoin-ui"));
         assert!(report.failures.is_empty());
 
         // The "must stay removed" contract is untouched: nothing is created,
