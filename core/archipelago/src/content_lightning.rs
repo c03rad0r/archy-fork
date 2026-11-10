@@ -20,6 +20,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
+fn canonical_secret(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Binding {
@@ -249,12 +256,6 @@ impl BuyerRentalAuthority {
             .last
             .as_ref()
             .context("Original invoice status missing")?;
-        let canonical_secret = |value: &str| {
-            value.len() == 64
-                && value
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        };
         anyhow::ensure!(
             self.binding == buyer.binding
                 && self.binding.rental.is_some()
