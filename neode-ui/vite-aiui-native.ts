@@ -1,5 +1,5 @@
 import { createRequire } from 'node:module'
-import { execFileSync } from 'node:child_process'
+import { nativeAIUIProvenance } from './native-aiui-provenance'
 import { createHash } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
@@ -75,10 +75,8 @@ export function nativeAIUIStyles(): Plugin {
       const host = collect(chunks.filter(chunk => chunk.isEntry).map(chunk => chunk.fileName), shell.fileName)
       for (const file of collect([shell.fileName])) if (!host.has(file)) nativeLazyAssets.add(file)
       const repo = path.resolve(root, '../../..')
-      const sourceCommit = execFileSync('git', ['-C', repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()
-      const sourceDirty = execFileSync('git', ['-C', repo, 'status', '--porcelain', '--untracked-files=all'], { encoding: 'utf8' }).trim().length > 0
       nativeReceipt = {
-        schema: 1, mode: 'native', source_commit: sourceCommit, source_dirty: sourceDirty,
+        schema: 1, ...nativeAIUIProvenance(repo),
         native_chunk: shell.fileName, sha256: '0'.repeat(64), dynamic_entry: shell.isDynamicEntry,
       }
       this.emitFile({ type: 'asset', fileName: 'NATIVE-AIUI.json', source: JSON.stringify(nativeReceipt, null, 2) + '\n' })

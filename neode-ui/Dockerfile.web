@@ -37,9 +37,12 @@ ENV NODE_ENV=production
 # demo-only UI affordances. Override with --build-arg VITE_DEMO=0 for a plain build.
 ARG VITE_DEMO=1
 ENV VITE_DEMO=$VITE_DEMO
+ARG SOURCE_REVISION
+ENV ARCHY_SOURCE_REVISION=$SOURCE_REVISION
 
 # Use npm script which handles build better
-RUN npm run build:docker || (echo "Build failed! Listing files:" && ls -la && echo "Checking vite config:" && cat vite.config.ts && exit 1)
+RUN if [ "$VITE_DEMO" = "1" ] || [ "$VITE_DEMO" = "true" ]; then export VITE_DEMO_CONTENT=true; fi && \
+    npm run build:docker || (echo "Build failed! Listing files:" && ls -la && echo "Checking vite config:" && cat vite.config.ts && exit 1)
 
 # Demo builds must not leak the private release/registry server address anywhere
 # in the served bundle (JS constants, catalog.json, prose). Replace every
@@ -54,6 +57,9 @@ RUN if [ "$VITE_DEMO" = "1" ] || [ "$VITE_DEMO" = "true" ]; then \
           -e 's#146\.59\.87\.168#registry.demo.internal#g' {} + && \
       if grep -rq '146\.59\.87\.168' dist; then echo 'LEAK: release-server IP still in dist'; exit 1; fi; \
     fi
+
+# Bind the demo receipt to final served bytes after address sanitization.
+RUN node --input-type=module -e "import {readFileSync,writeFileSync} from 'node:fs'; import {createHash} from 'node:crypto'; const p='dist/NATIVE-AIUI.json'; const r=JSON.parse(readFileSync(p,'utf8')); r.sha256=createHash('sha256').update(readFileSync('dist/'+r.native_chunk)).digest('hex'); writeFileSync(p,JSON.stringify(r,null,2)+'\\n');"
 
 # Production stage
 FROM nginx:alpine
