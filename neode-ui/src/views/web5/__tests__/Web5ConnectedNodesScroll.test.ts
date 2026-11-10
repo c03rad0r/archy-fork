@@ -77,7 +77,7 @@ describe('Web5ConnectedNodes scroll contract (UIFIX-02)', () => {
     }
   })
 
-  it('gives the card root a min-h-0 flex column with a row-breakpoint height floor', () => {
+  it('gives the card root a min-h-0 flex column with the shared bounded peer-card height', () => {
     const wrapper = mount(Web5ConnectedNodes)
 
     const root = wrapper.find('[data-controller-container]')
@@ -86,7 +86,8 @@ describe('Web5ConnectedNodes scroll contract (UIFIX-02)', () => {
     expect(classes).toContain('flex')
     expect(classes).toContain('flex-col')
     expect(classes).toContain('min-h-0')
-    expect(classes).toContain('xl:min-h-[40rem]')
+    expect(classes).toContain('web5-peer-card')
+    expect(classes).not.toContain('xl:min-h-[40rem]')
   })
 
   it('still renders the empty-state row for each pane when the node list is empty', () => {
