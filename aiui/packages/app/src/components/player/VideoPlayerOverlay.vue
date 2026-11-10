@@ -5,7 +5,7 @@
         v-if="store.isOpen"
         ref="containerRef"
         class="fixed inset-0 z-[2500] flex flex-col bg-black"
-        :class="controlsVisible ? '' : 'cursor-none'"
+        :class="[{ 'video-native-lightbox': isNativeUI() }, controlsVisible ? '' : 'cursor-none']"
         @mousemove="showControls"
         @touchstart.passive="showControls"
         @keydown="onKeydown"
@@ -13,7 +13,7 @@
         tabindex="0"
       >
         <!-- Video area -->
-        <div class="flex-1 min-h-0 relative flex items-center justify-center">
+        <div class="video-stage flex-1 min-h-0 relative flex items-center justify-center">
           <div
             ref="playerRef"
             class="w-full h-full"
@@ -47,11 +47,11 @@
 
         <!-- Controls overlay — bottom bar -->
         <div
-          class="absolute bottom-0 left-0 right-0 transition-all duration-300 z-20"
+          class="video-controls absolute bottom-0 left-0 right-0 transition-all duration-300 z-20"
           :class="controlsVisible ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-4'"
         >
           <!-- Gradient fade above controls -->
-          <div class="h-24 bg-gradient-to-t from-black/80 to-transparent pointer-events-none" />
+          <div class="video-controls-fade h-24 bg-gradient-to-t from-black/80 to-transparent pointer-events-none" />
 
           <div class="path-glass-card !rounded-none px-4 py-3 space-y-2">
             <!-- Scrubber -->
@@ -70,9 +70,9 @@
             </div>
 
             <!-- Controls row -->
-            <div class="flex items-center gap-3">
+            <div class="video-controls-row flex items-center gap-3">
               <!-- Title -->
-              <div class="min-w-0 flex-1 max-w-[280px]">
+              <div class="video-title min-w-0 flex-1 max-w-[280px]">
                 <p class="text-sm font-semibold truncate text-white/90">{{ store.title }}</p>
                 <p class="text-xs truncate text-white/40">Free Documentary</p>
               </div>
@@ -172,7 +172,7 @@
 </template>
 
 <script setup lang="ts">
-import { uiTeleportTarget } from '@aiui/app/runtime'
+import { isNativeUI, uiTeleportTarget } from '@aiui/app/runtime'
 
 import { ref, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { createYouTubeSandbox, type YouTubePlayer } from '@aiui/app/services/youtubeSandbox'
@@ -427,6 +427,38 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+/* Keep the native viewer within AIUI's allocated dashboard area. */
+.video-native-lightbox:not(:fullscreen) {
+  position: absolute;
+  inset: 50% auto auto 50%;
+  transform: translate(-50%, -50%);
+  width: calc(100% - 24px);
+  max-width: 960px;
+  max-height: calc(100% - 24px);
+  height: auto;
+  overflow: hidden;
+  border: 1px solid rgb(255 255 255 / 18%);
+  border-radius: 16px;
+  box-shadow: 0 24px 80px rgb(0 0 0 / 45%);
+}
+.video-native-lightbox:not(:fullscreen) .video-stage {
+  flex: 1 1 auto;
+  aspect-ratio: 16 / 9;
+}
+.video-native-lightbox:not(:fullscreen) .video-controls {
+  position: relative;
+  flex-shrink: 0;
+  opacity: 1;
+  transform: none;
+}
+.video-native-lightbox:not(:fullscreen) .video-controls-fade { display: none; }
+@media (max-width: 600px) {
+  .video-native-lightbox .video-controls-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px; }
+  .video-native-lightbox .video-title { grid-column: 1 / -1; max-width: none; }
+  .video-native-lightbox .video-controls-row > div:nth-child(2) { flex-wrap: wrap; gap: 0; }
+  .video-native-lightbox .video-controls-row span { flex-basis: 100%; white-space: nowrap; text-align: center; }
+}
+
 .video-player-enter-active,
 .video-player-leave-active {
   transition: opacity 0.25s ease;

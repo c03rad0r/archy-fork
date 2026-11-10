@@ -1,5 +1,5 @@
 <template>
-  <div class="aiui-native dark" data-aiui-native>
+  <div class="aiui-native aiui-embedded dark" data-aiui-native>
     <App :native="true"><ChatPage /></App>
   </div>
 </template>
@@ -48,5 +48,5 @@ import ChatPage from './pages/ChatPage.vue'
 import 'virtual:aiui-native.css'
 </script>
 <style scoped>
-.aiui-native { height: 100%; width: 100%; position: relative; overflow: hidden; color: #e0e0e0; color-scheme: dark; }
+.aiui-native { height: 100%; width: 100%; position: relative; min-height: 0; overflow: hidden; background: transparent; isolation: isolate; color: #e0e0e0; color-scheme: dark; }
 </style>
