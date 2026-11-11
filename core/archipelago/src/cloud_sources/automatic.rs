@@ -11,6 +11,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 #[derive(Serialize)]
 pub(crate) struct SetupIssue {
     pub kind: SourceKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connection_id: Option<String>,
     pub message: &'static str,
 }
 
@@ -100,6 +102,12 @@ async fn verify(target: InstalledTarget, credential: &SourceCredential) -> Resul
     }
 }
 
+fn same_saved_account(saved: &SourceIdentity, current: &SourceIdentity) -> bool {
+    saved.kind == current.kind
+        && saved.installation == current.installation
+        && saved.account_id == current.account_id
+}
+
 pub(crate) async fn discover(
     data_dir: &Path,
     orchestrator: &dyn crate::container::ContainerOrchestrator,
@@ -117,9 +125,29 @@ pub(crate) async fn discover(
         let target = match InstalledTarget::resolve(kind, orchestrator).await {
             Ok(target) => target,
             Err(_) => {
-                if reconnect == Some(kind) {
+                let saved = store::connection_ids(data_dir).await?;
+                let has_saved = async {
+                    for id in saved {
+                        if store::load_connection(data_dir, &id)
+                            .await
+                            .is_ok_and(|record| record.identity.kind == kind)
+                        {
+                            return true;
+                        }
+                    }
+                    false
+                }
+                .await;
+                if has_saved {
                     issues.push(SetupIssue {
                         kind,
+                        connection_id: None,
+                        message: "Saved app connection is unavailable. Start or repair the installed app; your saved connection and files are preserved.",
+                    });
+                } else if reconnect == Some(kind) {
+                    issues.push(SetupIssue {
+                        kind,
+                        connection_id: None,
                         message: "Start this installed app, then try again.",
                     });
                 }
@@ -128,15 +156,36 @@ pub(crate) async fn discover(
         };
         let connections = store::connection_ids(data_dir).await?;
         let mut already_connected = false;
+        let mut stale_connections = Vec::new();
         for id in &connections {
             if let Ok(record) = store::load_connection(data_dir, id).await {
                 if record.identity.kind == kind {
-                    // Do not silently replace a selected account after an app
-                    // reinstall, or create another connection to its admin.
                     already_connected = true;
-                    break;
+                    // A decryptable record does not prove that its app, account,
+                    // or authorization still works. Never silently mint a key
+                    // for a different administrator or replace this record.
+                    let healthy = record.identity.installation == target.installation
+                        && tokio::time::timeout(
+                            Duration::from_secs(8),
+                            verify(target.clone(), &record.credential),
+                        )
+                        .await
+                        .is_ok_and(|result| {
+                            result
+                                .is_ok_and(|current| same_saved_account(&record.identity, &current))
+                        });
+                    if !healthy {
+                        stale_connections.push(id.clone());
+                    }
                 }
             }
+        }
+        for connection_id in stale_connections {
+            issues.push(SetupIssue {
+                kind,
+                connection_id: Some(connection_id),
+                message: "Could not verify the saved app connection. Try again; if this persists, use advanced setup to reconnect the same account. Your saved connection and files are preserved.",
+            });
         }
         if already_connected {
             continue;
@@ -155,8 +204,34 @@ pub(crate) async fn discover(
         }
         .await;
         if result.is_err() {
-            issues.push(SetupIssue { kind, message: "Finish account setup in this app, then reconnect. If it has multiple administrators, choose an account using advanced setup." });
+            issues.push(SetupIssue { kind, connection_id: None, message: "Finish account setup in this app, then reconnect. If it has multiple administrators, choose an account using advanced setup." });
         }
     }
     Ok((super::configured(data_dir).await?, issues))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_connection_requires_the_same_app_installation_and_account() {
+        let saved = SourceIdentity {
+            connection_id: uuid::Uuid::new_v4().to_string(),
+            kind: SourceKind::Immich,
+            installation: "installed-app-a".into(),
+            account_id: uuid::Uuid::new_v4().to_string(),
+        };
+        let mut current = saved.clone();
+        current.connection_id = uuid::Uuid::new_v4().to_string();
+        assert!(same_saved_account(&saved, &current));
+        current.installation = "installed-app-b".into();
+        assert!(!same_saved_account(&saved, &current));
+        current.installation = saved.installation.clone();
+        current.account_id = uuid::Uuid::new_v4().to_string();
+        assert!(!same_saved_account(&saved, &current));
+        current.account_id = saved.account_id.clone();
+        current.kind = SourceKind::Nextcloud;
+        assert!(!same_saved_account(&saved, &current));
+    }
 }
