@@ -423,6 +423,15 @@ export const useMeshStore = defineStore('mesh', () => {
     }
     localStorage.setItem(DETECT_DISMISS_KEY, JSON.stringify(dismissedDetected.value))
   }
+  // Detected radios are offered in the Mesh view. Opening setup is an explicit
+  // action there so a newly attached radio cannot cover Cloud or payments.
+  const detectedSetupPath = ref<string | null>(null)
+  function openDetectedSetup(path: string) {
+    if (status.value?.detected_devices?.includes(path)) detectedSetupPath.value = path
+  }
+  function closeDetectedSetup() {
+    detectedSetupPath.value = null
+  }
   // Manual "Flash LoRa" entry (Mesh header button): forces the global setup
   // modal open at the flash step for this port — including the live session's
   // port, which detection-driven opening deliberately excludes.
@@ -1183,6 +1192,9 @@ export const useMeshStore = defineStore('mesh', () => {
     undismissedDetectedDevices,
     suppressDeviceDetect,
     dismissDetectedDevice,
+    detectedSetupPath,
+    openDetectedSetup,
+    closeDetectedSetup,
     flashFlowPath,
     openFlashFlow,
     closeFlashFlow,

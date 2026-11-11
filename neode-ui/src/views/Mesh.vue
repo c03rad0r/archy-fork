@@ -2185,8 +2185,18 @@ async function downloadAttachment(payload: MeshAttachmentPayload) {
               <div class="mesh-device-indicator" />
               <span class="mesh-device-path">{{ dev }}</span>
               <button
+                v-if="!mesh.status?.device_connected || mesh.status.device_path !== dev"
+                class="glass-button mesh-connect-btn"
+                type="button"
+                :disabled="connectingDevice !== null"
+                @click="mesh.openDetectedSetup(dev)"
+              >
+                Set up
+              </button>
+              <button
                 v-if="!mesh.status?.device_connected"
                 class="glass-button mesh-connect-btn"
+                type="button"
                 :disabled="connectingDevice !== null"
                 @click="handleConnectDevice(dev)"
               >
