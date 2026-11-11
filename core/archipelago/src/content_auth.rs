@@ -169,10 +169,12 @@ pub async fn outgoing(
     path: &str,
     range: &str,
 ) -> Result<Option<String>> {
-    let peer = if path.starts_with("/content/registered_") && path.contains("/rental/") {
+    let registered_media = path.starts_with("/content/registered_")
+        && (path.contains("/rental/") || path.ends_with("/free"));
+    let peer = if registered_media {
         // Playback handles use the suffix-free route. Resolve the same unique
         // authenticated binding as checkout; an exact spelling mismatch must
-        // never silently turn a paid rental's GET into an anonymous request.
+        // never silently turn a registered film's GET into an anonymous request.
         crate::federation::load_unique_payment_peer(data_dir, onion).await?
     } else {
         let peers = crate::federation::load_nodes(data_dir).await?;
@@ -386,7 +388,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn registered_rental_get_proofs_preserve_audience_for_bare_and_suffixed_routes() {
+    async fn registered_media_get_proofs_preserve_audience_for_bare_and_suffixed_routes() {
         let root = tempfile::tempdir().unwrap();
         let identity = crate::identity::NodeIdentity::load_or_create(&root.path().join("identity"))
             .await
@@ -396,7 +398,10 @@ mod tests {
         tokio::fs::create_dir(root.path().join("federation"))
             .await
             .unwrap();
-        let path = "/content/registered_fixture/rental/11111111-1111-4111-8111-111111111111";
+        let paths = [
+            "/content/registered_fixture/rental/11111111-1111-4111-8111-111111111111",
+            "/content/registered_fixture/free",
+        ];
         for stored in ["seller", "seller.onion"] {
             let bytes = serde_json::to_vec(&serde_json::json!({"nodes":[{
                 "did":audience,"pubkey":public,"onion":stored,"trust_level":"trusted","added_at":"fixture"
@@ -404,27 +409,31 @@ mod tests {
             tokio::fs::write(root.path().join("federation/nodes.json"), &bytes)
                 .await
                 .unwrap();
-            for route in ["seller", "seller.onion"] {
-                let proof = outgoing(root.path(), route, path, "bytes=0-4095")
+            for path in paths {
+                for route in ["seller", "seller.onion"] {
+                    let proof = outgoing(root.path(), route, path, "bytes=0-4095")
+                        .await
+                        .unwrap()
+                        .expect("registered media request must carry proof");
+                    let mut headers = hyper::HeaderMap::new();
+                    headers.insert(HEADER, proof.parse().unwrap());
+                    headers.insert("range", "bytes=0-4095".parse().unwrap());
+                    assert_eq!(
+                        incoming(&headers, &audience, path, chrono::Utc::now().timestamp())
+                            .unwrap(),
+                        Some(identity.did_key().unwrap())
+                    );
+                    headers.insert("range", "bytes=4096-8191".parse().unwrap());
+                    assert!(
+                        incoming(&headers, &audience, path, chrono::Utc::now().timestamp())
+                            .is_err()
+                    );
+                }
+                assert!(outgoing(root.path(), "unknown", path, "").await.is_err());
+                assert!(outgoing(root.path(), "seller.onion.onion", path, "")
                     .await
-                    .unwrap()
-                    .expect("paid request must carry proof");
-                let mut headers = hyper::HeaderMap::new();
-                headers.insert(HEADER, proof.parse().unwrap());
-                headers.insert("range", "bytes=0-4095".parse().unwrap());
-                assert_eq!(
-                    incoming(&headers, &audience, path, chrono::Utc::now().timestamp()).unwrap(),
-                    Some(identity.did_key().unwrap())
-                );
-                headers.insert("range", "bytes=4096-8191".parse().unwrap());
-                assert!(
-                    incoming(&headers, &audience, path, chrono::Utc::now().timestamp()).is_err()
-                );
+                    .is_err());
             }
-            assert!(outgoing(root.path(), "unknown", path, "").await.is_err());
-            assert!(outgoing(root.path(), "seller.onion.onion", path, "")
-                .await
-                .is_err());
             assert!(outgoing(root.path(), "unknown", "/content/public", "")
                 .await
                 .unwrap()
@@ -461,14 +470,12 @@ mod tests {
             tokio::fs::write(root.path().join("federation/nodes.json"), &bytes)
                 .await
                 .unwrap();
-            assert!(outgoing(
-                root.path(),
-                "seller",
+            for path in [
                 "/content/registered_fixture/rental/original",
-                ""
-            )
-            .await
-            .is_err());
+                "/content/registered_fixture/free",
+            ] {
+                assert!(outgoing(root.path(), "seller", path, "").await.is_err());
+            }
             assert_eq!(
                 tokio::fs::read(root.path().join("federation/nodes.json"))
                     .await
