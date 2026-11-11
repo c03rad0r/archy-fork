@@ -407,7 +407,7 @@
             <div v-else class="rounded-2xl border border-white/10 bg-white/[.03] p-4 text-center">
               <!-- Method tabs, styled like the wallet Send/Receive modal;
                    only tabs the seller accepts are shown -->
-              <div class="flex gap-1 mb-4 p-1 bg-white/5 rounded-lg">
+              <div class="payment-qr-tabs flex gap-1 mb-4 p-1 bg-white/5 rounded-lg">
                 <button
                   v-for="m in (['onchain', 'lightning'] as const).filter(m => acceptsMethod(payItem!.access, m))"
                   :key="m"
@@ -421,7 +421,7 @@
               <div v-if="qrTab === 'onchain'">
                 <h4 class="text-xl font-semibold text-white">Send Bitcoin</h4>
                 <p class="mt-2 text-2xl font-bold text-white">{{ getItemPrice(payItem.access).toLocaleString() }} <span class="text-sm font-normal text-white/60">sats</span></p>
-                <p class="mt-2 text-sm text-white/60">Scan with your Bitcoin wallet. Your file will be ready after confirmation.</p>
+                <p class="payment-qr-instructions mt-2 text-sm text-white/60">Scan with your Bitcoin wallet. Your file will be ready after confirmation.</p>
                 <div v-if="onchainWaiting && !onchainData" class="py-10 flex flex-col items-center gap-3">
                   <svg class="w-7 h-7 animate-spin text-white/80" fill="none" viewBox="0 0 24 24">
                     <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
@@ -430,7 +430,7 @@
                   <PaymentButtonProgress label="Preparing your address…" />
                 </div>
                 <div v-else-if="onchainData">
-                  <div v-if="onchainQr" class="bg-white rounded-xl p-3 inline-block my-5">
+                  <div v-if="onchainQr" class="payment-qr-graphic bg-white rounded-xl p-3 inline-block my-5">
                     <img :src="onchainQr" alt="On-chain payment QR" class="w-48 h-48" />
                   </div>
                   <div class="rounded-xl border border-white/10 p-3 text-left">
@@ -453,7 +453,7 @@
               <div v-else>
                 <h4 class="text-xl font-semibold text-white">Pay with Lightning</h4>
                 <p class="mt-2 text-2xl font-bold text-white">{{ getItemPrice(payItem.access).toLocaleString() }} <span class="text-sm font-normal text-white/60">sats</span></p>
-                <p class="mt-2 text-sm text-white/60">Scan the invoice with your Lightning wallet.</p>
+                <p class="payment-qr-instructions mt-2 text-sm text-white/60">Scan the invoice with your Lightning wallet.</p>
                 <div v-if="invoiceWaiting && !invoiceData" class="py-10 flex flex-col items-center gap-3">
                   <svg class="w-7 h-7 animate-spin text-white/80" fill="none" viewBox="0 0 24 24">
                     <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
@@ -462,7 +462,7 @@
                   <PaymentButtonProgress label="Preparing your invoice…" />
                 </div>
                 <div v-else-if="invoiceData">
-                  <div v-if="invoiceQr" class="bg-white rounded-xl p-3 inline-block my-5">
+                  <div v-if="invoiceQr" class="payment-qr-graphic bg-white rounded-xl p-3 inline-block my-5">
                     <img :src="invoiceQr" alt="Lightning invoice QR" class="w-48 h-48" />
                   </div>
                   <div class="rounded-xl border border-white/10 p-3 text-left">
@@ -2087,6 +2087,12 @@ defineExpose({ loadCatalog })
 .fade-enter-from,
 .fade-leave-to {
   opacity: 0;
+}
+@media (max-width: 360px) and (max-height: 650px) {
+  .payment-qr-tabs { margin-bottom: 0.5rem; }
+  .payment-qr-instructions { margin-top: 0.25rem; font-size: 0.75rem; line-height: 1rem; }
+  .payment-qr-graphic { margin-top: 0.5rem; margin-bottom: 0.5rem; padding: 0.5rem; }
+  .payment-qr-graphic img { width: 10rem; height: 10rem; }
 }
 </style>
 
