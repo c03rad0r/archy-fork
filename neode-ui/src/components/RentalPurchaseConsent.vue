@@ -38,13 +38,13 @@
     </section>
       <p v-if="quote?.payment_origin === 'external' && phase === 'confirm'" class="mb-4 text-sm text-white/70">The entire token will be sent to the publisher. No change is returned.</p>
       <section v-if="quote?.invoice || quote?.address" class="mb-5 space-y-4 rounded-2xl border border-white/10 bg-white/[.03] p-5 text-center">
-        <h3 class="text-lg font-semibold">{{ quote.address ? 'Send Bitcoin' : 'Pay with your Lightning wallet' }}</h3>
-        <p class="text-2xl font-bold">{{ quote.price_sats?.toLocaleString() }} <span class="text-sm font-normal">sats</span></p>
+        <h3 class="text-xl font-semibold">{{ quote.address ? 'Send Bitcoin' : 'Pay with Lightning' }}</h3>
+        <p class="mt-2 text-2xl font-bold">{{ quote.price_sats?.toLocaleString() }} <span class="text-sm font-normal text-white/60">sats</span></p>
+        <p class="mt-2 text-sm text-white/60">{{ quote.address ? 'Your rental will be ready after confirmation.' : 'Scan the invoice with your Lightning wallet.' }}</p>
         <img v-if="invoiceQr" :src="invoiceQr" :alt="quote.address ? 'Bitcoin address QR code' : 'Lightning invoice QR code'" class="mx-auto my-5 h-48 w-48 rounded-xl bg-white p-3" />
-        <p class="text-sm text-white/60">{{ quote.network }} · Your rental will be ready after payment.</p>
         <div class="rounded-xl border border-white/10 p-3 text-left">
           <p class="text-xs uppercase tracking-wider text-white/45">{{ quote.address ? 'Bitcoin address' : 'Lightning invoice' }}</p>
-          <textarea :value="quote.invoice || quote.address" readonly :aria-label="quote.address ? 'Bitcoin address' : 'Lightning invoice'" class="mt-2 w-full resize-none bg-transparent font-mono text-sm text-white/75" rows="3" />
+          <p class="mt-2 break-all font-mono text-sm text-white/75">{{ quote.invoice || quote.address }}</p>
           <button type="button" class="mt-3 min-h-11 text-sm text-orange-300" @click="copyPaymentRequest">{{ paymentCopied ? 'Copied' : 'Copy' }}</button>
         </div>
       </section>
