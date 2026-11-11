@@ -275,6 +275,11 @@ impl DockerPackageScanner {
                     },
                 },
                 available_update,
+                deployed_revision: if app_id == "indeedhub" || app_id == "indeehub" {
+                    super::deployed_release::for_running_image(&container.image)
+                } else {
+                    None
+                },
                 installed: Some(InstalledPackageDataEntry {
                     current_dependents: HashMap::new(),
                     current_dependencies: HashMap::new(),

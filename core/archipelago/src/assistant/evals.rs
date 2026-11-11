@@ -355,6 +355,7 @@ fn installed_entry(app_id: &str) -> crate::data_model::PackageDataEntry {
         install_progress: None,
         uninstall_stage: None,
         available_update: None,
+        deployed_revision: None,
     }
 }
 

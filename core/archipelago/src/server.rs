@@ -1984,6 +1984,7 @@ fn merge_preserving_transitional(
         manifest: fresh.manifest.clone(),
         installed: fresh.installed.clone(),
         available_update: fresh.available_update.clone(),
+        deployed_revision: fresh.deployed_revision.clone(),
     }
 }
 
@@ -2517,6 +2518,7 @@ mod merge_tests {
             install_progress: None,
             uninstall_stage: None,
             available_update: None,
+            deployed_revision: None,
         }
     }
 

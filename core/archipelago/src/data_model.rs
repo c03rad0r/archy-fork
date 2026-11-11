@@ -177,6 +177,13 @@ pub struct PackageDataEntry {
     /// Pinned image version from image-versions.sh when it differs from running version
     #[serde(rename = "available-update", skip_serializing_if = "Option::is_none")]
     pub available_update: Option<String>,
+    /// Verified local deployment revision, distinct from the catalog version.
+    #[serde(
+        rename = "deployed-revision",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub deployed_revision: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

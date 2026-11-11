@@ -47,7 +47,7 @@
           <!-- Update state is the bottom-left button only: a second pill up
                here duplicated the signal and crowded the title. -->
         </div>
-        <p class="text-sm text-white/50">{{ version ? $ver(version) : '' }}</p>
+        <p class="text-sm text-white/50">{{ isIndeeHub ? (deployedRevision ? `Installed ${deployedRevision}` : 'Installed revision unavailable') : (version ? $ver(version) : '') }}</p>
         <p v-if="author" class="text-xs text-white/40 mt-0.5">{{ author }}</p>
       </div>
     </div>
@@ -274,6 +274,10 @@ const version = computed(() => {
   const v = props.pkg.manifest?.version
   return v || curated.value?.version || ''
 })
+const isIndeeHub = computed(() => props.id === 'indeedhub' || props.id === 'indeehub')
+const deployedRevision = computed(() => isIndeeHub.value
+  ? props.pkg['deployed-revision'] || ''
+  : '')
 const author = computed(() => props.pkg.manifest?.author || curated.value?.author || '')
 const tier = computed(() => {
   const t = props.pkg.manifest?.tier
