@@ -225,10 +225,11 @@ pub fn available_catalog_update_for_images(pinned: &str, running_image: &str) ->
     if is_floating_tag(&pinned_version) {
         return None;
     }
-    if matches!(
-        compare_image_versions(pinned, running_image),
-        Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
-    ) {
+    // A catalog image is an update only when its tag is provably newer. A
+    // manually installed immutable build such as beta212-<commit> cannot be
+    // ordered against a catalog SemVer tag; treating that unknown ordering as
+    // newer shows a permanent, misleading Update button on the app card.
+    if compare_image_versions(pinned, running_image) != Some(std::cmp::Ordering::Greater) {
         return None;
     }
     Some(pinned_version)
@@ -495,6 +496,31 @@ mod tests {
             None
         );
         assert_eq!(available_update_for_images(patched, old), None);
+    }
+
+    #[test]
+    fn catalog_does_not_advertise_unknown_order_over_manual_immutable_build() {
+        assert_eq!(
+            available_catalog_update_for_images(
+                "registry.test/team/indeedhub:1.0.0",
+                "localhost/indeedhub:beta212-1abbded"
+            ),
+            None
+        );
+        assert_eq!(
+            available_catalog_update_for_images(
+                "registry.test/team/indeedhub:c88a4d34",
+                "localhost/indeedhub:beta212-1abbded"
+            ),
+            None
+        );
+        assert_eq!(
+            available_catalog_update_for_images(
+                "registry.test/team/indeedhub:1.0.1",
+                "localhost/indeedhub:1.0.0"
+            ),
+            Some("1.0.1".into())
+        );
     }
 
     #[test]
