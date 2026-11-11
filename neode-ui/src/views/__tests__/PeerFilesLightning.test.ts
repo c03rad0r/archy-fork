@@ -1294,7 +1294,7 @@ describe('Automatic continuation isolation', () => {
           if ((params as any).operation_id === invoiceId) { reconciled=true;return {operation_id:invoiceId,payment_hash:hash,price_sats:5,external_exposure:false} }
           return {operation_id:invoiceId,state:'unknown'}
         }
-        if(method === 'content.invoice-attempt' && reconciled) return {attempt:{operation_id:invoiceId,price_sats:5,external_exposure:true,status:{payment_hash:hash,bolt11:'ln-test',state:'settled',can_switch_method:false}}}
+        if(method === 'content.invoice-attempt' && reconciled) return {attempt:{operation_id:invoiceId,price_sats:5,external_exposure:false,status:{payment_hash:hash,bolt11:'ln-test',state:'settled',can_switch_method:false}}}
         if(method === 'content.invoice-recover') return {paid:true,state:'settled'}
         if(method === 'content.invoice-download') return {owned:true,owned_content_id:item.id,mime_type:item.mime_type}
         return {items:[],attempts:[],attempt:null}
@@ -1308,6 +1308,32 @@ describe('Automatic continuation isolation', () => {
       expect(calls.some(call=>['content.invoice-pay','content.invoice-retry-native','lnd.payinvoice'].includes(call.method))).toBe(false)
       wrapper.unmount()
     } finally { vi.useRealTimers() }
+  })
+  it('recovers an external invoice lost reply with its original external marker and no status polling', async () => {
+    vi.useFakeTimers()
+    try {
+      const calls: Array<{method:string;params:unknown}> = []
+      vi.mocked(rpcClient.call).mockImplementation(async ({method,params}) => {
+        calls.push({method,params})
+        if (method === 'content.invoice-create') {
+          if ((params as {operation_id?:string}).operation_id === invoiceId) return {operation_id:invoiceId,payment_hash:hash,bolt11:'ln-test',price_sats:5,external_exposure:true}
+          return {operation_id:invoiceId,state:'unknown'}
+        }
+        return {items:[],attempts:[],attempt:null}
+      })
+      const {wrapper,vm} = await open()
+      await vm.payWithInvoice()
+      await vi.advanceTimersByTimeAsync(10000);await flushPromises()
+      expect(vm.invoiceData?.bolt11).toBe('ln-test')
+      const creates=calls.filter(call=>call.method==='content.invoice-create')
+      expect(creates).toHaveLength(2)
+      expect(creates[0]?.params).toMatchObject({external_exposure:true})
+      expect(creates[1]?.params).toMatchObject({operation_id:invoiceId,external_exposure:true})
+      expect(calls.some(call=>['content.invoice-recover','content.invoice-attempt','content.invoice-pay','content.invoice-status','content.onchain-recover'].includes(call.method))).toBe(false)
+      await vi.advanceTimersByTimeAsync(15000)
+      expect(calls.filter(call=>call.method==='content.invoice-create')).toHaveLength(2)
+      wrapper.unmount()
+    } finally {vi.useRealTimers()}
   })
   it('does not automatically continue a canceled Cashu authorization', async () => {
     vi.useFakeTimers()
