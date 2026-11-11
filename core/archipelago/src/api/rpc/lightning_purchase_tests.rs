@@ -1,6 +1,51 @@
 use super::*;
 use std::{path::Path, sync::Arc, time::Duration};
 
+#[tokio::test]
+async fn external_receive_invoice_allows_cashu_without_changing_original_journal() {
+    let root = tempfile::tempdir().unwrap();
+    crate::identity::NodeIdentity::load_or_create(&root.path().join("identity"))
+        .await
+        .unwrap();
+    let buyer = crate::identity::did_key_from_pubkey_hex(&hex::encode([1; 32])).unwrap();
+    let seller = crate::identity::did_key_from_pubkey_hex(&hex::encode([2; 32])).unwrap();
+    let binding = Binding {
+        id: uuid::Uuid::new_v4().to_string(), buyer_did: buyer.clone(), seller_did: seller.clone(),
+        content_id: "cloud_external_cashu_fixture".into(), price_sats: 600, rental: None,
+    };
+    let original = BuyerRecord {
+        binding: binding.clone(), seller_onion: format!("{}.onion", "a".repeat(56)),
+        external_exposure: true, native_retired: false, native_replacement: None,
+        native_dispatched: false, native_result: None,
+        last: Some(Status { binding: binding.clone(), payment_hash: "ab".repeat(32),
+            bolt11: Some("lnbc-external-receive".into()), state: Phase::Issued,
+            can_switch_method: false, source: None }),
+    };
+    let journal = Journal::open(root.path()).await.unwrap();
+    journal.save_buyer(&original).unwrap();
+    drop(journal);
+    let api = handler(root.path()).await;
+    tokio::time::timeout(Duration::from_secs(5), api.rpc_handler().ensure_invoice_allows_cashu_rail(&buyer, &seller, &binding.content_id)).await.unwrap().unwrap();
+    let journal = Journal::open(root.path()).await.unwrap();
+    let saved = journal.buyer_for(&buyer, &seller, &binding.content_id).unwrap().unwrap();
+    assert!(unpaid_external_invoice_allows_cashu(&saved));
+    assert_eq!(journal.buyer(&binding.id).unwrap().unwrap().last, original.last);
+    let mut sent = saved.clone(); sent.native_dispatched = true;
+    assert!(!unpaid_external_invoice_allows_cashu(&sent));
+    journal.save_buyer(&sent).unwrap();
+    drop(journal);
+    let error = tokio::time::timeout(Duration::from_secs(5), api.rpc_handler().ensure_invoice_allows_cashu_rail(&buyer, &seller, &binding.content_id)).await.unwrap().unwrap_err();
+    assert!(error.to_string().contains("externally payable invoice"));
+    let mut unknown = saved.clone(); unknown.last = None;
+    assert!(!unpaid_external_invoice_allows_cashu(&unknown));
+    let mut settled = saved.clone(); settled.last.as_mut().unwrap().state = Phase::Settled;
+    assert!(!unpaid_external_invoice_allows_cashu(&settled));
+    let mut canceled = saved.clone(); canceled.last.as_mut().unwrap().state = Phase::CanceledUnpaid;
+    assert!(!unpaid_external_invoice_allows_cashu(&canceled));
+    let mut retired = saved.clone(); retired.native_retired = true;
+    assert!(!unpaid_external_invoice_allows_cashu(&retired));
+}
+
 async fn handler(root: &Path) -> crate::api::handler::ApiHandler {
     let mut config = crate::config::Config::default();
     config.data_dir = root.to_owned();

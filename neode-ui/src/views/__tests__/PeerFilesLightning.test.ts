@@ -1435,6 +1435,26 @@ it('does not cancel a saved Cashu intent merely to display an external Lightning
   wrapper.unmount()
 })
 
+it('displays an external on-chain request after a Cashu quote without canceling or sending it', async () => {
+  const original = vi.mocked(rpcClient.call).getMockImplementation()!
+  vi.mocked(rpcClient.call).mockImplementation(async args => {
+    if (args.method === 'content.onchain-expose') return { ...onchainFixture, price_sats: 600, phase:'quoted', external_exposure:true, address:'bc1qexampleaddress' }
+    return original(args)
+  })
+  const { wrapper, vm } = await open()
+  vm.payItem = { ...item, access: { paid: { price_sats: 600, accepted: ['ecash', 'lightning', 'onchain'] } } }
+  await vm.prepareEcashPay()
+  expect(vm.cashuQuote?.operation_id).toBe(cashuQuoteFixture.operation_id)
+  vm.backToPaymentChoices()
+  vm.openQrPay()
+  await vi.waitFor(() => expect(vm.onchainWaiting).toBe(false))
+  expect(vm.onchainAttempt?.operation_id).toBe(onchainFixture.operation_id)
+  expect(localStorage.getItem('peer-file-cashu:peer.onion:paid-file')).not.toBeNull()
+  expect(vi.mocked(rpcClient.call).mock.calls.some(([call]) => ['content.cancel-purchase', 'content.payment-status', 'content.onchain-pay', 'content.invoice-pay'].includes(call.method))).toBe(false)
+  expect(nativePay).not.toHaveBeenCalled()
+  wrapper.unmount()
+})
+
 it('never cancels a Cashu quote whose browser payment was dispatched', async () => {
   localStorage.setItem('peer-file-cashu:peer.onion:paid-file', JSON.stringify({version:1,peer:'peer.onion',contentId:item.id,quote:cashuQuoteFixture,dispatched:true}))
   const original = vi.mocked(rpcClient.call).getMockImplementation()!
@@ -1443,6 +1463,72 @@ it('never cancels a Cashu quote whose browser payment was dispatched', async () 
   await vm.payWithLightning()
   expect(vi.mocked(rpcClient.call).mock.calls.some(([v])=>v.method==='content.cancel-purchase')).toBe(false)
   expect(nativePay).not.toHaveBeenCalled()
+  wrapper.unmount()
+})
+
+it('offers Cashu after an unpaid external Lightning QR without checking or canceling its invoice', async () => {
+  const saved = { operation_id:'11111111-1111-4111-8111-111111111111', bolt11:'ln-original', payment_hash:hash, price_sats:5, origin:'external', external_exposure:true, state:'pending' }
+  localStorage.setItem(receiptKey, JSON.stringify(saved))
+  const { wrapper, vm } = await open()
+  expect(wrapper.findAll('button').some(button => button.text().includes('Pay from this node’s ecash wallet'))).toBe(true)
+  await vm.prepareEcashPay()
+  expect(vm.cashuQuote?.operation_id).toBe(cashuQuoteFixture.operation_id)
+  expect(localStorage.getItem(receiptKey)).toBe(JSON.stringify(saved))
+  const calls = vi.mocked(rpcClient.call).mock.calls.map(([call]) => call.method)
+  expect(calls).toContain('content.purchase')
+  expect(calls.some(method => ['content.invoice-recover', 'content.invoice-cancel', 'content.cancel-purchase', 'content.payment-status', 'content.invoice-pay', 'content.onchain-recover'].includes(method))).toBe(false)
+  expect(nativePay).not.toHaveBeenCalled()
+  wrapper.unmount()
+})
+
+it('authorizes only the reviewed Cashu operation after an external receive request', async () => {
+  localStorage.setItem(receiptKey, JSON.stringify({ operation_id:'11111111-1111-4111-8111-111111111111', bolt11:'ln-original', payment_hash:hash, price_sats:5, origin:'external', external_exposure:true, state:'pending' }))
+  const { wrapper, vm } = await open()
+  await vm.prepareEcashPay()
+  expect(vi.mocked(rpcClient.call).mock.calls.filter(([call]) => call.method === 'content.purchase')).toHaveLength(1)
+  await vm.confirmEcashPay()
+  const purchases = vi.mocked(rpcClient.call).mock.calls.map(([call]) => call).filter(call => call.method === 'content.purchase')
+  expect(purchases).toHaveLength(2)
+  expect(purchases[0]?.params).not.toHaveProperty('consent')
+  expect(purchases[1]?.params).toMatchObject({ consent: {
+    operation_id: cashuQuoteFixture.operation_id,
+    envelope_sha256: cashuQuoteFixture.envelope_sha256,
+    wallet_debit_sats: cashuQuoteFixture.wallet_debit_sats,
+  } })
+  expect(vi.mocked(rpcClient.call).mock.calls.some(([call]) => ['content.invoice-pay', 'content.onchain-pay', 'content.invoice-recover'].includes(call.method))).toBe(false)
+  expect(nativePay).not.toHaveBeenCalled()
+  wrapper.unmount()
+})
+
+it('offers Cashu after an unpaid external on-chain address while blocking a node funding plan', async () => {
+  const { wrapper, vm } = await open()
+  vm.onchainAttempt = { ...onchainFixture, phase:'quoted', external_exposure:true, address:'bc1qexampleaddress' }
+  await vm.prepareEcashPay()
+  expect(vm.cashuQuote?.operation_id).toBe(cashuQuoteFixture.operation_id)
+  expect(vm.onchainAttempt.operation_id).toBe(onchainFixture.operation_id)
+  expect(vi.mocked(rpcClient.call).mock.calls.some(([call]) => ['content.onchain-recover', 'content.onchain-cancel', 'content.cancel-purchase', 'content.payment-status'].includes(call.method))).toBe(false)
+  vm.cashuQuote = null
+  vm.onchainAttempt = { ...onchainFixture, phase:'plan_prepared', plan_sha256:hash }
+  const before = vi.mocked(rpcClient.call).mock.calls.filter(([call]) => call.method === 'content.purchase').length
+  await vm.prepareEcashPay()
+  expect(vi.mocked(rpcClient.call).mock.calls.filter(([call]) => call.method === 'content.purchase')).toHaveLength(before)
+  wrapper.unmount()
+})
+
+it('keeps a native Lightning send blocking Cashu', async () => {
+  localStorage.setItem(receiptKey, JSON.stringify({ operation_id:'11111111-1111-4111-8111-111111111111', payment_hash:hash, price_sats:5, origin:'native', external_exposure:false, state:'pending' }))
+  const { wrapper, vm } = await open()
+  expect(wrapper.findAll('button').some(button => button.text().includes('Pay from this node’s ecash wallet'))).toBe(false)
+  await vm.prepareEcashPay()
+  expect(vi.mocked(rpcClient.call).mock.calls.some(([call]) => call.method === 'content.purchase')).toBe(false)
+  wrapper.unmount()
+})
+
+it('keeps an external invoice without a durable operation ID blocking Cashu', async () => {
+  localStorage.setItem(receiptKey, JSON.stringify({ bolt11:'legacy-external', payment_hash:hash, price_sats:5, origin:'external', external_exposure:true, state:'pending' }))
+  const { wrapper, vm } = await open()
+  await vm.prepareEcashPay()
+  expect(vi.mocked(rpcClient.call).mock.calls.some(([call]) => call.method === 'content.purchase')).toBe(false)
   wrapper.unmount()
 })
 

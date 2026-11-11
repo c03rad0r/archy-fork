@@ -35,6 +35,23 @@ fn may_resume_signed(record: &Record) -> bool {
             Phase::Signed | Phase::BroadcastDispatched | Phase::Published
         )
 }
+fn unpaid_external_address_allows_cashu(record: &Record) -> bool {
+    record.binding.rental.is_none()
+        && record.rental_selection.is_none()
+        && record.rental_authority.is_none()
+        && record.externally_exposed
+        && record.phase == Phase::Quoted
+        && record.quote.is_some()
+        && record.plan.is_none()
+        && record.observed_leases.is_empty()
+        && record.change_address.is_none()
+        && record.template.is_none()
+        && record.funded.is_none()
+        && record.signed.is_none()
+        && record.signature_correction.is_none()
+        && !record.settled
+        && record.retirement.is_none()
+}
 
 // Recovery may finish an already-authorized signed transaction, but cannot
 // select inputs, lease, fund, sign or create an operation.
@@ -126,6 +143,24 @@ impl RpcHandler {
         }
         Ok(saved)
     }
+    /// Caller holds content_payment_admission. A quoted external address has
+    /// not leased an input or dispatched a node-wallet payment. Retain its
+    /// journal while an explicit Cashu choice proceeds.
+    pub(super) fn ensure_onchain_allows_cashu_rail(
+        &self,
+        buyer: &str,
+        seller: &str,
+        content: &str,
+    ) -> Result<()> {
+        if let Some(record) = Journal::find_for(&self.config.data_dir, buyer, seller, content)? {
+            anyhow::ensure!(
+                unpaid_external_address_allows_cashu(&record),
+                "An original on-chain purchase remains recoverable; do not pay again or switch methods"
+            );
+        }
+        Ok(())
+    }
+
     pub(super) async fn ensure_onchain_allows_other_rail(
         &self,
         buyer: &str,
@@ -553,6 +588,29 @@ impl RpcHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn external_address_allows_cashu_only_before_node_funding_or_settlement() {
+        let binding = binding();
+        let mut record = Record::new(binding.clone(), format!("{}.onion", "a".repeat(56))).unwrap();
+        record.quote = Some(crate::content_onchain::Quote {
+            binding, address: "bc1qexampleaddress".into(),
+            network: crate::content_onchain::ChainNetwork::Mainnet,
+            source: crate::content_lightning::RetainedFile {
+                sha256: "a".repeat(64), size: 10, filename: "file.txt".into(), mime_type: "text/plain".into(),
+            },
+        });
+        record.phase = Phase::Quoted;
+        record.externally_exposed = true;
+        assert!(unpaid_external_address_allows_cashu(&record));
+        let mut prepared = record.clone(); prepared.phase = Phase::TemplatePrepared;
+        assert!(!unpaid_external_address_allows_cashu(&prepared));
+        let mut allocating = record.clone(); allocating.change_address = Some(crate::content_onchain::ChangeAddress::Dispatched);
+        assert!(!unpaid_external_address_allows_cashu(&allocating));
+        let mut settled = record.clone(); settled.settled = true;
+        assert!(!unpaid_external_address_allows_cashu(&settled));
+        let mut undisclosed = record; undisclosed.externally_exposed = false;
+        assert!(!unpaid_external_address_allows_cashu(&undisclosed));
+    }
     #[test]
     fn external_receive_display_skips_crossrail_guard_only() {
         assert!(parallel_receive_request("expose", None)); // Cloud external QR

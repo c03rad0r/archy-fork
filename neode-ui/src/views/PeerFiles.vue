@@ -281,7 +281,7 @@
             <div v-if="payMode === 'choose'" class="space-y-3">
               <p v-if="acceptsMethod(payItem.access, 'fedimint')" class="text-xs text-white/60">Fedimint file purchases are temporarily unavailable. Choose another accepted payment method; previously purchased files remain available.</p>
               <button
-                v-if="!hasBlockingLightningReceipt && acceptsMethod(payItem.access, 'ecash')"
+                v-if="!hasBlockingLightningForCashu && acceptsMethod(payItem.access, 'ecash')"
                 class="w-full glass-button px-4 py-3 rounded-xl flex items-center justify-start gap-3 text-left"
                 :disabled="paymentActionBusy"
                 @click="prepareEcashPay"
@@ -963,6 +963,17 @@ const lnReceipt = ref<LightningReceipt | null>(null)
 const lnReceiptReadError = ref(false)
 const canRetryNative = computed(()=>Boolean(lnReceipt.value?.operation_id && lnReceipt.value.state==='failed' && lnReceipt.value.origin==='native' && lnReceipt.value.external_exposure===false))
 const hasBlockingLightningReceipt = computed(() => lnReceiptReadError.value || Boolean(lnReceipt.value && lnReceipt.value.state !== 'failed'))
+const hasBlockingLightningForCashu = computed(() => hasBlockingLightningReceipt.value && !(
+  !lnReceiptReadError.value && lnReceipt.value?.origin === 'external'
+  && !!lnReceipt.value.operation_id && lnReceipt.value.external_exposure === true
+  && lnReceipt.value.state === 'pending'
+))
+const hasBlockingOnchainForCashu = computed(() => onchainLookupError.value || Boolean(onchainAttempt.value && !(
+  onchainAttempt.value.external_exposure === true && onchainAttempt.value.phase === 'quoted'
+  && onchainAttempt.value.paid === false && !onchainAttempt.value.txid
+  && !onchainAttempt.value.plan_sha256 && !onchainAttempt.value.template_sha256
+  && !onchainAttempt.value.change_allocation_ambiguous && !onchainAttempt.value.retired_unallocated
+)))
 const paymentActionBusy = computed(() => paymentOperations.busy.value || lnPaying.value || onchainPaying.value || ecashPreparing.value || downloading.value === payItem.value?.id)
 function activePaymentMatches(onion: string, id: string) {
   return payItem.value?.id === id && (props.peerId || currentPeer.value?.onion) === onion
@@ -1525,12 +1536,12 @@ async function prepareEcashPay() {
   const item = payItem.value
   const onion = props.peerId || currentPeer.value?.onion
   if (!item || !onion || paymentActionBusy.value) return
-  if (hasBlockingLightningReceipt.value) { lnError.value = 'Check the saved Lightning attempt before choosing another method.'; return }
+  if (hasBlockingLightningForCashu.value) { lnError.value = 'Check the saved Lightning attempt before choosing another method.'; return }
   const generation = paymentGeneration.value
   await cashuLookup
   if (paymentGeneration.value !== generation || !activePaymentMatches(onion, item.id)) return
-  if (hasBlockingLightningReceipt.value) {lnError.value='Your Lightning payment is still being checked.';return}
-  if(onchainAttempt.value || onchainLookupError.value){lnError.value='Your Bitcoin payment is still being checked.';return}
+  if (hasBlockingLightningForCashu.value) {lnError.value='Your Lightning payment is still being checked.';return}
+  if(hasBlockingOnchainForCashu.value){lnError.value='Your Bitcoin payment is still being checked.';return}
   const operation = paymentOperations.begin('prepare-ecash', onion, item.id)
   if (!operation) return
   ecashPreparing.value = true
@@ -1663,7 +1674,7 @@ async function confirmEcashPay() {
   const item = payItem.value
   const onion = props.peerId || currentPeer.value?.onion
   const method = ecashPlan.value?.chosen
-  if (!item || !onion || !method || paymentActionBusy.value || hasBlockingLightningReceipt.value) return
+  if (!item || !onion || !method || paymentActionBusy.value || hasBlockingLightningForCashu.value || hasBlockingOnchainForCashu.value) return
   if (method !== 'cashu') { purchaseError.value = 'This wallet cannot pay for peer files yet. Fedimint file purchases are temporarily unavailable.'; return }
   const operation = paymentOperations.begin('ecash-send', onion, item.id)
   if (!operation) return

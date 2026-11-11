@@ -19,6 +19,18 @@ struct Params {
     #[serde(default)]
     external_exposure: bool,
 }
+fn unpaid_external_invoice_allows_cashu(record: &BuyerRecord) -> bool {
+    record.binding.rental.is_none()
+        && record.external_exposure
+        && !record.native_dispatched
+        && !record.native_retired
+        && record.native_replacement.is_none()
+        && record.native_result.is_none()
+        && record
+            .last
+            .as_ref()
+            .is_some_and(|status| status.state == Phase::Issued && !status.can_switch_method)
+}
 fn registered_attempt_view(record: &BuyerRecord) -> Result<serde_json::Value> {
     record.binding.validate()?;
     anyhow::ensure!(
@@ -470,6 +482,25 @@ impl RpcHandler {
 }
 
 impl RpcHandler {
+    /// Caller holds content_payment_admission. An issued external invoice is a
+    /// receive request, not a node-wallet send. Keep its journal payable while
+    /// preparing or authorizing a separate Cashu purchase.
+    pub(super) async fn ensure_invoice_allows_cashu_rail(
+        &self,
+        buyer: &str,
+        seller: &str,
+        content: &str,
+    ) -> Result<()> {
+        let journal = Journal::open(&self.config.data_dir).await?;
+        if let Some(record) = journal.buyer_for(buyer, seller, content)? {
+            if unpaid_external_invoice_allows_cashu(&record) {
+                return Ok(());
+            }
+        }
+        drop(journal);
+        self.ensure_invoice_allows_other_rail(buyer, seller, content).await
+    }
+
     /// Caller holds content_payment_admission before entering any rail journal.
     pub(super) async fn ensure_invoice_allows_other_rail(
         &self,
