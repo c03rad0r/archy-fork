@@ -58,7 +58,7 @@
       <footer v-if="quote?.invoice || quote?.address" class="rental-payment-footer rental-payment-footer-quote mt-3">
         <button v-if="phase === 'external' && quote?.payment_origin === 'external' && quote.state === 'external_payment_required'" type="button" :disabled="externalCheckInFlight" class="rental-payment-primary min-h-11 w-full rounded-xl px-4 py-3 font-semibold disabled:opacity-40" @click="emit('checkPayment')">{{ externalCheckInFlight ? 'Checking…' : 'I’ve sent payment' }}</button>
         <div class="rental-payment-footer-actions">
-          <button v-if="phase === 'external' && quote?.payment_origin === 'external' && quote.state === 'external_payment_required'" type="button" :disabled="externalCheckInFlight" class="rental-payment-secondary min-h-11 flex-1 rounded-xl px-2 disabled:opacity-40" @click="emit('changeMethod')">Change payment method</button>
+          <button v-if="phase === 'external' && quote?.payment_origin === 'external' && quote.state === 'external_payment_required'" type="button" aria-label="Change payment method" :disabled="externalCheckInFlight" class="rental-payment-secondary min-h-11 flex-1 rounded-xl px-2 disabled:opacity-40" @click="emit('changeMethod')">Change method</button>
           <button type="button" class="rental-payment-secondary min-h-11 flex-1 rounded-xl px-4" @click="$emit('cancel')">Close</button>
         </div>
       </footer>
@@ -127,7 +127,7 @@ const busy = computed(() => props.phase === 'preparing' || props.phase === 'load
   .rental-payment-dialog { padding:20px; }
   .rental-payment-dialog-quote { max-height:calc(100dvh - 140px); padding:16px; }
   .rental-payment-dialog-quote header { top:-16px; }
-  .rental-payment-footer-quote { bottom:-16px; padding:8px 0; }
+  .rental-payment-footer-quote { bottom:0; padding:8px 0 max(12px,env(safe-area-inset-bottom)); }
   .rental-payment-dialog-quote h2 { font-size:1.25rem; line-height:1.35; }
   .rental-payment-dialog-quote img[alt$="QR code"] { width:160px; height:160px; margin:12px auto; }
   .rental-payment-dialog-quote .rental-payment-quote-body { padding:12px; }
