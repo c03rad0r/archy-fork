@@ -348,10 +348,11 @@ pub(crate) async fn resolve(
     producer: &str,
     asset: &Asset,
     now: u64,
+    fast_review: bool,
 ) -> Result<Binding> {
     let config = AdmissionConfig::load_master(data, pin)?;
     let (request, hash) = request(identity, pin, owner, producer, asset, None, now)?;
-    let mut response = config.master_request(false, &request).await?;
+    let mut response = config.master_request(false, &request, fast_review).await?;
     let mut bytes = Vec::new();
     while let Some(chunk) = response
         .chunk()
@@ -403,7 +404,7 @@ pub(crate) async fn cache_source(
         now,
     )?;
     // Source endpoint independently revalidates DB and original verified bytes.
-    let mut response = config.master_request(true, &request).await?;
+    let mut response = config.master_request(true, &request, false).await?;
     anyhow::ensure!(
         response.content_length() == Some(binding.source.size),
         "Master source length changed"

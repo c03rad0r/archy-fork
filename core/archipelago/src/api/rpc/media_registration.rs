@@ -37,6 +37,16 @@ struct Params {
     producer_event: Event,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MasterResolveParams {
+    owner_id: String,
+    producer: String,
+    asset: crate::app_master_admission::Asset,
+    #[serde(default)]
+    fast_review: bool,
+}
+
 const RESOLUTION_DOMAIN: &str = "archipelago.media-registration.resolution.v1";
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -289,18 +299,11 @@ impl RpcHandler {
         &self,
         input: serde_json::Value,
     ) -> Result<serde_json::Value> {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase", deny_unknown_fields)]
-        struct MasterParams {
-            owner_id: String,
-            producer: String,
-            asset: crate::app_master_admission::Asset,
-        }
         anyhow::ensure!(
             serde_json::to_vec(&input)?.len() <= 16 * 1024,
             "Master request too large"
         );
-        let params: MasterParams = serde_json::from_value(input)?;
+        let params: MasterResolveParams = serde_json::from_value(input)?;
         let (state, _) = self.state_manager.get_snapshot().await;
         let identity =
             crate::identity::NodeIdentity::load_existing(&self.config.data_dir.join("identity"))
@@ -323,6 +326,7 @@ impl RpcHandler {
             &params.producer,
             &params.asset,
             now,
+            params.fast_review,
         )
         .await?;
         Ok(
@@ -521,6 +525,25 @@ mod tests {
         encoded["producerEvent"]["content"] = serde_json::json!("approve everything");
         assert!(parse(encoded, 1300).is_err());
         assert!(parse(serde_json::json!({"producer":"cd".repeat(32)}), 1300).is_err());
+    }
+    #[test]
+    fn master_resolve_hint_defaults_to_full_first_film_timeout_and_rejects_other_claims() {
+        let mut input = serde_json::json!({
+            "ownerId":"owner", "producer":"aa", "asset":{
+                "projectId":"project", "backendScopeId":"scope", "contentId":"content",
+                "file":"film.mp4", "revision":{"configuration":"config","authority":"owner"}
+            }
+        });
+        let first: MasterResolveParams = serde_json::from_value(input.clone()).unwrap();
+        assert!(!first.fast_review);
+        input["fastReview"] = serde_json::json!(true);
+        let revision: MasterResolveParams = serde_json::from_value(input.clone()).unwrap();
+        assert!(revision.fast_review);
+        input["fastReview"] = serde_json::json!("yes");
+        assert!(serde_json::from_value::<MasterResolveParams>(input.clone()).is_err());
+        input["fastReview"] = serde_json::json!(true);
+        input["paymentAuthority"] = serde_json::json!(true);
+        assert!(serde_json::from_value::<MasterResolveParams>(input).is_err());
     }
     #[test]
     fn dropped_request_signals_blocking_copy_cancellation() {

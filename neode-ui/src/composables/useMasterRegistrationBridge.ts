@@ -84,7 +84,7 @@ export function useMasterRegistrationBridge(context:{appId:()=>string;appUrl:()=
       if(data.action==='master-resolve') {
         if(pending)throw new Error('Finish the original master preparation first.')
         await installed(p.origin)
-        const result=await rpcClient.call({method:'media.master.resolve',params:{ownerId:data.ownerId,producer:data.producer,asset:data.asset},timeout:600000})
+        const result=await rpcClient.call({method:'media.master.resolve',params:{ownerId:data.ownerId,producer:data.producer,asset:data.asset,...(data.fastReview===true?{fastReview:true}:{})},timeout:600000})
         reply(p,result);return true
       }
       const op=structuredClone(data.operation) as MasterOperation

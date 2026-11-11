@@ -194,6 +194,7 @@ pub(crate) async fn prepare(
         &op.binding.producer,
         &op.binding.asset,
         now,
+        false,
     )
     .await?;
     anyhow::ensure!(
@@ -211,6 +212,7 @@ pub(crate) async fn prepare(
         &op.binding.producer,
         &op.binding.asset,
         current,
+        false,
     )
     .await?;
     anyhow::ensure!(

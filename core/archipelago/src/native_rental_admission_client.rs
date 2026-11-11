@@ -9,13 +9,14 @@ use std::{
     time::Duration,
 };
 
-fn master_request_timeout(source: bool) -> Duration {
-    if source {
+fn master_request_timeout(source: bool, fast_review: bool) -> Duration {
+    if source || !fast_review {
         // A full saved master can take minutes to transfer and verify.
         Duration::from_secs(600)
     } else {
-        // Resolve returns a small signed descriptor. Do not hold the publish
-        // dialog for the source-transfer timeout if its service stops answering.
+        // A completed-master revision can reuse its retained SHA only after
+        // the app service verifies the exact current source binding. The hint
+        // changes timeout policy only; it grants no admission authority.
         Duration::from_secs(15)
     }
 }
@@ -167,14 +168,21 @@ impl AdmissionConfig {
         &self,
         source: bool,
         request: &[u8],
+        fast_review: bool,
     ) -> Result<reqwest::Response> {
-        self.master_request_with_timeout(source, request, master_request_timeout(source))
-            .await
+        self.master_request_with_timeout(
+            source,
+            fast_review,
+            request,
+            master_request_timeout(source, fast_review),
+        )
+        .await
     }
 
     async fn master_request_with_timeout(
         &self,
         source: bool,
+        fast_review: bool,
         request: &[u8],
         timeout: Duration,
     ) -> Result<reqwest::Response> {
@@ -197,7 +205,7 @@ impl AdmissionConfig {
             .send()
             .await
             .map_err(|error| {
-                if !source && error.is_timeout() {
+                if !source && fast_review && error.is_timeout() {
                     anyhow::anyhow!("Saved master verification timed out. Retry this exact master; no registration was started.")
                 } else {
                     error.into()
@@ -217,8 +225,12 @@ mod tests {
 
     #[test]
     fn resolve_timeout_does_not_shorten_source_transfer() {
-        assert_eq!(master_request_timeout(false), Duration::from_secs(15));
-        assert_eq!(master_request_timeout(true), Duration::from_secs(600));
+        assert_eq!(master_request_timeout(false, true), Duration::from_secs(15));
+        assert_eq!(
+            master_request_timeout(false, false),
+            Duration::from_secs(600)
+        );
+        assert_eq!(master_request_timeout(true, true), Duration::from_secs(600));
     }
 
     #[tokio::test]
@@ -238,7 +250,7 @@ mod tests {
             service_public_key: String::new(),
         };
         let error = config
-            .master_request_with_timeout(false, b"{}", Duration::from_millis(75))
+            .master_request_with_timeout(false, true, b"{}", Duration::from_millis(75))
             .await
             .expect_err("silent service must time out");
         assert!(error
