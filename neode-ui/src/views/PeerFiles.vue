@@ -386,16 +386,18 @@
 
               <p v-if="purchaseError" class="text-sm text-red-400">{{ purchaseError }}</p>
 
+              <button v-if="cashuQuote && cashuQuoteExpired" class="w-full glass-button px-4 py-2.5 rounded-xl text-sm text-white" :disabled="paymentActionBusy" @click="cancelExpiredCashuQuote">Cancel expired quote and choose a new method</button>
+
               <div class="flex gap-2 pt-1">
                 <button
                   class="flex-1 glass-button px-4 py-2.5 rounded-xl text-sm text-white/70"
                   :disabled="paymentActionBusy"
                   @click="backToPaymentChoices"
                 >Back</button>
-                <button v-if="cashuQuote" class="flex-1 glass-button px-4 py-2.5 rounded-xl text-sm text-white/70" @click="closePayModal">Cancel</button>
+                <button v-if="cashuQuote" class="flex-1 glass-button px-4 py-2.5 rounded-xl text-sm text-white/70" @click="closePayModal">Close</button>
                 <button
                   class="flex-1 px-4 py-2.5 rounded-xl text-sm font-semibold text-black bg-green-400 hover:bg-green-300 transition-colors disabled:opacity-50"
-                  :disabled="!ecashPlan.chosen || paymentActionBusy"
+                  :disabled="!ecashPlan.chosen || paymentActionBusy || cashuQuoteExpired"
                   @click="confirmEcashPay"
                 ><PaymentButtonProgress v-if="paymentActionBusy" label="Paying…" /><span v-else>{{ ecashPlan.chosen === 'cashu' && !cashuQuote ? 'Try again' : 'Pay' }}</span></button>
               </div>
@@ -502,7 +504,7 @@
 <script setup lang="ts">
 import { rememberReceivedFile } from '@/composables/useRecentFiles'
 import { parseOnchainAttempt, type OnchainAttempt } from '@/composables/peerOnchainPurchase'
-import { parseCashuQuote, readCashuAttempt, keepCashuAttempt, keepAuthoritativeCashuQuote, archiveMalformedCashuAttempt, clearCashuAttempt, type CashuQuote } from '@/composables/peerCashuPurchase'
+import { parseCashuQuote, readCashuAttempt, keepCashuAttempt, keepAuthoritativeCashuQuote, archiveMalformedCashuAttempt, clearCashuAttempt, cashuQuoteIsExpired, EXPIRED_CASHU_QUOTE_ERROR, EXPIRED_CASHU_QUOTE_NATIVE, type CashuQuote } from '@/composables/peerCashuPurchase'
 import { usePeerPaymentOperations } from '@/composables/peerPaymentOperations'
 import { ref, computed, reactive, watch, onMounted, onUnmounted } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
@@ -747,6 +749,7 @@ const ecashPlan = ref<{
 } | null>(null)
 const ecashPreparing = ref(false)
 const cashuQuote = ref<CashuQuote | null>(null)
+const cashuQuoteExpired = ref(false)
 const cashuRecoveryRequired = ref(false)
 const unspentCashuIntent = ref<string | null>(null)
 const cashuRecoveryError = ref(false)
@@ -816,6 +819,7 @@ async function customerPaymentRpc<T>(options: Parameters<typeof rpcClient.call>[
       'Authorization cancelled': 'Payment cancelled.',
       'Session expired': 'Please sign in again.',
     }
+    if (reason.includes(EXPIRED_CASHU_QUOTE_NATIVE)) throw new Error(EXPIRED_CASHU_QUOTE_ERROR)
     throw new Error(known[reason] ?? message)
   }
 }
@@ -1270,6 +1274,7 @@ function openPayModal(item: CatalogItem) {
   if (onchainPollTimer) { clearTimeout(onchainPollTimer); onchainPollTimer = null }
   paymentGeneration.value++
   cashuQuote.value = null
+  cashuQuoteExpired.value = false
   cashuRecoveryRequired.value = false
   unspentCashuIntent.value = null
   cashuRecoveryError.value = false
@@ -1321,6 +1326,7 @@ function closePayModal() {
   payMode.value = 'choose'
   ecashPlan.value = null
   cashuQuote.value = null
+  cashuQuoteExpired.value = false
   cashuRecoveryRequired.value = false
   unspentCashuIntent.value = null
   cashuRecoveryError.value = false
@@ -1614,19 +1620,28 @@ async function requestCashuPurchase(item: CatalogItem, onion: string, operation:
   // A corrupt browser marker may query/recover node-owned state, but cannot
   // supply consent or authorize a newly selected payment.
   const quote = unreadable ? null : saved?.quote || (selected() ? cashuQuote.value : null)
+  if (confirm && quote && cashuQuoteIsExpired(quote)) throw new Error(EXPIRED_CASHU_QUOTE_ERROR)
   if (confirm && quote) keepCashuAttempt(onion, item.id, quote, true)
-  const result = await cashuCustomerRpc<CashuPurchaseReply>({
+  let result: CashuPurchaseReply
+  try { result = await cashuCustomerRpc<CashuPurchaseReply>({
     method: 'content.purchase',
     params: { onion, content_id: item.id, filename: item.filename,
       max_wallet_debit: confirm && quote ? quote.wallet_debit_sats : Number.MAX_SAFE_INTEGER,
       ...(confirm && quote ? { consent: { operation_id: quote.operation_id, envelope_sha256: quote.envelope_sha256, wallet_debit_sats: quote.wallet_debit_sats } } : {}) },
     timeout: 960000, maxRetries: 1,
-  })
+  }) } catch (error) {
+    // This exact native rejection occurs before seller acceptance and wallet
+    // authorization. Other failures remain dispatched for journal recovery.
+    if (confirm && quote && error instanceof Error && error.message === EXPIRED_CASHU_QUOTE_ERROR && !saved?.dispatched) {
+      keepCashuAttempt(onion, item.id, quote, false)
+    }
+    throw error
+  }
   if (result?.state === 'confirmation_required') {
     if (selected()) savedCashuPayment.value = false
     const next = parseCashuQuote(result)
     keepAuthoritativeCashuQuote(onion, item.id, next)
-    if (selected()) { cashuQuote.value = next; cashuRecoveryRequired.value = true; cashuRecoveryError.value = false }
+    if (selected()) { cashuQuote.value = next; cashuQuoteExpired.value = false; cashuRecoveryRequired.value = true; cashuRecoveryError.value = false }
     return
   }
   if (result?.state === 'delivered' && result.owned === true && result.owned_content_id) {
@@ -1638,7 +1653,7 @@ async function requestCashuPurchase(item: CatalogItem, onion: string, operation:
   if (result?.state === 'cancelled_unspent') {
     archiveMalformedCashuAttempt(onion, item.id)
     clearCashuAttempt(onion, item.id)
-    if (selected()) { savedCashuPayment.value = false; cashuQuote.value = null; cashuRecoveryRequired.value = false; cashuRecoveryError.value = false; payMode.value = 'choose' }
+    if (selected()) { savedCashuPayment.value = false; cashuQuote.value = null; cashuQuoteExpired.value = false; cashuRecoveryRequired.value = false; cashuRecoveryError.value = false; payMode.value = 'choose' }
     return
   }
   throw new Error('Payment is processing. Your file will open when it completes.')
@@ -1664,11 +1679,40 @@ async function confirmEcashPay() {
   } catch (e: unknown) {
     if (paymentOperations.selected(operation)) {
       purchaseError.value = e instanceof Error ? e.message : 'Could not complete payment.'
-      if (!(e instanceof Error && e.message === 'Payment cancelled.')) { savedCashuPayment.value = true; schedulePaymentResume() }
+      if (e instanceof Error && e.message === EXPIRED_CASHU_QUOTE_ERROR) {
+        cashuQuoteExpired.value = true
+      } else if (!(e instanceof Error && e.message === 'Payment cancelled.')) { savedCashuPayment.value = true; schedulePaymentResume() }
     }
   } finally {
     paymentOperations.finish(operation)
   }
+}
+
+async function cancelExpiredCashuQuote() {
+  const item = payItem.value
+  const onion = props.peerId || currentPeer.value?.onion
+  const quote = cashuQuote.value
+  if (!item || !onion || !quote || !cashuQuoteExpired.value || paymentActionBusy.value) return
+  const operation = paymentOperations.begin('cancel-expired-cashu', onion, item.id)
+  if (!operation) return
+  purchaseError.value = null
+  try {
+    const local = readCashuAttempt(onion, item.id)
+    if (!local || local.dispatched || local.quote.operation_id !== quote.operation_id) throw new Error('This payment needs recovery before a new quote can be requested.')
+    const result = await cashuCustomerRpc<{state?: string; operation_id?: string}>({
+      method: 'content.cancel-purchase', params: { onion, operation_id: quote.operation_id }, timeout: 60000, maxRetries: 1,
+    }, 'Could not cancel the expired quote. The original payment record is preserved.')
+    if (result.state !== 'cancelled_unspent' || result.operation_id !== quote.operation_id) throw new Error('Could not confirm cancellation. The original payment record is preserved.')
+    if (!paymentOperations.selected(operation)) return
+    const latest = readCashuAttempt(onion, item.id)
+    if (!latest || latest.dispatched || latest.quote.operation_id !== quote.operation_id) throw new Error('Saved payment changed during cancellation; check the original attempt.')
+    clearCashuAttempt(onion, item.id)
+    cashuQuote.value = null; cashuQuoteExpired.value = false; unspentCashuIntent.value = null
+    cashuRecoveryRequired.value = false; cashuRecoveryError.value = false; savedCashuPayment.value = false
+    payMode.value = 'choose'
+  } catch (error) {
+    if (paymentOperations.selected(operation)) purchaseError.value = error instanceof Error ? error.message : 'Could not cancel the expired quote.'
+  } finally { paymentOperations.finish(operation) }
 }
 
 /** Ask the seller for a Lightning invoice, render a QR, and poll for payment. */

@@ -68,6 +68,48 @@ pub(crate) struct PurchaseConsent {
     pub wallet_debit_sats: u64,
 }
 
+fn require_current_unaccepted_quote(contract: &Contract, now: i64) -> Result<()> {
+    anyhow::ensure!(
+        now >= contract.offered_at && now < contract.expires_at,
+        "Saved Cashu quote expired before payment; no seller acceptance or wallet send was attempted"
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod quote_expiry_tests {
+    use super::require_current_unaccepted_quote;
+    use crate::content_purchase::Contract;
+    use crate::wallet::ecash::EcashNetwork;
+
+    #[test]
+    fn unaccepted_quote_rejects_expiry_boundary_before_dispatch() {
+        let contract = Contract {
+            version: 1,
+            id: uuid::Uuid::new_v4().to_string(),
+            buyer_did: String::new(),
+            seller_did: String::new(),
+            content_id: String::new(),
+            content_sha256: String::new(),
+            content_size: 0,
+            terms_sha256: String::new(),
+            network: EcashNetwork::Mainnet,
+            mint_url: String::new(),
+            gross_token_sats: 0,
+            minimum_net_sats: 0,
+            offered_at: 100,
+            expires_at: 220,
+        };
+        assert!(require_current_unaccepted_quote(&contract, 100).is_ok());
+        assert!(require_current_unaccepted_quote(&contract, 219).is_ok());
+        assert!(require_current_unaccepted_quote(&contract, 220)
+            .unwrap_err()
+            .to_string()
+            .contains("no seller acceptance or wallet send"));
+        assert!(require_current_unaccepted_quote(&contract, 99).is_err());
+    }
+}
+
 /// Called after owner consent to content and maximum total wallet debit. Existing
 /// pending purchase lookup runs before UUID allocation, even after browser loss.
 /// Caller must separately reject unresolved legacy attempts; never invent their IDs.
@@ -506,6 +548,10 @@ async fn execute_envelope_authorized(
                     && consent.wallet_debit_sats == plan.wallet_debit_sats,
                 "Payment confirmation does not match the saved quote"
             );
+            // A seller refuses acceptance once this quote expires. Stop before
+            // the single-delivery request and before any wallet authorization;
+            // the saved unspent intent can still be explicitly cancelled.
+            require_current_unaccepted_quote(&contract, chrono::Utc::now().timestamp())?;
         } else {
             return Ok(ReadyPurchase::AwaitingConfirmation {
                 operation_id: contract.id,

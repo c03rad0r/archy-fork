@@ -1,6 +1,11 @@
 /** Supplemental UI recovery marker; immutable terms and settlement live on the node. */
 export type CashuQuote = { network: 'mainnet' | 'testnet'; mint_url: string; state: 'confirmation_required'; operation_id: string; envelope_sha256: string; gross_token_sats: number; seller_net_sats: number; wallet_debit_sats: number; expires_at: number }
 export type CashuAttempt = { version: 1; peer: string; contentId: string; quote: CashuQuote; dispatched: boolean }
+export const EXPIRED_CASHU_QUOTE_ERROR = 'This Cashu quote expired before payment. Cancel it to request a fresh quote. No payment was sent.'
+export const EXPIRED_CASHU_QUOTE_NATIVE = 'Saved Cashu quote expired before payment; no seller acceptance or wallet send was attempted'
+export function cashuQuoteIsExpired(quote: CashuQuote, nowSeconds = Math.floor(Date.now() / 1000)): boolean {
+  return nowSeconds >= quote.expires_at
+}
 export function validCashuIdentity(value: { network?: unknown; mint_url?: unknown }): boolean {
   if (value.network !== 'mainnet' && value.network !== 'testnet') return false
   if (typeof value.mint_url !== 'string' || value.mint_url.length > 2048) return false

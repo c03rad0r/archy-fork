@@ -1,5 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { keepCashuAttempt, readCashuAttempt, EXPIRED_CASHU_QUOTE_NATIVE, type CashuQuote } from '@/composables/peerCashuPurchase'
 import { createPinia } from 'pinia'
 import PeerFiles from '../PeerFiles.vue'
 import { rpcClient } from '@/api/rpc-client'
@@ -13,7 +14,7 @@ const hash = 'a'.repeat(64)
 const onchainFixture = { operation_id:'22222222-2222-4222-8222-222222222222',price_sats:546,phase:'quoted',network:'mainnet',external_exposure:false,address:null,fee_sats:null,max_fee_sats:null,template_sha256:null,txid:null,paid:false,change_allocation_ambiguous:false,can_switch_method:false,retired_unallocated:false }
 const item = { id: 'paid-file', filename: 'bought.txt', mime_type: 'text/plain', size_bytes: 4, description: '', access: { paid: { price_sats: 5, accepted: ['lightning', 'ecash'] } } }
 const receiptKey = 'peer-file-lightning:peer.onion:paid-file'
-const cashuQuoteFixture = { state: 'confirmation_required', network: 'mainnet', mint_url: 'https://original-mint.example.test', operation_id: '12345678-1234-4234-8234-123456789abc', envelope_sha256: 'b'.repeat(64), gross_token_sats: 6, seller_net_sats: 5, wallet_debit_sats: 7, expires_at: 2_000_000_000 }
+const cashuQuoteFixture: CashuQuote = { state: 'confirmation_required', network: 'mainnet', mint_url: 'https://original-mint.example.test', operation_id: '12345678-1234-4234-8234-123456789abc', envelope_sha256: 'b'.repeat(64), gross_token_sats: 6, seller_net_sats: 5, wallet_debit_sats: 7, expires_at: 2_000_000_000 }
 const download = vi.fn()
 // Models the node's guarded native payment RPC, not a browser-side LND call.
 const nativePay = vi.fn()
@@ -41,6 +42,44 @@ beforeEach(() => {
   download.mockReset().mockResolvedValue({error:'Original payment is unresolved'})
 })
 describe('Lightning file delivery recovery', () => {
+  it('blocks an expired Cashu quote before any RPC, then explicitly cancels the unspent intent before a fresh choice', async () => {
+    const { wrapper, vm } = await open()
+    const expired = { ...cashuQuoteFixture, expires_at: Math.floor(Date.now() / 1000) - 1 }
+    keepCashuAttempt('peer.onion', item.id, expired, false)
+    vm.cashuQuote = expired
+    vm.ecashPlan = { cashu: 10, fedimint: 0, ark: 0, total: 10, chosen: 'cashu' }
+    const before = vi.mocked(rpcClient.call).mock.calls.length
+    await vm.confirmEcashPay()
+    expect(vi.mocked(rpcClient.call).mock.calls).toHaveLength(before)
+    expect(readCashuAttempt('peer.onion', item.id)?.dispatched).toBe(false)
+    expect(vm.purchaseError).toContain('expired before payment')
+    vi.mocked(rpcClient.call).mockImplementation(async ({ method }) => {
+      if (method === 'content.cancel-purchase') return { state: 'cancelled_unspent', operation_id: expired.operation_id }
+      return { items: [], attempts: [], attempt: null }
+    })
+    await vm.cancelExpiredCashuQuote()
+    expect(vi.mocked(rpcClient.call).mock.calls.filter(([c]) => c.method === 'content.cancel-purchase')).toHaveLength(1)
+    expect(vi.mocked(rpcClient.call).mock.calls.some(([c]) => c.method === 'content.payment-status')).toBe(false)
+    expect(readCashuAttempt('peer.onion', item.id)).toBeNull()
+    expect(vm.payMode).toBe('choose')
+    wrapper.unmount()
+  })
+  it('treats only the native pre-accept expiry rejection as safe to clear the local dispatched marker', async () => {
+    const { wrapper, vm } = await open()
+    keepCashuAttempt('peer.onion', item.id, cashuQuoteFixture, false)
+    vm.cashuQuote = cashuQuoteFixture
+    vm.ecashPlan = { cashu: 10, fedimint: 0, ark: 0, total: 10, chosen: 'cashu' }
+    vi.mocked(rpcClient.call).mockImplementation(async ({ method }) => {
+      if (method === 'content.purchase') throw new Error(EXPIRED_CASHU_QUOTE_NATIVE)
+      return { items: [], attempts: [], attempt: null }
+    })
+    await vm.confirmEcashPay()
+    expect(readCashuAttempt('peer.onion', item.id)?.dispatched).toBe(false)
+    expect(vm.cashuQuoteExpired).toBe(true)
+    expect(vm.purchaseError).toContain('Cancel it to request a fresh quote')
+    expect(vi.mocked(rpcClient.call).mock.calls.filter(([c]) => c.method === 'content.purchase')).toHaveLength(1)
+    wrapper.unmount()
+  })
   it('opens and cancels payment choices without payment-status or cancellation RPCs', async () => {
     const { wrapper, vm } = await open()
     expect(vm.payMode).toBe('choose')
