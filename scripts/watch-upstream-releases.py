@@ -9,6 +9,7 @@ The signed app catalog remains the sole authority for installable updates.
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import importlib.util
 import json
 import os
@@ -65,15 +66,31 @@ def discover(
                        and valid_repo(str(pin.upstream.get("repo", "")))),
                       key=lambda pin: pin.app_id)
     state = {"version": 1, "cursor": 0, "apps": dict(previous.get("apps", {})),
-             "pending_review": list(previous.get("pending_review", []))}
+             "pending_review": list(previous.get("pending_review", [])), "degraded_sources": []}
     if not eligible:
         return state, []
     cursor = int(previous.get("cursor", 0)) % len(eligible)
     notices: list[dict[str, str]] = []
-    for offset in range(min(max_apps, len(eligible))):
-        pin = eligible[(cursor + offset) % len(eligible)]
-        record = dict(state["apps"].get(pin.app_id, {}))
+    selected = [eligible[(cursor + offset) % len(eligible)]
+                for offset in range(min(max_apps, len(eligible)))]
+    def scan(pin: Any) -> tuple[dict[str, Any], set[str] | None, bool]:
         row = check(pin, offline)
+        if pin.upstream["kind"] != "github" or offline:
+            return row, None, False
+        try:
+            return row, advisories(pin.upstream["repo"]), False
+        except (OSError, ValueError, checker.RateLimited):
+            return row, None, True
+    # Bounded parallel I/O avoids a slow upstream consuming the entire hourly
+    # discovery window. State and review notices are still merged in source order.
+    with ThreadPoolExecutor(max_workers=min(4, len(selected))) as pool:
+        scanned = list(pool.map(scan, selected))
+    for pin, (row, current, advisory_failed) in zip(selected, scanned):
+        record = dict(state["apps"].get(pin.app_id, {}))
+        if row.get("status") in {"ERROR", "RATE-LIMITED"}:
+            state["degraded_sources"].append({"app": pin.app_id, "reason": "release_source_unavailable"})
+        if advisory_failed:
+            state["degraded_sources"].append({"app": pin.app_id, "reason": "advisory_source_unavailable"})
         latest, shipped = row.get("latest", ""), row.get("shipped", "")
         if (row.get("status") in {"BEHIND", "UNCOMPARABLE"}
                 and isinstance(latest, str) and TAG.fullmatch(latest)
@@ -83,19 +100,14 @@ def discover(
                             "status": row["status"], "action": "review_only"})
         if isinstance(latest, str) and TAG.fullmatch(latest) and row.get("status") not in {"ERROR", "RATE-LIMITED"}:
             record["release"] = latest
-        if pin.upstream["kind"] == "github" and not offline:
-            try:
-                current = advisories(pin.upstream["repo"])
-            except (OSError, ValueError, checker.RateLimited):
-                current = None
-            if current is not None:
-                known = set(record.get("advisories", []))
-                for ghsa in sorted(current - known):
-                    notices.append({"type": "security_advisory", "app": pin.app_id,
-                                    "id": ghsa, "status": "published", "action": "review_only"})
-                record["advisories"] = sorted(known | current)[-256:]
+        if current is not None:
+            known = set(record.get("advisories", []))
+            for ghsa in sorted(current - known):
+                notices.append({"type": "security_advisory", "app": pin.app_id,
+                                "id": ghsa, "status": "published", "action": "review_only"})
+            record["advisories"] = sorted(known | current)[-256:]
         state["apps"][pin.app_id] = record
-    state["cursor"] = (cursor + min(max_apps, len(eligible))) % len(eligible)
+    state["cursor"] = (cursor + len(selected)) % len(eligible)
     queued = {json.dumps(item, sort_keys=True) for item in state["pending_review"]}
     for item in notices:
         key = json.dumps(item, sort_keys=True)
@@ -130,15 +142,19 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state", type=Path, required=True,
                         help="persistent operator-only JSON state; never put on installed nodes")
-    parser.add_argument("--max-apps", type=int, default=4,
-                        help="bounded sources per scheduled run (default: 4)")
+    parser.add_argument("--max-apps", type=int,
+                        help="sources per run; default all with GitHub token, four otherwise")
     parser.add_argument("--interval-minutes", type=int,
                         help="run continuously at this cadence under an operator supervisor (minimum 60)")
     parser.add_argument("--offline", action="store_true",
                         help="validate source coverage without network or state writes")
     args = parser.parse_args()
-    if not 1 <= args.max_apps <= 10:
-        parser.error("--max-apps must be between 1 and 10")
+    has_token = bool(os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN"))
+    max_apps = args.max_apps if args.max_apps is not None else (100 if has_token or args.offline else 4)
+    if not 1 <= max_apps <= 100:
+        parser.error("--max-apps must be between 1 and 100")
+    if not has_token and not args.offline and max_apps > 4:
+        parser.error("unauthenticated scans are limited to four sources per hour")
     if args.interval_minutes is not None and not 60 <= args.interval_minutes <= 1440:
         parser.error("--interval-minutes must be between 60 and 1440")
     while True:
@@ -146,13 +162,15 @@ def main() -> int:
         if previous and previous.get("version") != 1:
             parser.error("unknown state version; preserve it for review")
         pins = checker.load_apps([])
-        state, notices = discover(pins, previous, args.max_apps, offline=args.offline)
+        state, notices = discover(pins, previous, max_apps, offline=args.offline)
         if not args.offline:
             write_state(args.state, state)
         print(json.dumps({"notices": notices, "pending_review": len(state["pending_review"]),
-                          "scanned": min(args.max_apps, sum(
+                          "scanned": min(max_apps, sum(
                               pin.upstream.get("kind") in SUPPORTED and valid_repo(str(pin.upstream.get("repo", "")))
                               for pin in pins)),
+                          "mode": "offline" if args.offline else "authenticated_full_cycle" if has_token else "degraded_no_github_token",
+                          "degraded_sources": state["degraded_sources"],
                           "installable_updates": "signed_catalog_only", "offline": args.offline}, sort_keys=True), flush=True)
         if args.interval_minutes is None:
             break

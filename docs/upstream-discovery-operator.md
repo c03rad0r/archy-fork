@@ -10,8 +10,12 @@ hourly. Leave them disabled until the combined source is reviewed and the
 operator has configured the private environment file with an absolute
 `ARCHY_UPSTREAM_WATCHER` path in that full checkout. Alternatively,
 `--interval-minutes 60` runs the same scan under an existing supervisor.
-Each scan checks at most four explicit `app.upstream` sources by default and
-rotates through the remaining apps on later scans. `internal` and `manual`
+With an authenticated operator GitHub token, each hourly run checks every
+eligible explicit `app.upstream` source with at most four concurrent requests;
+the current source has 58 eligible feeds. Without a token, each run checks at
+most four sources and prints `degraded_no_github_token`, so reduced coverage is
+visible. Individual source or rate-limit failures appear in
+`degraded_sources` without erasing prior observations. `internal` and `manual`
 sources are excluded.
 
 The JSON output contains only newly observed release tags and published GitHub

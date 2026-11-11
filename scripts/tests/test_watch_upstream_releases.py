@@ -1,8 +1,11 @@
 """Operator-side discovery reports new evidence without making it installable."""
 
 import importlib.util
+import io
 import json
+import os
 import stat
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -87,6 +90,53 @@ class UpstreamWatchTest(unittest.TestCase):
         self.assertEqual(seen, [True])
         self.assertEqual(notices, [])
         self.assertEqual(state["cursor"], 0)
+
+    def test_authenticated_full_cycle_covers_all_58_in_one_run(self):
+        pins = [pin(f"app-{index:02}") for index in range(58)]
+        seen = []
+        def release(item, offline):
+            self.assertFalse(offline)
+            seen.append(item.app_id)
+            return {"status": "CURRENT", "latest": "1.0.0", "shipped": "1.0.0"}
+        state, notices = watch.discover(pins, {}, 100, release, lambda _: set())
+        self.assertEqual(len(seen), 58)
+        self.assertEqual(set(seen), {item.app_id for item in pins})
+        self.assertEqual(state["cursor"], 0)
+        self.assertEqual(len(state["apps"]), 58)
+        self.assertEqual(notices, [])
+
+    def test_rate_limit_preserves_prior_observation_and_marks_degraded(self):
+        previous = {"apps": {"one": {"release": "1.0.0", "advisories": ["GHSA-abcd-1234-efgh"]}}}
+        def unavailable(_repo):
+            raise watch.checker.RateLimited("rate limited")
+        state, notices = watch.discover([pin("one")], previous, 100,
+                                        lambda *_: {"status": "RATE-LIMITED", "latest": "", "shipped": "1.0.0"}, unavailable)
+        self.assertEqual(state["apps"]["one"], previous["apps"]["one"])
+        self.assertEqual(notices, [])
+        self.assertEqual({row["reason"] for row in state["degraded_sources"]},
+                         {"release_source_unavailable", "advisory_source_unavailable"})
+
+    def test_default_mode_is_explicitly_degraded_without_token_and_full_with_token(self):
+        pins = [pin(f"app-{index:02}") for index in range(58)]
+        def exercise(token):
+            seen = []
+            def fake_discover(_pins, _previous, max_apps, **_kwargs):
+                seen.append(max_apps)
+                return {"pending_review": [], "degraded_sources": []}, []
+            with tempfile.TemporaryDirectory() as directory, patch.object(watch.checker, "load_apps", return_value=pins), \
+                 patch.object(watch, "discover", side_effect=fake_discover), patch.object(watch, "write_state"), \
+                 patch.object(sys, "argv", ["watch", "--state", str(Path(directory) / "state.json")]), \
+                 patch.dict(os.environ, {"GITHUB_TOKEN": token} if token else {}, clear=True), \
+                 patch.object(sys, "stdout", new_callable=io.StringIO) as output:
+                self.assertEqual(watch.main(), 0)
+                return seen, json.loads(output.getvalue())
+        limited, limited_output = exercise("")
+        full, full_output = exercise("test-token")
+        self.assertEqual(limited, [4])
+        self.assertEqual(limited_output["mode"], "degraded_no_github_token")
+        self.assertEqual(full, [100])
+        self.assertEqual(full_output["mode"], "authenticated_full_cycle")
+        self.assertEqual(full_output["scanned"], 58)
 
 
 if __name__ == "__main__":
