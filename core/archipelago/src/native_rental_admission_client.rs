@@ -6,7 +6,19 @@ use std::{
     io::Read,
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::Path,
+    time::Duration,
 };
+
+fn master_request_timeout(source: bool) -> Duration {
+    if source {
+        // A full saved master can take minutes to transfer and verify.
+        Duration::from_secs(600)
+    } else {
+        // Resolve returns a small signed descriptor. Do not hold the publish
+        // dialog for the source-transfer timeout if its service stops answering.
+        Duration::from_secs(15)
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -156,12 +168,22 @@ impl AdmissionConfig {
         source: bool,
         request: &[u8],
     ) -> Result<reqwest::Response> {
+        self.master_request_with_timeout(source, request, master_request_timeout(source))
+            .await
+    }
+
+    async fn master_request_with_timeout(
+        &self,
+        source: bool,
+        request: &[u8],
+        timeout: Duration,
+    ) -> Result<reqwest::Response> {
         anyhow::ensure!(request.len() <= 16 * 1024, "Master request too large");
         let client = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(std::time::Duration::from_secs(5))
-            .timeout(std::time::Duration::from_secs(600))
+            .timeout(timeout)
             .build()?;
         let path = if source {
             "/archipelago/app-master-v2/source"
@@ -173,11 +195,55 @@ impl AdmissionConfig {
             .header("Content-Type", "application/json")
             .body(request.to_vec())
             .send()
-            .await?;
+            .await
+            .map_err(|error| {
+                if !source && error.is_timeout() {
+                    anyhow::anyhow!("Saved master verification timed out. Retry this exact master; no registration was started.")
+                } else {
+                    error.into()
+                }
+            })?;
         anyhow::ensure!(
             response.status() == reqwest::StatusCode::CREATED,
             "Return to master review"
         );
         Ok(response)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_timeout_does_not_shorten_source_transfer() {
+        assert_eq!(master_request_timeout(false), Duration::from_secs(15));
+        assert_eq!(master_request_timeout(true), Duration::from_secs(600));
+    }
+
+    #[tokio::test]
+    async fn stalled_read_only_resolve_fails_with_retryable_error() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let _hold_open = socket;
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        });
+        let config = AdmissionConfig {
+            version: 1,
+            node_did: String::new(),
+            app_audience: String::new(),
+            base_url: format!("http://{address}/"),
+            service_public_key: String::new(),
+        };
+        let error = config
+            .master_request_with_timeout(false, b"{}", Duration::from_millis(75))
+            .await
+            .expect_err("silent service must time out");
+        assert!(error
+            .to_string()
+            .contains("Saved master verification timed out"));
+        server.await.unwrap();
     }
 }

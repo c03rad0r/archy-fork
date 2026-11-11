@@ -353,7 +353,11 @@ pub(crate) async fn resolve(
     let (request, hash) = request(identity, pin, owner, producer, asset, None, now)?;
     let mut response = config.master_request(false, &request).await?;
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await? {
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .context("Saved master verification did not finish. Retry this exact master; no registration was started.")?
+    {
         anyhow::ensure!(
             bytes.len() + chunk.len() <= 16 * 1024,
             "Master response too large"
