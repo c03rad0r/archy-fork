@@ -7174,6 +7174,7 @@ mod tests {
                     .get(name)
                     .cloned()
                     .unwrap_or_else(|| "test-image".to_string()),
+                image_id: None,
                 created: "now".to_string(),
                 ports: vec![],
                 lan_address: None,
@@ -7199,6 +7200,7 @@ mod tests {
                     exit_code: None,
                     started_at: None,
                     image: "test-image".to_string(),
+                    image_id: None,
                     created: "now".to_string(),
                     ports: vec![],
                     lan_address: None,
@@ -9605,6 +9607,7 @@ app:
             health: None,
             exit_code: None,
             image: "bitcoin:1".into(),
+            image_id: None,
             created: "created-1".into(),
             ports: vec![],
             lan_address: None,

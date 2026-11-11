@@ -37,6 +37,9 @@ pub struct ContainerStatus {
     pub exit_code: Option<i32>,
     pub started_at: Option<String>,
     pub image: String,
+    /// Immutable image identity from Podman; absent on older runtimes.
+    #[serde(default)]
+    pub image_id: Option<String>,
     pub created: String,
     pub ports: Vec<String>,
     pub lan_address: Option<String>,
@@ -614,6 +617,7 @@ impl PodmanClient {
                 .or_else(|| data["Config"]["Image"].as_str())
                 .unwrap_or("")
                 .to_string(),
+            image_id: data["Image"].as_str().map(str::to_owned),
             created: data["Created"].as_str().unwrap_or("").to_string(),
             ports,
             lan_address,
@@ -713,6 +717,7 @@ impl PodmanClient {
                 exit_code,
                 started_at,
                 image: c["Image"].as_str().unwrap_or("").to_string(),
+                image_id: c["ImageID"].as_str().map(str::to_owned),
                 created: c["Created"].as_str().unwrap_or("").to_string(),
                 ports,
                 lan_address,
