@@ -480,6 +480,10 @@ export function useRentalPurchaseBridge(context: FrameContext) {
     }
     const originalPayment = originalPayments.get(signed.eventId)
     const originalState = originalStates.get(signed.eventId)
+    // An expired, settled viewing period is a finished purchase. Its next
+    // viewing period needs a new consent and may use another offered rail.
+    const freshRenewal = event.data.renewExpired === true && originalState === 'expired'
+      && !!originalPayment?.settledOperation
     const switchingExternalReceive = originalState === 'recovery'
       && originalPayment?.method.startsWith('external-') === true
       && requestedMethod?.startsWith('external-') === true
@@ -493,27 +497,28 @@ export function useRentalPurchaseBridge(context: FrameContext) {
       return
     }
 
-    if (originalPayment && requestedMethod !== undefined && requestedMethod !== originalPayment.method && !switchingExternalReceive
-      && (!originalPayment.settledOperation || event.data.renewExpired === true)) {
+    if (originalPayment && requestedMethod !== undefined && requestedMethod !== originalPayment.method
+      && !switchingExternalReceive && !freshRenewal) {
       (event.source as Window).postMessage({type:'archipelago-rental-response',id,
         error:'An earlier payment uses a different wallet. Check that payment before choosing another method. No new payment was started.'},event.origin)
       return
     }
     const item: Pending = { source: event.source as Window, origin: event.origin, id, offer: signed, renewExpired: event.data.renewExpired === true }
     pending = item
+    const reusingOriginal = !!originalPayment && !switchingExternalReceive && !freshRenewal
     externalCheckRequested.value = false
     externalCheckInFlight.value = false
     externalPaymentDeclared = false
     paymentMethod.value = requestedMethod ?? (signed.terms.paymentMethods.includes('cashu') ? 'cashu' : signed.terms.paymentMethods.includes('lightning') ? 'lightning' : 'onchain')
-    if (originalPayment && !switchingExternalReceive) {
+    if (reusingOriginal && originalPayment) {
       paymentMethod.value = originalPayment.method
       // A verified paid viewing window resumes the original operation without
       // a new debit allowance or preparation retry. Explicit renewal stays a
       // separate quote/consent flow after the expiry check below.
       if (!item.renewExpired) item.approvedOperation = originalPayment.settledOperation
     }
-    feeLimit.value = originalPayment?.feeLimit === undefined ? '' : String(originalPayment.feeLimit)
-    selectionLocked.value = !!originalPayment && !switchingExternalReceive
+    feeLimit.value = reusingOriginal && originalPayment?.feeLimit !== undefined ? String(originalPayment.feeLimit) : ''
+    selectionLocked.value = reusingOriginal
     stage('connecting')
     try {
       await installed(item)
@@ -526,9 +531,9 @@ export function useRentalPurchaseBridge(context: FrameContext) {
       if (document.visibilityState === 'hidden') throw new Error('Rental confirmation is unavailable while the node window is hidden. Reopen the app from your node dashboard.')
       if (document.fullscreenElement) await document.exitFullscreen()
       if (!current(item)) return
-      request.value = originalPayment && !switchingExternalReceive ? null : item.offer; phase.value = 'review'
+      request.value = reusingOriginal ? null : item.offer; phase.value = 'review'
       stage('awaiting-approval')
-      if (originalPayment && !switchingExternalReceive || (paymentMethod.value === 'cashu' && (requestedMethod === 'cashu' || signed.terms.paymentMethods.length === 1))) await run(false)
+      if (reusingOriginal || (paymentMethod.value === 'cashu' && (requestedMethod === 'cashu' || signed.terms.paymentMethods.length === 1))) await run(false)
     }
     catch (cause) { reply(item, undefined, String(cause)); if (pending === item) pending = null }
   }

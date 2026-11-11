@@ -405,6 +405,22 @@ describe('native rental confirmation', () => {
   expect(call.params.consent).toBeUndefined()
   expect(call.params).toMatchObject({content_id:offer.terms.contentId,expected_price_sats:offer.terms.priceSats,expected_viewing_seconds:offer.terms.viewingSeconds})
  })
+ it('allows a new Lightning choice after a settled Cashu viewing period expired', async()=>{
+  const f=fixture()
+  rpc.call.mockImplementation(async ({method})=>method==='media.registration.context'?installed:
+    method==='content.native-rental-inspect'?{state:'expired',operation_id:quote.operation_id,started_at:1000,expires_at:4600,payment_method:'cashu',payment_origin:'node'}:quote)
+  await f.bridge.handle({data:{type:'archipelago-rental-request',id:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',action:'inspect',offer},origin:'https://node.test:7778',source:f.child} as unknown as MessageEvent)
+  expect(f.child.postMessage.mock.lastCall![0].result.state).toBe('expired')
+  await f.bridge.handle({data:{type:'archipelago-rental-request',playbackProtocol:2,id:'cccccccc-cccc-4ccc-8ccc-cccccccccccc',offer,renewExpired:true,paymentMethod:'lightning'},origin:'https://node.test:7778',source:f.child} as unknown as MessageEvent)
+  expect(f.bridge.paymentMethod.value).toBe('lightning')
+  expect(f.bridge.selectionLocked.value).toBe(false)
+  expect(f.bridge.request.value?.eventId).toBe(offer.eventId)
+  expect(rpc.call.mock.calls.some(([v])=>v.method==='content.native-rental-checkout')).toBe(false)
+  f.bridge.setFeeLimit('0'); await f.bridge.review()
+  const checkout=rpc.call.mock.calls.find(([v])=>v.method==='content.native-rental-checkout')![0]
+  expect(checkout.params).toMatchObject({payment_method:'lightning',renew_expired:true,fee_limit_sats:0})
+  expect(checkout.params.consent).toBeUndefined()
+ })
  it('does not dispatch after closing during installation validation', async()=>{
   const f=fixture(); await f.send(); let release!:(value:unknown)=>void
   rpc.call.mockImplementationOnce(()=>new Promise(resolve=>{release=resolve}))
