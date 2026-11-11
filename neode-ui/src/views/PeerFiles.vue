@@ -311,7 +311,7 @@
               </button>
 
               <button
-                v-if="acceptsMethod(payItem.access, 'lightning') || acceptsMethod(payItem.access, 'onchain')"
+                v-if="acceptsMethod(payItem.access, 'lightning') || canOfferOnchain(payItem.access)"
                 class="w-full glass-button px-4 py-3 rounded-xl flex items-center justify-start gap-3 text-left"
                 :disabled="paymentActionBusy"
                 @click="openQrPay"
@@ -326,9 +326,9 @@
               </button>
 
               <button
-                v-if="acceptsMethod(payItem.access, 'onchain')"
+                v-if="canOfferOnchain(payItem.access)"
                 class="w-full glass-button px-4 py-3 rounded-xl flex items-center justify-start gap-3 text-left"
-                :disabled="paymentActionBusy || getItemPrice(payItem.access) < 546"
+                :disabled="paymentActionBusy"
                 @click="payOnchain"
               >
                 <svg class="w-6 h-6 text-orange-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -340,7 +340,7 @@
                 </span>
               </button>
 
-              <label v-if="acceptsMethod(payItem.access, 'onchain') && !(onchainAttempt?.plan_sha256 || onchainAttempt?.template_sha256)" class="block text-sm text-white/70">Maximum network fee (sats)
+              <label v-if="canOfferOnchain(payItem.access) && !(onchainAttempt?.plan_sha256 || onchainAttempt?.template_sha256)" class="block text-sm text-white/70">Maximum network fee (sats)
                 <input v-model="onchainFeeCap" type="number" min="1" step="1" class="mt-1 w-full min-h-11 rounded-xl bg-white/10 px-3" :disabled="paymentActionBusy" />
               </label>
               <p v-if="(onchainAttempt?.plan_sha256 || onchainAttempt?.template_sha256)" class="text-sm text-white/70 break-words">Original Bitcoin payment: {{ onchainAttempt.price_sats }} sats + {{ onchainAttempt.fee_sats }} sats network fee · {{ onchainAttempt.network }}. Confirming resumes this same funding plan; the seller address is allocated only after Pay.</p>
@@ -404,12 +404,12 @@
             </div>
 
             <!-- Step 2: pay from another wallet — tabbed QR (on-chain default) -->
-            <div v-else class="rounded-2xl border border-white/10 bg-white/[.03] p-4 text-center">
+            <div v-else class="text-center">
               <!-- Method tabs, styled like the wallet Send/Receive modal;
                    only tabs the seller accepts are shown -->
               <div class="payment-qr-tabs flex gap-1 mb-4 p-1 bg-white/5 rounded-lg">
                 <button
-                  v-for="m in (['onchain', 'lightning'] as const).filter(m => acceptsMethod(payItem!.access, m))"
+                  v-for="m in (['onchain', 'lightning'] as const).filter(m => m === 'onchain' ? canOfferOnchain(payItem!.access) : acceptsMethod(payItem!.access, m))"
                   :key="m"
                   @click="selectQrTab(m)"
                   class="flex-1 px-2 py-1.5 rounded text-xs font-medium transition-colors"
@@ -438,7 +438,6 @@
                     <code class="mt-2 block break-all font-mono text-sm text-white/75">{{ onchainData.address }}</code>
                     <button class="mt-2 min-h-11 text-sm text-orange-300" @click="copyOnchain">{{ onchainCopied ? 'Copied' : 'Copy' }}</button>
                   </div>
-                  <p class="mt-3 text-xs text-white/50">Send this address from your wallet. You can close this window when you are done.</p>
                 </div>
                 <p v-if="onchainError" class="text-sm text-red-400 mt-3">{{ onchainError }}</p>
               </div>
@@ -461,29 +460,33 @@
                   </div>
                   <div class="rounded-xl border border-white/10 p-3 text-left">
                     <p class="text-xs uppercase tracking-wider text-white/45">Lightning invoice</p>
-                    <code class="mt-2 block break-all font-mono text-sm text-white/75">{{ invoiceData.bolt11 }}</code>
-                    <button class="mt-2 min-h-11 text-sm text-orange-300" @click="copyInvoice">{{ invoiceCopied ? 'Copied' : 'Copy' }}</button>
+                    <div class="mt-2 flex min-w-0 items-center gap-2">
+                      <code class="min-w-0 flex-1 truncate font-mono text-sm text-white/75" :title="invoiceExpanded ? undefined : 'Expand to read the full invoice'">{{ invoiceData.bolt11 }}</code>
+                      <button type="button" class="min-h-11 shrink-0 text-sm text-orange-300" @click="copyInvoice">{{ invoiceCopied ? 'Copied' : 'Copy' }}</button>
+                    </div>
+                    <button type="button" class="mt-1 min-h-11 text-xs text-white/60" :aria-expanded="invoiceExpanded" @click="invoiceExpanded = !invoiceExpanded">{{ invoiceExpanded ? 'Hide full invoice' : 'Show full invoice' }}</button>
+                    <code v-if="invoiceExpanded" class="block break-all font-mono text-xs text-white/75">{{ invoiceData.bolt11 }}</code>
                   </div>
-                  <p class="mt-3 text-xs text-white/50">Pay this invoice from your wallet. You can close this window when you are done.</p>
                 </div>
                 <p v-if="invoiceError" class="text-sm text-red-400 mt-3">{{ invoiceError }}</p>
                 <button v-if="invoiceError && !invoiceWaiting && !invoiceData" type="button" class="glass-button min-h-11 w-full mt-3 rounded-lg" :disabled="paymentActionBusy" @click="payWithInvoice">Try again</button>
               </div>
 
-              <div class="sticky bottom-0 z-10 -mx-4 mt-4 flex gap-2 bg-black/95 px-4 py-2 backdrop-blur-sm">
+              <div class="sticky bottom-0 z-10 mt-4 grid grid-cols-3 gap-2 bg-black/95 py-2 backdrop-blur-sm">
                 <button
-                  v-if="qrTab === 'lightning' ? !!invoiceData : !!onchainData"
-                  class="flex-1 min-h-11 rounded-xl bg-white px-2 py-2 text-xs font-semibold text-black"
-                  :disabled="externalChecking"
-                  @click="checkExternalPayment"
-                >{{ externalChecking ? 'Checking…' : "I've sent payment" }}</button>
-                <button
-                  class="flex-1 min-h-11 rounded-xl bg-white px-4 py-2 text-sm font-semibold text-black"
+                  class="min-h-11 rounded-xl bg-white px-2 py-2 text-sm font-semibold text-black"
                   @click="backToPaymentChoices"
                 >
                   Back
                 </button>
-                <button class="flex-1 glass-button min-h-11 px-4 py-2 rounded-xl text-sm" @click="closePayModal">Cancel</button>
+                <button
+                  v-if="qrTab === 'lightning' ? !!invoiceData : !!onchainData"
+                  class="min-h-11 rounded-xl bg-white px-2 py-2 text-xs font-semibold text-black"
+                  :disabled="externalChecking"
+                  @click="checkExternalPayment"
+                >{{ externalChecking ? 'Checking…' : "I've sent payment" }}</button>
+                <span v-else></span>
+                <button class="glass-button min-h-11 px-2 py-2 rounded-xl text-sm" @click="closePayModal">Cancel</button>
               </div>
             </div>
             </template>
@@ -956,6 +959,7 @@ const invoiceWaiting = ref(false)
 const externalChecking = ref(false)
 const invoiceError = ref('')
 const invoiceCopied = ref(false)
+const invoiceExpanded = ref(false)
 const invoiceOperationId = ref<string | null>(null)
 const invoiceOperationExternalExposure = ref(false)
 // On-chain QR (pay the seller's address from any external wallet).
@@ -972,6 +976,9 @@ const lnError = ref('')
 type LightningReceipt = { operation_id?: string; external_exposure?: boolean; origin?: 'native' | 'external'; bolt11?: string; payment_hash: string; price_sats: number; state?: 'pending' | 'succeeded' | 'failed'; failure_reason?: string }
 const lnReceipt = ref<LightningReceipt | null>(null)
 const lnReceiptReadError = ref(false)
+const savedLightningAction = (receipt: LightningReceipt) => receipt.external_exposure === true
+  ? 'This invoice belongs to your other wallet. Open that request, or choose another method if you have not paid it.'
+  : 'Your saved Lightning payment may still be processing. Reopen this file to check the same attempt before paying again.'
 const canRetryNative = computed(()=>Boolean(lnReceipt.value?.operation_id && lnReceipt.value.state==='failed' && lnReceipt.value.origin==='native' && lnReceipt.value.external_exposure===false))
 const hasBlockingLightningReceipt = computed(() => lnReceiptReadError.value || Boolean(lnReceipt.value && lnReceipt.value.state !== 'failed'))
 const hasBlockingLightningForCashu = computed(() => hasBlockingLightningReceipt.value && !(
@@ -1232,6 +1239,12 @@ function getItemPrice(access: CatalogItem['access']): number {
   return 0
 }
 
+// The native seller rejects outputs below its 546-sat dust floor before an
+// on-chain offer exists. Keep smaller prices on the seller's other rails.
+function canOfferOnchain(access: CatalogItem['access']): boolean {
+  return acceptsMethod(access, 'onchain') && getItemPrice(access) >= 546
+}
+
 /** Payment methods the seller accepts for this item. Missing/empty = all
  *  (items shared before sellers could restrict methods). */
 function acceptsMethod(access: CatalogItem['access'], method: string): boolean {
@@ -1307,6 +1320,7 @@ function openPayModal(item: CatalogItem) {
   externalChecking.value = false
   invoiceError.value = ''
   invoiceCopied.value = false
+  invoiceExpanded.value = false
   invoiceOperationId.value = null
   invoiceOperationExternalExposure.value = false
   onchainAttempt.value = null
@@ -1373,7 +1387,7 @@ function openQrPay() {
   externalChecking.value = false
   onchainError.value = ''
   // Start on the first tab the seller actually accepts.
-  if (payItem.value && (!acceptsMethod(payItem.value.access, 'onchain') || getItemPrice(payItem.value.access) < 546)) {
+  if (payItem.value && !canOfferOnchain(payItem.value.access)) {
     qrTab.value = 'lightning'
     if (!invoiceData.value) payWithInvoice()
   } else {
@@ -1842,13 +1856,13 @@ async function payWithLightning() {
         // remain pending when seller status is unavailable or ambiguous.
         const retained = readReceipt(onion, item.id)
         if (retained?.state !== 'succeeded') {
-          if (selected()) lnError.value = 'Payment pending.'
+          if (selected()) lnError.value = savedLightningAction(inv)
           return
         }
         inv = retained
       }
       if (state === 'pending' && inv.state !== 'succeeded' && (!inv.operation_id || inv.external_exposure)) {
-        if (selected()) lnError.value = 'Payment pending.'
+        if (selected()) lnError.value = savedLightningAction(inv)
         return
       }
     }
@@ -1871,7 +1885,7 @@ async function payWithLightning() {
       if(!selected())return
       const pay=await rpcClient.call<{status:string;failure_reason?:string}>({method:'content.invoice-pay',params:{onion,content_id:item.id,operation_id:inv.operation_id},timeout:120000,maxRetries:1})
       if(pay.status==='failed' && inv.external_exposure===false){keepFailedLightningAttempt(onion,item.id,inv,pay.failure_reason||'Payment failed',selected);return}
-      if(pay.status!=='succeeded'){if(selected())lnError.value='Payment is processing…';return}
+      if(pay.status!=='succeeded'){if(selected())lnError.value='Your node Lightning payment is processing. Reopen this file to check the same attempt before paying again.';return}
       inv={...inv,state:'succeeded'};keepReceipt(onion,item.id,inv,selected)
     }
     const dl = await invoiceCustomerRpc<{ data?: string; owned?: boolean; owned_content_id?: string; mime_type?: string; error?: string }>({

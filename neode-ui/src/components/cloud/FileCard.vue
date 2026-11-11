@@ -37,6 +37,7 @@
       </p>
       <!-- Type badge -->
       <div class="flex items-center gap-1.5 mt-1.5">
+        <span v-if="priceSats" class="cloud-file-badge bg-orange-500/15 text-orange-300">Paid · {{ priceSats.toLocaleString() }} sats</span>
         <span class="cloud-file-badge" :class="badgeClass">
           {{ badgeLabel }}
         </span>
@@ -66,6 +67,7 @@ import { useFileType, formatSize, formatDate } from '@/composables/useFileType'
 
 const props = defineProps<{
   item: FileBrowserItem
+  priceSats?: number
 }>()
 
 const emit = defineEmits<{

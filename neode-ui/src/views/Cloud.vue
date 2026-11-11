@@ -95,6 +95,7 @@
             <FileCard
               v-if="r.item"
               :item="r.item"
+              :price-sats="priceFor(r.item)"
               @delete="handleDelete"
               @share="handleShare"
               @play="handlePlay"
@@ -144,6 +145,7 @@
           v-for="item in filteredMyFiles"
           :key="item.path"
           :item="item"
+          :price-sats="priceFor(item)"
           @delete="handleDelete"
           @share="handleShare"
           @play="handlePlay"
@@ -470,7 +472,7 @@
       :filepath="shareTarget.path"
       :is-dir="shareTarget.isDir"
       @close="shareTarget = null"
-      @saved="shareTarget = null"
+      @saved="shareTarget = null; refreshSharePrices()"
     />
 
     <!-- Media viewer for own files -->
@@ -508,6 +510,7 @@ import { rememberRecentFile } from '@/composables/useRecentFiles'
 import { useCloudScrollMemory } from '@/composables/useCloudScrollMemory'
 import { useStickyAppsHeader } from '@/composables/useStickyAppsHeader'
 import { computed, ref, watch, onActivated, onMounted, onUnmounted } from 'vue'
+import { useOwnedSharePrices } from '@/composables/useOwnedSharePrices'
 import { useRouter, useRoute, RouterLink } from 'vue-router'
 import { cloudSelection } from './federation/connectionNavigation'
 import { useAppStore } from '../stores/app'
@@ -536,6 +539,8 @@ const router = useRouter()
 const route = useRoute()
 const store = useAppStore()
 const cloudStore = useCloudStore()
+const { priceFor, refresh: refreshSharePrices } = useOwnedSharePrices()
+void refreshSharePrices()
 const resources = useResourcesStore()
 const audioPlayer = useAudioPlayer()
 

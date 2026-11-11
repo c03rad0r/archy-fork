@@ -67,6 +67,7 @@
 
       <!-- Badge at top-right -->
       <div class="cloud-grid-card-badges">
+        <span v-if="priceSats" class="cloud-grid-card-badge bg-orange-500/20 text-orange-200">Paid · {{ priceSats.toLocaleString() }} sats</span>
         <span class="cloud-grid-card-badge" :class="badgeClass">
           {{ badgeLabel }}
         </span>
@@ -96,6 +97,7 @@ import { useAudioPlayer } from '@/composables/useAudioPlayer'
 
 const props = defineProps<{
   item: FileBrowserItem
+  priceSats?: number
 }>()
 
 const emit = defineEmits<{
