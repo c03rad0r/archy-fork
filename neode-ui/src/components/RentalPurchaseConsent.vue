@@ -2,8 +2,8 @@
   <div v-if="request" class="absolute inset-0 z-40 m-0 h-full w-full bg-black/80 p-3 text-white backdrop-blur-sm">
   <div v-if="request" class="flex h-full items-center justify-center">
     <section ref="modal" role="dialog" aria-modal="true" aria-label="Confirm video rental" :aria-busy="busy" class="rental-payment-dialog" :class="{ 'rental-payment-dialog-quote': quote?.invoice || quote?.address }">
-      <header class="flex items-start gap-3">
-        <div class="min-w-0 flex-1"><h2 class="mt-2 break-words text-2xl font-bold">{{ request.title }}</h2></div>
+      <header class="rental-payment-header">
+        <div class="min-w-0"><h2 class="break-words text-2xl font-bold">{{ request.title }}</h2></div>
         <button type="button" aria-label="Close rental" class="rental-payment-close" @click="$emit('cancel')">✕</button>
       </header>
       <p v-if="quote?.invoice || quote?.address" class="rental-payment-viewing-term text-sm text-white/60">{{ request.terms.viewingSeconds % 60 === 0 ? `${request.terms.viewingSeconds / 60} minutes` : `${request.terms.viewingSeconds} seconds` }} from Start viewing</p>
@@ -123,17 +123,18 @@ const busy = computed(() => props.phase === 'preparing' || props.phase === 'load
 <style scoped>
 /* Shared visual language with IndeeHub's approved node-rental-dialog and
    PreviewPaymentDetails. Payment authority remains in this trusted frame. */
-.rental-payment-dialog { position:relative; width:min(520px,100%); max-height:92%; overflow-y:auto; padding:28px; color:#fff; background:rgba(0,0,0,.92); border:1px solid rgba(255,255,255,.08); border-radius:24px; box-shadow:0 24px 80px rgba(0,0,0,.55); }
+.rental-payment-dialog { --rental-payment-inset:28px; position:relative; width:min(520px,100%); max-height:92%; overflow-y:auto; padding:var(--rental-payment-inset); color:#fff; background:rgba(0,0,0,.92); border:1px solid rgba(255,255,255,.08); border-radius:24px; box-shadow:0 24px 80px rgba(0,0,0,.55); }
+.rental-payment-header { display:grid; grid-template-columns:minmax(0,1fr) 46px; align-items:start; gap:12px; }
+.rental-payment-header h2 { overflow-wrap:anywhere; }
 .rental-payment-close { display:grid; place-items:center; flex-shrink:0; width:46px; height:46px; color:rgba(255,255,255,.82); background:rgba(0,0,0,.72); border:1px solid rgba(255,255,255,.14); border-radius:50%; }
 .rental-payment-primary { background:#fff; color:#111; }
 .rental-payment-secondary { color:rgba(255,255,255,.7); border:1px solid rgba(255,255,255,.15); }
-.rental-payment-dialog-quote header { position:sticky; top:-28px; z-index:2; padding:12px 0; background:rgba(0,0,0,.97); }
+.rental-payment-dialog-quote header { position:sticky; top:var(--rental-payment-inset); z-index:2; padding:0 0 12px; background:rgba(0,0,0,.97); }
 .rental-payment-footer-quote { position:sticky; bottom:-28px; z-index:2; display:flex; flex-direction:column; gap:8px; padding:12px 0; background:rgba(0,0,0,.97); }
 .rental-payment-footer-actions { display:flex; gap:8px; }
 @media(max-width:420px) {
-  .rental-payment-dialog { padding:20px; }
-  .rental-payment-dialog-quote { max-height:calc(100dvh - 140px); padding:16px; }
-  .rental-payment-dialog-quote header { top:-16px; }
+  .rental-payment-dialog { --rental-payment-inset:20px; }
+  .rental-payment-dialog-quote { --rental-payment-inset:16px; max-height:calc(100dvh - 140px); }
   .rental-payment-footer-quote { bottom:0; padding:8px 0 max(12px,env(safe-area-inset-bottom)); }
   .rental-payment-dialog-quote h2 { font-size:1.25rem; line-height:1.35; }
   .rental-payment-dialog-quote img[alt$="QR code"] { width:160px; height:160px; margin:12px auto; }
@@ -142,9 +143,9 @@ const busy = computed(() => props.phase === 'preparing' || props.phase === 'load
   .rental-payment-viewing-term { margin-bottom:8px; }
 }
 @media(max-width:360px) and (max-height:650px) {
-  .rental-payment-dialog-quote { max-height:calc(100dvh - 168px); padding:10px; }
-  .rental-payment-dialog-quote header { top:-10px; padding:2px 0; }
-  .rental-payment-dialog-quote h2 { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:1; overflow:hidden; margin-top:0; font-size:1rem; line-height:1.25rem; }
+  .rental-payment-dialog-quote { --rental-payment-inset:10px; max-height:calc(100dvh - 168px); }
+  .rental-payment-dialog-quote header { padding-bottom:2px; }
+  .rental-payment-dialog-quote h2 { font-size:1rem; line-height:1.25rem; }
   .rental-payment-viewing-term { margin-bottom:0; line-height:1rem; }
   .rental-payment-dialog-quote img[alt$="QR code"] { width:128px; height:128px; margin:4px auto; padding:6px; }
   .rental-payment-dialog-quote .rental-payment-quote-body { padding:6px; }

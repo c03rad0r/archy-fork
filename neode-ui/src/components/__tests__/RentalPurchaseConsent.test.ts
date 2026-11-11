@@ -5,6 +5,15 @@ beforeEach(()=>{
  HTMLDialogElement.prototype.showModal=vi.fn(function(this:HTMLDialogElement){this.open=true})
  HTMLDialogElement.prototype.close=vi.fn(function(this:HTMLDialogElement){this.open=false})
 })
+it('keeps a long title and Close in separate header slots for short phones',()=>{
+ const title='PUBLIC DISPOSABLE TEST IH-HR-PILOT-YY-01 600sat with a long wrapped title'
+ const wrapper=mount(RentalPurchaseConsent,{props:{request:{title,terms:{priceSats:600,viewingSeconds:300,paymentMethods:['lightning','onchain']}} as any,quote:{state:'external_payment_required',rail:'lightning',invoice:'lnbcfixture',price_sats:600},phase:'external',error:'',paymentMethod:'external-lightning'}})
+ const header=wrapper.get('.rental-payment-header')
+ expect(header.get('h2').text()).toBe(title)
+ expect(header.get('button[aria-label="Close rental"]').exists()).toBe(true)
+ expect(header.element.children[0]?.contains(header.get('button[aria-label="Close rental"]').element)).toBe(false)
+ wrapper.unmount()
+})
 it('shows the total in a modal dialog and emits approval only from its explicit Pay button', async()=>{
  const wrapper=mount(RentalPurchaseConsent,{props:{request:{title:'Film',terms:{priceSats:8,viewingSeconds:3600,paymentMethods:['cashu']}} as any,quote:{wallet_debit_sats:10,network:'mainnet'},phase:'confirm',error:'',paymentMethod:'cashu'}})
  expect(wrapper.find('dialog').exists()).toBe(false)
