@@ -42,6 +42,19 @@ beforeEach(() => {
   download.mockReset().mockResolvedValue({error:'Original payment is unresolved'})
 })
 describe('Lightning file delivery recovery', () => {
+  it('keeps the QR request and Copy in a scroll region separate from the fixed actions', async () => {
+    const { wrapper, vm } = await open()
+    vm.openQrPay()
+    await vi.waitFor(() => expect(wrapper.find('.payment-qr-footer').exists()).toBe(true))
+    const modal = wrapper.get('.payment-qr-modal')
+    const scroll = modal.get('.payment-qr-scroll')
+    const footer = modal.get('.payment-qr-footer')
+    expect(scroll.element.parentElement).toBe(footer.element.parentElement)
+    expect(scroll.element.contains(footer.element)).toBe(false)
+    expect(scroll.text()).toContain('Lightning invoice')
+    expect(footer.text()).toContain('Cancel')
+    wrapper.unmount()
+  })
   it('does not offer on-chain for a seller price below the native dust floor', async () => {
     const {wrapper,vm}=await open()
     expect(wrapper.text()).not.toContain('Pay with my node on-chain')
@@ -305,7 +318,7 @@ describe('Lightning file delivery recovery', () => {
       await flushPromises()
       expect(wrapper.find('code.truncate').text()).toBe('ln-test')
       expect(wrapper.findAll('button').filter(button => button.text() === 'Show full invoice')).toHaveLength(1)
-      const footer = wrapper.find('.sticky.grid.grid-cols-3')
+      const footer = wrapper.find('.payment-qr-footer')
       expect(footer.findAll('button').map(button => button.text())).toEqual(['Back', "I've sent payment", 'Cancel'])
       await wrapper.findAll('button').find(button => button.text() === 'Show full invoice')!.trigger('click')
       expect(wrapper.findAll('button').some(button => button.text() === 'Hide full invoice')).toBe(true)

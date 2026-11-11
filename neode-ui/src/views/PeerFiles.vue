@@ -242,7 +242,7 @@
           class="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
           @click.self="closePayModal"
         >
-          <div class="glass-card w-full max-w-md max-h-[calc(100dvh-2rem)] overflow-y-auto p-5 rounded-2xl relative">
+          <div class="glass-card w-full max-w-md max-h-[calc(100dvh-2rem)] overflow-y-auto p-5 rounded-2xl relative" :class="{ 'payment-qr-modal': payMode === 'qr' }">
             <button
               class="absolute top-1 right-1 min-h-11 min-w-11 flex items-center justify-center text-white/50 hover:text-white transition-colors"
               aria-label="Close payment"
@@ -404,7 +404,8 @@
             </div>
 
             <!-- Step 2: pay from another wallet — tabbed QR (on-chain default) -->
-            <div v-else class="text-center">
+            <div v-else class="payment-qr-layout text-center">
+              <div class="payment-qr-scroll">
               <!-- Method tabs, styled like the wallet Send/Receive modal;
                    only tabs the seller accepts are shown -->
               <div class="payment-qr-tabs flex gap-1 mb-4 p-1 bg-white/5 rounded-lg">
@@ -472,7 +473,8 @@
                 <button v-if="invoiceError && !invoiceWaiting && !invoiceData" type="button" class="glass-button min-h-11 w-full mt-3 rounded-lg" :disabled="paymentActionBusy" @click="payWithInvoice">Try again</button>
               </div>
 
-              <div class="sticky bottom-0 z-10 mt-4 grid grid-cols-3 gap-2 bg-black/95 py-2 backdrop-blur-sm">
+              </div>
+              <div class="payment-qr-footer z-10 grid grid-cols-3 gap-2 bg-black/95 py-2 backdrop-blur-sm">
                 <button
                   class="min-h-11 rounded-xl bg-white px-2 py-2 text-sm font-semibold text-black"
                   @click="backToPaymentChoices"
@@ -2156,6 +2158,32 @@ defineExpose({ loadCatalog })
 </script>
 
 <style scoped>
+.payment-qr-modal {
+  height: min(38rem, calc(100dvh - 2rem));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.payment-qr-modal > h3,
+.payment-qr-modal > .payment-file-name {
+  flex: none;
+}
+.payment-qr-layout {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+.payment-qr-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-bottom: 0.75rem;
+}
+.payment-qr-footer {
+  flex: none;
+}
 .fade-enter-active,
 .fade-leave-active {
   transition: opacity 0.2s ease;
