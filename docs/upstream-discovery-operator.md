@@ -1,11 +1,18 @@
 # Upstream discovery for operator review
 
-Run `scripts/watch-upstream-releases.py` on an operator machine with a private,
-persistent `--state` path. `--interval-minutes 60` runs its bounded scan hourly
-under a process supervisor; without that flag it makes one scan for an external
-scheduler. Each scan checks at most four explicit `app.upstream` sources by
-default and rotates through the remaining apps on later scans. `internal` and
-`manual` sources are excluded.
+Run `scripts/watch-upstream-releases.py` on an operator machine from a **full
+source checkout** with a private, persistent `--state` path. The sparse
+development worktree does not contain `apps/` and cannot discover manifests.
+`--offline` validates source coverage without network or state writes.
+
+The prepared user-service and timer in `scripts/systemd/` run one bounded scan
+hourly. Leave them disabled until the combined source is reviewed and the
+operator has configured the private environment file with an absolute
+`ARCHY_UPSTREAM_WATCHER` path in that full checkout. Alternatively,
+`--interval-minutes 60` runs the same scan under an existing supervisor.
+Each scan checks at most four explicit `app.upstream` sources by default and
+rotates through the remaining apps on later scans. `internal` and `manual`
+sources are excluded.
 
 The JSON output contains only newly observed release tags and published GitHub
 advisory IDs. The mode-0600 state file retains last-seen IDs and a durable

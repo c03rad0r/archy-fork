@@ -1,0 +1,11 @@
+[Unit]
+Description=Hourly upstream app review discovery
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=5m
+Persistent=true
+Unit=archipelago-upstream-discovery.service
+
+[Install]
+WantedBy=timers.target

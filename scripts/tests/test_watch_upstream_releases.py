@@ -77,6 +77,17 @@ class UpstreamWatchTest(unittest.TestCase):
         ]):
             self.assertEqual(watch.published_github_advisories("team/project"), {"GHSA-abcd-1234-efgh"})
 
+    def test_offline_scan_never_fetches_release_or_advisory(self):
+        seen = []
+        def check(_pin, offline):
+            seen.append(offline)
+            return {"status": "SKIPPED", "latest": "", "shipped": "1.0.0"}
+        state, notices = watch.discover([pin("one")], {}, 4, check,
+                                        lambda _: self.fail("offline advisory fetch"), offline=True)
+        self.assertEqual(seen, [True])
+        self.assertEqual(notices, [])
+        self.assertEqual(state["cursor"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

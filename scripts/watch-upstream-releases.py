@@ -57,6 +57,7 @@ def discover(
     pins: list[Any], previous: dict[str, Any], max_apps: int,
     check: Callable[[Any, bool], dict[str, Any]] = checker.check,
     advisories: Callable[[str], set[str]] = published_github_advisories,
+    offline: bool = False,
 ) -> tuple[dict[str, Any], list[dict[str, str]]]:
     """Advance a bounded round-robin scan and return newly seen review items."""
     eligible = sorted((pin for pin in pins
@@ -72,7 +73,7 @@ def discover(
     for offset in range(min(max_apps, len(eligible))):
         pin = eligible[(cursor + offset) % len(eligible)]
         record = dict(state["apps"].get(pin.app_id, {}))
-        row = check(pin, False)
+        row = check(pin, offline)
         latest, shipped = row.get("latest", ""), row.get("shipped", "")
         if (row.get("status") in {"BEHIND", "UNCOMPARABLE"}
                 and isinstance(latest, str) and TAG.fullmatch(latest)
@@ -82,7 +83,7 @@ def discover(
                             "status": row["status"], "action": "review_only"})
         if isinstance(latest, str) and TAG.fullmatch(latest) and row.get("status") not in {"ERROR", "RATE-LIMITED"}:
             record["release"] = latest
-        if pin.upstream["kind"] == "github":
+        if pin.upstream["kind"] == "github" and not offline:
             try:
                 current = advisories(pin.upstream["repo"])
             except (OSError, ValueError, checker.RateLimited):
@@ -133,6 +134,8 @@ def main() -> int:
                         help="bounded sources per scheduled run (default: 4)")
     parser.add_argument("--interval-minutes", type=int,
                         help="run continuously at this cadence under an operator supervisor (minimum 60)")
+    parser.add_argument("--offline", action="store_true",
+                        help="validate source coverage without network or state writes")
     args = parser.parse_args()
     if not 1 <= args.max_apps <= 10:
         parser.error("--max-apps must be between 1 and 10")
@@ -143,13 +146,14 @@ def main() -> int:
         if previous and previous.get("version") != 1:
             parser.error("unknown state version; preserve it for review")
         pins = checker.load_apps([])
-        state, notices = discover(pins, previous, args.max_apps)
-        write_state(args.state, state)
+        state, notices = discover(pins, previous, args.max_apps, offline=args.offline)
+        if not args.offline:
+            write_state(args.state, state)
         print(json.dumps({"notices": notices, "pending_review": len(state["pending_review"]),
                           "scanned": min(args.max_apps, sum(
                               pin.upstream.get("kind") in SUPPORTED and valid_repo(str(pin.upstream.get("repo", "")))
                               for pin in pins)),
-                          "installable_updates": "signed_catalog_only"}, sort_keys=True), flush=True)
+                          "installable_updates": "signed_catalog_only", "offline": args.offline}, sort_keys=True), flush=True)
         if args.interval_minutes is None:
             break
         time.sleep(args.interval_minutes * 60)
