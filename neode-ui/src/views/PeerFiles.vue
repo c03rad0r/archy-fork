@@ -396,7 +396,7 @@
                 >Back</button>
                 <button v-if="cashuQuote" class="flex-1 glass-button px-4 py-2.5 rounded-xl text-sm text-white/70" @click="closePayModal">Close</button>
                 <button
-                  class="flex-1 px-4 py-2.5 rounded-xl text-sm font-semibold text-black bg-green-400 hover:bg-green-300 transition-colors disabled:opacity-50"
+                  class="flex-1 px-4 py-2.5 rounded-xl text-sm font-semibold text-black bg-white hover:bg-white/90 transition-colors disabled:opacity-50"
                   :disabled="!ecashPlan.chosen || paymentActionBusy || cashuQuoteExpired"
                   @click="confirmEcashPay"
                 ><PaymentButtonProgress v-if="paymentActionBusy" label="Paying…" /><span v-else>{{ ecashPlan.chosen === 'cashu' && !cashuQuote ? 'Try again' : 'Pay' }}</span></button>
