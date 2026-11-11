@@ -27,7 +27,7 @@ it('shows the total in a modal dialog and emits approval only from its explicit 
 it('shows the real external invoice without a node-wallet Pay button',async()=>{
  const writeText=vi.fn().mockResolvedValue(undefined)
  Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText}})
- const wrapper=mount(RentalPurchaseConsent,{props:{request:{title:'Film',terms:{priceSats:8,viewingSeconds:3600,paymentMethods:['lightning']}} as any,quote:{wallet_debit_sats:0,network:'mainnet',rail:'lightning',price_sats:8,invoice:'lnbcfixture'},phase:'external',error:'',paymentMethod:'external-lightning'}})
+ const wrapper=mount(RentalPurchaseConsent,{props:{request:{title:'Film',terms:{priceSats:8,viewingSeconds:3600,paymentMethods:['lightning']}} as any,quote:{state:'external_payment_required',payment_origin:'external',wallet_debit_sats:0,network:'mainnet',rail:'lightning',price_sats:8,invoice:'lnbcfixture'},phase:'external',error:'',paymentMethod:'external-lightning'}})
  expect(wrapper.find('textarea').element.value).toBe('lnbcfixture')
  await wrapper.findAll('button').find(button=>button.text()==='Copy')!.trigger('click')
  expect(writeText).toHaveBeenCalledWith('lnbcfixture')
@@ -36,6 +36,8 @@ it('shows the real external invoice without a node-wallet Pay button',async()=>{
  expect(wrapper.findAll('button').some(button=>button.text().startsWith('Pay '))).toBe(false)
  expect(wrapper.text()).not.toContain('Check payment')
  expect(wrapper.text()).toContain('opens automatically')
+ await wrapper.findAll('button').find(button=>button.text()==='Change payment method')!.trigger('click')
+ expect(wrapper.emitted('changeMethod')).toHaveLength(1)
  expect(wrapper.emitted('review')).toBeUndefined()
  expect(wrapper.emitted('approve')).toBeUndefined()
  wrapper.unmount()

@@ -23,6 +23,29 @@ struct CancelParams {
     onion: String,
     operation_id: String,
 }
+fn parallel_unpaid_external_receipts(
+    lightning: &crate::content_lightning::BuyerRecord,
+    lightning_authority: bool,
+    onchain: &crate::content_onchain::Record,
+) -> bool {
+    use crate::content_lightning::Phase as InvoicePhase;
+    use crate::content_onchain::Phase as ChainPhase;
+    lightning.external_exposure
+        && !lightning.native_dispatched
+        && lightning.native_replacement.is_none()
+        && !lightning_authority
+        && lightning.last.as_ref().is_some_and(|status| status.state == InvoicePhase::Issued)
+        && onchain.externally_exposed
+        && onchain.phase == ChainPhase::Quoted
+        && onchain.quote.is_some()
+        && onchain.plan.is_none()
+        && onchain.observed_leases.is_empty()
+        && onchain.template.is_none()
+        && onchain.funded.is_none()
+        && onchain.signed.is_none()
+        && !onchain.settled
+        && onchain.rental_authority.is_none()
+}
 impl RpcHandler {
     pub(super) async fn handle_native_rental_history(
         &self,
@@ -126,7 +149,7 @@ impl RpcHandler {
             &expected.content_id,
         )?;
         anyhow::ensure!(
-            lightning.is_none() || onchain.is_none(),
+            lightning.is_none() || onchain.is_none() || lightning.as_ref().zip(onchain.as_ref()).is_some_and(|((record, _, _, authority), chain)| parallel_unpaid_external_receipts(record, authority.is_some(), chain)),
             "Conflicting original payment histories; recover without another payment"
         );
         if let Some(record) = onchain {
@@ -451,6 +474,48 @@ mod native_checkout_tests {
     use std::{path::Path, sync::Arc};
 
     const PASSWORD: &str = "rental-fixture-password";
+
+    #[test]
+    fn external_receive_reopen_requires_two_unpaid_requests() {
+        use crate::content_lightning::{Binding, BuyerRecord, Phase as InvoicePhase, Status};
+        use crate::content_onchain::{ChainNetwork, Phase as ChainPhase, Quote, Record};
+        let binding = Binding {
+            id: uuid::Uuid::new_v4().to_string(),
+            buyer_did: crate::identity::did_key_from_pubkey_hex(&hex::encode([7; 32])).unwrap(),
+            seller_did: crate::identity::did_key_from_pubkey_hex(&hex::encode([8; 32])).unwrap(),
+            content_id: "registered_11111111-1111-4111-8111-111111111111".into(),
+            price_sats: 546,
+            rental: Some(crate::registered_rental_terms::RegisteredRentalTerms {
+                version: 1, content_sha256: "a".repeat(64), content_size: 10,
+                terms_sha256: "b".repeat(64), viewing_seconds: 3600,
+            }),
+        };
+        let onion = format!("{}.onion", "a".repeat(56));
+        let lightning = BuyerRecord {
+            binding: binding.clone(), seller_onion: onion.clone(), external_exposure: true,
+            native_retired: false, native_replacement: None, native_dispatched: false,
+            native_result: None,
+            last: Some(Status { binding: binding.clone(), payment_hash: "c".repeat(64),
+                bolt11: Some("lnbcfixture".into()), state: InvoicePhase::Issued,
+                can_switch_method: false, source: None }),
+        };
+        let mut onchain = Record::new(binding.clone(), onion).unwrap();
+        onchain.quote = Some(Quote {
+            binding, address: "bc1qexampleaddress".into(), network: ChainNetwork::Mainnet,
+            source: crate::content_lightning::RetainedFile { sha256: "a".repeat(64),
+                size: 10, filename: "film.mp4".into(), mime_type: "video/mp4".into() },
+        });
+        onchain.phase = ChainPhase::Quoted;
+        onchain.externally_exposed = true;
+        assert!(parallel_unpaid_external_receipts(&lightning, false, &onchain));
+        assert!(!parallel_unpaid_external_receipts(&lightning, true, &onchain));
+        let mut sent = lightning.clone(); sent.native_dispatched = true;
+        assert!(!parallel_unpaid_external_receipts(&sent, false, &onchain));
+        let mut settled = lightning.clone(); settled.last.as_mut().unwrap().state = InvoicePhase::Settled;
+        assert!(!parallel_unpaid_external_receipts(&settled, false, &onchain));
+        onchain.settled = true;
+        assert!(!parallel_unpaid_external_receipts(&lightning, false, &onchain));
+    }
 
     async fn checkout_handler(
         root: &Path,

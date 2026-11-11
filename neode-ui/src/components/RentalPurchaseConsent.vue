@@ -50,6 +50,7 @@
       </section>
       <p v-if="quote?.state === 'onchain_pending'" role="status" class="mb-4 rounded-xl bg-white/5 p-4">Payment sent. Waiting for Bitcoin confirmation. You can close this window and return to the same rental.</p>
       <p v-if="quote?.invoice || quote?.address" role="status" class="mb-3 text-sm text-white/60">Waiting for payment. Your video opens automatically when it arrives.</p>
+      <button v-if="phase === 'external' && quote?.payment_origin === 'external' && quote.state === 'external_payment_required' && (quote.invoice || quote.address)" type="button" class="mb-4 min-h-11 w-full text-sm text-white/60" @click="emit('changeMethod')">Change payment method</button>
       <p class="text-sm leading-relaxed text-white/60">Your viewing time starts when you press Start viewing.</p>
       <p v-if="error" role="alert" class="mt-4 rounded-lg border border-red-400/25 bg-red-500/10 p-3 break-words text-sm text-red-200">{{ customerError }}</p>
 
@@ -67,7 +68,7 @@ import QRCode from 'qrcode'
 import { useModalKeyboard } from '@/composables/useModalKeyboard'
 import type { RentalOffer } from '@/composables/useRentalPurchaseBridge'
 const props = defineProps<{ request: RentalOffer | null; quote: { approval_sent?: boolean; redemption_fee_sats?: number; state?: string; payment_origin?: 'node'|'external'; invoice?: string; address?: string; network_fee_sats?: number; price_sats?: number; wallet_debit_sats: number; network: string; mint_url?: string; rail?: string; payee?: string; fee_limit_sats?: number } | null; phase: string; error: string; progress?: string; paymentMethod?: 'cashu' | 'lightning' | 'external-lightning' | 'external-cashu' | 'onchain' | 'external-onchain'; feeLimit?: string; selectionLocked?: boolean }>()
-const emit = defineEmits<{ review: [token?: string]; approve: []; cancel: []; cancelUnpaid: []; selectMethod: [method: 'cashu' | 'lightning' | 'external-lightning' | 'external-cashu' | 'onchain' | 'external-onchain']; setFeeLimit: [value: string] }>()
+const emit = defineEmits<{ review: [token?: string]; approve: []; cancel: []; cancelUnpaid: []; changeMethod: []; selectMethod: [method: 'cashu' | 'lightning' | 'external-lightning' | 'external-cashu' | 'onchain' | 'external-onchain']; setFeeLimit: [value: string] }>()
 const nativeMethods = computed(() => (['cashu','lightning','external-lightning','external-cashu','onchain','external-onchain'] as const).filter(method => props.request?.terms.paymentMethods.includes(method === 'external-onchain' ? 'onchain' : method === 'external-lightning' ? 'lightning' : method === 'external-cashu' ? 'cashu' : method)))
 const externalToken = ref('')
 watch(() => [props.request, props.paymentMethod, props.quote], () => { externalToken.value = '' })

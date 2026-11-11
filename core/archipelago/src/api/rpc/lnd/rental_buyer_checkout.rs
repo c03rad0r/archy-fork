@@ -66,8 +66,13 @@ impl RpcHandler {
             &expected.content_id,
         )
         .await?;
-        self.ensure_onchain_allows_other_rail(&buyer, &expected.seller_did, &expected.content_id)
-            .await?;
+        // Displaying an external invoice cannot debit this node. Retain any
+        // earlier on-chain receive request independently so the customer can
+        // switch QR methods without cancellation or a status preflight.
+        if !external {
+            self.ensure_onchain_allows_other_rail(&buyer, &expected.seller_did, &expected.content_id)
+                .await?;
+        }
         {
             let cashu = crate::content_purchase::Journal::open(data).await?;
             anyhow::ensure!(
@@ -342,7 +347,7 @@ impl RpcHandler {
             exposed.external_exposure = true;
             journal.save_buyer(&exposed)?;
             return Ok(
-                serde_json::json!({"state":"external_payment_required", "rail":"lightning",
+                serde_json::json!({"state":"external_payment_required", "rail":"lightning","payment_origin":"external",
                 "operation_id":binding.id,"invoice":bolt11,"price_sats":binding.price_sats,
                 "network":selection.metadata.network,"payee":selection.metadata.payee}),
             );

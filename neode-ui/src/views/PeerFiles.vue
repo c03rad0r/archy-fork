@@ -882,7 +882,15 @@ async function permitFreshOtherRail(item: CatalogItem, onion: string, recoverInv
   const generation=paymentGeneration.value
   await cashuLookup
   if (paymentGeneration.value!==generation || !activePaymentMatches(onion,item.id)) return false
-  if (!recoverOnchain && (onchainAttempt.value || onchainLookupError.value)) { lnError.value='Your Bitcoin payment is still being checked.'; return false }
+  // An external QR is only a receive request. It can remain in the original
+  // journal while the customer chooses another rail; no node wallet send has
+  // been dispatched. A node funding plan or an unreadable original stays gated.
+  const externalOnchainQuote = onchainAttempt.value?.external_exposure === true
+    && onchainAttempt.value.paid === false && !onchainAttempt.value.txid
+    && !onchainAttempt.value.change_allocation_ambiguous
+  if (!recoverOnchain && ((onchainAttempt.value && !externalOnchainQuote) || (onchainLookupError.value && !externalOnchainQuote))) {
+    lnError.value='Your Bitcoin payment is still being checked.'; return false
+  }
   // The initial lookup predates a quote created in this open dialog. Refresh
   // its owner state before switching, rather than treating that fresh quote
   // as an indefinitely pending payment. A dispatched local marker still wins.
@@ -920,7 +928,11 @@ async function permitFreshOtherRail(item: CatalogItem, onion: string, recoverInv
     } finally { paymentOperations.finish(operation) }
   }
   if (hasBlockingCashuPurchase.value) { lnError.value = cashuRecoveryError.value ? 'Could not check your saved payments. Reconnecting…' : 'Finishing your existing Cashu purchase…'; return false }
-  if (!recoverInvoice && hasBlockingLightningReceipt.value) {lnError.value='Your Lightning payment is still being checked.';return false}
+  const externalLightningQuote = lnReceipt.value?.external_exposure === true
+    && lnReceipt.value.state !== 'succeeded' && lnReceipt.value.state !== 'failed'
+  if (!recoverInvoice && hasBlockingLightningReceipt.value && (!externalLightningQuote || lnReceiptReadError.value)) {
+    lnError.value='Your Lightning payment is still being checked.';return false
+  }
   return true
 }
 
@@ -1331,20 +1343,20 @@ function backToPaymentChoices() {
  */
 function openQrPay() {
   payMode.value = 'qr'
-  invoiceData.value = null
-  invoiceQr.value = ''
   invoiceError.value = ''
   invoiceWaiting.value = false
-  onchainData.value = null
-  onchainQr.value = ''
   onchainError.value = ''
   // Start on the first tab the seller actually accepts.
   if (payItem.value && (!acceptsMethod(payItem.value.access, 'onchain') || getItemPrice(payItem.value.access) < 546)) {
     qrTab.value = 'lightning'
-    payWithInvoice()
+    if (invoiceData.value) scheduleInvoicePoll()
+    else payWithInvoice()
   } else {
     qrTab.value = 'onchain'
-    loadOnchainQr()
+    if (onchainData.value && onchainAttempt.value) {
+      onchainPaying.value = true
+      void pollOnchain(onchainAttempt.value.operation_id)
+    } else loadOnchainQr()
   }
 }
 

@@ -94,6 +94,21 @@ export function useRentalPurchaseBridge(context: FrameContext) {
       paymentMethod.value = value; quote.value = null; pending.quote = undefined; externalToken = ''
     }
   }
+  function changeExternalMethod() {
+    if (!pending || pending.approvedOperation || phase.value !== 'external'
+      || !paymentMethod.value.startsWith('external-')
+      || quote.value?.state !== 'external_payment_required' || quote.value.payment_origin !== 'external') return
+    if (paymentPoll) clearTimeout(paymentPoll)
+    paymentPoll = undefined
+    // The original receive request remains in its owner-node journal. Only
+    // this modal selection changes; returning to that rail recovers its ID.
+    quote.value = null
+    pending.quote = undefined
+    phase.value = 'review'
+    selectionLocked.value = false
+    error.value = ''
+    progress.value = ''
+  }
   function setFeeLimit(value: string) { if (phase.value === 'review' && (!selectionLocked.value || paymentMethod.value === 'onchain' && !pending?.quote)) feeLimit.value = value }
   const playbackBindings = new Map<string, PlaybackBinding>()
   const originalStates = new Map<string,string>()
@@ -205,7 +220,7 @@ export function useRentalPurchaseBridge(context: FrameContext) {
         const externalValid = paymentMethod.value === 'external-lightning'
           ? result.rail === 'lightning' && typeof result.invoice === 'string' && /^ln[a-z0-9]+$/.test(result.invoice) && result.invoice.length <= 8192
           : paymentMethod.value === 'external-onchain' && result.rail === 'onchain' && typeof result.address === 'string' && /^(bc1|tb1|bcrt1)[a-z0-9]{20,90}$/.test(result.address)
-        if (!externalValid || result.price_sats !== terms.priceSats || !readyPattern.test(result.operation_id)
+        if (!externalValid || result.payment_origin !== 'external' || result.price_sats !== terms.priceSats || !readyPattern.test(result.operation_id)
           || !['mainnet','testnet','regtest','signet','simnet'].includes(result.network)) throw new Error('Original external payment could not be verified.')
         request.value = item.offer; quote.value = {...result,wallet_debit_sats:0}; phase.value = 'external'; stage('awaiting-approval'); observeOriginalPayment(item); return
       }
@@ -405,6 +420,10 @@ export function useRentalPurchaseBridge(context: FrameContext) {
     }
     const originalPayment = originalPayments.get(signed.eventId)
     const originalState = originalStates.get(signed.eventId)
+    const switchingExternalReceive = originalState === 'recovery'
+      && originalPayment?.method.startsWith('external-') === true
+      && requestedMethod?.startsWith('external-') === true
+      && requestedMethod !== originalPayment.method
     if ((originalState === 'recovery' && !originalPayment)
       || (originalState === 'active' && !originalPayment?.settledOperation)
       || (originalState === 'expired' && event.data.renewExpired !== true)) {
@@ -414,7 +433,7 @@ export function useRentalPurchaseBridge(context: FrameContext) {
       return
     }
 
-    if (originalPayment && requestedMethod !== undefined && requestedMethod !== originalPayment.method
+    if (originalPayment && requestedMethod !== undefined && requestedMethod !== originalPayment.method && !switchingExternalReceive
       && (!originalPayment.settledOperation || event.data.renewExpired === true)) {
       (event.source as Window).postMessage({type:'archipelago-rental-response',id,
         error:'An earlier payment uses a different wallet. Check that payment before choosing another method. No new payment was started.'},event.origin)
@@ -423,7 +442,7 @@ export function useRentalPurchaseBridge(context: FrameContext) {
     const item: Pending = { source: event.source as Window, origin: event.origin, id, offer: signed, renewExpired: event.data.renewExpired === true }
     pending = item
     paymentMethod.value = requestedMethod ?? (signed.terms.paymentMethods.includes('cashu') ? 'cashu' : signed.terms.paymentMethods.includes('lightning') ? 'lightning' : 'onchain')
-    if (originalPayment) {
+    if (originalPayment && !switchingExternalReceive) {
       paymentMethod.value = originalPayment.method
       // A verified paid viewing window resumes the original operation without
       // a new debit allowance or preparation retry. Explicit renewal stays a
@@ -431,7 +450,7 @@ export function useRentalPurchaseBridge(context: FrameContext) {
       if (!item.renewExpired) item.approvedOperation = originalPayment.settledOperation
     }
     feeLimit.value = originalPayment?.feeLimit === undefined ? '' : String(originalPayment.feeLimit)
-    selectionLocked.value = !!originalPayment
+    selectionLocked.value = !!originalPayment && !switchingExternalReceive
     stage('connecting')
     try {
       await installed(item)
@@ -444,12 +463,12 @@ export function useRentalPurchaseBridge(context: FrameContext) {
       if (document.visibilityState === 'hidden') throw new Error('Rental confirmation is unavailable while the node window is hidden. Reopen the app from your node dashboard.')
       if (document.fullscreenElement) await document.exitFullscreen()
       if (!current(item)) return
-      request.value = originalPayment ? null : item.offer; phase.value = 'review'
+      request.value = originalPayment && !switchingExternalReceive ? null : item.offer; phase.value = 'review'
       stage('awaiting-approval')
-      if (originalPayment || (paymentMethod.value === 'cashu' && (requestedMethod === 'cashu' || signed.terms.paymentMethods.length === 1))) await run(false)
+      if (originalPayment && !switchingExternalReceive || (paymentMethod.value === 'cashu' && (requestedMethod === 'cashu' || signed.terms.paymentMethods.length === 1))) await run(false)
     }
     catch (cause) { reply(item, undefined, String(cause)); if (pending === item) pending = null }
   }
-  return { authorizationScope, authorizationOptions: () => ({ authorizationScope, signal: authorizationController.signal }), filmRequest: film.request, isBusy: () => pending !== null || film.isBusy(), request, quote, phase, error, progress, paymentMethod, feeLimit, selectionLocked, selectMethod, setFeeLimit, handle, cancelUnpaid, review: (token?: string) => { if (typeof token === 'string') { if (token.length > 512 * 1024) { error.value = 'The ecash token is too large.'; return } externalToken = token.trim() } return run(false) }, approve: () => run(true), cancel,
+  return { authorizationScope, authorizationOptions: () => ({ authorizationScope, signal: authorizationController.signal }), filmRequest: film.request, isBusy: () => pending !== null || film.isBusy(), request, quote, phase, error, progress, paymentMethod, feeLimit, selectionLocked, selectMethod, changeExternalMethod, setFeeLimit, handle, cancelUnpaid, review: (token?: string) => { if (typeof token === 'string') { if (token.length > 512 * 1024) { error.value = 'The ecash token is too large.'; return } externalToken = token.trim() } return run(false) }, approve: () => run(true), cancel,
     dispose: () => { film.dispose(); cancel(); disposed = true } }
 }

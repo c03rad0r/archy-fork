@@ -51,6 +51,22 @@ describe('Lightning file delivery recovery', () => {
     expect(vi.mocked(rpcClient.call).mock.calls.some(([c]) => /payment-status|invoice-status|onchain-attempt|cancel/.test(c.method))).toBe(false)
     wrapper.unmount()
   })
+  it('permits an unpaid external QR rail switch without polling or a node wallet send', async () => {
+    const { wrapper, vm } = await open()
+    vm.onchainAttempt = { ...onchainFixture, external_exposure: true, address: 'bc1qexampleaddress' }
+    vm.lnReceipt = { operation_id: '11111111-1111-4111-8111-111111111111', payment_hash: hash, price_sats: 546, external_exposure: true, origin: 'external', state: 'pending' }
+    const before = vi.mocked(rpcClient.call).mock.calls.length
+    expect(await vm.permitFreshOtherRail(item, 'peer.onion')).toBe(true)
+    expect(vi.mocked(rpcClient.call).mock.calls).toHaveLength(before)
+    expect(nativePay).not.toHaveBeenCalled()
+    vm.lnReceipt = { ...vm.lnReceipt, external_exposure: false, origin: 'native' }
+    expect(await vm.permitFreshOtherRail(item, 'peer.onion')).toBe(false)
+    vm.lnReceipt = null
+    vm.onchainAttempt = { ...onchainFixture, external_exposure: false }
+    expect(await vm.permitFreshOtherRail(item, 'peer.onion')).toBe(false)
+    expect(vi.mocked(rpcClient.call).mock.calls).toHaveLength(before)
+    wrapper.unmount()
+  })
   it('opens a confirmed on-chain delivery from HTTP cache without another payment', async () => {
     vi.mocked(rpcClient.call).mockImplementation(async ({ method }) => {
       if (method === 'content.onchain-recover') return { ...onchainFixture, paid: true }
@@ -192,6 +208,34 @@ describe('Lightning file delivery recovery', () => {
     expect(vm.qrTab).toBe('onchain')
     expect(JSON.parse(localStorage.getItem(receiptKey)!)).toMatchObject({ payment_hash: hash, external_exposure: true })
     expect(vi.mocked(rpcClient.call).mock.calls.some(([c]) => ['content.invoice-pay', 'content.onchain-pay', 'content.purchase', 'lnd.sendcoins'].includes(c.method))).toBe(false)
+    wrapper.unmount()
+  })
+  it('switches external Lightning to on-chain and back after Back without polling or cancelling either request', async () => {
+    const original = vi.mocked(rpcClient.call).getMockImplementation()!
+    vi.mocked(rpcClient.call).mockImplementation(async args => {
+      if (args.method === 'content.onchain-expose') return { ...onchainFixture, external_exposure: true, address: 'bc1qexampleaddress' }
+      if (args.method === 'content.invoice-create') return { operation_id: '11111111-1111-4111-8111-111111111111', bolt11: 'ln-test', payment_hash: hash, price_sats: 546, external_exposure: true }
+      return original(args)
+    })
+    const { wrapper, vm } = await open()
+    vm.openPayModal({ ...item, access: { paid: { price_sats: 546, accepted: ['lightning', 'onchain'] } } })
+    vm.qrTab = 'lightning'
+    await vm.payWithInvoice()
+    expect(vm.invoiceData?.bolt11).toBe('ln-test')
+    vm.selectQrTab('onchain')
+    await vi.waitFor(() => expect(vm.onchainData?.address).toBe('bc1qexampleaddress'))
+    vm.backToPaymentChoices()
+    expect(vm.payMode).toBe('choose')
+    vm.openQrPay()
+    expect(vm.payMode).toBe('qr')
+    vm.selectQrTab('lightning')
+    await vi.waitFor(() => expect(vm.invoiceData?.bolt11).toBe('ln-test'))
+    expect(vm.onchainData?.address).toBe('bc1qexampleaddress')
+    const methods = vi.mocked(rpcClient.call).mock.calls.map(([call]) => call.method)
+    expect(methods.filter(method => method === 'content.invoice-create')).toHaveLength(1)
+    expect(methods.filter(method => method === 'content.onchain-expose')).toHaveLength(1)
+    expect(methods.some(method => ['content.payment-status', 'content.invoice-attempt', 'content.onchain-attempt', 'content.cancel-purchase', 'content.invoice-cancel', 'content.onchain-cancel', 'content.invoice-pay', 'content.onchain-pay'].includes(method))).toBe(false)
+    expect(nativePay).not.toHaveBeenCalled()
     wrapper.unmount()
   })
   it('stops external invoice polling when returning to payment choices', async () => {
@@ -579,22 +623,25 @@ describe('Durable node Cashu purchases', () => {
     expect(next.vm.viewerUrl).toContain('/paid-file')
     next.wrapper.unmount()
   })
-  it('keeps the original operation until seller cancellation acknowledgement, then permits a new quote', async () => {
+  it('keeps an unspent Cashu operation until explicit other-rail cancellation is acknowledged', async () => {
     let canceled=false, cancelCalls=0
     vi.mocked(rpcClient.call).mockImplementation(async ({method})=>{
       if(method==='content.purchase')return canceled?{...cashuQuoteFixture,operation_id:'87654321-1234-4234-8234-123456789abc'}:cashuQuoteFixture
+      if(method==='content.payment-status')return {attempts:[{operation_id:cashuQuoteFixture.operation_id,state:'intent'}]}
       if(method==='content.cancel-purchase'){
         if(++cancelCalls===1)throw new Error('private seller provider cancellation diagnostic')
         canceled=true;return {state:'cancelled_unspent',operation_id:cashuQuoteFixture.operation_id}
       }
       return {items:[],attempts:[],attempt:null}
     })
-    const {wrapper,vm}=await open();await vm.prepareEcashPay();await vm.cancelCashuPurchase()
+    const {wrapper,vm}=await open();await vm.prepareEcashPay()
+    expect(cancelCalls).toBe(0)
+    await vm.payWithLightning()
     expect(vm.hasBlockingCashuPurchase).toBe(true)
-    expect(vm.purchaseError).toContain('Waiting for cancellation confirmation')
-    expect(vm.purchaseError).not.toContain('private seller')
-    await vm.payWithLightning();expect(nativePay).not.toHaveBeenCalled()
-    await vm.cancelCashuPurchase();expect(vm.hasBlockingCashuPurchase).toBe(false)
+    expect(vm.lnError).not.toContain('private seller')
+    expect(nativePay).not.toHaveBeenCalled()
+    await vm.payWithLightning();expect(vm.hasBlockingCashuPurchase).toBe(false)
+    expect(cancelCalls).toBe(2)
     await vm.prepareEcashPay();expect(vm.cashuQuote.operation_id).not.toBe(cashuQuoteFixture.operation_id)
     wrapper.unmount()
   })
@@ -708,12 +755,14 @@ describe('Durable external invoice ownership', () => {
     expect(JSON.parse(localStorage.getItem(receiptKey)!)).toMatchObject({external_exposure:true,state:'pending'})
     wrapper.unmount()
   })
-  it('settlement wins a cancellation reply and keeps paid-file recovery',async()=>{
+  it('keeps an external invoice after Close and recovers settlement by original ID',async()=>{
     localStorage.setItem(receiptKey,JSON.stringify({operation_id:'11111111-1111-4111-8111-111111111111',bolt11:'ln-external',payment_hash:hash,price_sats:5,origin:'external',external_exposure:true,state:'pending'}))
     const original=vi.mocked(rpcClient.call).getMockImplementation()!
-    vi.mocked(rpcClient.call).mockImplementation(async args=>args.method==='content.invoice-cancel'?{paid:true,state:'settled',can_switch_method:false,retired_unallocated:false}:original(args))
-    const {wrapper,vm}=await open();await vm.cancelExternalInvoice()
+    vi.mocked(rpcClient.call).mockImplementation(async args=>args.method==='content.invoice-recover'?{operation_id:'11111111-1111-4111-8111-111111111111',bolt11:'ln-external',payment_hash:hash,price_sats:5,external_exposure:true,paid:true,state:'settled'}:original(args))
+    const {wrapper,vm}=await open();vm.closePayModal();vm.openPayModal(item);await vm.payWithInvoice()
     expect(JSON.parse(localStorage.getItem(receiptKey)!)).toMatchObject({state:'succeeded'})
+    expect(vi.mocked(rpcClient.call).mock.calls.find(([call])=>call.method==='content.invoice-recover')?.[0].params).toMatchObject({operation_id:'11111111-1111-4111-8111-111111111111'})
+    expect(vi.mocked(rpcClient.call).mock.calls.some(([call])=>call.method==='content.invoice-cancel')).toBe(false)
     expect(vm.hasBlockingLightningReceipt).toBe(true);expect(nativePay).not.toHaveBeenCalled()
     wrapper.unmount()
   })

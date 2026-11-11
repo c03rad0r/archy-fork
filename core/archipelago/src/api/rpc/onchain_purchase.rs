@@ -20,6 +20,11 @@ struct Params {
     template_sha256: Option<String>,
     plan_sha256: Option<String>,
 }
+// Only display of an external receive request may coexist with another rail.
+// A node-funded operation, approval, or payment still uses cross-rail admission.
+fn parallel_receive_request(action: &str, registered_external: Option<bool>) -> bool {
+    action == "expose" && registered_external != Some(false)
+}
 fn may_resume_signed(record: &Record) -> bool {
     !record.externally_exposed
         && !record.settled
@@ -148,7 +153,7 @@ impl RpcHandler {
         selection: Option<crate::content_onchain_rental::Selection>,
     ) -> Result<Value> {
         let params: Params = serde_json::from_value(params.context("Missing on-chain operation")?)?;
-        let external_cloud_quote = action == "expose" && selection.is_none();
+        let external_receive_quote = parallel_receive_request(action, selection.as_ref().map(|selected| selected.external));
         anyhow::ensure!(
             params.content_id.starts_with("registered_") == selection.is_some(),
             "Registered rentals require their native purchase contract"
@@ -199,7 +204,7 @@ impl RpcHandler {
                 matches!(action, "create" | "expose") && params.operation_id.is_none(),
                 "Recover original on-chain operation first"
             );
-            if !external_cloud_quote {
+            if !external_receive_quote {
                 self.ensure_invoice_allows_other_rail(&buyer, &peer.did, &params.content_id)
                     .await?;
                 let cashu = crate::content_purchase::Journal::open(&self.config.data_dir).await?;
@@ -256,7 +261,7 @@ impl RpcHandler {
         if action == "cancel" {
             anyhow::ensure!(params.operation_id.is_some() && record.can_retire_unallocated(),"An allocated or mutated on-chain purchase cannot be canceled; recover its original payment");
         }
-        if !external_cloud_quote && (matches!(action, "create" | "expose" | "prepare" | "pay")
+        if !external_receive_quote && (matches!(action, "create" | "expose" | "prepare" | "pay")
             || action == "recover" && may_resume_signed(&record))
             && !record.settled
         {
@@ -548,6 +553,15 @@ impl RpcHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn external_receive_display_skips_crossrail_guard_only() {
+        assert!(parallel_receive_request("expose", None)); // Cloud external QR
+        assert!(parallel_receive_request("expose", Some(true))); // Signed rental external QR
+        for action in ["create", "prepare", "pay", "recover", "cancel"] {
+            assert!(!parallel_receive_request(action, Some(true)), "{action} must retain the guard");
+        }
+        assert!(!parallel_receive_request("expose", Some(false))); // Native wallet
+    }
     fn binding() -> Binding {
         Binding {
             id: uuid::Uuid::new_v4().to_string(),

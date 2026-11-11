@@ -20,6 +20,53 @@ afterEach(() => { disposeFixtures.splice(0).forEach(dispose => dispose()); vi.un
 beforeEach(() => { HTMLDialogElement.prototype.showModal = vi.fn() })
 beforeEach(() => { vi.stubGlobal('location', new URL('https://node.test')); vi.clearAllMocks(); rpc.call.mockImplementation(async ({ method }) => method === 'media.registration.context' ? installed : method === 'content.native-rental-checkout' ? quote : { handle: 'd'.repeat(64), expires_at: null }) })
 describe('native rental confirmation', () => {
+ it('switches displayed external Lightning and on-chain requests without polling, cancelling, or node spending',async()=>{
+  const externalTerms={...terms,priceSats:546,paymentMethods:['lightning','onchain']}
+  const event=finalizeEvent({kind:34235,created_at:1000,content:'',tags:[['d','fixture'],['title','Film'],['protocol','archipelago-rental-v1'],['t','archipelago-rental-v1'],['rental',JSON.stringify(externalTerms)]]},new Uint8Array(32).fill(7))
+  const externalOffer={title:'Film',terms:externalTerms,signedEvent:event,eventId:event.id,producer:event.pubkey}
+  const lightningId='11111111-1111-4111-8111-111111111111',onchainId='22222222-2222-4222-8222-222222222222'
+  rpc.call.mockImplementation(async({method,params})=>method==='media.registration.context'?installed:method==='content.native-rental-checkout'
+    ? params.payment_method==='external-lightning'
+      ? {state:'external_payment_required',payment_origin:'external',rail:'lightning',operation_id:lightningId,invoice:'lnbcfixture',price_sats:546,network:'mainnet'}
+      : {state:'external_payment_required',payment_origin:'external',rail:'onchain',operation_id:onchainId,address:'bc1qexampleaddress000000000000000000',price_sats:546,network:'mainnet'}
+    : {handle:'d'.repeat(64),expires_at:null})
+  const f=fixture()
+  await f.bridge.handle({data:{type:'archipelago-rental-request',playbackProtocol:2,id:'cccccccc-cccc-4ccc-8ccc-cccccccccccc',offer:externalOffer,paymentMethod:'external-lightning'},origin:'https://node.test:7778',source:f.child} as unknown as MessageEvent)
+  await f.bridge.review()
+  expect(f.bridge.quote.value?.operation_id).toBe(lightningId)
+  f.bridge.changeExternalMethod()
+  expect(f.bridge.phase.value).toBe('review')
+  f.bridge.selectMethod('external-onchain');await f.bridge.review()
+  expect(f.bridge.quote.value?.operation_id).toBe(onchainId)
+  f.bridge.changeExternalMethod();f.bridge.selectMethod('external-lightning');await f.bridge.review()
+  expect(f.bridge.quote.value?.operation_id).toBe(lightningId)
+  const checkout=rpc.call.mock.calls.filter(([call])=>call.method==='content.native-rental-checkout').map(([call])=>call.params)
+  expect(checkout.map(v=>v.payment_method)).toEqual(['external-lightning','external-onchain','external-lightning'])
+  expect(checkout.every(v=>v.consent===undefined && v.max_wallet_debit===Number.MAX_SAFE_INTEGER)).toBe(true)
+  expect(rpc.call.mock.calls.some(([call])=>['content.native-rental-inspect','content.cancel-purchase','content.invoice-attempt','content.onchain-attempt','lnd.payinvoice'].includes(call.method))).toBe(false)
+  expect(f.child.postMessage.mock.calls.some(([message])=>message.result?.handle)).toBe(false)
+ })
+ it('allows another external receive rail after Close and inspected recovery, while node wallet choice stays locked',async()=>{
+  const externalTerms={...terms,priceSats:546,paymentMethods:['lightning','onchain']}
+  const event=finalizeEvent({kind:34235,created_at:1000,content:'',tags:[['d','fixture'],['title','Film'],['protocol','archipelago-rental-v1'],['t','archipelago-rental-v1'],['rental',JSON.stringify(externalTerms)]]},new Uint8Array(32).fill(7))
+  const externalOffer={title:'Film',terms:externalTerms,signedEvent:event,eventId:event.id,producer:event.pubkey}
+  const f=fixture()
+  rpc.call.mockImplementation(async({method})=>method==='media.registration.context'?installed:method==='content.native-rental-inspect'
+    ? {state:'recovery',payment_method:'lightning',payment_origin:'external',fee_limit_sats:0}
+    : {state:'external_payment_required',payment_origin:'external',rail:'onchain',operation_id:'22222222-2222-4222-8222-222222222222',address:'bc1qexampleaddress000000000000000000',price_sats:546,network:'mainnet'})
+  const send=(action:string|undefined,method:string)=>f.bridge.handle({data:{type:'archipelago-rental-request',playbackProtocol:2,id:'cccccccc-cccc-4ccc-8ccc-cccccccccccc',action,offer:externalOffer,paymentMethod:method},origin:'https://node.test:7778',source:f.child} as unknown as MessageEvent)
+  await send('inspect','external-lightning')
+  await send(undefined,'external-onchain')
+  expect(f.bridge.paymentMethod.value).toBe('external-onchain')
+  expect(f.bridge.request.value).toEqual(externalOffer)
+  await f.bridge.review()
+  expect(f.bridge.quote.value?.operation_id).toBe('22222222-2222-4222-8222-222222222222')
+  f.bridge.cancel()
+  await send(undefined,'onchain')
+  expect(f.child.postMessage.mock.calls.map(([message])=>message.error).filter(Boolean)).toContain('An earlier payment uses a different wallet. Check that payment before choosing another method. No new payment was started.')
+  expect(rpc.call.mock.calls.filter(([call])=>call.method==='content.native-rental-checkout')).toHaveLength(1)
+  expect(rpc.call.mock.calls.some(([call])=>call.params?.consent)).toBe(false)
+ })
  it('opens a signed free film without quote, consent, or wallet call',async()=>{
   const f=fixture()
   const freeTerms={...terms,contentId:'registered_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',priceSats:0}
@@ -125,7 +172,7 @@ describe('native rental confirmation', () => {
  it('automatically observes the retained external invoice without native approval or new preparation',async()=>{
   vi.useFakeTimers()
   const f=fixture()
-  rpc.call.mockImplementation(async({method})=>method==='media.registration.context'?installed:{state:'external_payment_required',rail:'lightning',operation_id:quote.operation_id,invoice:'lnbcfixture',price_sats:8,network:'mainnet'})
+  rpc.call.mockImplementation(async({method})=>method==='media.registration.context'?installed:{state:'external_payment_required',payment_origin:'external',rail:'lightning',operation_id:quote.operation_id,invoice:'lnbcfixture',price_sats:8,network:'mainnet'})
   await f.bridge.handle({data:{type:'archipelago-rental-request',playbackProtocol:2,id:'cccccccc-cccc-4ccc-8ccc-cccccccccccc',offer,paymentMethod:'external-lightning'},origin:'https://node.test:7778',source:f.child} as unknown as MessageEvent)
   await f.bridge.review()
   expect(f.bridge.phase.value).toBe('external')
@@ -534,7 +581,7 @@ it('requires exact on-chain network fees before dispatch and recovers pending co
 })
 it('external Bitcoin exposes only the original address and never requests a node fee or debit',async()=>{
  const f=fixture();const film=onchainOffer()
- rpc.call.mockImplementation(async({method})=>method==='media.registration.context'?installed:{state:'external_payment_required',rail:'onchain',operation_id:quote.operation_id,address:'bcrt1q'+'a'.repeat(38),price_sats:1000,network:'regtest'})
+ rpc.call.mockImplementation(async({method})=>method==='media.registration.context'?installed:{state:'external_payment_required',payment_origin:'external',rail:'onchain',operation_id:quote.operation_id,address:'bcrt1q'+'a'.repeat(38),price_sats:1000,network:'regtest'})
  await f.bridge.handle({data:{type:'archipelago-rental-request',playbackProtocol:2,id:'cccccccc-cccc-4ccc-8ccc-cccccccccccc',offer:film,paymentMethod:'external-onchain'},origin:'https://node.test:7778',source:f.child} as unknown as MessageEvent)
  await f.bridge.review();expect(f.bridge.phase.value).toBe('external')
  await f.bridge.review()
