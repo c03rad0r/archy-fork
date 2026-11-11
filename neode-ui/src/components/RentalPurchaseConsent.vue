@@ -135,15 +135,18 @@ const busy = computed(() => props.phase === 'preparing' || props.phase === 'load
   .rental-payment-viewing-term { margin-bottom:8px; }
 }
 @media(max-width:360px) and (max-height:650px) {
-  .rental-payment-dialog-quote { max-height:calc(100dvh - 100px); padding:12px; }
-  .rental-payment-dialog-quote header { top:-12px; padding:6px 0; }
-  .rental-payment-dialog-quote h2 { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:1; overflow:hidden; font-size:1rem; line-height:1.25rem; }
-  .rental-payment-dialog-quote img[alt$="QR code"] { width:144px; height:144px; margin:6px auto; padding:8px; }
-  .rental-payment-dialog-quote .rental-payment-quote-body { padding:8px; }
+  .rental-payment-dialog-quote { max-height:calc(100dvh - 168px); padding:10px; }
+  .rental-payment-dialog-quote header { top:-10px; padding:4px 0; }
+  .rental-payment-dialog-quote h2 { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:1; overflow:hidden; margin-top:0; font-size:1rem; line-height:1.25rem; }
+  .rental-payment-viewing-term { margin-bottom:0; }
+  .rental-payment-dialog-quote img[alt$="QR code"] { width:128px; height:128px; margin:4px auto; padding:6px; }
+  .rental-payment-dialog-quote .rental-payment-quote-body { padding:6px; }
   .rental-payment-quote-body > * + * { margin-top:4px; }
   .rental-payment-quote-body h3 { font-size:1rem; }
   .rental-payment-quote-body p { font-size:.75rem; line-height:1rem; }
-  .rental-payment-footer-quote { bottom:-12px; padding:6px 0; }
-  .rental-payment-footer-actions button { font-size:.75rem; }
+  .rental-payment-footer-quote { bottom:0; flex-direction:row; gap:4px; padding:6px 0; }
+  .rental-payment-footer-quote > .rental-payment-primary { flex:1.15; width:auto; min-width:0; padding:4px; font-size:.75rem; line-height:1rem; }
+  .rental-payment-footer-actions { flex:1.5; min-width:0; gap:4px; }
+  .rental-payment-footer-actions button { min-width:0; padding:4px; font-size:.75rem; line-height:1rem; }
 }
 </style>
