@@ -46,4 +46,39 @@ describe('recent Cloud files', () => {
     expect(sessionStorage.getItem('archy.cloud.recent-files.v1')).toBeNull()
     reopened.clearRecentFiles()
   })
+  it('persists only bounded connector identity and file descriptors', () => {
+    const source = { source: { connection_id: 'connection', kind: 'immich', installation: 'app', account_id: 'owner', password: 'SECRET_PASSWORD' },
+      upstream_id: 'asset', locator: ['album'], name: 'photo.jpg', mime_type: 'image/jpeg', size: 42,
+      revision: 'v1', directory: false, preview: true, download: true, credential: 'SECRET_TOKEN' }
+    rememberRecentFile({ ...file('photo.jpg'), path: '/@sources/connection/photo.jpg', source } as FileBrowserItem)
+    const stored = localStorage.getItem('archy.cloud.recent-files.v2')!
+    expect(stored).toContain('photo.jpg')
+    expect(stored).not.toMatch(/SECRET_|password|credential/)
+    expect(recentFiles.value[0]?.item.source?.source.connection_id).toBe('connection')
+    rememberRecentFile({ ...file('bad.jpg'), path: '/api/rental-playback/abc?token=SECRET_TOKEN' })
+    rememberRecentFile({ ...file('large.jpg'), path: '/@sources/' + 'x'.repeat(5000), source } as FileBrowserItem)
+    expect(recentFiles.value).toHaveLength(1)
+  })
+  it('sanitizes legacy session entries before persisting them', async () => {
+    const poisoned = { key: 'file:/Photos/legacy.jpg', item: { ...file('legacy.jpg'), credential: 'SECRET_TOKEN' },
+      activity: 'opened', at: Date.now(), password: 'SECRET_PASSWORD' }
+    sessionStorage.setItem('archy.cloud.recent-files.v1', JSON.stringify([poisoned]))
+    localStorage.removeItem('archy.cloud.recent-files.v2')
+    vi.resetModules()
+    const reopened = await import('../useRecentFiles')
+    expect(reopened.recentFiles.value.map(x => x.item.name)).toEqual(['legacy.jpg'])
+    expect(localStorage.getItem('archy.cloud.recent-files.v2')).not.toMatch(/SECRET_|password|credential/)
+    reopened.clearRecentFiles()
+  })
+  it('retains a bounded Nextcloud source descriptor across sessions', async () => {
+    const source = { source: { connection_id: 'nextcloud-connection', kind: 'nextcloud', installation: 'app', account_id: 'owner' },
+      upstream_id: 'asset', locator: ['folder', 'document.pdf'], name: 'document.pdf', mime_type: 'application/pdf',
+      size: 25, revision: 'v1', directory: false, preview: false, download: true }
+    rememberRecentFile({ ...file('document.pdf'), path: '/@sources/nextcloud-connection/folder/document.pdf', source } as FileBrowserItem)
+    sessionStorage.clear()
+    vi.resetModules()
+    const reopened = await import('../useRecentFiles')
+    expect(reopened.recentFiles.value[0]?.item.source).toEqual(source)
+    reopened.clearRecentFiles()
+  })
 })
