@@ -26,7 +26,7 @@ async function callRentalRpc<T>(options: Parameters<typeof rpcClient.call>[0]): 
 interface FrameContext { appId: () => string; appUrl: () => string; frameWindow: () => Window | null; consentBusy?: () => boolean }
 type RentalMethod = 'cashu' | 'lightning' | 'external-lightning' | 'external-cashu' | 'onchain' | 'external-onchain'
 const signedRail = (method: RentalMethod) => method === 'external-onchain' ? 'onchain' : method === 'external-lightning' ? 'lightning' : method === 'external-cashu' ? 'cashu' : method
-interface Quote { approval_sent?: boolean; redemption_fee_sats?: number; payment_origin?: 'node'|'external'; invoice?: string; price_sats?: number; address?: string; network_fee_sats?: number; rail?: 'cashu' | 'lightning' | 'onchain'; fee_limit_sats?: number; payee?: string; network: string; mint_url: string; state: string; operation_id: string; envelope_sha256: string; wallet_debit_sats: number; gross_token_sats: number; seller_net_sats: number; expires_at: number | null; seller_onion: string }
+interface Quote { approval_sent?: boolean; expired?: boolean; redemption_fee_sats?: number; payment_origin?: 'node'|'external'; invoice?: string; price_sats?: number; address?: string; network_fee_sats?: number; rail?: 'cashu' | 'lightning' | 'onchain'; fee_limit_sats?: number; payee?: string; network: string; mint_url: string; state: string; operation_id: string; envelope_sha256: string; wallet_debit_sats: number; gross_token_sats: number; seller_net_sats: number; expires_at: number | null; seller_onion: string }
 interface Pending { source: Window; origin: string; id: string; offer: RentalOffer; renewExpired: boolean; quote?: Quote; approvedOperation?: string }
 type PlaybackAction = 'status' | 'prepare' | 'start'
 interface PlaybackBinding { duration?: number; startedAt?: number; expiresAt?: number }
@@ -120,6 +120,21 @@ export function useRentalPurchaseBridge(context: FrameContext) {
   let externalToken = ''
   let stopWait: (() => void) | undefined
   let paymentPoll: ReturnType<typeof setTimeout> | undefined
+  let quoteExpiryTimer: ReturnType<typeof setTimeout> | undefined
+  const quoteExpired = (value: Quote) => value.expires_at !== null && value.expires_at * 1000 <= Date.now()
+  function keepCashuQuote(item: Pending, value: Quote) {
+    if (quoteExpiryTimer) clearTimeout(quoteExpiryTimer)
+    const saved = { ...value, expired: quoteExpired(value) }
+    item.quote = saved; quote.value = saved
+    if (!saved.expired && saved.expires_at !== null) {
+      quoteExpiryTimer = setTimeout(() => {
+        quoteExpiryTimer = undefined
+        if (!current(item) || item.quote?.operation_id !== saved.operation_id || item.approvedOperation) return
+        item.quote = { ...item.quote, expired: true }
+        quote.value = item.quote
+      }, Math.max(0, Math.min(2_147_483_647, saved.expires_at * 1000 - Date.now())))
+    }
+  }
   function observeOriginalPayment(item: Pending, paymentAlreadySent = false) {
     if (paymentPoll) clearTimeout(paymentPoll)
     if (!externalCheckRequested.value && !paymentAlreadySent) return
@@ -159,6 +174,8 @@ export function useRentalPurchaseBridge(context: FrameContext) {
     authorizationController = new AbortController()
     if (paymentPoll) clearTimeout(paymentPoll)
     paymentPoll = undefined
+    if (quoteExpiryTimer) clearTimeout(quoteExpiryTimer)
+    quoteExpiryTimer = undefined
     externalCheckRequested.value = false
     externalCheckInFlight.value = false
     film.cancel()
@@ -267,7 +284,10 @@ export function useRentalPurchaseBridge(context: FrameContext) {
           || result.gross_token_sats < result.seller_net_sats || result.wallet_debit_sats < result.gross_token_sats
           || !(result.rail === 'onchain' ? result.expires_at === null : positiveInteger(result.expires_at))
           || !/^[0-9a-f]{64}$/.test(result.envelope_sha256) || !readyPattern.test(result.operation_id)) throw new Error('Invalid payment confirmation. No payment approved.')
-        externalToken = ''; request.value = item.offer; item.quote = result; quote.value = result; phase.value = 'confirm'; stage('awaiting-approval'); return
+        externalToken = ''; request.value = item.offer
+        if (signedRail(paymentMethod.value) === 'cashu') keepCashuQuote(item, result)
+        else { item.quote = result; quote.value = result }
+        phase.value = 'confirm'; stage('awaiting-approval'); return
       }
       if (result.state !== 'entitled') throw new Error(result.state === 'cancelled_unspent' ? 'This purchase was cancelled without spending.' : 'Purchase has not completed. Reopen this title to recover it.')
       if (!readyPattern.test(result.operation_id)) throw new Error('Invalid original purchase identifier. Recover the original payment.')
@@ -303,8 +323,10 @@ export function useRentalPurchaseBridge(context: FrameContext) {
         params: { onion: item.quote.seller_onion, operation_id: item.quote.operation_id }, timeout: 120000 })
       if (!current(item)) return
       if (result.state !== 'cancelled_unspent') throw new Error('Cancellation has not been confirmed. Recover this original purchase before trying another payment.')
-      item.quote = undefined; quote.value = null; phase.value = 'review'; selectionLocked.value = false; externalToken = ''; originalPayments.delete(item.offer.eventId)
-      error.value = 'The unpaid quote was cancelled. Check purchase to request fresh terms.'
+      if (quoteExpiryTimer) clearTimeout(quoteExpiryTimer)
+      quoteExpiryTimer = undefined
+      item.quote = undefined; quote.value = null; phase.value = 'review'; selectionLocked.value = false; externalToken = ''; originalPayments.delete(item.offer.eventId); originalStates.delete(item.offer.eventId)
+      error.value = ''
     } catch (cause) { if (current(item)) { error.value = String(cause); phase.value = 'review' } }
   }
   async function handle(event: MessageEvent) {
@@ -510,6 +532,13 @@ export function useRentalPurchaseBridge(context: FrameContext) {
     }
     catch (cause) { reply(item, undefined, String(cause)); if (pending === item) pending = null }
   }
-  return { authorizationScope, authorizationOptions: () => ({ authorizationScope, signal: authorizationController.signal }), filmRequest: film.request, isBusy: () => pending !== null || film.isBusy(), request, quote, phase, error, progress, paymentMethod, feeLimit, selectionLocked, externalCheckRequested, externalCheckInFlight, selectMethod, changeExternalMethod, checkExternalPayment, setFeeLimit, handle, cancelUnpaid, review: (token?: string) => { if (typeof token === 'string') { if (token.length > 512 * 1024) { error.value = 'The ecash token is too large.'; return } externalToken = token.trim() } return run(false) }, approve: () => run(true), cancel,
+  return { authorizationScope, authorizationOptions: () => ({ authorizationScope, signal: authorizationController.signal }), filmRequest: film.request, isBusy: () => pending !== null || film.isBusy(), request, quote, phase, error, progress, paymentMethod, feeLimit, selectionLocked, externalCheckRequested, externalCheckInFlight, selectMethod, changeExternalMethod, checkExternalPayment, setFeeLimit, handle, cancelUnpaid, review: (token?: string) => { if (typeof token === 'string') { if (token.length > 512 * 1024) { error.value = 'The ecash token is too large.'; return } externalToken = token.trim() } return run(false) }, approve: () => {
+    if (pending?.quote && signedRail(paymentMethod.value) === 'cashu' && quoteExpired(pending.quote)) {
+      keepCashuQuote(pending, pending.quote)
+      error.value = 'This payment request has expired. Choose a payment method to start again.'
+      return
+    }
+    return run(true)
+  }, cancel,
     dispose: () => { film.dispose(); cancel(); disposed = true } }
 }

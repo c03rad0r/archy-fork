@@ -7,7 +7,7 @@ const terms = { nodeDid: 'did:key:fixture', contentId: 'registered_fixture', sha
 const signedEvent = finalizeEvent({kind:34235,created_at:1000,content:'',tags:[['d','fixture'],['title','Film'],['protocol','archipelago-rental-v1'],['t','archipelago-rental-v1'],['rental',JSON.stringify(terms)]]},new Uint8Array(32).fill(7))
 const offer = { title: 'Film', terms, signedEvent, eventId: signedEvent.id, producer: signedEvent.pubkey }
 const installed = { appId: 'indeedhub', appOrigins: ['https://node.test:7778'] }
-const quote = { state: 'confirmation_required', network: 'mainnet', mint_url: 'https://original-mint.example.test', operation_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', envelope_sha256: 'b'.repeat(64), wallet_debit_sats: 10, gross_token_sats: 9, seller_net_sats: 8, expires_at: 2000, seller_onion: 'fixture.onion' }
+const quote = { state: 'confirmation_required', network: 'mainnet', mint_url: 'https://original-mint.example.test', operation_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', envelope_sha256: 'b'.repeat(64), wallet_debit_sats: 10, gross_token_sats: 9, seller_net_sats: 8, expires_at: Math.floor(Date.now() / 1000) + 3600, seller_onion: 'fixture.onion' }
 const disposeFixtures: Array<() => void> = []
 function fixture(consentBusy: () => boolean = () => false) {
  const child = { postMessage: vi.fn() }
@@ -432,6 +432,31 @@ describe('native rental confirmation', () => {
   rpc.call.mockImplementation(async({method})=>method==='media.registration.context'?installed:{state:'cancelled_unspent'})
   await f.bridge.cancelUnpaid();expect(f.bridge.quote.value).toBeNull()
   expect(rpc.call.mock.calls.filter(([v])=>v.method==='content.cancel-purchase').slice(-1)[0]![0].params).toEqual({onion:'fixture.onion',operation_id:quote.operation_id})
+ })
+ it('reopens an expired saved Cashu quote without Pay and unlocks methods only after seller-confirmed cancellation', async()=>{
+  const expired = {...quote, expires_at: Math.floor(Date.now() / 1000) - 1}
+  rpc.call.mockImplementation(async({method})=>method==='media.registration.context'?installed
+    :method==='content.native-rental-inspect'?{state:'recovery',operation_id:quote.operation_id,payment_method:'cashu',payment_origin:'node'}
+    :method==='content.native-rental-checkout'?expired
+    :method==='content.cancel-purchase'?{state:'cancelled_unspent',operation_id:quote.operation_id}
+    :Promise.reject(new Error('Unexpected payable or status RPC')))
+  const f=fixture()
+  await f.bridge.handle({data:{type:'archipelago-rental-request',playbackProtocol:2,id:'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',action:'inspect',offer},origin:'https://node.test:7778',source:f.child} as unknown as MessageEvent)
+  await f.send()
+  expect(f.bridge.quote.value).toMatchObject({operation_id:quote.operation_id,expired:true})
+  expect(f.bridge.selectionLocked.value).toBe(true)
+  f.bridge.approve()
+  expect(f.bridge.error.value).toMatch(/expired/)
+  expect(rpc.call.mock.calls.some(([call])=>call.params?.consent || ['content.payment-status','content.native-rental-history'].includes(call.method))).toBe(false)
+  await f.bridge.cancelUnpaid()
+  expect(f.bridge.quote.value).toBeNull()
+  expect(f.bridge.selectionLocked.value).toBe(false)
+  expect(f.bridge.error.value).toBe('')
+  const cancels=rpc.call.mock.calls.filter(([call])=>call.method==='content.cancel-purchase')
+  expect(cancels).toHaveLength(1)
+  expect(cancels[0]![0].params).toEqual({onion:'fixture.onion',operation_id:quote.operation_id})
+  f.bridge.selectMethod('lightning')
+  expect(f.bridge.paymentMethod.value).toBe('lightning')
  })
  it('lease status does not open a purchase or confirm spending', async()=>{
   const f=fixture();rpc.call.mockImplementation(async({method})=>method==='media.registration.context'?installed:{expires_at:null})

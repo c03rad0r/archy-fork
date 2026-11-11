@@ -386,7 +386,7 @@
 
               <p v-if="purchaseError" class="text-sm text-red-400">{{ purchaseError }}</p>
 
-              <button v-if="cashuQuote && cashuQuoteExpired" class="w-full glass-button px-4 py-2.5 rounded-xl text-sm text-white" :disabled="paymentActionBusy" @click="cancelExpiredCashuQuote">Cancel expired quote and choose a new method</button>
+              <button v-if="cashuQuote && cashuQuoteExpired" class="w-full glass-button px-4 py-2.5 rounded-xl text-sm text-white" :disabled="paymentActionBusy" @click="cancelExpiredCashuQuote">Choose payment method</button>
 
               <div class="flex gap-2 pt-1">
                 <button
@@ -1718,8 +1718,8 @@ async function cancelExpiredCashuQuote() {
     if (!local || local.dispatched || local.quote.operation_id !== quote.operation_id) throw new Error('This payment needs recovery before a new quote can be requested.')
     const result = await cashuCustomerRpc<{state?: string; operation_id?: string}>({
       method: 'content.cancel-purchase', params: { onion, operation_id: quote.operation_id }, timeout: 60000, maxRetries: 1,
-    }, 'Could not cancel the expired quote. The original payment record is preserved.')
-    if (result.state !== 'cancelled_unspent' || result.operation_id !== quote.operation_id) throw new Error('Could not confirm cancellation. The original payment record is preserved.')
+    }, 'Could not change payment method. Your previous payment is still saved.')
+    if (result.state !== 'cancelled_unspent' || result.operation_id !== quote.operation_id) throw new Error('Could not change payment method. Your previous payment is still saved.')
     if (!paymentOperations.selected(operation)) return
     const latest = readCashuAttempt(onion, item.id)
     if (!latest || latest.dispatched || latest.quote.operation_id !== quote.operation_id) throw new Error('Saved payment changed during cancellation; check the original attempt.')
@@ -1728,7 +1728,7 @@ async function cancelExpiredCashuQuote() {
     cashuRecoveryRequired.value = false; cashuRecoveryError.value = false; savedCashuPayment.value = false
     payMode.value = 'choose'
   } catch (error) {
-    if (paymentOperations.selected(operation)) purchaseError.value = error instanceof Error ? error.message : 'Could not cancel the expired quote.'
+    if (paymentOperations.selected(operation)) purchaseError.value = error instanceof Error ? error.message : 'Could not change payment method. Your previous payment is still saved.'
   } finally { paymentOperations.finish(operation) }
 }
 

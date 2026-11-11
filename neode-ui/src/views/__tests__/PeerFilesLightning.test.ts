@@ -47,12 +47,15 @@ describe('Lightning file delivery recovery', () => {
     const expired = { ...cashuQuoteFixture, expires_at: Math.floor(Date.now() / 1000) - 1 }
     keepCashuAttempt('peer.onion', item.id, expired, false)
     vm.cashuQuote = expired
+    vm.payMode = 'ecash-confirm'
     vm.ecashPlan = { cashu: 10, fedimint: 0, ark: 0, total: 10, chosen: 'cashu' }
     const before = vi.mocked(rpcClient.call).mock.calls.length
     await vm.confirmEcashPay()
     expect(vi.mocked(rpcClient.call).mock.calls).toHaveLength(before)
     expect(readCashuAttempt('peer.onion', item.id)?.dispatched).toBe(false)
-    expect(vm.purchaseError).toContain('expired before payment')
+    expect(vm.purchaseError).toContain('payment request has expired')
+    await flushPromises()
+    expect(wrapper.text()).toContain('Choose payment method')
     vi.mocked(rpcClient.call).mockImplementation(async ({ method }) => {
       if (method === 'content.cancel-purchase') return { state: 'cancelled_unspent', operation_id: expired.operation_id }
       return { items: [], attempts: [], attempt: null }
@@ -76,7 +79,7 @@ describe('Lightning file delivery recovery', () => {
     await vm.confirmEcashPay()
     expect(readCashuAttempt('peer.onion', item.id)?.dispatched).toBe(false)
     expect(vm.cashuQuoteExpired).toBe(true)
-    expect(vm.purchaseError).toContain('Cancel it to request a fresh quote')
+    expect(vm.purchaseError).toContain('Choose a payment method to start again')
     expect(vi.mocked(rpcClient.call).mock.calls.filter(([c]) => c.method === 'content.purchase')).toHaveLength(1)
     wrapper.unmount()
   })
