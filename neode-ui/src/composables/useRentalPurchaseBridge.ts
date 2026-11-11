@@ -26,7 +26,7 @@ async function callRentalRpc<T>(options: Parameters<typeof rpcClient.call>[0]): 
 interface FrameContext { appId: () => string; appUrl: () => string; frameWindow: () => Window | null; consentBusy?: () => boolean }
 type RentalMethod = 'cashu' | 'lightning' | 'external-lightning' | 'external-cashu' | 'onchain' | 'external-onchain'
 const signedRail = (method: RentalMethod) => method === 'external-onchain' ? 'onchain' : method === 'external-lightning' ? 'lightning' : method === 'external-cashu' ? 'cashu' : method
-interface Quote { approval_sent?: boolean; expired?: boolean; redemption_fee_sats?: number; payment_origin?: 'node'|'external'; invoice?: string; price_sats?: number; address?: string; network_fee_sats?: number; rail?: 'cashu' | 'lightning' | 'onchain'; fee_limit_sats?: number; payee?: string; network: string; mint_url: string; state: string; operation_id: string; envelope_sha256: string; wallet_debit_sats: number; gross_token_sats: number; seller_net_sats: number; expires_at: number | null; seller_onion: string }
+interface Quote { approval_sent?: boolean; expired?: boolean; saved_original?: boolean; redemption_fee_sats?: number; payment_origin?: 'node'|'external'; invoice?: string; price_sats?: number; address?: string; network_fee_sats?: number; rail?: 'cashu' | 'lightning' | 'onchain'; fee_limit_sats?: number; payee?: string; network: string; mint_url: string; state: string; operation_id: string; envelope_sha256: string; wallet_debit_sats: number; gross_token_sats: number; seller_net_sats: number; expires_at: number | null; seller_onion: string }
 interface Pending { source: Window; origin: string; id: string; offer: RentalOffer; renewExpired: boolean; quote?: Quote; approvedOperation?: string }
 type PlaybackAction = 'status' | 'prepare' | 'start'
 interface PlaybackBinding { duration?: number; startedAt?: number; expiresAt?: number }
@@ -98,7 +98,7 @@ export function useRentalPurchaseBridge(context: FrameContext) {
     }
   }
   function changeExternalMethod() {
-    if (!pending || pending.approvedOperation || externalCheckInFlight.value || phase.value !== 'external'
+    if (!pending || pending.approvedOperation || externalCheckInFlight.value || phase.value !== 'external' || pending.quote?.saved_original
       || !paymentMethod.value.startsWith('external-')
       || quote.value?.state !== 'external_payment_required' || quote.value.payment_origin !== 'external') return
     if (paymentPoll) clearTimeout(paymentPoll)
@@ -116,7 +116,7 @@ export function useRentalPurchaseBridge(context: FrameContext) {
   function setFeeLimit(value: string) { if (phase.value === 'review' && (!selectionLocked.value || paymentMethod.value === 'onchain' && !pending?.quote)) feeLimit.value = value }
   const playbackBindings = new Map<string, PlaybackBinding>()
   const originalStates = new Map<string,string>()
-  const originalPayments = new Map<string, {method:RentalMethod;feeLimit?:number;settledOperation?:string}>()
+  const originalPayments = new Map<string, {method:RentalMethod;feeLimit?:number;settledOperation?:string;recoveryOperation?:string}>()
   let externalToken = ''
   let stopWait: (() => void) | undefined
   let paymentPoll: ReturnType<typeof setTimeout> | undefined
@@ -147,7 +147,7 @@ export function useRentalPurchaseBridge(context: FrameContext) {
     }, 3000)
   }
   function checkExternalPayment() {
-    if (!pending || !current(pending) || phase.value !== 'external'
+    if (!pending || !current(pending) || phase.value !== 'external' || pending.quote?.saved_original
       || !paymentMethod.value.startsWith('external-')
       || quote.value?.state !== 'external_payment_required' || quote.value.payment_origin !== 'external'
       || externalCheckInFlight.value) return
@@ -179,7 +179,9 @@ export function useRentalPurchaseBridge(context: FrameContext) {
     externalCheckRequested.value = false
     externalCheckInFlight.value = false
     film.cancel()
-    if (pending) reply(pending, undefined, pending.approvedOperation || phase.value === 'paying'
+    if (pending) reply(pending, undefined, pending.quote?.saved_original
+      ? 'Saved payment details closed. The original payment request remains open.'
+      : pending.approvedOperation || phase.value === 'paying'
       ? 'Payment may be processing. Reopen this title to recover the same purchase.'
       : phase.value === 'external' && externalPaymentDeclared
       ? 'Rental closed. If you sent a payment, reopen this title to find it.'
@@ -194,9 +196,39 @@ export function useRentalPurchaseBridge(context: FrameContext) {
     const value = await rentalRpc<{ appId: string; appOrigins: string[] }>({ method: 'media.registration.context', params: {} })
     if (!current(item) || value.appId !== 'indeedhub' || !value.appOrigins.some(origin => installedOriginMatches(item.origin, origin))) throw new Error('The installed app or its frame changed.')
   }
+  async function showSavedExternal(item: Pending, operationId: string) {
+    const rail = signedRail(paymentMethod.value)
+    if (!['lightning', 'onchain'].includes(rail) || !readyPattern.test(operationId)) throw new Error('The saved payment could not be verified.')
+    const saved = await rentalRpc<Record<string, unknown>>({
+      method: 'content.native-rental-saved-payment',
+      params: {publication: item.offer.signedEvent, operation_id: operationId},
+      timeout: 30000, maxRetries: 0,
+    })
+    if (!current(item)) return
+    const invoice = saved.invoice, address = saved.address
+    const validRequest = rail === 'lightning'
+      ? typeof invoice === 'string' && /^ln[a-z0-9]+$/.test(invoice) && invoice.length <= 8192 && address === undefined
+      : typeof address === 'string' && /^(bc1|tb1|bcrt1)[a-z0-9]{20,90}$/.test(address) && invoice === undefined
+    if (saved.state !== 'external_payment_required' || saved.operation_id !== operationId
+      || saved.rail !== rail || saved.payment_origin !== 'external'
+      || saved.price_sats !== item.offer.terms.priceSats || saved.expires_at !== null
+      || !['mainnet','testnet','regtest','signet','simnet'].includes(String(saved.network))
+      || !validRequest) throw new Error('The saved payment details changed. The original request was not replaced.')
+    // An inert display value: every checkout, status, method-change and cancel
+    // action rejects saved_original. No wallet debit or seller address is supplied.
+    const display: Quote = {state:'external_payment_required',saved_original:true,
+      operation_id:operationId,rail:rail as 'lightning'|'onchain',payment_origin:'external',
+      price_sats:item.offer.terms.priceSats,network:String(saved.network),
+      ...(rail === 'lightning' ? {invoice:invoice as string} : {address:address as string}),
+      expires_at:null,wallet_debit_sats:0,gross_token_sats:0,seller_net_sats:0,
+      envelope_sha256:'',mint_url:'',seller_onion:''}
+    item.quote = display;quote.value = display;request.value = item.offer
+    phase.value = 'external';selectionLocked.value = true;stage('awaiting-approval')
+  }
   async function run(confirm: boolean) {
     const item = pending
     if (!item || !current(item) || (confirm && item.approvedOperation) || (confirm ? phase.value !== 'confirm' : !['review','external'].includes(phase.value))) return
+    if (item.quote?.saved_original) return // Viewing a saved request never creates or polls a checkout.
     if (!supportsRentalPlaybackOrigin(item.origin, window.location.origin)) { error.value = 'Open the app from the same node dashboard address before paying.'; return }
     if (context.consentBusy?.()) { error.value = 'Finish the other native confirmation first.'; return }
     if (paymentMethod.value === 'lightning' && (!/^(0|[1-9][0-9]*)$/.test(feeLimit.value)
@@ -314,7 +346,7 @@ export function useRentalPurchaseBridge(context: FrameContext) {
   }
   async function cancelUnpaid() {
     const item = pending
-    if (!item?.quote || item.approvedOperation || item.quote.rail === 'lightning' || !current(item) || phase.value === 'paying' || phase.value === 'loading' || phase.value === 'preparing') return
+    if (!item?.quote || item.quote.saved_original || item.approvedOperation || item.quote.rail === 'lightning' || !current(item) || phase.value === 'paying' || phase.value === 'loading' || phase.value === 'preparing') return
     phase.value = 'loading'; error.value = ''
     try {
       await installed(item)
@@ -376,6 +408,10 @@ export function useRentalPurchaseBridge(context: FrameContext) {
         if (!selected()) return
         if (!['none','owner','recovery','active','expired'].includes(result.state as string)) throw new Error('Original purchase is unknown.')
         let safe: Record<string,unknown> = {state:result.state}
+        if (result.state === 'recovery') {
+          if (typeof result.operation_id !== 'string' || !readyPattern.test(result.operation_id)) throw new Error('Original purchase is unknown.')
+          safe.operation_id = result.operation_id
+        }
         if (result.state === 'active' || result.state === 'expired') {
           if (typeof result.operation_id !== 'string' || !readyPattern.test(result.operation_id)) throw new Error('Original purchase is unknown.')
           const start = result.started_at, end = result.expires_at
@@ -392,7 +428,10 @@ export function useRentalPurchaseBridge(context: FrameContext) {
           if (method === 'lightning' && (!Number.isSafeInteger(fee) || (fee as number) < 0 || !Number.isSafeInteger((fee as number) + signed.terms.priceSats))) throw new Error('Original fee limit changed.')
           if (result.payment_origin !== undefined && !['node','external'].includes(result.payment_origin as string)) throw new Error('Original payment origin changed.')
           const originalMethod:RentalMethod = result.payment_origin === 'external' ? (method === 'onchain' ? 'external-onchain' : method === 'lightning' ? 'external-lightning' : 'external-cashu') : method as 'cashu'|'lightning'|'onchain'
-          originalPayments.set(signed.eventId, {method:originalMethod,...(['active','expired'].includes(result.state as string) ? {settledOperation:result.operation_id as string} : {}),...(['lightning','onchain'].includes(method as string) && Number.isSafeInteger(fee) ? {feeLimit:fee as number} : {})})
+          originalPayments.set(signed.eventId, {method:originalMethod,
+            ...(['active','expired'].includes(result.state as string) ? {settledOperation:result.operation_id as string} : {}),
+            ...(result.state === 'recovery' ? {recoveryOperation:result.operation_id as string} : {}),
+            ...(['lightning','onchain'].includes(method as string) && Number.isSafeInteger(fee) ? {feeLimit:fee as number} : {})})
           safe.payment_method = method
           safe.payment_origin = result.payment_origin
         }
@@ -484,11 +523,9 @@ export function useRentalPurchaseBridge(context: FrameContext) {
     // viewing period needs a new consent and may use another offered rail.
     const freshRenewal = event.data.renewExpired === true && originalState === 'expired'
       && !!originalPayment?.settledOperation
-    const switchingExternalReceive = originalState === 'recovery'
-      && originalPayment?.method.startsWith('external-') === true
-      && requestedMethod?.startsWith('external-') === true
-      && requestedMethod !== originalPayment.method
-    if ((originalState === 'recovery' && !originalPayment)
+    // A recovered external request belongs to its original seller operation.
+    // Changing rail requires a separate seller-confirmed cancellation protocol.
+    if ((originalState === 'recovery' && (!originalPayment || event.data.renewExpired === true))
       || (originalState === 'active' && !originalPayment?.settledOperation)
       || (originalState === 'expired' && event.data.renewExpired !== true)) {
       (event.source as Window).postMessage({type:'archipelago-rental-response',id,error:originalState === 'expired'
@@ -498,14 +535,14 @@ export function useRentalPurchaseBridge(context: FrameContext) {
     }
 
     if (originalPayment && requestedMethod !== undefined && requestedMethod !== originalPayment.method
-      && !switchingExternalReceive && !freshRenewal) {
+      && !freshRenewal) {
       (event.source as Window).postMessage({type:'archipelago-rental-response',id,
         error:'An earlier payment uses a different wallet. Check that payment before choosing another method. No new payment was started.'},event.origin)
       return
     }
     const item: Pending = { source: event.source as Window, origin: event.origin, id, offer: signed, renewExpired: event.data.renewExpired === true }
     pending = item
-    const reusingOriginal = !!originalPayment && !switchingExternalReceive && !freshRenewal
+    const reusingOriginal = !!originalPayment && !freshRenewal
     externalCheckRequested.value = false
     externalCheckInFlight.value = false
     externalPaymentDeclared = false
@@ -531,6 +568,10 @@ export function useRentalPurchaseBridge(context: FrameContext) {
       if (document.visibilityState === 'hidden') throw new Error('Rental confirmation is unavailable while the node window is hidden. Reopen the app from your node dashboard.')
       if (document.fullscreenElement) await document.exitFullscreen()
       if (!current(item)) return
+      if (originalState === 'recovery' && reusingOriginal && originalPayment?.method.startsWith('external-')) {
+        await showSavedExternal(item, originalPayment.recoveryOperation ?? '')
+        return
+      }
       request.value = reusingOriginal ? null : item.offer; phase.value = 'review'
       stage('awaiting-approval')
       if (reusingOriginal || (paymentMethod.value === 'cashu' && (requestedMethod === 'cashu' || signed.terms.paymentMethods.length === 1))) await run(false)
