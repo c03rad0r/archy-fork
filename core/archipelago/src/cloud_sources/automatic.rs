@@ -153,6 +153,12 @@ pub(crate) async fn discover(
                             "Saved app connection is unavailable. Start or repair the installed app; your saved connection and files are preserved."
                         },
                     });
+                } else if updating {
+                    issues.push(SetupIssue {
+                        kind,
+                        connection_id: None,
+                        message: "The installed app is busy updating. Try again shortly.",
+                    });
                 } else if reconnect == Some(kind) {
                     issues.push(SetupIssue {
                         kind,
