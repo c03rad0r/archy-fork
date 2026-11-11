@@ -588,7 +588,7 @@ export const useAppLauncherStore = defineStore('appLauncher', () => {
     rentalAuthorizationScope: rentalBridge.authorizationScope,
     rentalAuthorizationOptions: rentalBridge.authorizationOptions,
     rentalPaymentMethod: rentalBridge.paymentMethod, rentalFeeLimit: rentalBridge.feeLimit,
-    rentalSelectionLocked: rentalBridge.selectionLocked, selectRentalMethod: rentalBridge.selectMethod, changeExternalRentalMethod: rentalBridge.changeExternalMethod, setRentalFeeLimit: rentalBridge.setFeeLimit,
+    rentalSelectionLocked: rentalBridge.selectionLocked, rentalExternalCheckRequested: rentalBridge.externalCheckRequested, rentalExternalCheckInFlight: rentalBridge.externalCheckInFlight, selectRentalMethod: rentalBridge.selectMethod, changeExternalRentalMethod: rentalBridge.changeExternalMethod, checkExternalRentalPayment: rentalBridge.checkExternalPayment, setRentalFeeLimit: rentalBridge.setFeeLimit,
     rentalRequest: rentalBridge.request, rentalQuote: rentalBridge.quote, rentalPhase: rentalBridge.phase, rentalProgress: rentalBridge.progress,
     cancelUnpaidRental: rentalBridge.cancelUnpaid, rentalError: rentalBridge.error, reviewRental: rentalBridge.review, approveRental: rentalBridge.approve, cancelRental: rentalBridge.cancel,
     registrationRequest: registrationBridge.request,

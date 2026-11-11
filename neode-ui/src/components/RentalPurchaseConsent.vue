@@ -1,7 +1,7 @@
 <template>
   <div v-if="request" class="absolute inset-0 z-40 m-0 h-full w-full bg-black/80 p-3 text-white backdrop-blur-sm">
   <div v-if="request" class="flex h-full items-center justify-center">
-    <section ref="modal" role="dialog" aria-modal="true" aria-label="Confirm video rental" :aria-busy="busy" class="rental-payment-dialog">
+    <section ref="modal" role="dialog" aria-modal="true" aria-label="Confirm video rental" :aria-busy="busy" class="rental-payment-dialog" :class="{ 'rental-payment-dialog-quote': quote?.invoice || quote?.address }">
       <header class="flex items-start gap-3">
         <div class="min-w-0 flex-1"><h2 class="mt-2 break-words text-2xl font-bold">{{ request.title }}</h2></div>
         <button type="button" aria-label="Close rental" class="rental-payment-close" @click="$emit('cancel')">✕</button>
@@ -49,13 +49,17 @@
         </div>
       </section>
       <p v-if="quote?.state === 'onchain_pending'" role="status" class="mb-4 rounded-xl bg-white/5 p-4">Payment sent. Waiting for Bitcoin confirmation. You can close this window and return to the same rental.</p>
-      <p v-if="quote?.invoice || quote?.address" role="status" class="mb-3 text-sm text-white/60">Waiting for payment. Your video opens automatically when it arrives.</p>
-      <button v-if="phase === 'external' && quote?.payment_origin === 'external' && quote.state === 'external_payment_required' && (quote.invoice || quote.address)" type="button" class="mb-4 min-h-11 w-full text-sm text-white/60" @click="emit('changeMethod')">Change payment method</button>
+      <p v-if="quote?.invoice || quote?.address" role="status" class="mb-3 text-sm text-white/60">{{ externalCheckRequested ? 'Checking your payment after you sent it.' : 'After sending from your wallet, tap “I’ve sent payment” to check. You can close this window at any time.' }}</p>
       <p class="text-sm leading-relaxed text-white/60">Your viewing time starts when you press Start viewing.</p>
       <p v-if="error" role="alert" class="mt-4 rounded-lg border border-red-400/25 bg-red-500/10 p-3 break-words text-sm text-red-200">{{ customerError }}</p>
 
       <button type="button" v-if="quote && !quote.approval_sent && !quote.invoice && quote.rail !== 'lightning' && quote.rail !== 'onchain' && quote.state !== 'external_token_required'" :disabled="busy" class="mt-4 min-h-11 w-full rounded-lg border border-white/20 text-sm text-white/70 disabled:opacity-40" @click="$emit('cancelUnpaid')">Cancel payment</button>
-      <footer class="mt-6 flex flex-col-reverse gap-3 sm:flex-row"><button type="button" class="rental-payment-secondary min-h-11 flex-1 rounded-xl px-4" @click="$emit('cancel')">Close</button><button v-if="!quote?.invoice && !quote?.address && quote?.state !== 'onchain_pending'" type="button" :disabled="busy" class="rental-payment-primary min-h-11 flex-1 rounded-xl px-4 py-3 font-semibold disabled:opacity-40" @click="phase === 'confirm' ? $emit('approve') : emit('review', externalToken || undefined)">{{ phase === 'confirm' ? `Pay ${quote?.wallet_debit_sats} Sats` : 'Continue' }}</button></footer>
+      <footer class="rental-payment-footer mt-6 flex flex-col-reverse gap-3 sm:flex-row" :class="{ 'rental-payment-footer-quote': quote?.invoice || quote?.address }">
+        <button type="button" class="rental-payment-secondary min-h-11 flex-1 rounded-xl px-4" @click="$emit('cancel')">Close</button>
+        <button v-if="phase === 'external' && quote?.payment_origin === 'external' && quote.state === 'external_payment_required' && (quote.invoice || quote.address)" type="button" :disabled="externalCheckInFlight" class="rental-payment-secondary min-h-11 flex-1 rounded-xl px-4 disabled:opacity-40" @click="emit('changeMethod')">Change payment method</button>
+        <button v-if="phase === 'external' && quote?.payment_origin === 'external' && quote.state === 'external_payment_required' && (quote.invoice || quote.address)" type="button" :disabled="externalCheckInFlight" class="rental-payment-primary min-h-11 flex-1 rounded-xl px-4 py-3 font-semibold disabled:opacity-40" @click="emit('checkPayment')">{{ externalCheckInFlight ? 'Checking…' : 'I’ve sent payment' }}</button>
+        <button v-if="!quote?.invoice && !quote?.address && quote?.state !== 'onchain_pending'" type="button" :disabled="busy" class="rental-payment-primary min-h-11 flex-1 rounded-xl px-4 py-3 font-semibold disabled:opacity-40" @click="phase === 'confirm' ? $emit('approve') : emit('review', externalToken || undefined)">{{ phase === 'confirm' ? `Pay ${quote?.wallet_debit_sats} Sats` : 'Continue' }}</button>
+      </footer>
         </template>
       <div v-else role="status" aria-live="polite" class="flex min-h-52 flex-col items-center justify-center gap-5 py-10 text-center text-sm text-white/65"><span aria-hidden="true" class="h-10 w-10 animate-spin rounded-full border-2 border-white/10 border-t-green-400 motion-reduce:animate-none"></span><p>{{ phase === 'preparing' ? 'Preparing your video…' : phase === 'paying' ? 'Confirming payment…' : 'Connecting…' }}</p><p v-if="progress" class="text-xs text-white/45">{{ progress }}</p></div>
     </section>
@@ -67,8 +71,8 @@ import { computed, ref, watch } from 'vue'
 import QRCode from 'qrcode'
 import { useModalKeyboard } from '@/composables/useModalKeyboard'
 import type { RentalOffer } from '@/composables/useRentalPurchaseBridge'
-const props = defineProps<{ request: RentalOffer | null; quote: { approval_sent?: boolean; redemption_fee_sats?: number; state?: string; payment_origin?: 'node'|'external'; invoice?: string; address?: string; network_fee_sats?: number; price_sats?: number; wallet_debit_sats: number; network: string; mint_url?: string; rail?: string; payee?: string; fee_limit_sats?: number } | null; phase: string; error: string; progress?: string; paymentMethod?: 'cashu' | 'lightning' | 'external-lightning' | 'external-cashu' | 'onchain' | 'external-onchain'; feeLimit?: string; selectionLocked?: boolean }>()
-const emit = defineEmits<{ review: [token?: string]; approve: []; cancel: []; cancelUnpaid: []; changeMethod: []; selectMethod: [method: 'cashu' | 'lightning' | 'external-lightning' | 'external-cashu' | 'onchain' | 'external-onchain']; setFeeLimit: [value: string] }>()
+const props = defineProps<{ request: RentalOffer | null; quote: { approval_sent?: boolean; redemption_fee_sats?: number; state?: string; payment_origin?: 'node'|'external'; invoice?: string; address?: string; network_fee_sats?: number; price_sats?: number; wallet_debit_sats: number; network: string; mint_url?: string; rail?: string; payee?: string; fee_limit_sats?: number } | null; phase: string; error: string; progress?: string; paymentMethod?: 'cashu' | 'lightning' | 'external-lightning' | 'external-cashu' | 'onchain' | 'external-onchain'; feeLimit?: string; selectionLocked?: boolean; externalCheckRequested?: boolean; externalCheckInFlight?: boolean }>()
+const emit = defineEmits<{ review: [token?: string]; approve: []; cancel: []; cancelUnpaid: []; changeMethod: []; checkPayment: []; selectMethod: [method: 'cashu' | 'lightning' | 'external-lightning' | 'external-cashu' | 'onchain' | 'external-onchain']; setFeeLimit: [value: string] }>()
 const nativeMethods = computed(() => (['cashu','lightning','external-lightning','external-cashu','onchain','external-onchain'] as const).filter(method => props.request?.terms.paymentMethods.includes(method === 'external-onchain' ? 'onchain' : method === 'external-lightning' ? 'lightning' : method === 'external-cashu' ? 'cashu' : method)))
 const externalToken = ref('')
 watch(() => [props.request, props.paymentMethod, props.quote], () => { externalToken.value = '' })
@@ -94,6 +98,7 @@ const modal = ref<HTMLElement | null>(null)
 useModalKeyboard(modal, computed(() => Boolean(props.request)), () => emit('cancel'))
 const customerError = computed(() => /Original invoice.*cancel|externally payable invoice|native Lightning attempt remains unresolved/.test(props.error)
   ? 'A previous Lightning payment is still open. Check that payment before choosing another method.'
+  : props.error.startsWith('Could not check this payment.') ? props.error
   : /possible delivery|outcome.*unresolved/.test(props.error)
   ? 'The payment outcome is not confirmed yet. Check the existing payment before paying again.'
   : props.error === 'Not offered' || /method is not offered/.test(props.error)
@@ -109,5 +114,15 @@ const busy = computed(() => props.phase === 'preparing' || props.phase === 'load
 .rental-payment-close { display:grid; place-items:center; flex-shrink:0; width:46px; height:46px; color:rgba(255,255,255,.82); background:rgba(0,0,0,.72); border:1px solid rgba(255,255,255,.14); border-radius:50%; }
 .rental-payment-primary { background:#fff; color:#111; }
 .rental-payment-secondary { color:rgba(255,255,255,.7); border:1px solid rgba(255,255,255,.15); }
-@media(max-width:420px) { .rental-payment-dialog { padding:20px; } }
+.rental-payment-dialog-quote header { position:sticky; top:-28px; z-index:2; padding:12px 0; background:rgba(0,0,0,.97); }
+.rental-payment-footer-quote { position:sticky; bottom:-28px; z-index:2; padding:12px 0; background:rgba(0,0,0,.97); }
+@media(max-width:420px) {
+  .rental-payment-dialog { padding:20px; }
+  .rental-payment-dialog-quote { max-height:calc(100dvh - 140px); padding:16px; }
+  .rental-payment-dialog-quote header { top:-16px; }
+  .rental-payment-footer-quote { bottom:-16px; flex-direction:column-reverse; gap:8px; }
+  .rental-payment-dialog-quote h2 { font-size:1.25rem; line-height:1.35; }
+  .rental-payment-dialog-quote img[alt$="QR code"] { width:160px; height:160px; margin:12px auto; }
+  .rental-payment-dialog-quote section { padding:12px; }
+}
 </style>

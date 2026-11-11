@@ -46,6 +46,67 @@ describe('native rental confirmation', () => {
   expect(rpc.call.mock.calls.some(([call])=>['content.native-rental-inspect','content.cancel-purchase','content.invoice-attempt','content.onchain-attempt','lnd.payinvoice'].includes(call.method))).toBe(false)
   expect(f.child.postMessage.mock.calls.some(([message])=>message.result?.handle)).toBe(false)
  })
+ it('does not check an external receive request before the customer says payment was sent, and stops on Close',async()=>{
+  vi.useFakeTimers()
+  const externalTerms={...terms,priceSats:600,paymentMethods:['lightning','onchain']}
+  const event=finalizeEvent({kind:34235,created_at:1000,content:'',tags:[['d','fixture'],['title','Film'],['protocol','archipelago-rental-v1'],['t','archipelago-rental-v1'],['rental',JSON.stringify(externalTerms)]]},new Uint8Array(32).fill(7))
+  const externalOffer={title:'Film',terms:externalTerms,signedEvent:event,eventId:event.id,producer:event.pubkey}
+  const f=fixture()
+  rpc.call.mockImplementation(async({method})=>method==='media.registration.context'?installed:
+    {state:'external_payment_required',payment_origin:'external',rail:'lightning',operation_id:'11111111-1111-4111-8111-111111111111',invoice:'lnbcfixture',price_sats:600,network:'mainnet'})
+  await f.bridge.handle({data:{type:'archipelago-rental-request',playbackProtocol:2,id:'cccccccc-cccc-4ccc-8ccc-cccccccccccc',offer:externalOffer,paymentMethod:'external-lightning'},origin:'https://node.test:7778',source:f.child} as unknown as MessageEvent)
+  await f.bridge.review()
+  const checkout=()=>rpc.call.mock.calls.filter(([call])=>call.method==='content.native-rental-checkout')
+  expect(checkout()).toHaveLength(1)
+  await vi.advanceTimersByTimeAsync(10000)
+  expect(checkout()).toHaveLength(1)
+  f.bridge.changeExternalMethod()
+  f.bridge.selectMethod('external-onchain')
+  expect(f.bridge.paymentMethod.value).toBe('external-onchain')
+  expect(rpc.call.mock.calls.some(([call])=>call.method==='content.cancel-purchase'||call.params?.consent)).toBe(false)
+  f.bridge.cancel()
+  expect(f.child.postMessage.mock.lastCall?.[0]?.error).toBe('Rental confirmation closed. No new payment was approved.')
+  await vi.advanceTimersByTimeAsync(10000)
+  expect(checkout()).toHaveLength(1)
+ })
+ it('does not start another check after Close on an unpaid external quote',async()=>{
+  vi.useFakeTimers()
+  const f=fixture()
+  rpc.call.mockImplementation(async({method})=>method==='media.registration.context'?installed:
+    {state:'external_payment_required',payment_origin:'external',rail:'lightning',operation_id:'11111111-1111-4111-8111-111111111111',invoice:'lnbcfixture',price_sats:8,network:'mainnet'})
+  await f.bridge.handle({data:{type:'archipelago-rental-request',playbackProtocol:2,id:'cccccccc-cccc-4ccc-8ccc-cccccccccccc',offer,paymentMethod:'external-lightning'},origin:'https://node.test:7778',source:f.child} as unknown as MessageEvent)
+  await f.bridge.review()
+  const checkout=()=>rpc.call.mock.calls.filter(([call])=>call.method==='content.native-rental-checkout')
+  expect(checkout()).toHaveLength(1)
+  await vi.advanceTimersByTimeAsync(10000)
+  expect(checkout()).toHaveLength(1)
+  f.bridge.cancel()
+  expect(f.child.postMessage.mock.lastCall?.[0]?.error).toBe('Rental confirmation closed. No new payment was approved.')
+  await vi.advanceTimersByTimeAsync(10000)
+  expect(checkout()).toHaveLength(1)
+ })
+ it('keeps the original external quote and Change action after an explicit check loses connection',async()=>{
+  vi.useFakeTimers()
+  const externalTerms={...terms,priceSats:600,paymentMethods:['lightning','onchain']}
+  const event=finalizeEvent({kind:34235,created_at:1000,content:'',tags:[['d','fixture'],['title','Film'],['protocol','archipelago-rental-v1'],['t','archipelago-rental-v1'],['rental',JSON.stringify(externalTerms)]]},new Uint8Array(32).fill(7))
+  const externalOffer={title:'Film',terms:externalTerms,signedEvent:event,eventId:event.id,producer:event.pubkey}
+  let count=0
+  rpc.call.mockImplementation(async({method})=>method==='media.registration.context'?installed:
+    ++count===1?{state:'external_payment_required',payment_origin:'external',rail:'lightning',operation_id:'11111111-1111-4111-8111-111111111111',invoice:'lnbcfixture',price_sats:600,network:'mainnet'}:Promise.reject(new Error('private transport detail')))
+  const f=fixture()
+  await f.bridge.handle({data:{type:'archipelago-rental-request',playbackProtocol:2,id:'cccccccc-cccc-4ccc-8ccc-cccccccccccc',offer:externalOffer,paymentMethod:'external-lightning'},origin:'https://node.test:7778',source:f.child} as unknown as MessageEvent)
+  await f.bridge.review()
+  f.bridge.checkExternalPayment()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(f.bridge.phase.value).toBe('external')
+  expect(f.bridge.quote.value?.operation_id).toBe('11111111-1111-4111-8111-111111111111')
+  expect(f.bridge.error.value).toContain('You can check again, change method')
+  expect(f.bridge.error.value).not.toContain('private transport')
+  f.bridge.changeExternalMethod()
+  expect(f.bridge.phase.value).toBe('review')
+  expect(f.bridge.externalCheckRequested.value).toBe(false)
+  expect(rpc.call.mock.calls.filter(([call])=>call.method==='content.native-rental-checkout')).toHaveLength(2)
+ })
  it('allows another external receive rail after Close and inspected recovery, while node wallet choice stays locked',async()=>{
   const externalTerms={...terms,priceSats:546,paymentMethods:['lightning','onchain']}
   const event=finalizeEvent({kind:34235,created_at:1000,content:'',tags:[['d','fixture'],['title','Film'],['protocol','archipelago-rental-v1'],['t','archipelago-rental-v1'],['rental',JSON.stringify(externalTerms)]]},new Uint8Array(32).fill(7))
@@ -169,7 +230,7 @@ describe('native rental confirmation', () => {
   await f.bridge.review()
   expect(f.bridge.error.value).toContain('maximum Lightning routing fee')
  })
- it('automatically observes the retained external invoice without native approval or new preparation',async()=>{
+ it('observes an external invoice only after an explicit sent action, without native approval or new preparation',async()=>{
   vi.useFakeTimers()
   const f=fixture()
   rpc.call.mockImplementation(async({method})=>method==='media.registration.context'?installed:{state:'external_payment_required',payment_origin:'external',rail:'lightning',operation_id:quote.operation_id,invoice:'lnbcfixture',price_sats:8,network:'mainnet'})
@@ -182,7 +243,9 @@ describe('native rental confirmation', () => {
   expect(payments()[0]![0].params).toMatchObject({payment_method:'external-lightning'})
   expect(payments()[0]![0].params.consent).toBeUndefined()
   await f.bridge.approve();expect(payments()).toHaveLength(1)
-  await vi.advanceTimersByTimeAsync(3000);expect(payments()).toHaveLength(2)
+  await vi.advanceTimersByTimeAsync(3000);expect(payments()).toHaveLength(1)
+  f.bridge.checkExternalPayment()
+  await vi.advanceTimersByTimeAsync(0);expect(payments()).toHaveLength(2)
   expect(payments()[1]![0].params.consent).toBeUndefined()
   expect(payments()[1]![0].params.retry_preparation).toBeUndefined()
   f.bridge.cancel();await vi.advanceTimersByTimeAsync(6000);expect(payments()).toHaveLength(2)
