@@ -438,13 +438,7 @@
                     <code class="mt-2 block break-all font-mono text-sm text-white/75">{{ onchainData.address }}</code>
                     <button class="mt-2 min-h-11 text-sm text-orange-300" @click="copyOnchain">{{ onchainCopied ? 'Copied' : 'Copy' }}</button>
                   </div>
-                  <p class="mt-3 text-xs text-white/50 flex items-center justify-center gap-2" role="status">
-                    <svg class="w-3.5 h-3.5 animate-spin text-orange-400" fill="none" viewBox="0 0 24 24">
-                      <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
-                      <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.4 0 0 5.4 0 12h4z" />
-                    </svg>
-                    Waiting for payment…
-                  </p>
+                  <p class="mt-3 text-xs text-white/50">Send this address from your wallet. You can close this window when you are done.</p>
                 </div>
                 <p v-if="onchainError" class="text-sm text-red-400 mt-3">{{ onchainError }}</p>
               </div>
@@ -470,13 +464,7 @@
                     <code class="mt-2 block break-all font-mono text-sm text-white/75">{{ invoiceData.bolt11 }}</code>
                     <button class="mt-2 min-h-11 text-sm text-orange-300" @click="copyInvoice">{{ invoiceCopied ? 'Copied' : 'Copy' }}</button>
                   </div>
-                  <p class="mt-3 text-xs text-white/50 flex items-center justify-center gap-2" role="status">
-                    <svg class="w-3.5 h-3.5 animate-spin text-amber-400" fill="none" viewBox="0 0 24 24">
-                      <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
-                      <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.4 0 0 5.4 0 12h4z" />
-                    </svg>
-                    Waiting for payment…
-                  </p>
+                  <p class="mt-3 text-xs text-white/50">Pay this invoice from your wallet. You can close this window when you are done.</p>
                 </div>
                 <p v-if="invoiceError" class="text-sm text-red-400 mt-3">{{ invoiceError }}</p>
                 <button v-if="invoiceError && !invoiceWaiting" type="button" class="glass-button min-h-11 w-full mt-3 rounded-lg" :disabled="paymentActionBusy" @click="payWithInvoice">Try again</button>
