@@ -402,7 +402,7 @@
             </div>
 
             <!-- Step 2: pay from another wallet — tabbed QR (on-chain default) -->
-            <div v-else>
+            <div v-else class="rounded-2xl border border-white/10 bg-white/[.03] p-4 text-center">
               <!-- Method tabs, styled like the wallet Send/Receive modal;
                    only tabs the seller accepts are shown -->
               <div class="flex gap-1 mb-4 p-1 bg-white/5 rounded-lg">
@@ -416,7 +416,10 @@
               </div>
 
               <!-- On-chain QR -->
-              <div v-if="qrTab === 'onchain'" class="text-center">
+              <div v-if="qrTab === 'onchain'">
+                <h4 class="text-xl font-semibold text-white">Send Bitcoin</h4>
+                <p class="mt-2 text-2xl font-bold text-white">{{ getItemPrice(payItem.access).toLocaleString() }} <span class="text-sm font-normal text-white/60">sats</span></p>
+                <p class="mt-2 text-sm text-white/60">Scan with your Bitcoin wallet. Your file will be ready after confirmation.</p>
                 <div v-if="onchainWaiting && !onchainData" class="py-10 flex flex-col items-center gap-3">
                   <svg class="w-7 h-7 animate-spin text-white/80" fill="none" viewBox="0 0 24 24">
                     <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
@@ -425,30 +428,30 @@
                   <PaymentButtonProgress label="Preparing your address…" />
                 </div>
                 <div v-else-if="onchainData">
-                  <div v-if="onchainQr" class="bg-white rounded-xl p-3 inline-block mb-3">
+                  <div v-if="onchainQr" class="bg-white rounded-xl p-3 inline-block my-5">
                     <img :src="onchainQr" alt="On-chain payment QR" class="w-48 h-48" />
                   </div>
-                  <p class="text-sm text-white mb-1">{{ onchainData.amount_sats }} sats</p>
-                  <p class="text-xs text-white/50 mb-3 flex items-center justify-center gap-2">
+                  <div class="rounded-xl border border-white/10 p-3 text-left">
+                    <p class="text-xs uppercase tracking-wider text-white/45">Bitcoin address</p>
+                    <code class="mt-2 block break-all font-mono text-sm text-white/75">{{ onchainData.address }}</code>
+                    <button class="mt-2 min-h-11 text-sm text-orange-300" @click="copyOnchain">{{ onchainCopied ? 'Copied' : 'Copy' }}</button>
+                  </div>
+                  <p class="mt-3 text-xs text-white/50 flex items-center justify-center gap-2" role="status">
                     <svg class="w-3.5 h-3.5 animate-spin text-orange-400" fill="none" viewBox="0 0 24 24">
                       <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
                       <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.4 0 0 5.4 0 12h4z" />
                     </svg>
                     Waiting for payment…
                   </p>
-                  <div class="flex items-center gap-2 bg-black/40 rounded-lg px-2 py-1.5">
-                    <code class="text-[10px] text-white/60 truncate flex-1 text-left">{{ onchainData.address }}</code>
-                    <button class="text-xs text-white/60 hover:text-white shrink-0" @click="copyOnchain">
-                      {{ onchainCopied ? 'Copied!' : 'Copy' }}
-                    </button>
-                  </div>
-                  <p class="text-[10px] text-white/40 mt-2">Needs 1 confirmation before the file unlocks.</p>
                 </div>
                 <p v-if="onchainError" class="text-sm text-red-400 mt-3">{{ onchainError }}</p>
               </div>
 
               <!-- Lightning invoice QR -->
-              <div v-else class="text-center">
+              <div v-else>
+                <h4 class="text-xl font-semibold text-white">Pay with Lightning</h4>
+                <p class="mt-2 text-2xl font-bold text-white">{{ getItemPrice(payItem.access).toLocaleString() }} <span class="text-sm font-normal text-white/60">sats</span></p>
+                <p class="mt-2 text-sm text-white/60">Scan the invoice with your Lightning wallet.</p>
                 <div v-if="invoiceWaiting && !invoiceData" class="py-10 flex flex-col items-center gap-3">
                   <svg class="w-7 h-7 animate-spin text-white/80" fill="none" viewBox="0 0 24 24">
                     <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
@@ -457,23 +460,21 @@
                   <PaymentButtonProgress label="Preparing your invoice…" />
                 </div>
                 <div v-else-if="invoiceData">
-                  <div v-if="invoiceQr" class="bg-white rounded-xl p-3 inline-block mb-3">
+                  <div v-if="invoiceQr" class="bg-white rounded-xl p-3 inline-block my-5">
                     <img :src="invoiceQr" alt="Lightning invoice QR" class="w-48 h-48" />
                   </div>
-                  <p class="text-sm text-white mb-1">{{ invoiceData.price_sats }} sats</p>
-                  <p class="text-xs text-white/50 mb-3 flex items-center justify-center gap-2">
+                  <div class="rounded-xl border border-white/10 p-3 text-left">
+                    <p class="text-xs uppercase tracking-wider text-white/45">Lightning invoice</p>
+                    <code class="mt-2 block break-all font-mono text-sm text-white/75">{{ invoiceData.bolt11 }}</code>
+                    <button class="mt-2 min-h-11 text-sm text-orange-300" @click="copyInvoice">{{ invoiceCopied ? 'Copied' : 'Copy' }}</button>
+                  </div>
+                  <p class="mt-3 text-xs text-white/50 flex items-center justify-center gap-2" role="status">
                     <svg class="w-3.5 h-3.5 animate-spin text-amber-400" fill="none" viewBox="0 0 24 24">
                       <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
                       <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.4 0 0 5.4 0 12h4z" />
                     </svg>
                     Waiting for payment…
                   </p>
-                  <div class="flex items-center gap-2 bg-black/40 rounded-lg px-2 py-1.5">
-                    <code class="text-[10px] text-white/60 truncate flex-1 text-left">{{ invoiceData.bolt11 }}</code>
-                    <button class="text-xs text-white/60 hover:text-white shrink-0" @click="copyInvoice">
-                      {{ invoiceCopied ? 'Copied!' : 'Copy' }}
-                    </button>
-                  </div>
                 </div>
                 <p v-if="invoiceError" class="text-sm text-red-400 mt-3">{{ invoiceError }}</p>
                 <button v-if="invoiceError && !invoiceWaiting" type="button" class="glass-button min-h-11 w-full mt-3 rounded-lg" :disabled="paymentActionBusy" @click="payWithInvoice">Try again</button>
@@ -481,12 +482,12 @@
 
               <div class="flex gap-2 mt-4">
                 <button
-                  class="flex-1 glass-button px-4 py-2 rounded-lg text-sm"
+                  class="flex-1 min-h-11 rounded-xl bg-white px-4 py-2 text-sm font-semibold text-black"
                   @click="backToPaymentChoices"
                 >
                   Back
                 </button>
-                <button class="flex-1 glass-button min-h-11 px-4 py-2 rounded-lg text-sm" @click="closePayModal">Cancel</button>
+                <button class="flex-1 glass-button min-h-11 px-4 py-2 rounded-xl text-sm" @click="closePayModal">Cancel</button>
               </div>
             </div>
             </template>
