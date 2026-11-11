@@ -254,7 +254,7 @@
             </button>
 
             <h3 class="text-base font-semibold text-white mb-3 pr-8">Buy this file</h3>
-            <div class="payment-file-preview mx-auto w-24 h-16 rounded-xl overflow-hidden flex items-center justify-center" :class="fileIconBg(payItem.mime_type)">
+            <div v-if="payMode !== 'qr'" class="payment-file-preview mx-auto w-24 h-16 rounded-xl overflow-hidden flex items-center justify-center" :class="fileIconBg(payItem.mime_type)">
               <img v-if="payItem.mime_type.startsWith('image/') && previewUrls[payItem.id]"
                 :src="previewUrls[payItem.id]" :alt="payItem.filename" class="w-full h-full object-cover"
                 :style="(isPaidItem(payItem.access) && !isOwned(payItem)) ? 'filter: blur(16px); transform: scale(1.15);' : ''" />
@@ -480,7 +480,7 @@
                 <button v-if="invoiceError && !invoiceWaiting" type="button" class="glass-button min-h-11 w-full mt-3 rounded-lg" :disabled="paymentActionBusy" @click="payWithInvoice">Try again</button>
               </div>
 
-              <div class="flex gap-2 mt-4">
+              <div class="sticky bottom-0 z-10 -mx-4 mt-4 flex gap-2 bg-black/95 px-4 py-2 backdrop-blur-sm">
                 <button
                   class="flex-1 min-h-11 rounded-xl bg-white px-4 py-2 text-sm font-semibold text-black"
                   @click="backToPaymentChoices"
