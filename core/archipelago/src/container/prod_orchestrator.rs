@@ -6310,8 +6310,28 @@ impl ContainerOrchestrator for ProdContainerOrchestrator {
         app_id: &str,
     ) -> Result<super::traits::InstalledRuntimeBinding> {
         let lock = self.app_lock(app_id).await;
-        let lease = Arc::new(lock.lock_owned().await);
-        let lifecycle_lease = Arc::new(super::update_transaction::read_lease(&self.data_dir)?);
+        // The periodic reconciler holds the global writer lease while it walks
+        // the installed catalog. Ask it to yield between apps and retry for a
+        // bounded time. Never wait for that writer while holding this app's
+        // lock: a writer may need the same app lock to finish its pass.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(12);
+        let mut waiting = None;
+        let (lease, lifecycle_lease) = loop {
+            if let Ok(lease) = lock.clone().try_lock_owned() {
+                match super::update_transaction::try_read_lease(&self.data_dir)? {
+                    Some(lifecycle_lease) => break (Arc::new(lease), Arc::new(lifecycle_lease)),
+                    None => drop(lease),
+                }
+            }
+            if tokio::time::Instant::now() >= deadline {
+                anyhow::bail!("An app lifecycle operation is active; retry when it completes");
+            }
+            if waiting.is_none() {
+                waiting = Some(super::update_transaction::Waiting::register(&self.data_dir));
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        };
+        drop(waiting);
         let loaded = self.loaded(app_id).await?;
         let name = compute_container_name(&loaded.manifest);
         anyhow::ensure!(
@@ -7706,6 +7726,36 @@ app:
             .unwrap()
             .insert(name, "a-different-tag-for-the-same-bytes".into());
         assert!(orch.installed_runtime_binding("cloud-proof").await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn cloud_binding_yields_long_reconcile_writer_without_holding_app_lock() {
+        let (_, orch, _, _) = cloud_binding_fixture().await;
+        let orch = Arc::new(orch);
+        let writer = super::super::update_transaction::Guard::acquire(&orch.data_dir).unwrap();
+        let task_orch = orch.clone();
+        let binding =
+            tokio::spawn(async move { task_orch.installed_runtime_binding("cloud-proof").await });
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while !super::super::update_transaction::command_waiting(&orch.data_dir) {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        // A 73-app reconcile can hold the writer for most of a pass. The
+        // waiting source reader must let it finish the current app and yield.
+        assert!(orch.app_lock("cloud-proof").await.try_lock().is_ok());
+        drop(writer);
+        let accepted = tokio::time::timeout(std::time::Duration::from_secs(3), binding)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(accepted.manifest.app.id, "cloud-proof");
+        assert!(!super::super::update_transaction::command_waiting(
+            &orch.data_dir
+        ));
     }
 
     #[tokio::test]

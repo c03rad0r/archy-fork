@@ -124,7 +124,12 @@ pub(crate) async fn discover(
         }
         let target = match InstalledTarget::resolve(kind, orchestrator).await {
             Ok(target) => target,
-            Err(_) => {
+            Err(error) => {
+                let updating = error.chain().any(|cause| {
+                    cause
+                        .to_string()
+                        .contains("An app lifecycle operation is active")
+                });
                 let saved = store::connection_ids(data_dir).await?;
                 let has_saved = async {
                     for id in saved {
@@ -142,7 +147,11 @@ pub(crate) async fn discover(
                     issues.push(SetupIssue {
                         kind,
                         connection_id: None,
-                        message: "Saved app connection is unavailable. Start or repair the installed app; your saved connection and files are preserved.",
+                        message: if updating {
+                            "The installed app is busy updating. Your saved connection and files are preserved; try again shortly."
+                        } else {
+                            "Saved app connection is unavailable. Start or repair the installed app; your saved connection and files are preserved."
+                        },
                     });
                 } else if reconnect == Some(kind) {
                     issues.push(SetupIssue {
