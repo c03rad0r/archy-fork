@@ -299,14 +299,14 @@
                 v-if="acceptsMethod(payItem.access, 'lightning')"
                 class="w-full glass-button px-4 py-3 rounded-xl flex items-center justify-start gap-3 text-left"
                 :disabled="paymentActionBusy"
-                @click="payWithLightning"
+                @click="hasReadyExternalInvoice ? reopenExternalInvoice() : payWithLightning()"
               >
                 <svg class="w-6 h-6 text-yellow-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z" />
                 </svg>
                 <span>
-                  <PaymentButtonProgress v-if="lnPaying" label="Paying…" /><span v-else class="block text-base text-white">{{ lnPaying ? (hasBlockingLightningReceipt ? 'Checking payment…' : 'Paying…') : (canRetryNative ? `Retry Lightning · ${lnReceipt?.price_sats} sats` : hasBlockingLightningReceipt ? (lnReceipt?.operation_id ? 'Continue payment' : 'Continue payment') : 'Pay with my Lightning node') }}</span>
-                  <span class="block text-sm text-white/50">{{ canRetryNative ? 'Creates a new attempt only after the original failed' : hasBlockingLightningReceipt ? (lnReceipt?.operation_id ? 'Continue with your Lightning payment' : 'Checking payment status') : 'Pays the seller’s invoice from your node’s Lightning wallet' }}</span>
+                  <PaymentButtonProgress v-if="lnPaying" label="Paying…" /><span v-else class="block text-base text-white">{{ hasReadyExternalInvoice ? 'Open saved Lightning invoice' : lnPaying ? (hasBlockingLightningReceipt ? 'Checking payment…' : 'Paying…') : (canRetryNative ? `Retry Lightning · ${lnReceipt?.price_sats} sats` : hasBlockingLightningReceipt ? 'Continue payment' : 'Pay with my Lightning node') }}</span>
+                  <span class="block text-sm text-white/50">{{ hasReadyExternalInvoice ? 'Pay it from another wallet, or choose a different method' : canRetryNative ? 'Creates a new attempt only after the original failed' : hasBlockingLightningReceipt ? (lnReceipt?.operation_id ? 'Continue with your Lightning payment' : 'Checking payment status') : 'Pays the seller’s invoice from your node’s Lightning wallet' }}</span>
                 </span>
               </button>
 
@@ -982,6 +982,9 @@ const savedLightningAction = (receipt: LightningReceipt) => receipt.external_exp
   : 'Your saved Lightning payment may still be processing. Reopen this file to check the same attempt before paying again.'
 const canRetryNative = computed(()=>Boolean(lnReceipt.value?.operation_id && lnReceipt.value.state==='failed' && lnReceipt.value.origin==='native' && lnReceipt.value.external_exposure===false))
 const hasBlockingLightningReceipt = computed(() => lnReceiptReadError.value || Boolean(lnReceipt.value && lnReceipt.value.state !== 'failed'))
+const hasReadyExternalInvoice = computed(() => lnReceipt.value?.external_exposure === true
+  && lnReceipt.value.origin === 'external' && lnReceipt.value.state === 'pending'
+  && !!lnReceipt.value.bolt11 && !!lnReceipt.value.payment_hash && !lnReceiptReadError.value)
 const hasBlockingLightningForCashu = computed(() => hasBlockingLightningReceipt.value && !(
   !lnReceiptReadError.value && lnReceipt.value?.origin === 'external'
   && !!lnReceipt.value.operation_id && lnReceipt.value.external_exposure === true
@@ -1818,6 +1821,14 @@ async function payWithInvoice() {
       if (invoiceOperationId.value && !lnReceipt.value) lnReceiptReadError.value = true
     }
   }
+}
+
+/** Reopen the saved receive-only request without a seller status check or node send. */
+async function reopenExternalInvoice() {
+  if (!hasReadyExternalInvoice.value || paymentActionBusy.value) return
+  qrTab.value = 'lightning'
+  payMode.value = 'qr'
+  await payWithInvoice()
 }
 
 /** A separate user gesture creates a new attempt only after proven native failure. */

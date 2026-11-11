@@ -132,6 +132,24 @@ describe('Lightning file delivery recovery', () => {
     expect(vi.mocked(rpcClient.call).mock.calls).toHaveLength(before)
     wrapper.unmount()
   })
+  it('reopens a saved external Lightning invoice locally instead of checking or sending', async () => {
+    localStorage.setItem(receiptKey, JSON.stringify({
+      operation_id: '11111111-1111-4111-8111-111111111111', bolt11: 'ln-test',
+      payment_hash: hash, price_sats: 5, external_exposure: true, origin: 'external', state: 'pending',
+    }))
+    const { wrapper, vm } = await open()
+    expect(vm.hasReadyExternalInvoice).toBe(true)
+    expect(wrapper.text()).toContain('Open saved Lightning invoice')
+    expect(wrapper.text()).not.toContain('Checking payment status')
+    const before = vi.mocked(rpcClient.call).mock.calls.length
+    await vm.reopenExternalInvoice()
+    expect(vm.payMode).toBe('qr')
+    expect(vm.qrTab).toBe('lightning')
+    expect(vm.invoiceData.bolt11).toBe('ln-test')
+    expect(vi.mocked(rpcClient.call).mock.calls.slice(before)).toHaveLength(0)
+    expect(nativePay).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
   it('opens a confirmed on-chain delivery from HTTP cache without another payment', async () => {
     vi.mocked(rpcClient.call).mockImplementation(async ({ method }) => {
       if (method === 'content.onchain-recover') return { ...onchainFixture, paid: true }
