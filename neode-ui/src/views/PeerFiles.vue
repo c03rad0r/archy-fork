@@ -776,19 +776,18 @@ function schedulePaymentResume(delay = 5000) {
       } else if (cashuRecoveryError.value || onchainLookupError.value || (lnReceiptReadError.value && !invoiceOperationId.value)) {
         await Promise.all([lookupCashuPurchase(onion,item,generation), lookupNodeInvoice(onion,item,generation), lookupOnchainPurchase(onion,item,generation)])
       } else if (invoiceOperationId.value && lnReceiptReadError.value && !lnReceipt.value) {
-        // The buyer journal already owns this exact ID. Reconcile its original
-        // seller invoice after a lost creation reply; never choose a new ID.
-        const external = invoiceOperationExternalExposure.value
-        const result = await invoiceCustomerRpc<LightningReceipt>({method:'content.invoice-create', params:{onion,content_id:item.id,operation_id:invoiceOperationId.value,external_exposure:external}, maxRetries:1, timeout:45000})
-        if (!paymentOperations.selected(operation)) return
-        if (external) {
-          if (result.operation_id !== invoiceOperationId.value || result.external_exposure !== true || !result.payment_hash || !result.bolt11 || result.price_sats !== getItemPrice(item.access)) throw Error('The saved external invoice is not ready. No payment was sent.')
-          const receipt = keepReceipt(onion,item.id,{...result,origin:'external',external_exposure:true,state:'pending'},()=>paymentOperations.selected(operation))
-          lnReceipt.value = receipt
-          invoiceData.value = {...receipt,bolt11:result.bolt11}
-          try { invoiceQr.value = await QRCode.toDataURL(result.bolt11.toUpperCase(), {margin:1,width:240}) } catch { invoiceQr.value = '' }
-          lnReceiptReadError.value = false
-        } else await lookupNodeInvoice(onion,item,generation)
+        // A lost external creation reply may already have a saved invoice.
+        // Read that local journal once. Never send another seller create or
+        // poll payment status before the customer says they sent funds.
+        if (invoiceOperationExternalExposure.value) {
+          try { await restoreSavedExternalInvoice(item,onion,invoiceOperationId.value,()=>paymentOperations.selected(operation)) }
+          catch { lnReceiptReadError.value=false; invoiceError.value='Could not display your saved invoice. Try again to reopen it.' }
+        } else {
+          // Native node payment recovery keeps its existing seller-confirmed
+          // operation path; only receive-only external quotes use local lookup.
+          await invoiceCustomerRpc<LightningReceipt>({method:'content.invoice-create',params:{onion,content_id:item.id,operation_id:invoiceOperationId.value,external_exposure:false},maxRetries:1,timeout:45000})
+          if (paymentOperations.selected(operation)) await lookupNodeInvoice(onion,item,generation)
+        }
       } else if (lnReceipt.value?.operation_id && lnReceipt.value.state !== 'failed' && !lnReceipt.value.external_exposure) {
         const invoice = lnReceipt.value
         const result = await invoiceCustomerRpc<InvoiceLifecycle>({method:'content.invoice-recover', params:{onion,content_id:item.id,operation_id:invoice.operation_id}, maxRetries:1, timeout:30000})
@@ -1747,6 +1746,27 @@ async function cancelExpiredCashuQuote() {
 }
 
 /** Ask the seller for a Lightning invoice and render a receive-only QR. */
+async function restoreSavedExternalInvoice(item:CatalogItem,onion:string,operationId:string|null,selected:()=>boolean) {
+  const result=await invoiceCustomerRpc<{attempt:null|{operation_id:string;price_sats:number;external_exposure:boolean;status:null|{payment_hash:string;bolt11:string|null;state:string}}}>({
+    method:'content.invoice-attempt',params:{onion,content_id:item.id,...(operationId?{operation_id:operationId}:{})},timeout:15000,
+  })
+  if(!selected())return
+  const attempt=result.attempt, status=attempt?.status
+  if(!attempt || (operationId && attempt.operation_id!==operationId) || !/^[a-f0-9-]{36}$/i.test(attempt.operation_id)
+    || attempt.price_sats!==getItemPrice(item.access) || attempt.external_exposure!==true
+    || status?.state!=='issued' || !/^[a-f0-9]{64}$/i.test(status.payment_hash) || !status.bolt11)
+    throw Error('Your saved invoice is not ready. Try again or choose another method.')
+  invoiceOperationId.value=attempt.operation_id
+  invoiceOperationExternalExposure.value=true
+  const receipt=keepReceipt(onion,item.id,{operation_id:attempt.operation_id,price_sats:attempt.price_sats,
+    payment_hash:status.payment_hash,bolt11:status.bolt11,origin:'external',external_exposure:true,state:'pending'},selected)
+  if(receipt.operation_id!==attempt.operation_id || !selected())return
+  lnReceipt.value=receipt
+  invoiceData.value={...receipt,bolt11:status.bolt11}
+  let image=''
+  try { image=await QRCode.toDataURL(status.bolt11.toUpperCase(),{margin:1,width:240}) } catch { /* Copy remains usable. */ }
+  if(selected()){invoiceQr.value=image;invoiceError.value='';lnReceiptReadError.value=false}
+}
 async function payWithInvoice() {
   const item = payItem.value
   const onion = props.peerId || currentPeer.value?.onion
@@ -1757,13 +1777,20 @@ async function payWithInvoice() {
   payMode.value = 'qr'
   invoiceError.value = ''
   invoiceWaiting.value = true
+  let localRecoveryAttempted=false
   try {
     const saved = readReceipt(onion, item.id)
-    const res = saved?.operation_id && saved.state !== 'failed'
+    const res = saved?.external_exposure===true && saved.state==='pending' && saved.bolt11 && saved.payment_hash
+      ? saved
+      : saved?.operation_id && saved.state !== 'failed'
       ? await invoiceCustomerRpc<LightningReceipt & {paid?:boolean;error?:string}>({method:'content.invoice-recover',params:{onion,content_id:item.id,operation_id:saved.operation_id,external_exposure:true},timeout:45000,maxRetries:1})
       : (saved?.state === 'failed' ? null : saved) || await invoiceCustomerRpc<LightningReceipt & {paid?:boolean;error?:string}>({method:'content.invoice-create',params:{onion,content_id:item.id,price_sats:getItemPrice(item.access),external_exposure:true},timeout:45000,maxRetries:1},INVOICE_CREATION_ERROR)
     if (paymentOperations.selected(operation) && res?.operation_id) { invoiceOperationId.value=res.operation_id; invoiceOperationExternalExposure.value=true }
-    if (!res?.bolt11 || !res?.payment_hash) throw new Error('Your invoice is not available yet. Reconnecting…')
+    if (!res?.bolt11 || !res?.payment_hash) {
+      localRecoveryAttempted=true
+      await restoreSavedExternalInvoice(item,onion,res?.operation_id || invoiceOperationId.value,()=>paymentOperations.selected(operation))
+      return
+    }
     const receipt = keepReceipt(onion,item.id,{...saved,...res,origin:'external',external_exposure:true,state:saved?.state==='succeeded'||('paid' in res && res.paid===true)?'succeeded':'pending'},()=>paymentOperations.selected(operation))
     // Preserve this request even if the modal closed; never expose it in a new modal.
     if (!paymentOperations.selected(operation)) return
@@ -1775,11 +1802,18 @@ async function payWithInvoice() {
     if (!paymentOperations.selected(operation)) return
     invoiceQr.value = image
   } catch (error) {
-    if (paymentOperations.selected(operation)) invoiceError.value = error instanceof Error ? error.message : 'Could not request an invoice'
+    if (paymentOperations.selected(operation)) {
+      if (!localRecoveryAttempted) {
+        localRecoveryAttempted=true
+        try { await restoreSavedExternalInvoice(item,onion,invoiceOperationId.value,()=>paymentOperations.selected(operation)); return }
+        catch { /* Keep the original error and saved operation. */ }
+      }
+      invoiceError.value = error instanceof Error ? error.message : 'Could not request an invoice'
+    }
   } finally {
     if (paymentOperations.finish(operation)) {
       invoiceWaiting.value = false
-      if (invoiceOperationId.value && !lnReceipt.value) { lnReceiptReadError.value = true; schedulePaymentResume() }
+      if (invoiceOperationId.value && !lnReceipt.value) lnReceiptReadError.value = true
     }
   }
 }

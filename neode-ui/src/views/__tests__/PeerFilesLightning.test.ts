@@ -186,7 +186,7 @@ describe('Lightning file delivery recovery', () => {
       return {state:'unknown',error:'private seller Lightning provider diagnostic'}
     })
     const {wrapper,vm}=await open();await vm.payWithInvoice()
-    expect(vm.invoiceError).toContain(mode==='rejection'?'Could not create a Lightning invoice':'Your invoice is not available yet')
+    expect(vm.invoiceError).toContain(mode==='rejection'?'Could not create a Lightning invoice':'Your saved invoice is not ready')
     expect(vm.invoiceError).not.toContain('private seller')
     expect(nativePay).not.toHaveBeenCalled()
     wrapper.unmount()
@@ -914,11 +914,15 @@ describe('Durable external invoice ownership', () => {
     expect(JSON.parse(localStorage.getItem(receiptKey)!)).toMatchObject({external_exposure:true,state:'pending'})
     wrapper.unmount()
   })
-  it('keeps an external invoice after Close and recovers settlement by original ID',async()=>{
+  it('keeps an external invoice after Close and checks settlement only after the sent action',async()=>{
     localStorage.setItem(receiptKey,JSON.stringify({operation_id:'11111111-1111-4111-8111-111111111111',bolt11:'ln-external',payment_hash:hash,price_sats:5,origin:'external',external_exposure:true,state:'pending'}))
     const original=vi.mocked(rpcClient.call).getMockImplementation()!
     vi.mocked(rpcClient.call).mockImplementation(async args=>args.method==='content.invoice-recover'?{operation_id:'11111111-1111-4111-8111-111111111111',bolt11:'ln-external',payment_hash:hash,price_sats:5,external_exposure:true,paid:true,state:'settled'}:original(args))
     const {wrapper,vm}=await open();vm.closePayModal();vm.openPayModal(item);await vm.payWithInvoice()
+    expect(JSON.parse(localStorage.getItem(receiptKey)!)).toMatchObject({state:'pending'})
+    expect(vi.mocked(rpcClient.call).mock.calls.some(([call])=>call.method==='content.invoice-recover')).toBe(false)
+    vm.qrTab='lightning'
+    await vm.checkExternalPayment()
     expect(JSON.parse(localStorage.getItem(receiptKey)!)).toMatchObject({state:'succeeded'})
     expect(vi.mocked(rpcClient.call).mock.calls.find(([call])=>call.method==='content.invoice-recover')?.[0].params).toMatchObject({operation_id:'11111111-1111-4111-8111-111111111111'})
     expect(vi.mocked(rpcClient.call).mock.calls.some(([call])=>call.method==='content.invoice-cancel')).toBe(false)
@@ -1335,23 +1339,44 @@ describe('Automatic continuation isolation', () => {
       const calls: Array<{method:string;params:unknown}> = []
       vi.mocked(rpcClient.call).mockImplementation(async ({method,params}) => {
         calls.push({method,params})
-        if (method === 'content.invoice-create') {
-          if ((params as {operation_id?:string}).operation_id === invoiceId) return {operation_id:invoiceId,payment_hash:hash,bolt11:'ln-test',price_sats:5,external_exposure:true}
-          return {operation_id:invoiceId,state:'unknown'}
-        }
+        if (method === 'content.invoice-create') return {operation_id:invoiceId,state:'unknown'}
+        if (method === 'content.invoice-attempt') return {attempt:{operation_id:invoiceId,price_sats:5,external_exposure:true,status:{payment_hash:hash,bolt11:'ln-test',state:'issued'}}}
         return {items:[],attempts:[],attempt:null}
       })
       const {wrapper,vm} = await open()
       await vm.payWithInvoice()
-      await vi.advanceTimersByTimeAsync(10000);await flushPromises()
       expect(vm.invoiceData?.bolt11).toBe('ln-test')
       const creates=calls.filter(call=>call.method==='content.invoice-create')
-      expect(creates).toHaveLength(2)
+      expect(creates).toHaveLength(1)
       expect(creates[0]?.params).toMatchObject({external_exposure:true})
-      expect(creates[1]?.params).toMatchObject({operation_id:invoiceId,external_exposure:true})
-      expect(calls.some(call=>['content.invoice-recover','content.invoice-attempt','content.invoice-pay','content.invoice-status','content.onchain-recover'].includes(call.method))).toBe(false)
+      expect(calls.filter(call=>call.method==='content.invoice-attempt')).toHaveLength(1)
+      expect(calls.some(call=>['content.invoice-recover','content.invoice-pay','content.invoice-status','content.onchain-recover'].includes(call.method))).toBe(false)
       await vi.advanceTimersByTimeAsync(15000)
-      expect(calls.filter(call=>call.method==='content.invoice-create')).toHaveLength(2)
+      expect(calls.filter(call=>call.method==='content.invoice-create')).toHaveLength(1)
+      vm.closePayModal(); vm.openPayModal(item)
+      await vm.payWithInvoice()
+      expect(calls.filter(call=>call.method==='content.invoice-create')).toHaveLength(1)
+      expect(calls.filter(call=>call.method==='content.invoice-recover')).toHaveLength(0)
+      wrapper.unmount()
+    } finally {vi.useRealTimers()}
+  })
+  it('does not loop seller invoice creation when a lost reply has no local invoice yet', async () => {
+    vi.useFakeTimers()
+    try {
+      const calls:string[]=[]
+      vi.mocked(rpcClient.call).mockImplementation(async ({method})=>{
+        calls.push(method)
+        if(method==='content.invoice-create')return {operation_id:invoiceId,state:'unknown'}
+        if(method==='content.invoice-attempt')return {attempt:{operation_id:invoiceId,price_sats:5,external_exposure:true,status:null}}
+        return {items:[],attempts:[],attempt:null}
+      })
+      const {wrapper,vm}=await open()
+      await vm.payWithInvoice()
+      await vi.advanceTimersByTimeAsync(30000);await flushPromises()
+      expect(calls.filter(method=>method==='content.invoice-create')).toHaveLength(1)
+      expect(calls.filter(method=>method==='content.invoice-attempt')).toHaveLength(1)
+      expect(calls.some(method=>['content.invoice-recover','content.invoice-status','content.invoice-pay'].includes(method))).toBe(false)
+      expect(vm.invoiceOperationId).toBe(invoiceId)
       wrapper.unmount()
     } finally {vi.useRealTimers()}
   })
