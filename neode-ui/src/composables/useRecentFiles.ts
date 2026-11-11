@@ -7,6 +7,7 @@ export type RecentFile = { key: string; item: FileBrowserItem; activity: 'opened
 const STORAGE_KEY = 'archy.cloud.recent-files.v2'
 const LEGACY_SESSION_KEY = 'archy.cloud.recent-files.v1'
 const MAX_STORED_BYTES = 64 * 1024
+const MAX_LOCATOR_CHARS = 8192
 const object = (value: unknown): Record<string, unknown> | null => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null
 const text = (value: unknown, max: number): value is string => typeof value === 'string' && value.length <= max && !/[\u0000-\u001f\u007f]/.test(value)
 const count = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0
@@ -22,7 +23,8 @@ function safeSource(value: unknown): SourceItem | null {
     || !(row.size === null || count(row.size)) || typeof row.directory !== 'boolean'
     || typeof row.preview !== 'boolean' || typeof row.download !== 'boolean'
     || !(row.locator === null || Array.isArray(row.locator) && row.locator.length <= 64
-      && row.locator.every((segment: unknown) => text(segment, 1024)))
+      && row.locator.every((segment: unknown) => text(segment, 1024))
+      && row.locator.reduce((total: number, segment: string) => total + segment.length, 0) <= MAX_LOCATOR_CHARS)
     || !(row.preview_kind === undefined || row.preview_kind === null || row.preview_kind === 'image' || row.preview_kind === 'video')
     || !(row.deletable === undefined || typeof row.deletable === 'boolean')) return null
   return {
@@ -80,6 +82,7 @@ function read(): RecentFile[] {
     const raw = saved ?? legacy ?? '[]'
     const data: unknown = raw.length <= MAX_STORED_BYTES ? JSON.parse(raw) : []
     const recent = Array.isArray(data) ? data.map(safeEntry).filter((x): x is RecentFile => x !== null).slice(0, 3) : []
+    while (recent.length > 0 && JSON.stringify(recent).length > MAX_STORED_BYTES) recent.pop()
     const clean = JSON.stringify(recent)
     if (legacy !== null || saved !== null && saved !== clean) {
       try { localStorage.setItem(STORAGE_KEY, clean); sessionStorage.removeItem(LEGACY_SESSION_KEY) } catch { /* optional storage */ }
@@ -92,7 +95,10 @@ function read(): RecentFile[] {
 }
 const entries = ref<RecentFile[]>(read())
 export const recentFiles = computed(() => entries.value)
-function save() { try { localStorage.setItem(STORAGE_KEY, JSON.stringify(entries.value)) } catch { /* optional storage */ } }
+function save() {
+  while (entries.value.length > 0 && JSON.stringify(entries.value).length > MAX_STORED_BYTES) entries.value.pop()
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(entries.value)) } catch { /* optional storage */ }
+}
 function remember(entry: RecentFile) {
   entries.value = [entry, ...entries.value.filter(x => x.key !== entry.key)].slice(0, 3)
   save()

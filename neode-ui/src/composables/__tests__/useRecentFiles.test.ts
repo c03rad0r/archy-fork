@@ -81,4 +81,24 @@ describe('recent Cloud files', () => {
     expect(reopened.recentFiles.value[0]?.item.source).toEqual(source)
     reopened.clearRecentFiles()
   })
+  it('keeps the newest valid connector file after three large locators without exceeding the read cap', async () => {
+    const source = { source: { connection_id: 'connection', kind: 'nextcloud', installation: 'app', account_id: 'owner' },
+      upstream_id: 'asset', locator: Array.from({ length: 8 }, () => 'p'.repeat(1024)), name: 'document.pdf',
+      mime_type: 'application/pdf', size: 25, revision: 'v1', directory: false, preview: false, download: true }
+    for (const name of ['one.pdf', 'two.pdf', 'three.pdf'])
+      rememberRecentFile({ ...file(name), path: '/@sources/connection/' + name, source } as FileBrowserItem)
+    expect(localStorage.getItem('archy.cloud.recent-files.v2')!.length).toBeLessThanOrEqual(64 * 1024)
+    vi.resetModules()
+    const reopened = await import('../useRecentFiles')
+    expect(reopened.recentFiles.value.map(x => x.item.name)).toEqual(['three.pdf', 'two.pdf', 'one.pdf'])
+    reopened.clearRecentFiles()
+  })
+  it('rejects an oversized locator before it can evict an existing recent file', () => {
+    rememberRecentFile(file('kept.jpg'))
+    const source = { source: { connection_id: 'connection', kind: 'immich', installation: 'app', account_id: 'owner' },
+      upstream_id: 'asset', locator: Array.from({ length: 9 }, () => 'p'.repeat(1024)), name: 'bad.jpg',
+      mime_type: 'image/jpeg', size: 25, revision: 'v1', directory: false, preview: true, download: true }
+    rememberRecentFile({ ...file('bad.jpg'), path: '/@sources/connection/bad.jpg', source } as FileBrowserItem)
+    expect(recentFiles.value.map(x => x.item.name)).toEqual(['kept.jpg'])
+  })
 })
