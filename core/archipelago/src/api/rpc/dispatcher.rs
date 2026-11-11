@@ -466,6 +466,9 @@ impl RpcHandler {
                 self.handle_native_rental_inspect(params, session_token)
                     .await
             },
+            "content.native-rental-saved-payment" => {
+                self.handle_native_rental_saved_payment(params, session_token).await
+            },
             "content.onchain-cancel" => self.handle_onchain_operation(params, "cancel").await,
             "content.onchain-attempt" => self.handle_onchain_operation(params, "lookup").await,
             "content.onchain-create" => self.handle_onchain_operation(params, "create").await,

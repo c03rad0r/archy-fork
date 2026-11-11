@@ -192,6 +192,7 @@ fn native_consent_origin_allowed(method: &str, headers: &hyper::HeaderMap, dev_m
             | "content.rental-purchase"
             | "content.native-rental-checkout"
             | "content.native-rental-inspect"
+            | "content.native-rental-saved-payment"
             | "content.native-rental-history"
             | "content.onchain-cancel"
             | "content.onchain-attempt"
@@ -1412,6 +1413,7 @@ mod nostr_signing_origin_tests {
             "content.rental-purchase",
             "content.native-rental-checkout",
             "content.native-rental-inspect",
+            "content.native-rental-saved-payment",
             "content.native-rental-history",
             "content.onchain-cancel",
             "content.onchain-attempt",
