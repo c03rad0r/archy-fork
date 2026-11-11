@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+"""Operator-side upstream discovery; output is a review queue, never an update pin.
+
+Run this hourly from an operator scheduler with an explicit persistent --state
+path. It reads only manifests with an explicit supported app.upstream source.
+The signed app catalog remains the sole authority for installable updates.
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import os
+import re
+import tempfile
+import time
+from pathlib import Path
+from typing import Any, Callable
+
+CHECK_PATH = Path(__file__).with_name("check-upstream-releases.py")
+spec = importlib.util.spec_from_file_location("upstream_release_check", CHECK_PATH)
+assert spec and spec.loader
+checker = importlib.util.module_from_spec(spec)
+import sys
+sys.modules[spec.name] = checker
+spec.loader.exec_module(checker)
+
+SUPPORTED = frozenset(checker.FETCHERS)
+REPO_PART = re.compile(r"[A-Za-z0-9_.-]{1,100}\Z")
+TAG = re.compile(r"[A-Za-z0-9._+\-]{1,128}\Z")
+GHSA = re.compile(r"GHSA-[A-Za-z0-9-]{4,64}\Z")
+
+
+def valid_repo(repo: str, github: bool = False) -> bool:
+    parts = repo.split("/")
+    return (len(parts) == 2 if github else 2 <= len(parts) <= 5) and all(
+        part not in {".", ".."} and REPO_PART.fullmatch(part) for part in parts)
+
+
+def published_github_advisories(repo: str) -> set[str]:
+    """Only public, published IDs; an API failure is not an empty result."""
+    if not valid_repo(repo, github=True):
+        raise ValueError("invalid GitHub repository identifier")
+    rows = checker.http_json(
+        f"https://api.github.com/repos/{repo}/security-advisories?state=published&per_page=30",
+        {"Accept": "application/vnd.github+json"},
+    )
+    if not isinstance(rows, list):
+        raise ValueError("invalid advisory response")
+    return {row["ghsa_id"] for row in rows
+            if isinstance(row, dict) and isinstance(row.get("ghsa_id"), str)
+            and GHSA.fullmatch(row["ghsa_id"]) and row.get("state") == "published"}
+
+
+def discover(
+    pins: list[Any], previous: dict[str, Any], max_apps: int,
+    check: Callable[[Any, bool], dict[str, Any]] = checker.check,
+    advisories: Callable[[str], set[str]] = published_github_advisories,
+) -> tuple[dict[str, Any], list[dict[str, str]]]:
+    """Advance a bounded round-robin scan and return newly seen review items."""
+    eligible = sorted((pin for pin in pins
+                       if pin.upstream.get("kind") in SUPPORTED
+                       and valid_repo(str(pin.upstream.get("repo", "")))),
+                      key=lambda pin: pin.app_id)
+    state = {"version": 1, "cursor": 0, "apps": dict(previous.get("apps", {})),
+             "pending_review": list(previous.get("pending_review", []))}
+    if not eligible:
+        return state, []
+    cursor = int(previous.get("cursor", 0)) % len(eligible)
+    notices: list[dict[str, str]] = []
+    for offset in range(min(max_apps, len(eligible))):
+        pin = eligible[(cursor + offset) % len(eligible)]
+        record = dict(state["apps"].get(pin.app_id, {}))
+        row = check(pin, False)
+        latest, shipped = row.get("latest", ""), row.get("shipped", "")
+        if (row.get("status") in {"BEHIND", "UNCOMPARABLE"}
+                and isinstance(latest, str) and TAG.fullmatch(latest)
+                and latest != shipped and latest != record.get("release")):
+            notices.append({"type": "upstream_release", "app": pin.app_id,
+                            "release": latest, "shipped": str(shipped)[:128],
+                            "status": row["status"], "action": "review_only"})
+        if isinstance(latest, str) and TAG.fullmatch(latest) and row.get("status") not in {"ERROR", "RATE-LIMITED"}:
+            record["release"] = latest
+        if pin.upstream["kind"] == "github":
+            try:
+                current = advisories(pin.upstream["repo"])
+            except (OSError, ValueError, checker.RateLimited):
+                current = None
+            if current is not None:
+                known = set(record.get("advisories", []))
+                for ghsa in sorted(current - known):
+                    notices.append({"type": "security_advisory", "app": pin.app_id,
+                                    "id": ghsa, "status": "published", "action": "review_only"})
+                record["advisories"] = sorted(known | current)[-256:]
+        state["apps"][pin.app_id] = record
+    state["cursor"] = (cursor + min(max_apps, len(eligible))) % len(eligible)
+    queued = {json.dumps(item, sort_keys=True) for item in state["pending_review"]}
+    for item in notices:
+        key = json.dumps(item, sort_keys=True)
+        if key not in queued:
+            state["pending_review"].append(item)
+            queued.add(key)
+    return state, notices
+
+
+def write_state(path: Path, state: dict[str, Any]) -> None:
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=".upstream-", dir=path.parent)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            json.dump(state, out, sort_keys=True, separators=(",", ":"))
+            out.write("\n")
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(temporary, path)
+        parent_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(parent_fd)
+        finally:
+            os.close(parent_fd)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--state", type=Path, required=True,
+                        help="persistent operator-only JSON state; never put on installed nodes")
+    parser.add_argument("--max-apps", type=int, default=4,
+                        help="bounded sources per scheduled run (default: 4)")
+    parser.add_argument("--interval-minutes", type=int,
+                        help="run continuously at this cadence under an operator supervisor (minimum 60)")
+    args = parser.parse_args()
+    if not 1 <= args.max_apps <= 10:
+        parser.error("--max-apps must be between 1 and 10")
+    if args.interval_minutes is not None and not 60 <= args.interval_minutes <= 1440:
+        parser.error("--interval-minutes must be between 60 and 1440")
+    while True:
+        previous = json.loads(args.state.read_text()) if args.state.exists() else {}
+        if previous and previous.get("version") != 1:
+            parser.error("unknown state version; preserve it for review")
+        pins = checker.load_apps([])
+        state, notices = discover(pins, previous, args.max_apps)
+        write_state(args.state, state)
+        print(json.dumps({"notices": notices, "pending_review": len(state["pending_review"]),
+                          "scanned": min(args.max_apps, sum(
+                              pin.upstream.get("kind") in SUPPORTED and valid_repo(str(pin.upstream.get("repo", "")))
+                              for pin in pins)),
+                          "installable_updates": "signed_catalog_only"}, sort_keys=True), flush=True)
+        if args.interval_minutes is None:
+            break
+        time.sleep(args.interval_minutes * 60)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
