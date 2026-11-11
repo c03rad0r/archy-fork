@@ -810,10 +810,10 @@ function schedulePaymentResume(delay = 5000) {
     }
   }, delay)
 }
-const CASHU_RECOVERY_ERROR = 'Could not connect to the seller. Please try again.'
+const CASHU_RECOVERY_ERROR = 'Could not confirm this Cashu payment. Reopen this file to check the original attempt before paying again.'
 const INVOICE_CREATION_ERROR = 'Could not create a Lightning invoice. Try again or choose another method.'
 const INVOICE_RECOVERY_ERROR = 'Could not check the Lightning payment. Please try again.'
-const ONCHAIN_RECOVERY_ERROR = 'Could not connect to the seller. Please try again.'
+const ONCHAIN_RECOVERY_ERROR = 'Could not confirm this Bitcoin payment. Reopen this file to check the original attempt before paying again.'
 async function customerPaymentRpc<T>(options: Parameters<typeof rpcClient.call>[0], message: string): Promise<T> {
   try { return await rpcClient.call<T>(options) }
   catch (cause) {
@@ -1874,7 +1874,7 @@ async function payWithLightning() {
       if (selected() && result?.operation_id) { invoiceOperationId.value = result.operation_id; invoiceOperationExternalExposure.value = false }
       if (!result?.operation_id || !result.payment_hash) {
         if (selected() && result?.operation_id) lnReceiptReadError.value = true
-        throw new Error('Could not connect to the seller. Retrying…')
+        throw new Error('The seller invoice response was incomplete. Reopen this file to recover the original request before paying again.')
       }
       if (!selected()) return
       if(result.price_sats!==undefined && result.price_sats!==getItemPrice(item.access) && result.paid!==true)throw Error('The original invoice has different terms. Review its saved price before paying.')
