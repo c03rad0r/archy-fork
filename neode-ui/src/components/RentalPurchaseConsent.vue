@@ -6,8 +6,9 @@
         <div class="min-w-0 flex-1"><h2 class="mt-2 break-words text-2xl font-bold">{{ request.title }}</h2></div>
         <button type="button" aria-label="Close rental" class="rental-payment-close" @click="$emit('cancel')">✕</button>
       </header>
+      <p v-if="quote?.invoice || quote?.address" class="rental-payment-viewing-term text-sm text-white/60">{{ request.terms.viewingSeconds % 60 === 0 ? `${request.terms.viewingSeconds / 60} minutes` : `${request.terms.viewingSeconds} seconds` }} from Start viewing</p>
       <template v-if="!busy">
-      <div class="my-6 rounded-xl border border-white/10 bg-white/5 p-5">
+      <div v-if="!quote?.invoice && !quote?.address" class="my-6 rounded-xl border border-white/10 bg-white/5 p-5">
         <div class="flex items-start justify-between gap-4"><div><h3 class="text-lg font-semibold">Rental details</h3><p class="mt-1 text-sm text-white/60">{{ request.terms.viewingSeconds % 60 === 0 ? `${request.terms.viewingSeconds / 60} minutes` : `${request.terms.viewingSeconds} seconds` }} from when you press Start viewing</p></div><div class="shrink-0 text-right"><p class="text-2xl font-bold">{{ request.terms.priceSats.toLocaleString() }} <span class="text-sm font-normal text-white/55">sats</span></p><p class="text-xs text-white/50">Film price</p></div></div>
         <fieldset v-if="(!quote || quote.state === 'external_token_required') && paymentMethod !== 'cashu'" :disabled="busy" class="mt-4 space-y-3">
           <legend v-if="paymentMethod?.startsWith('external-')" class="mb-3 text-sm text-white/60">Pay from your external wallet</legend>
@@ -37,7 +38,7 @@
         <p class="text-xs text-white/60">Review the entire token amount and mint fees before sending. No funds are taken from your node wallet.</p>
     </section>
       <p v-if="quote?.payment_origin === 'external' && phase === 'confirm'" class="mb-4 text-sm text-white/70">The entire token will be sent to the publisher. No change is returned.</p>
-      <section v-if="quote?.invoice || quote?.address" class="mb-5 space-y-4 rounded-2xl border border-white/10 bg-white/[.03] p-5 text-center">
+      <section v-if="quote?.invoice || quote?.address" class="rental-payment-quote-body mb-5 space-y-4 rounded-2xl border border-white/10 bg-white/[.03] p-5 text-center">
         <h3 class="text-xl font-semibold">{{ quote.address ? 'Send Bitcoin' : 'Pay with Lightning' }}</h3>
         <p class="mt-2 text-2xl font-bold">{{ quote.price_sats?.toLocaleString() }} <span class="text-sm font-normal text-white/60">sats</span></p>
         <p class="mt-2 text-sm text-white/60">{{ quote.address ? 'Your rental will be ready after confirmation.' : 'Scan the invoice with your Lightning wallet.' }}</p>
@@ -54,11 +55,16 @@
       <p v-if="error" role="alert" class="mt-4 rounded-lg border border-red-400/25 bg-red-500/10 p-3 break-words text-sm text-red-200">{{ customerError }}</p>
 
       <button type="button" v-if="quote && !quote.approval_sent && !quote.invoice && quote.rail !== 'lightning' && quote.rail !== 'onchain' && quote.state !== 'external_token_required'" :disabled="busy" class="mt-4 min-h-11 w-full rounded-lg border border-white/20 text-sm text-white/70 disabled:opacity-40" @click="$emit('cancelUnpaid')">Cancel payment</button>
-      <footer class="rental-payment-footer mt-6 flex flex-col-reverse gap-3 sm:flex-row" :class="{ 'rental-payment-footer-quote': quote?.invoice || quote?.address }">
+      <footer v-if="quote?.invoice || quote?.address" class="rental-payment-footer rental-payment-footer-quote mt-3">
+        <button v-if="phase === 'external' && quote?.payment_origin === 'external' && quote.state === 'external_payment_required'" type="button" :disabled="externalCheckInFlight" class="rental-payment-primary min-h-11 w-full rounded-xl px-4 py-3 font-semibold disabled:opacity-40" @click="emit('checkPayment')">{{ externalCheckInFlight ? 'Checking…' : 'I’ve sent payment' }}</button>
+        <div class="rental-payment-footer-actions">
+          <button v-if="phase === 'external' && quote?.payment_origin === 'external' && quote.state === 'external_payment_required'" type="button" :disabled="externalCheckInFlight" class="rental-payment-secondary min-h-11 flex-1 rounded-xl px-2 disabled:opacity-40" @click="emit('changeMethod')">Change payment method</button>
+          <button type="button" class="rental-payment-secondary min-h-11 flex-1 rounded-xl px-4" @click="$emit('cancel')">Close</button>
+        </div>
+      </footer>
+      <footer v-else class="rental-payment-footer mt-6 flex flex-col-reverse gap-3 sm:flex-row">
         <button type="button" class="rental-payment-secondary min-h-11 flex-1 rounded-xl px-4" @click="$emit('cancel')">Close</button>
-        <button v-if="phase === 'external' && quote?.payment_origin === 'external' && quote.state === 'external_payment_required' && (quote.invoice || quote.address)" type="button" :disabled="externalCheckInFlight" class="rental-payment-secondary min-h-11 flex-1 rounded-xl px-4 disabled:opacity-40" @click="emit('changeMethod')">Change payment method</button>
-        <button v-if="phase === 'external' && quote?.payment_origin === 'external' && quote.state === 'external_payment_required' && (quote.invoice || quote.address)" type="button" :disabled="externalCheckInFlight" class="rental-payment-primary min-h-11 flex-1 rounded-xl px-4 py-3 font-semibold disabled:opacity-40" @click="emit('checkPayment')">{{ externalCheckInFlight ? 'Checking…' : 'I’ve sent payment' }}</button>
-        <button v-if="!quote?.invoice && !quote?.address && quote?.state !== 'onchain_pending'" type="button" :disabled="busy" class="rental-payment-primary min-h-11 flex-1 rounded-xl px-4 py-3 font-semibold disabled:opacity-40" @click="phase === 'confirm' ? $emit('approve') : emit('review', externalToken || undefined)">{{ phase === 'confirm' ? `Pay ${quote?.wallet_debit_sats} Sats` : 'Continue' }}</button>
+        <button v-if="quote?.state !== 'onchain_pending'" type="button" :disabled="busy" class="rental-payment-primary min-h-11 flex-1 rounded-xl px-4 py-3 font-semibold disabled:opacity-40" @click="phase === 'confirm' ? $emit('approve') : emit('review', externalToken || undefined)">{{ phase === 'confirm' ? `Pay ${quote?.wallet_debit_sats} Sats` : 'Continue' }}</button>
       </footer>
         </template>
       <div v-else role="status" aria-live="polite" class="flex min-h-52 flex-col items-center justify-center gap-5 py-10 text-center text-sm text-white/65"><span aria-hidden="true" class="h-10 w-10 animate-spin rounded-full border-2 border-white/10 border-t-green-400 motion-reduce:animate-none"></span><p>{{ phase === 'preparing' ? 'Preparing your video…' : phase === 'paying' ? 'Confirming payment…' : 'Connecting…' }}</p><p v-if="progress" class="text-xs text-white/45">{{ progress }}</p></div>
@@ -115,14 +121,29 @@ const busy = computed(() => props.phase === 'preparing' || props.phase === 'load
 .rental-payment-primary { background:#fff; color:#111; }
 .rental-payment-secondary { color:rgba(255,255,255,.7); border:1px solid rgba(255,255,255,.15); }
 .rental-payment-dialog-quote header { position:sticky; top:-28px; z-index:2; padding:12px 0; background:rgba(0,0,0,.97); }
-.rental-payment-footer-quote { position:sticky; bottom:-28px; z-index:2; padding:12px 0; background:rgba(0,0,0,.97); }
+.rental-payment-footer-quote { position:sticky; bottom:-28px; z-index:2; display:flex; flex-direction:column; gap:8px; padding:12px 0; background:rgba(0,0,0,.97); }
+.rental-payment-footer-actions { display:flex; gap:8px; }
 @media(max-width:420px) {
   .rental-payment-dialog { padding:20px; }
   .rental-payment-dialog-quote { max-height:calc(100dvh - 140px); padding:16px; }
   .rental-payment-dialog-quote header { top:-16px; }
-  .rental-payment-footer-quote { bottom:-16px; flex-direction:column-reverse; gap:8px; }
+  .rental-payment-footer-quote { bottom:-16px; padding:8px 0; }
   .rental-payment-dialog-quote h2 { font-size:1.25rem; line-height:1.35; }
   .rental-payment-dialog-quote img[alt$="QR code"] { width:160px; height:160px; margin:12px auto; }
-  .rental-payment-dialog-quote section { padding:12px; }
+  .rental-payment-dialog-quote .rental-payment-quote-body { padding:12px; }
+  .rental-payment-quote-body > * + * { margin-top:8px; }
+  .rental-payment-viewing-term { margin-bottom:8px; }
+}
+@media(max-width:360px) and (max-height:650px) {
+  .rental-payment-dialog-quote { max-height:calc(100dvh - 100px); padding:12px; }
+  .rental-payment-dialog-quote header { top:-12px; padding:6px 0; }
+  .rental-payment-dialog-quote h2 { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:1; overflow:hidden; font-size:1rem; line-height:1.25rem; }
+  .rental-payment-dialog-quote img[alt$="QR code"] { width:144px; height:144px; margin:6px auto; padding:8px; }
+  .rental-payment-dialog-quote .rental-payment-quote-body { padding:8px; }
+  .rental-payment-quote-body > * + * { margin-top:4px; }
+  .rental-payment-quote-body h3 { font-size:1rem; }
+  .rental-payment-quote-body p { font-size:.75rem; line-height:1rem; }
+  .rental-payment-footer-quote { bottom:-12px; padding:6px 0; }
+  .rental-payment-footer-actions button { font-size:.75rem; }
 }
 </style>
