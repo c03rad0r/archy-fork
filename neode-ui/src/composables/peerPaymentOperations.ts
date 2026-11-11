@@ -38,7 +38,7 @@ export function usePeerPaymentOperations(selection: () => PaymentSelection) {
     // A quote only displays an invoice or receive address. Releasing its UI
     // slot lets another external tab open while its durable reply finishes.
     // Never release a wallet send, cancellation, or delivery operation here.
-    if (operation?.generation === value.generation && (operation.kind === 'invoice' || operation.kind === 'onchain-qr')) slots.delete(index)
+    if (operation?.generation === value.generation && (operation.kind === 'invoice' || operation.kind === 'onchain-qr' || operation.kind === 'external-check')) slots.delete(index)
   }
   const current = computed(() => {
     const value = selection()

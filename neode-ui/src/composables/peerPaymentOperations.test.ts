@@ -23,6 +23,9 @@ describe('payment operation completion ownership', () => {
     expect(ui.finish(invoice)).toBe(false)
     expect(ui.selected(address)).toBe(true)
     ui.finish(address)
+    const check = ui.begin('external-check', 'seller', 'file')!
+    ui.releaseExternalQuote()
+    expect(ui.selected(check)).toBe(false)
     const send = ui.begin('onchain-send', 'seller', 'file')!
     ui.releaseExternalQuote()
     expect(ui.selected(send)).toBe(true)

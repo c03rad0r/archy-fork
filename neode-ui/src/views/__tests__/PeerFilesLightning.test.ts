@@ -173,7 +173,7 @@ describe('Lightning file delivery recovery', () => {
       return {state:'unknown',error:'private seller Lightning provider diagnostic'}
     })
     const {wrapper,vm}=await open();await vm.payWithInvoice()
-    expect(vm.invoiceError).toContain(mode==='rejection'?'Could not check the Lightning payment':'Your invoice is not available yet')
+    expect(vm.invoiceError).toContain(mode==='rejection'?'Could not create a Lightning invoice':'Your invoice is not available yet')
     expect(vm.invoiceError).not.toContain('private seller')
     expect(nativePay).not.toHaveBeenCalled()
     wrapper.unmount()
@@ -275,6 +275,104 @@ describe('Lightning file delivery recovery', () => {
     expect(methods.filter(method => method === 'content.onchain-expose')).toHaveLength(1)
     expect(methods.some(method => ['content.payment-status', 'content.invoice-attempt', 'content.onchain-attempt', 'content.cancel-purchase', 'content.invoice-cancel', 'content.onchain-cancel', 'content.invoice-pay', 'content.onchain-pay'].includes(method))).toBe(false)
     expect(nativePay).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+  it('leaves both external QR requests idle across tab switches and Cancel until I have sent payment', async () => {
+    try {
+      const original=vi.mocked(rpcClient.call).getMockImplementation()!
+      vi.mocked(rpcClient.call).mockImplementation(async args=>{
+        if(args.method==='content.invoice-create')return {operation_id:'11111111-1111-4111-8111-111111111111',bolt11:'ln-test',payment_hash:hash,price_sats:546,external_exposure:true}
+        if(args.method==='content.onchain-expose')return {...onchainFixture,external_exposure:true,address:'bc1qexampleaddress'}
+        return original(args)
+      })
+      const {wrapper,vm}=await open()
+      vm.openPayModal({...item,access:{paid:{price_sats:546,accepted:['lightning','onchain']}}})
+      vm.qrTab='lightning';await vm.payWithInvoice()
+      expect(vm.invoiceData?.bolt11).toBe('ln-test')
+      vm.selectQrTab('onchain')
+      await vi.waitFor(()=>expect(vm.onchainData?.address).toBe('bc1qexampleaddress'))
+      vi.useFakeTimers()
+      await vi.advanceTimersByTimeAsync(15000)
+      vm.selectQrTab('lightning');await vi.advanceTimersByTimeAsync(15000)
+      vm.backToPaymentChoices();vm.closePayModal();await vi.advanceTimersByTimeAsync(15000)
+      const methods=vi.mocked(rpcClient.call).mock.calls.map(([call])=>call.method)
+      expect(methods.filter(method=>method==='content.invoice-create')).toHaveLength(1)
+      expect(methods.filter(method=>method==='content.onchain-expose')).toHaveLength(1)
+      expect(methods.some(method=>['content.invoice-recover','content.invoice-status','content.onchain-recover','content.onchain-attempt','content.invoice-cancel','content.onchain-cancel','content.invoice-pay','content.onchain-pay','content.purchase'].includes(method))).toBe(false)
+      expect(JSON.parse(localStorage.getItem(receiptKey)!)).toMatchObject({external_exposure:true,state:'pending'})
+      wrapper.unmount()
+    }finally{vi.useRealTimers()}
+  })
+  it('checks an external Lightning request exactly once after I have sent payment, preserving its journal',async()=>{
+    vi.useFakeTimers()
+    try{
+      const original=vi.mocked(rpcClient.call).getMockImplementation()!
+      vi.mocked(rpcClient.call).mockImplementation(async args=>{
+        if(args.method==='content.invoice-create')return {operation_id:'11111111-1111-4111-8111-111111111111',bolt11:'ln-test',payment_hash:hash,price_sats:5,external_exposure:true}
+        if(args.method==='content.invoice-recover')return {operation_id:'11111111-1111-4111-8111-111111111111',paid:false}
+        return original(args)
+      })
+      const {wrapper,vm}=await open();vm.qrTab='lightning';await vm.payWithInvoice()
+      expect(vi.mocked(rpcClient.call).mock.calls.filter(([v])=>v.method==='content.invoice-recover')).toHaveLength(0)
+      await vm.checkExternalPayment()
+      expect(vm.invoiceError).toContain('No payment received yet')
+      expect(vi.mocked(rpcClient.call).mock.calls.filter(([v])=>v.method==='content.invoice-recover')).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(15000)
+      vm.closePayModal();await vi.advanceTimersByTimeAsync(15000)
+      expect(vi.mocked(rpcClient.call).mock.calls.filter(([v])=>v.method==='content.invoice-recover')).toHaveLength(1)
+      expect(JSON.parse(localStorage.getItem(receiptKey)!)).toMatchObject({external_exposure:true,state:'pending'})
+      wrapper.unmount()
+    }finally{vi.useRealTimers()}
+  })
+  it('does not deliver a late explicit check into the chooser after Back',async()=>{
+    let finish!:(value:unknown)=>void
+    const original=vi.mocked(rpcClient.call).getMockImplementation()!
+    vi.mocked(rpcClient.call).mockImplementation(async args=>{
+      if(args.method==='content.invoice-create')return {operation_id:'11111111-1111-4111-8111-111111111111',bolt11:'ln-test',payment_hash:hash,price_sats:5,external_exposure:true}
+      if(args.method==='content.invoice-recover')return new Promise(resolve=>{finish=resolve})
+      return original(args)
+    })
+    const {wrapper,vm}=await open();vm.qrTab='lightning';await vm.payWithInvoice()
+    const check=vm.checkExternalPayment();await flushPromises()
+    vm.backToPaymentChoices()
+    expect(vm.payMode).toBe('choose')
+    finish({operation_id:'11111111-1111-4111-8111-111111111111',paid:true})
+    await check
+    expect(vm.viewerUrl).toBeNull()
+    expect(JSON.parse(localStorage.getItem(receiptKey)!)).toMatchObject({state:'pending'})
+    expect(vi.mocked(rpcClient.call).mock.calls.some(([call])=>call.method==='content.invoice-download')).toBe(false)
+    wrapper.unmount()
+  })
+  it('checks an external on-chain address exactly once after I have sent payment, without a node spend',async()=>{
+    vi.useFakeTimers()
+    try{
+      const original=vi.mocked(rpcClient.call).getMockImplementation()!
+      vi.mocked(rpcClient.call).mockImplementation(async args=>{
+        if(args.method==='content.onchain-expose')return {...onchainFixture,external_exposure:true,address:'bc1qexampleaddress'}
+        if(args.method==='content.onchain-recover')return {...onchainFixture,external_exposure:true,address:'bc1qexampleaddress'}
+        return original(args)
+      })
+      const {wrapper,vm}=await open()
+      vm.openPayModal({...item,access:{paid:{price_sats:546,accepted:['lightning','onchain']}}})
+      vm.payMode='qr';vm.qrTab='onchain';await vm.loadOnchainQr()
+      expect(vi.mocked(rpcClient.call).mock.calls.filter(([v])=>v.method==='content.onchain-recover')).toHaveLength(0)
+      await vm.checkExternalPayment()
+      expect(vm.onchainError).toContain('No payment received yet')
+      await vi.advanceTimersByTimeAsync(15000)
+      vm.closePayModal();await vi.advanceTimersByTimeAsync(15000)
+      const methods=vi.mocked(rpcClient.call).mock.calls.map(([call])=>call.method)
+      expect(methods.filter(method=>method==='content.onchain-recover')).toHaveLength(1)
+      expect(methods.some(method=>['content.onchain-pay','content.invoice-pay','content.purchase'].includes(method))).toBe(false)
+      wrapper.unmount()
+    }finally{vi.useRealTimers()}
+  })
+  it('does not poll an external on-chain address when the node wallet payment action is selected',async()=>{
+    const {wrapper,vm}=await open()
+    vm.openPayModal({...item,access:{paid:{price_sats:546,accepted:['lightning','onchain']}}})
+    vm.onchainAttempt={...onchainFixture,external_exposure:true,address:'bc1qexampleaddress'}
+    await vm.payOnchain()
+    expect(vm.lnError).toContain('external wallet request')
+    expect(vi.mocked(rpcClient.call).mock.calls.some(([call])=>['content.onchain-recover','content.onchain-pay','content.onchain-prepare'].includes(call.method))).toBe(false)
     wrapper.unmount()
   })
   it('stops external invoice polling when returning to payment choices', async () => {
@@ -442,6 +540,8 @@ it('cannot deliver a late paid invoice into another file modal', async () => {
   })
   const { wrapper, vm } = await open()
   const invoice = { bolt11: 'ln-test', payment_hash: hash, price_sats: 5 }
+  vm.qrTab = 'lightning'
+  vm.payMode = 'qr'
   vm.invoiceData = invoice
   const pending = vm.pollInvoice({ item, onion: 'peer.onion', invoice, generation: vm.paymentGeneration })
   await flushPromises()
