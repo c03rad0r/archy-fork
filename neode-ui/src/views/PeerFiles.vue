@@ -265,7 +265,7 @@
               </svg>
             </div>
             <p class="payment-file-name text-sm text-white text-center mt-2 break-words">{{ payItem.filename.split('/').pop() }}</p>
-            <p class="text-xs text-white/50 text-center mt-1 mb-4">{{ getItemPrice(payItem.access) }} sats</p>
+            <p v-if="payMode === 'choose' || payMode === 'ecash-confirm'" class="text-xs text-white/50 text-center mt-1 mb-4">{{ getItemPrice(payItem.access) }} sats</p>
 
             <div v-if="paymentLookupPending || automaticDeliveryPending" role="status" aria-live="polite" class="py-10 flex flex-col items-center gap-3 text-center">
               <svg class="w-7 h-7 animate-spin text-white/80" fill="none" viewBox="0 0 24 24" aria-hidden="true">
