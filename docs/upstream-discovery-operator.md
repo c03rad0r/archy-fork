@@ -4,6 +4,8 @@ Run `scripts/watch-upstream-releases.py` on an operator machine from a **full
 source checkout** with a private, persistent `--state` path. The sparse
 development worktree does not contain `apps/` and cannot discover manifests.
 `--offline` validates source coverage without network or state writes.
+The watcher fails before changing state if no manifests or supported feeds are
+present, so a sparse checkout cannot report an empty successful scan.
 
 The prepared user-service and timer in `scripts/systemd/` run one bounded scan
 hourly. Leave them disabled until the combined source is reviewed and the

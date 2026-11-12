@@ -162,6 +162,11 @@ def main() -> int:
         if previous and previous.get("version") != 1:
             parser.error("unknown state version; preserve it for review")
         pins = checker.load_apps([])
+        if not pins:
+            parser.error("no app manifests found; use a full source checkout")
+        if not any(pin.upstream.get("kind") in SUPPORTED
+                   and valid_repo(str(pin.upstream.get("repo", ""))) for pin in pins):
+            parser.error("no supported upstream feeds found; preserve prior review state")
         state, notices = discover(pins, previous, max_apps, offline=args.offline)
         if not args.offline:
             write_state(args.state, state)

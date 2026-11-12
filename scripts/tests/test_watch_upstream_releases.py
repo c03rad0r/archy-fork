@@ -138,6 +138,20 @@ class UpstreamWatchTest(unittest.TestCase):
         self.assertEqual(full_output["mode"], "authenticated_full_cycle")
         self.assertEqual(full_output["scanned"], 58)
 
+    def test_sparse_or_untracked_checkout_fails_before_state_write(self):
+        for pins in ([], [pin("internal", "internal")]):
+            with self.subTest(pins=pins), tempfile.TemporaryDirectory() as directory, \
+                 patch.object(watch.checker, "load_apps", return_value=pins), \
+                 patch.object(watch, "write_state") as write, \
+                 patch.object(watch, "discover") as discover, \
+                 patch.object(sys, "argv", ["watch", "--state", str(Path(directory) / "state.json")]), \
+                 patch.object(sys, "stderr", new_callable=io.StringIO):
+                with self.assertRaises(SystemExit) as exit_status:
+                    watch.main()
+                self.assertEqual(exit_status.exception.code, 2)
+                write.assert_not_called()
+                discover.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
