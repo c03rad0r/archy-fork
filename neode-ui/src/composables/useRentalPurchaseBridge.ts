@@ -397,6 +397,8 @@ export function useRentalPurchaseBridge(context: FrameContext) {
     }
     if (event.data.action === 'inspect') {
       const source = event.source as Window, origin = event.origin, scope = generation
+      const operationId = event.data.operation_id
+      if (operationId !== undefined && (typeof operationId !== 'string' || !readyPattern.test(operationId))) return
       const selected = () => !disposed && generation === scope && source === context.frameWindow()
         && context.appId() === 'indeedhub' && frameOrigin() === origin
       try {
@@ -404,9 +406,30 @@ export function useRentalPurchaseBridge(context: FrameContext) {
         const value = await rentalRpc<{appId:string;appOrigins:string[]}>({method:'media.registration.context',params:{},timeout:5000})
         if (!selected()) return
         if (value.appId !== 'indeedhub' || !value.appOrigins.some(expected => installedOriginMatches(origin,expected))) throw new Error('Installed app changed.')
-        const result = await rentalRpc<Record<string,unknown>>({method:'content.native-rental-inspect',params:{publication:signed.signedEvent},timeout:30000,maxRetries:0})
+        const result = await rentalRpc<Record<string,unknown>>({method:'content.native-rental-inspect',params:{publication:signed.signedEvent,...(operationId === undefined ? {} : {operation_id:operationId})},timeout:30000,maxRetries:0})
         if (!selected()) return
+        if (result.state === 'multiple_saved_payments' && operationId === undefined) {
+          const items = result.items
+          if (!Array.isArray(items) || items.length < 2 || items.length > 100) throw new Error('Invalid saved rental choices.')
+          const seen = new Set<string>()
+          const safeItems = items.map((value: unknown) => {
+            if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid saved rental choice.')
+            const item = value as Record<string,unknown>
+            if (typeof item.operation_id !== 'string' || !readyPattern.test(item.operation_id) || seen.has(item.operation_id)
+              || !['cashu','lightning','onchain'].includes(item.payment_method as string)
+              || !signed.terms.paymentMethods.includes(item.payment_method as string)
+              || !['settled','recovery','external_receive'].includes(item.state as string)
+              || !['node','external'].includes(item.payment_origin as string)) throw new Error('Invalid saved rental choice.')
+            seen.add(item.operation_id)
+            return {operation_id:item.operation_id,payment_method:item.payment_method,payment_origin:item.payment_origin,state:item.state}
+          })
+          originalPayments.delete(signed.eventId)
+          originalStates.set(signed.eventId, 'multiple_saved_payments')
+          source.postMessage({type:'archipelago-rental-response',id,result:{state:'multiple_saved_payments',items:safeItems}},origin)
+          return
+        }
         if (!['none','owner','recovery','active','expired'].includes(result.state as string)) throw new Error('Original purchase is unknown.')
+        if (operationId !== undefined && result.operation_id !== operationId) throw new Error('Selected original purchase changed.')
         let safe: Record<string,unknown> = {state:result.state}
         if (result.state === 'recovery') {
           if (typeof result.operation_id !== 'string' || !readyPattern.test(result.operation_id)) throw new Error('Original purchase is unknown.')

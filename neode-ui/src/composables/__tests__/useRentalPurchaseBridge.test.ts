@@ -204,6 +204,25 @@ describe('native rental confirmation', () => {
   expect(f.child.postMessage.mock.lastCall![0].result.state).toBe(state)
   expect(JSON.stringify(f.child.postMessage.mock.calls)).not.toContain('must-not-leak')
  })
+ it('exposes bounded saved choices and seller-checks the exact selected operation without checkout', async()=>{
+  const f=fixture(), oldId='11111111-1111-4111-8111-111111111111', newId='22222222-2222-4222-8222-222222222222'
+  rpc.call.mockImplementation(async({method,params})=>method==='media.registration.context'?installed:method==='content.native-rental-inspect'
+    ? params.operation_id === newId
+      ? {state:'active',operation_id:newId,started_at:null,expires_at:null,payment_method:'cashu',payment_origin:'node',capability:'private'}
+      : {state:'multiple_saved_payments',items:[
+        {operation_id:oldId,payment_method:'lightning',payment_origin:'node',state:'settled',secret:'private'},
+        {operation_id:newId,payment_method:'cashu',payment_origin:'node',state:'settled',secret:'private'},
+      ]}
+    : Promise.reject(new Error('Unexpected RPC')))
+  const send=(operation_id?:string)=>f.bridge.handle({data:{type:'archipelago-rental-request',playbackProtocol:2,id:'cccccccc-cccc-4ccc-8ccc-cccccccccccc',action:'inspect',offer,...(operation_id?{operation_id}:{})},origin:'https://node.test:7778',source:f.child} as unknown as MessageEvent)
+  await send()
+  expect(f.child.postMessage.mock.lastCall?.[0]?.result).toMatchObject({state:'multiple_saved_payments',items:[{operation_id:oldId},{operation_id:newId}]})
+  expect(JSON.stringify(f.child.postMessage.mock.calls)).not.toContain('private')
+  await send(newId)
+  expect(rpc.call.mock.calls.filter(([call])=>call.method==='content.native-rental-inspect').slice(-1)[0]?.[0].params).toEqual({publication:offer.signedEvent,operation_id:newId})
+  expect(f.child.postMessage.mock.lastCall?.[0]?.result).toMatchObject({state:'active',operation_id:newId})
+  expect(rpc.call.mock.calls.some(([call])=>call.method==='content.native-rental-checkout')).toBe(false)
+ })
  it('recovers the original Lightning rail and fee without accepting a changed app choice', async()=>{
   const f=fixture()
   rpc.call.mockImplementation(async({method})=>method==='media.registration.context'?installed:method==='content.native-rental-inspect'?{state:'active',operation_id:quote.operation_id,started_at:null,expires_at:null,payment_method:'lightning',fee_limit_sats:3,capability:'private'}:quote)
