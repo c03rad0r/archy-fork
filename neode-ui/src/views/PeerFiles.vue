@@ -405,7 +405,6 @@
 
             <!-- Step 2: pay from another wallet — tabbed QR (on-chain default) -->
             <div v-else class="payment-qr-layout text-center">
-              <div class="payment-qr-scroll">
               <!-- Method tabs, styled like the wallet Send/Receive modal;
                    only tabs the seller accepts are shown -->
               <div class="payment-qr-tabs flex gap-1 mb-4 p-1 bg-white/5 rounded-lg">
@@ -465,16 +464,15 @@
                       <code class="min-w-0 flex-1 truncate font-mono text-sm text-white/75" :title="invoiceExpanded ? undefined : 'Expand to read the full invoice'">{{ invoiceData.bolt11 }}</code>
                       <button type="button" class="min-h-11 shrink-0 text-sm text-orange-300" @click="copyInvoice">{{ invoiceCopied ? 'Copied' : 'Copy' }}</button>
                     </div>
-                    <button type="button" class="mt-1 min-h-11 text-xs text-white/60" :aria-expanded="invoiceExpanded" @click="invoiceExpanded = !invoiceExpanded">{{ invoiceExpanded ? 'Hide full invoice' : 'Show full invoice' }}</button>
-                    <code v-if="invoiceExpanded" class="block break-all font-mono text-xs text-white/75">{{ invoiceData.bolt11 }}</code>
+                    <button type="button" class="mt-1 min-h-11 text-xs text-white/60" :aria-expanded="invoiceExpanded" aria-controls="payment-full-invoice" @click="invoiceExpanded = !invoiceExpanded">{{ invoiceExpanded ? 'Hide full invoice' : 'Show full invoice' }}</button>
+                    <code v-if="invoiceExpanded" id="payment-full-invoice" class="mt-1 block break-all font-mono text-[11px] leading-4 text-white/75">{{ invoiceData.bolt11 }}</code>
                   </div>
                 </div>
                 <p v-if="invoiceError" class="text-sm text-red-400 mt-3">{{ invoiceError }}</p>
                 <button v-if="invoiceError && !invoiceWaiting && !invoiceData" type="button" class="glass-button min-h-11 w-full mt-3 rounded-lg" :disabled="paymentActionBusy" @click="payWithInvoice">Try again</button>
               </div>
 
-              </div>
-              <div class="payment-qr-footer z-10 grid grid-cols-3 gap-2 bg-black/95 py-2 backdrop-blur-sm">
+              <div class="payment-qr-footer z-10 grid gap-2 bg-black/95 backdrop-blur-sm">
                 <button
                   class="min-h-11 rounded-xl bg-white px-2 py-2 text-sm font-semibold text-black"
                   @click="backToPaymentChoices"
@@ -483,7 +481,7 @@
                 </button>
                 <button
                   v-if="qrTab === 'lightning' ? !!invoiceData : !!onchainData"
-                  class="min-h-11 rounded-xl bg-white px-2 py-2 text-xs font-semibold text-black"
+                  class="min-h-11 w-full rounded-xl bg-white px-2 py-2 text-center text-xs font-semibold leading-tight text-black"
                   :disabled="externalChecking"
                   @click="checkExternalPayment"
                 >{{ externalChecking ? 'Checking…' : "I've sent payment" }}</button>
@@ -2170,30 +2168,19 @@ defineExpose({ loadCatalog })
 
 <style scoped>
 .payment-qr-modal {
-  height: min(38rem, calc(100dvh - 2rem));
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-.payment-qr-modal > h3,
-.payment-qr-modal > .payment-file-name {
-  flex: none;
-}
-.payment-qr-layout {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-height: 0;
-}
-.payment-qr-scroll {
-  flex: 1;
-  min-height: 0;
+  max-height: calc(100dvh - 2rem);
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding-bottom: 0.75rem;
+}
+.payment-qr-layout {
+  min-width: 0;
 }
 .payment-qr-footer {
-  flex: none;
+  position: sticky;
+  bottom: 0;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr) minmax(0, 1fr);
+  margin: 0.75rem -1.25rem -1.25rem;
+  padding: 0.5rem 1.25rem calc(0.5rem + env(safe-area-inset-bottom));
 }
 .fade-enter-active,
 .fade-leave-active {

@@ -42,16 +42,20 @@ beforeEach(() => {
   download.mockReset().mockResolvedValue({error:'Original payment is unresolved'})
 })
 describe('Lightning file delivery recovery', () => {
-  it('keeps the QR request and Copy in a scroll region separate from the fixed actions', async () => {
+  it('keeps the QR Copy and payment actions reachable in one modal scrollport', async () => {
     const { wrapper, vm } = await open()
     vm.openQrPay()
     await vi.waitFor(() => expect(wrapper.find('.payment-qr-footer').exists()).toBe(true))
+    await vm.payWithInvoice()
+    await vi.waitFor(() => expect(vm.invoiceData?.bolt11).toBe('ln-test'))
     const modal = wrapper.get('.payment-qr-modal')
-    const scroll = modal.get('.payment-qr-scroll')
     const footer = modal.get('.payment-qr-footer')
-    expect(scroll.element.parentElement).toBe(footer.element.parentElement)
-    expect(scroll.element.contains(footer.element)).toBe(false)
-    expect(scroll.text()).toContain('Lightning invoice')
+    const copy = modal.findAll('button').find(button => button.text() === 'Copy')!
+    expect(modal.classes()).toContain('overflow-y-auto')
+    expect(modal.find('.payment-qr-scroll').exists()).toBe(false)
+    expect(copy.element.compareDocumentPosition(footer.element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(footer.element.contains(copy.element)).toBe(false)
+    expect(modal.text()).toContain('Lightning invoice')
     expect(footer.text()).toContain('Cancel')
     wrapper.unmount()
   })
@@ -1551,6 +1555,12 @@ it('displays an external on-chain request after a Cashu quote without canceling 
   vm.openQrPay()
   await vi.waitFor(() => expect(vm.onchainWaiting).toBe(false))
   expect(vm.onchainAttempt?.operation_id).toBe(onchainFixture.operation_id)
+  const modal = wrapper.get('.payment-qr-modal')
+  const footer = modal.get('.payment-qr-footer')
+  const addressCopy = modal.findAll('button').find(button => button.text() === 'Copy')!
+  expect(modal.classes()).toContain('overflow-y-auto')
+  expect(modal.find('.payment-qr-scroll').exists()).toBe(false)
+  expect(addressCopy.element.compareDocumentPosition(footer.element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   expect(localStorage.getItem('peer-file-cashu:peer.onion:paid-file')).not.toBeNull()
   expect(vi.mocked(rpcClient.call).mock.calls.some(([call]) => ['content.cancel-purchase', 'content.payment-status', 'content.onchain-pay', 'content.invoice-pay'].includes(call.method))).toBe(false)
   expect(nativePay).not.toHaveBeenCalled()
