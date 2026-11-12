@@ -301,7 +301,11 @@ describe('nostr-provider identity selection', () => {
         json: () => Promise.resolve({ accessToken: token('0f431dd8b163f611777915a6479a81f48f1d3f2e2133e6916c91290c9b352047'), refreshToken: 'refresh' }),
       })
     vi.stubGlobal('fetch', fetchMock)
-    const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(() => 1)
+    const frames: FrameRequestCallback[] = []
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+      frames.push(callback)
+      return frames.length
+    })
     const { frame, postMessage, signerOrigin } = loadProvider(false)
 
     const identity = new MessageEvent('message', {
@@ -331,6 +335,7 @@ describe('nostr-provider identity selection', () => {
     await vi.advanceTimersByTimeAsync(0)
 
     expect(sessionStorage.getItem('nostr_token')).toBe(token('0f431dd8b163f611777915a6479a81f48f1d3f2e2133e6916c91290c9b352047'))
+    expect(sessionStorage.getItem('archipelago:indeedhub:auth-reload:v1')).toBeNull()
     expect(raf).not.toHaveBeenCalled()
 
     const hide = new MessageEvent('message', {
@@ -342,6 +347,12 @@ describe('nostr-provider identity selection', () => {
     await Promise.resolve()
 
     expect(raf).toHaveBeenCalledOnce()
+    frames.shift()!(0)
+    expect(raf).toHaveBeenCalledTimes(2)
+    frames.shift()!(0)
+    await Promise.resolve()
+    const marker = JSON.parse(sessionStorage.getItem('archipelago:indeedhub:auth-reload:v1') || 'null')
+    expect(marker).toEqual({ at: expect.any(Number), href: window.location.href })
   })
 
   it('queues a request until signer-init when the signer iframe wins the load race', () => {

@@ -613,6 +613,17 @@
             typeof window.ArchipelagoSurface.expectPageTransition === 'function') {
           window.ArchipelagoSurface.expectPageTransition();
         }
+        // IndeeHub plays its full intro on each app launch. This verified
+        // NIP-98 session reload is part of the same launch, so mark that one
+        // exact reload for the app to consume after navigation. A normal later
+        // launch still gets the full intro.
+        if (inferAppId() === 'indeedhub') {
+          try {
+            sessionStorage.setItem('archipelago:indeedhub:auth-reload:v1', JSON.stringify({
+              at: Date.now(), href: window.location.href,
+            }));
+          } catch (_) {}
+        }
         window.location.reload();
       });
     }).catch(function (error) {
