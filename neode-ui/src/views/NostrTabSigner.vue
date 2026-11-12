@@ -296,14 +296,10 @@ function onNativeMessage(event: { data: string }) {
     appName.value = (typeof data.appName === 'string' ? data.appName : 'App').slice(0, 120)
     appOrigin.value = origin
     nativePost({ type: 'archipelago:signer-initialized', session })
-    const stored = getStoredIdentity()
-    if (stored) {
-      sendIdentity(stored)
-      hideSigner(400)
-    } else {
-      showIdentityPicker.value = true
-      showSigner()
-    }
+    // Native requests are queued until this ACK. An explicit Choose identity
+    // can already be first in that queue; sending a remembered identity here
+    // would resolve it before the picker is shown, and the delayed hide could
+    // tear down the broker after the chooser opens. INIT only binds authority.
     return
   }
   if (!nativeSession || !nativeInitSeen) return

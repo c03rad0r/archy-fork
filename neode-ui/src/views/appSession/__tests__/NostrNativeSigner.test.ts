@@ -32,16 +32,40 @@ it('accepts only native INIT for a known exact app origin, ACKs it and ignores D
     expect(host.postMessage).not.toHaveBeenCalledWith(JSON.stringify({ type: 'archipelago:signer-initialized', session }))
     send({ type: 'archipelago:signer-init', appId: 'blossom', appName: 'Blossom', appOrigin: 'http://localhost:8191', session })
     expect(host.postMessage).toHaveBeenCalledWith(JSON.stringify({ type: 'archipelago:signer-initialized', session }))
-    expect(host.postMessage).toHaveBeenCalledWith(JSON.stringify({ type: 'archipelago:signer-show' }))
+    expect(host.postMessage).not.toHaveBeenCalledWith(JSON.stringify({ type: 'archipelago:signer-show' }))
     send({ type: 'archipelago:signer-cancel', session: 'wrong-session' })
     send({ type: 'archipelago:signer-select-identity' })
     await nextTick()
     expect(wrapper.findComponent({ name: 'NostrIdentityPicker' }).props('show')).toBe(true)
+    expect(host.postMessage).toHaveBeenCalledWith(JSON.stringify({ type: 'archipelago:signer-show' }))
     send({ type: 'archipelago:signer-cancel', session })
     await nextTick()
     expect(wrapper.findComponent({ name: 'NostrIdentityPicker' }).props('show')).toBe(false)
     const count = host.postMessage.mock.calls.length
     send({ type: 'archipelago:signer-select-identity' })
     expect(host.postMessage.mock.calls.length).toBe(count)
+  } finally { wrapper.unmount() }
+})
+
+it('does not let a remembered identity bypass a queued explicit native chooser', async () => {
+  localStorage.setItem('archipelago_app_identity_blossom', JSON.stringify({
+    id: 'remembered', name: 'Remembered', nostr_pubkey: 'a'.repeat(64),
+  }))
+  const host: NativeHost = { postMessage: vi.fn() }
+  nativeWindow.ArchipelagoSignerHost = host
+  const wrapper = shallowMount(NostrTabSigner)
+  try {
+    const session = 'abcdef0123456789abcdef0123456789'
+    const send = (data: Record<string, unknown>) => host.onmessage?.({ data: JSON.stringify(data) })
+    send({ type: 'archipelago:signer-init', appId: 'blossom', appName: 'Blossom', appOrigin: 'http://localhost:8191', session })
+    expect(host.postMessage.mock.calls.map(call => JSON.parse(call[0]).type)).toEqual([
+      'archipelago:signer-ready', 'archipelago:signer-initialized',
+    ])
+    send({ type: 'archipelago:signer-select-identity', force: true })
+    await nextTick()
+    expect(wrapper.findComponent({ name: 'NostrIdentityPicker' }).props('show')).toBe(true)
+    expect(host.postMessage.mock.calls.map(call => JSON.parse(call[0]).type)).toEqual([
+      'archipelago:signer-ready', 'archipelago:signer-initialized', 'archipelago:signer-show',
+    ])
   } finally { wrapper.unmount() }
 })
