@@ -41,6 +41,11 @@ refresh. Keeping this mechanical security
 update separate makes both the upstream integration and future dependency
 refreshes auditable.
 
+The 2026-11-12 build audit found the new glob and minimatch advisories in
+development dependencies. A separate lockfile patch pins glob 14.0.2 and
+minimatch 11.0.1 through npm overrides. Keep the audit gate and run the
+upstream type, lint, and test checks after this major transitive update.
+
 The pinned revision and current upstream `main` do not contain a license file,
 the package metadata declares no license, and GitHub reports no detected
 license. Archipelago's owner explicitly accepted the resulting redistribution
