@@ -132,6 +132,7 @@ import HealthNotifications from '@/views/dashboard/HealthNotifications.vue'
 import SignerLoginNotice from '@/views/dashboard/SignerLoginNotice.vue'
 import CompanionIntroOverlay from '@/components/CompanionIntroOverlay.vue'
 import { isDetailRoute, backgroundForRoute } from '@/views/dashboard/useRouteTransitions'
+import { shouldSuppressDashboardSwipe } from '@/views/dashboard/swipeOwnership'
 import { useIbdFinishWatcher } from '@/composables/useIbdFinishWatcher'
 import '@/views/dashboard/dashboard-styles.css'
 
@@ -249,13 +250,9 @@ let swipeSuppressed = false
 function onContentTouchStart(e: TouchEvent) {
   const t = e.touches[0]
   if (!t) return
-  // Don't begin a tab swipe when the gesture starts on an app icon (let the icon
-  // handle tap/long-press) or on a horizontally-scrollable category strip (let
-  // it scroll its own chips). Swiping anywhere else still changes tabs.
-  swipeSuppressed = !!(
-    e.target instanceof Element &&
-    e.target.closest('.app-icon-item, .mobile-category-strip')
-  )
+  // Let nested horizontal controls handle their own gestures. Swiping elsewhere
+  // still changes the dashboard's main tabs.
+  swipeSuppressed = shouldSuppressDashboardSwipe(e.target)
   touchStartX = t.clientX
   touchStartY = t.clientY
   touchStartTime = e.timeStamp

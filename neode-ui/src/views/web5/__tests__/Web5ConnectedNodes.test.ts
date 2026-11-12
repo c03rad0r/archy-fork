@@ -50,6 +50,19 @@ describe('Web5ConnectedNodes', () => {
     sessionStorage.clear()
   })
 
+  it('uses the shared secondary-tab treatment without handing a swipe to the dashboard', async () => {
+    const wrapper = mount(Web5ConnectedNodes)
+    const strip = wrapper.get('[aria-label="Connected nodes sections"]')
+    expect(strip.classes()).toContain('connected-node-tabs')
+    expect(strip.attributes()).toHaveProperty('data-no-parent-swipe')
+    const tabs = strip.findAll('button')
+    expect(tabs).toHaveLength(3)
+    expect(tabs.every(tab => tab.classes().includes('connected-node-tab'))).toBe(true)
+    expect(tabs.map(tab => tab.attributes('aria-pressed'))).toEqual(['true', 'false', 'false'])
+    await tabs[1]!.trigger('click')
+    expect(tabs.map(tab => tab.attributes('aria-pressed'))).toEqual(['false', 'true', 'false'])
+  })
+
   it('uses full-width paired mobile rows and a text refresh control', async () => {
     const wrapper = mount(Web5ConnectedNodes)
     const nav = wrapper.get('nav[aria-label="Node connections"]')
