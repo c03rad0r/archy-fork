@@ -45,9 +45,12 @@ describe('appSessionConfig', () => {
     expect(GENERATED_NEW_TAB_APPS.has('tailscale')).toBe(false)
   })
 
-  it('keeps node NIP-07 apps attached to the dashboard signer in Companion', () => {
-    expect(GENERATED_HOST_FRAME_APPS.has('archipelago-source')).toBe(false)
-    for (const app of ['archipelago-source', 'blossom', 'indeedhub']) expect(HOST_FRAME_APPS.has(app)).toBe(true)
+  it('preserves native Companion launch for signer apps until overlay consent is qualified', () => {
+    for (const app of ['archipelago-source', 'blossom', 'gashboard', 'indeedhub', 'podsteadr']) {
+      expect(GENERATED_HOST_FRAME_APPS.has(app)).toBe(false)
+      expect(HOST_FRAME_APPS.has(app)).toBe(false)
+    }
+    expect(HOST_FRAME_APPS.has('kithmoot')).toBe(true)
   })
 
   it('resolves direct app ports against the current browser host', () => {

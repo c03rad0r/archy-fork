@@ -115,12 +115,6 @@ export const NEW_TAB_APPS = new Set([
  * WebView; doing that to one of these apps would sever its postMessage bridge. */
 export const HOST_FRAME_APPS = new Set([
   ...GENERATED_HOST_FRAME_APPS,
-  // These node-provided NIP-07 apps need the dashboard's authenticated
-  // parent bridge. A standalone signer iframe cannot express IPv6
-  // cross-port ancestors in Chromium CSP; do not relax that boundary.
-  'archipelago-source',
-  'blossom',
-  'indeedhub',
 ])
 
 /** Sites known to block iframes -- skip the timeout and go straight to fallback */

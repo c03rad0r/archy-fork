@@ -298,11 +298,11 @@ describe('useAppLauncherStore', () => {
       expect(store.panelAppId).toBeNull()
     })
 
-    it.each(['archipelago-source', 'blossom', 'indeedhub'])('keeps %s connected to the parent signer in Companion', (appId) => {
+    it.each(['archipelago-source', 'blossom', 'gashboard', 'indeedhub', 'podsteadr'])('keeps %s in the existing native app overlay until signer UX parity is qualified', (appId) => {
       const store = useAppLauncherStore()
       store.openSession(appId)
-      expect(openInApp).not.toHaveBeenCalled()
-      expect(store.panelAppId).toBe(appId)
+      expect(openInApp).toHaveBeenCalledTimes(1)
+      expect(store.panelAppId).toBeNull()
     })
 
     it('open() never falls through to the iframe overlay', () => {
