@@ -4,8 +4,10 @@ This file orients anyone (human or AI) working in this repository: the
 invariants that must hold, how to build and verify, and where the deeper
 design docs live. The authoritative behaviour is always the code in `core/`.
 
-**Read [`docs/ROADMAP.md`](docs/ROADMAP.md) for where the project is going** and
-[`docs/README.md`](docs/README.md) for the full documentation index.
+Start with [`AGENTS.md`](AGENTS.md) for the current workflow and authority,
+[`docs/README.md`](docs/README.md) for the documentation index, and
+[`Release & Testing/README.md`](Release%20%26%20Testing/README.md) for current
+release scope. [`docs/ROADMAP.md`](docs/ROADMAP.md) is a dated public overview.
 
 The north star: a world-class, **developer-ready app platform** — every app
 manifest-driven, rootless, secure, and 100%-uptime-capable, with third-party
@@ -18,18 +20,13 @@ Detailed sub-plans:
 - App manifest schema → [`docs/app-manifest-spec.md`](docs/app-manifest-spec.md)
 - Production test gate → [`tests/lifecycle/TESTING.md`](tests/lifecycle/TESTING.md)
 
-## Commit & push every unit of work
+## Preserve work and follow publication authority
 
-Work is not "done" until it is committed **and** pushed. Finished work has been
-lost by sitting uncommitted in a shared tree across sessions. To prevent that:
-
-- **Commit each feature/fix the moment it works** — one focused, self-contained
-  commit per logical change (it compiles and its targeted tests pass). Don't let
-  unrelated changes accumulate uncommitted.
-- **Push immediately after committing** so nothing lives only on one machine.
-- **Never leave a stack of finished work uncommitted** overnight or when handing
-  off — if you must pause mid-change, commit a clearly-labelled WIP checkpoint
-  rather than leaving the tree dirty.
+- Keep focused commits and a clear checkpoint for unfinished work. Follow
+  [`AGENTS.md`](AGENTS.md) for review, mirror and publication gates; a commit
+  does not by itself authorize a push, merge or release.
+- Preserve other contributors' dirty work and recorded failures. Do not create
+  a WIP commit merely to make a shared tree clean.
 - **Stage explicitly by path** (`git add <paths>`) when another contributor's
   uncommitted work shares the tree — never `git add -A` / `git commit -a`, which
   clobbers or entangles their changes.

@@ -1,5 +1,10 @@
 # AIUI Progress
 
+Historical March 2026 progress snapshot. The completion and test claims below
+describe that snapshot, not the current Archipelago release. For current release
+scope and evidence, use [Release & Testing](../Release%20%26%20Testing/README.md)
+and the [post-1.9.0 backlog](../docs/post-1.9.0-work-backlog.md).
+
 ## Current Status
 **Active Milestone**: COMPLETE
 **Overall**: M0–M20 all complete. 116 tasks implemented. All tests, typecheck, lint, and build passing.

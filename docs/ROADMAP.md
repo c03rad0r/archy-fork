@@ -1,7 +1,8 @@
 # Archipelago Roadmap
 
-_Last updated: 2026-07-08. This is the public-facing summary. The live,
-open engineering work is tracked in the public issue tracker._
+_Historical public-facing summary, last updated 2026-07-08. It is not a live
+execution plan. Use [Release & Testing](../Release%20%26%20Testing/README.md)
+for current release scope and the issue tracker for current open work._
 
 ## North star
 

@@ -26,7 +26,8 @@ disagree, the code wins and the doc is a bug.
 - [Contributor guide (`CLAUDE.md`)](../CLAUDE.md) — invariants, build/verify, the production test gate
 - [Bulletproof containers](bulletproof-containers.md) — why the reconciler is level-triggered
 - [Release signing runbook](workstream-b-signing-runbook.md) — the ceremony and key handling
-- [1.8.0 Release Hardening Plan](1.8.0-RELEASE-HARDENING-PLAN.md) — the release-blocking checklist
+- [Current release and testing scope](../Release%20%26%20Testing/README.md) — current plans, evidence levels and open gates
+- [1.8.0 Release Hardening Plan](1.8.0-RELEASE-HARDENING-PLAN.md) — historical 1.8.0 checklist
 - [Third-party license audit](LICENSE-COMPLIANCE-AUDIT.md) — dependency licensing posture
 - [Demo build info](demo-build-info.md) — operating the public demo sandbox
 
@@ -90,6 +91,9 @@ file.
 
 ## Roadmap & history
 
-- [Roadmap](ROADMAP.md) — where the project is going
+- [Roadmap](ROADMAP.md) — dated public overview; use the current release plans for execution
 - [TODO](TODO.md) — working backlog of unscoped forward-looking items
 - [archive/](archive/README.md) — superseded design and status documents, kept for provenance
+
+Dated handovers and completed release checklists removed from this index remain
+available in Git history; their old action lists are not current instructions.

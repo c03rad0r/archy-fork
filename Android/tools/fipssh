@@ -19,9 +19,9 @@
 #
 # The companion's split tunnel carries the connection (fd00::/8 routes the
 # whole device while the mesh is up) — at home on LAN, away via the anchors.
-# The node still has to allow port 22 through its fips0 firewall: see
-# docs/HANDOFF-2026-08-31-ssh-over-mesh.md (the interim 90-ssh.nft drop-in,
-# restricted to your phone's ULA, until the node-side toggle ships).
+# The node still has to allow port 22 through its fips0 firewall. See the
+# SSH-over-mesh acceptance item in docs/TODO.md and current node-side source;
+# do not infer that a firewall toggle is enabled from this client helper.
 set -eu
 
 usage() {
