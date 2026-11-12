@@ -490,16 +490,23 @@ pub(crate) async fn drive<W: Wallet>(
                 saved.paid = true;
                 if let Some(proof) = evidence {
                     // Evidence absence or damage cannot withhold confirmed delivery.
-                    if proof.validate(&saved).is_ok() {
-                        let mut with_proof = saved.clone();
-                        with_proof.settlement = Some(proof);
-                        if serde_json::to_vec(&with_proof).is_ok_and(|bytes| bytes.len() <= 48_000)
-                        {
-                            saved = with_proof;
-                        }
-                    }
+                    retain_settlement_if_valid(&mut saved, proof);
                 }
                 journal.save(&saved)?;
+            }
+        }
+    } else if saved.revenue_source.is_some() && saved.settlement.is_none() {
+        // A confirmed payment may have arrived before LND exposed complete
+        // transaction evidence. An explicit status request can later retain
+        // the original output proof without touching payment or delivery.
+        if let Allocation::Ready { address } = &saved.allocation {
+            if let Ok((true, Some(proof))) = wallet
+                .received_with_evidence(address, saved.binding.price_sats)
+                .await
+            {
+                if retain_settlement_if_valid(&mut saved, proof) {
+                    journal.save(&saved)?;
+                }
             }
         }
     }
@@ -517,6 +524,20 @@ pub(crate) async fn drive<W: Wallet>(
         journal.save(&saved)?;
     }
     Ok(saved)
+}
+
+fn retain_settlement_if_valid(record: &mut Record, proof: profits::Settlement) -> bool {
+    if proof.validate(record).is_err() {
+        return false;
+    }
+    let mut with_proof = record.clone();
+    with_proof.settlement = Some(proof);
+    if serde_json::to_vec(&with_proof).is_ok_and(|bytes| bytes.len() <= 48_000) {
+        *record = with_proof;
+        true
+    } else {
+        false
+    }
 }
 
 #[cfg(test)]
