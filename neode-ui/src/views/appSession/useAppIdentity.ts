@@ -22,6 +22,13 @@ function isIdentityAwareApp(id: string): boolean {
   return id === 'indeedhub' || id === 'nostrudel' || id === 'archipelago-source'
 }
 
+// These apps use the copied NIP-07 provider. Its explicit picker request needs
+// only the selected public key; the server's signed app-login proof is reserved
+// for the identity-aware apps above. Keep their launch-time picker policy apart.
+function usesCopiedNostrProvider(id: string): boolean {
+  return id === 'blossom' || id === 'gashboard' || id === 'podsteadr' || id === 'kithmoot'
+}
+
 export function useAppIdentity(
   appId: Ref<string>,
   iframeRef: Ref<HTMLIFrameElement | null>,
@@ -52,11 +59,17 @@ export function useAppIdentity(
 
   async function sendIdentity(identity: SelectedIdentity) {
     try {
-      if (!isIdentityAwareApp(appId.value)) return
+      if (!isIdentityAwareApp(appId.value) && !usesCopiedNostrProvider(appId.value)) return
       const app = appId.value, frame = iframeRef.value, target = frame?.contentWindow, generation = ++epoch
       if (!target || !frame) return
       const source = frame.src, targetOrigin = appIdentityTargetOrigin(frame)
       if (!targetOrigin) return
+      if (usesCopiedNostrProvider(app)) {
+        if (generation !== epoch || appId.value !== app || iframeRef.value !== frame || frame.contentWindow !== target || frame.src !== source) return
+        if (typeof identity.nostr_pubkey !== 'string' || !/^[0-9a-f]{64}$/.test(identity.nostr_pubkey)) return
+        target.postMessage({ type: 'archipelago:identity', nostr_pubkey: identity.nostr_pubkey, display_name: identity.name }, targetOrigin)
+        return
+      }
       const proof = await rpcClient.call<{ app_id: string; did: string; challenge: string; signature: string }>({ method: 'identity.app-login', params: { id: identity.id, app_id: app } })
       if (generation !== epoch || appId.value !== app || iframeRef.value !== frame || frame?.contentWindow !== target || frame.src !== source || proof.app_id !== app || proof.did !== identity.did || typeof proof.signature !== 'string' || !proof.signature || !freshAppLoginChallenge(proof.challenge)) return
       const { challenge, signature } = proof

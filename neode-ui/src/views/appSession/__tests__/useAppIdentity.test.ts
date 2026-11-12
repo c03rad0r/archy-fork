@@ -48,6 +48,35 @@ describe('useAppIdentity explicit identity selection', () => {
     expect(postMessage.mock.calls[0]![0].challenge).toMatch(/^archipelago-identity:\d+$/)
   })
 
+  it.each(['blossom', 'gashboard', 'podsteadr', 'kithmoot'])('returns explicit %s picker selection to its provider without a signed app-login proof or eager picker', async app => {
+    const postMessage = vi.fn()
+    const frame = ref({ src: 'https://node.example:8191/', contentWindow: { postMessage } } as unknown as HTMLIFrameElement)
+    const showPicker = ref(false)
+    const identity = useAppIdentity(ref(app), frame, showPicker)
+    const selected = { ...alice, nostr_pubkey: 'a'.repeat(64) }
+
+    identity.onIframeLoadIdentity()
+    expect(showPicker.value).toBe(false)
+    identity.handleIdentityRequest(true)
+    expect(showPicker.value).toBe(true)
+    identity.onIdentitySelected(selected)
+    await vi.waitFor(() => expect(postMessage).toHaveBeenCalledWith({
+      type: 'archipelago:identity', nostr_pubkey: selected.nostr_pubkey, display_name: selected.name,
+    }, 'https://node.example:8191'))
+    expect(showPicker.value).toBe(false)
+    expect(rpcClient.call).not.toHaveBeenCalled()
+  })
+
+  it('does not send an identity or request a proof for an unrelated app', async () => {
+    const postMessage = vi.fn()
+    const frame = ref({ src: 'https://node.example:9000/', contentWindow: { postMessage } } as unknown as HTMLIFrameElement)
+    const identity = useAppIdentity(ref('unrelated'), frame, ref(false))
+    identity.onIdentitySelected({ ...alice, nostr_pubkey: 'a'.repeat(64) })
+    await Promise.resolve()
+    expect(postMessage).not.toHaveBeenCalled()
+    expect(rpcClient.call).not.toHaveBeenCalled()
+  })
+
   it.each(['frame', 'app', 'did', 'epoch', 'navigation'])('discards a stale or mismatched %s proof', async reason => {
     let resolve!: (value: unknown) => void
     vi.mocked(rpcClient.call).mockImplementationOnce(() => new Promise(done => { resolve = done }) as any)
