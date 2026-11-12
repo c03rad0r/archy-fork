@@ -25,9 +25,10 @@ Node change required before the next complete Bump UAT
      scripts/test-backend-isolated.sh sync_selection_tests
      scripts/test-backend-isolated.sh fresh_peer_list_bypasses_cached_membership_after_removal
    Also run the relevant existing federation, FIPS dial, config and updater tests.
-   All backend tests compiled successfully with --no-run locally. Execution
-   was blocked by missing aa-status and disabled AppArmor on this workstation;
-   no backend test execution pass or backend deployment is claimed.
+   Isolated execution now passes through the official runner with rootless
+   Podman: targeted selection 2, fresh-list regression 1, and FIPS suite 69.
+   These results cover the proposal base; the newer release integration must
+   run its own checks before deployment. No backend deployment is claimed.
 
 Companion changes
 
@@ -106,7 +107,7 @@ Evidence and acceptance limits
   stale direct edge can block a live alternative path until remote cleanup.
 - Final consolidated UI run: 170 tests in 14 files passed; vue-tsc and the
   complete production build (including AIUI preparation) passed.
-  Standalone native Rust: 28 tests passed. Browser fixtures: all three engines
+  Standalone native Rust: 29 tests passed (including rendezvous policy). Browser fixtures: all three engines
   passed 15 phone first-level tab checks each, and seven Cloud grid checks each
   at desktop and phone sizes (six profiles). Fixture results and route-commit
   timings are not deployed node data-ready timings.
@@ -118,8 +119,9 @@ Evidence and acceptance limits
 
 Remaining work / release-agent checklist
 
-[ ] Execute isolated backend tests on a supported builder; deploy reviewed node
-    backend on both test nodes, preserving wallets, apps and other peers.
+[x] Execute isolated backend tests on a supported builder (2 + 1 + 69 pass).
+[ ] Qualify the combined release source and deploy reviewed node backend on both
+    test nodes, preserving wallets, apps and other peers.
 [ ] Install the same final candidate on both phones. The last phone versions
     were Bump12 on Pixel 9a and Bump11 on Pixel 8; Bump11 lacks the timeout fix.
 [ ] With two distinct signed-in nodes, test new observer creation, existing
@@ -164,3 +166,32 @@ Direct relay HTTPS refs confirmed the same main and the initial proposal head.
 The required mirror helper audit could not complete: ngit's transport attempts
 encountered the pre-existing missing object f7208e17691b088b488eb170f8697aefdf9edc2a.
 Full mirror parity is NOT established; resolve before public release.
+
+November 12 follow-up: release lineage and handover candidate
+
+The live backend on both nodes was rechecked as SHA-256
+7935ac491233424d7e2edcfebb5a2c9722152f8ba55cf5c9085c50ba57093106.
+The private rollout manifests identify source
+4b026b33ce528f3819cce3b77bf2fae6f7e7fc55, a descendant of the initially supplied
+e14e02a1252f0a76fa93601360c052cf3c057fea and installed-earlier 4c510b2124c80b8c8dedc79d51b4b7db2db52d6f.
+Do not deploy a main-only build over these nodes. Local integration branch
+companion-enhacements-release preserves that full lineage and applies this
+proposal; qualification is in progress, not a deployment receipt.
+
+Framework now runs official FIPS 0.5.3, like Yaya. Its managed daemon and public
+identity were checked after upgrade; no private keys or app data were changed.
+Known-peer Nostr rendezvous is enabled in candidate configuration: nodes
+advertise public candidates, phones only look up configured identities, and
+private LAN candidate sharing stays off. Static addresses remain first choice.
+
+The separate authenticated-return-path patch passes the stale-LAN scenario
+without deleting the server's old peer. Only authenticated FSP traffic can
+retain a temporary return hop; unauthenticated setup cannot refresh it, invalid
+ciphertext cannot clear it, and newer direct traffic wins. Two dedicated tests
+and 183 existing session tests (one ignored) pass in isolated upstream runs.
+This remains a private candidate, not upstream stable or physical handover
+acceptance. Build instructions and provenance are in companion-performance.
+
+Main-only mirror audit passes via origin and direct relay Git. Historical audit
+remains blocked by the pre-existing dangling local v1.7.115-alpha tag; scoped
+audits no longer enumerate unrelated tags. No tag was deleted or rewritten.

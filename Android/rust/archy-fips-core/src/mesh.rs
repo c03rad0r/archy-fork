@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
-use fips::config::{PeerConfig, TransportInstances, UdpConfig};
+use fips::config::{NostrRendezvousPolicy, PeerConfig, TransportInstances, UdpConfig};
 use fips::{Config, Identity, Node};
 use tokio::sync::Notify;
 
@@ -105,7 +105,20 @@ pub fn build_config(secret: &str, peers: Vec<PeerConfig>, listen_port: u16) -> C
     cfg.node.rate_limit.handshake_max_resends = 10;
     // Current upstream lookup pacing is [1, 2, 4, 8] seconds with no
     // additional post-failure suppression. Retain its tested defaults.
-    cfg.peers = peers;
+    // Resolve public endpoints only for identities already in the selected
+    // node/anchor configuration. Static LAN/TCP addresses remain first choice.
+    // Phones consume adverts but do not publish a public endpoint advert.
+    cfg.node.rendezvous.nostr.enabled = true;
+    cfg.node.rendezvous.nostr.advertise = false;
+    cfg.node.rendezvous.nostr.policy = NostrRendezvousPolicy::ConfiguredOnly;
+    cfg.node.rendezvous.nostr.share_local_candidates = false;
+    cfg.peers = peers
+        .into_iter()
+        .map(|mut peer| {
+            peer.via_nostr = true;
+            peer
+        })
+        .collect();
     cfg
 }
 
@@ -332,6 +345,32 @@ mod tests {
         assert!(!cfg.dns.enabled);
         assert!(!cfg.transports.udp.is_empty());
         assert!(!cfg.transports.tcp.is_empty());
+    }
+
+    #[test]
+    fn public_endpoint_fallback_keeps_configured_identity_and_static_addresses() {
+        let id = generate_identity().unwrap();
+        let peers = parse_peers(&format!(
+            r#"[{{"npub":"{}","addresses":[{{"transport":"udp","addr":"192.0.2.10:2121"}}]}}]"#,
+            id.npub
+        ))
+        .unwrap();
+        let before = serde_json::to_value(&peers[0].addresses).unwrap();
+        let cfg = build_config(&id.secret_hex, peers, 0);
+        assert!(cfg.node.rendezvous.nostr.enabled);
+        assert!(!cfg.node.rendezvous.nostr.advertise);
+        assert!(!cfg.node.rendezvous.nostr.share_local_candidates);
+        assert_eq!(
+            cfg.node.rendezvous.nostr.policy,
+            NostrRendezvousPolicy::ConfiguredOnly
+        );
+        assert_eq!(cfg.peers.len(), 1);
+        assert_eq!(cfg.peers[0].npub, id.npub);
+        assert!(cfg.peers[0].via_nostr);
+        assert_eq!(
+            serde_json::to_value(&cfg.peers[0].addresses).unwrap(),
+            before
+        );
     }
 
     #[test]

@@ -99,6 +99,24 @@ pub struct DiscoverySection {
     pub retry_interval_secs: u64,
     pub max_attempts: u8,
     pub lan: LanDiscoverySection,
+    pub nostr: NostrDiscoverySection,
+}
+
+/// Advertise the node's public FIPS endpoint and allow fallback discovery
+/// only for configured identities. Private LAN candidates stay off; mDNS
+/// handles the local link. Upstream owns bounded relay/STUN/replay policies.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct NostrDiscoverySection {
+    pub enabled: bool,
+    pub advertise: bool,
+    pub policy: NostrDiscoveryPolicy,
+    pub share_local_candidates: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NostrDiscoveryPolicy {
+    ConfiguredOnly,
 }
 
 /// mDNS / DNS-SD discovery on the local link (`node.discovery.lan.*`), added
@@ -169,6 +187,12 @@ impl Default for FipsConfig {
                     retry_interval_secs: 2,
                     max_attempts: 3,
                     lan: LanDiscoverySection { enabled: true },
+                    nostr: NostrDiscoverySection {
+                        enabled: true,
+                        advertise: true,
+                        policy: NostrDiscoveryPolicy::ConfiguredOnly,
+                        share_local_candidates: false,
+                    },
                 },
                 retry: RetrySection {
                     base_interval_secs: 1,
@@ -472,6 +496,11 @@ node:
     max_attempts: 3
     lan:
       enabled: true
+    nostr:
+      enabled: true
+      advertise: true
+      policy: configured_only
+      share_local_candidates: false
   retry:
     base_interval_secs: 1
     max_backoff_secs: 30

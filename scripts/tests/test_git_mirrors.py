@@ -63,6 +63,14 @@ class MirrorTests(unittest.TestCase):
             check('--all', passes=False)
             git('push', 'ngit', 'HEAD:refs/heads/extra')
             check('--all')
+            # A broken historical local tag must not prevent a scoped main
+            # audit, but must still fail a full audit or explicit tag check.
+            broken = work / '.git/refs/tags/unrelated-broken'
+            broken.write_text('f' * 40 + '\n')
+            check('--local')
+            check('--local', '--ref', 'refs/tags/unrelated-broken', passes=False)
+            check('--local', '--all', passes=False)
+            broken.unlink()
             check('--ref', 'main', passes=False)
             check('--remotes', 'origin', 'missing', passes=False)
             git('remote', 'set-url', 'ngit', str(root / 'does-not-exist'))

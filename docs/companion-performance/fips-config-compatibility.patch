@@ -1,8 +1,8 @@
 diff --git i/src/config/mod.rs w/src/config/mod.rs
-index dccc116..6abbd9d 100644
+index dccc116..be2c634 100644
 --- i/src/config/mod.rs
 +++ w/src/config/mod.rs
-@@ -4783,3 +4783,52 @@ node:
+@@ -4783,3 +4783,61 @@ node:
          );
      }
  }
@@ -25,6 +25,11 @@ index dccc116..6abbd9d 100644
 +    max_attempts: 3
 +    lan:
 +      enabled: true
++    nostr:
++      enabled: true
++      advertise: true
++      policy: configured_only
++      share_local_candidates: false
 +  retry:
 +    base_interval_secs: 1
 +    max_backoff_secs: 30
@@ -51,6 +56,10 @@ index dccc116..6abbd9d 100644
 +        assert_eq!(config.node.lookup.backoff_base_secs, 0);
 +        assert_eq!(config.node.lookup.backoff_max_secs, 0);
 +        assert!(config.node.rendezvous.lan.enabled);
++        assert!(config.node.rendezvous.nostr.enabled);
++        assert!(config.node.rendezvous.nostr.advertise);
++        assert!(!config.node.rendezvous.nostr.share_local_candidates);
++        assert_eq!(config.node.rendezvous.nostr.policy, NostrRendezvousPolicy::ConfiguredOnly);
 +        assert_eq!(config.node.retry.base_interval_secs, 1);
 +        assert_eq!(config.node.rate_limit.handshake_resend_interval_ms, 400);
 +    }

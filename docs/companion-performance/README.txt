@@ -24,3 +24,28 @@ The config compatibility patch verifies the generated node YAML through the
 same pinned upstream parser, including legacy-key normalization, zero extra
 lookup suppression, LAN rendezvous and handshake pacing. Apply it separately
 and run cargo test --lib archy_generated_node_config_keeps_current_lookup_defaults --locked.
+
+Private authenticated return-path candidate
+
+fips-authenticated-return-path.patch is an alternative to the diagnostic patch
+above; apply it alone to the same pinned upstream commit. It supplies the fix
+and a regression scenario, plus expiry/new-direct-traffic checks. Temporary
+return hops are session-owned, learned after end-to-end authentication, bounded
+by existing liveness timeouts, and only override an old direct destination edge.
+Session setup acknowledgements can reply along the request's authenticated link
+without trusting the setup packet enough to persist a route. No ACL or peer
+identity changes are required.
+
+Run upstream session tests in an isolated filesystem/network namespace with
+empty /etc/fips, not against a live node's ACL or interfaces. The local result
+is 183 passed, 1 ignored plus 2 focused checks; physical acceptance is pending.
+
+Build a private Debian amd64 candidate using:
+  python3 scripts/companion/build-fips-handoff-candidate.py --image IMAGE_ID \
+    --output PRIVATE_OUTPUT --cargo-home DEDICATED_CARGO_CACHE
+The immutable Podman image must provide Rust 1.98.1 on Debian bookworm, clang,
+cmake, pkg-config, libssl-dev, libdbus-1-dev, libudev-dev, protobuf-compiler and
+dpkg-deb. The script checks the exact upstream commit and official package
+checksum, records the patch/image/artifact hashes, and builds version
+0.5.3+archy.handoff1. It does not install, publish or claim upstream approval.
+Retain the official package and identity-preserving rollback before private UAT.
