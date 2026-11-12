@@ -11,8 +11,8 @@ passing test or historical node receipt does not certify a newer build.
    releases are published.
 2. [Contribution guide](../CONTRIBUTING.md) and [developer guide](developer-guide.md)
    — canonical ngit workflow, source map and safe local checks.
-3. [OS architecture](architecture.md) — browser, backend, rootless apps, data,
-   trust and protected host maintenance.
+3. [OS architecture](architecture.md) ([visual HTML guide](architecture.html))
+   — browser, backend, rootless apps, data, trust and protected host maintenance.
 4. [Release & Testing](../Release%20%26%20Testing/README.md) — current scope,
    evidence levels and open acceptance gates.
 

@@ -1,5 +1,7 @@
 # Archipelago OS architecture
 
+For a visual overview, open the [styled HTML architecture guide](architecture.html).
+
 This is the source-level map for a node on current `main` (reviewed 2026-11-12).
 It describes boundaries and ownership, not the acceptance status of a release
 or a particular installed node. For those, use [Release & Testing](../Release%20%26%20Testing/README.md), the signed release records, and the exact node evidence.

@@ -162,7 +162,7 @@ common entry points:
 
 | Doc | Purpose |
 |-----|---------|
-| [Architecture](docs/architecture.md) | Current system layers and source map |
+| [Architecture](docs/architecture.md) ([visual guide](docs/architecture.html)) | Current system layers and source map |
 | [Developer Guide](docs/developer-guide.md) | Local setup, code workflow, testing |
 | [API Reference](docs/api-reference.md) | JSON-RPC API overview |
 | [App Developer Guide](docs/app-developer-guide.md) | How to package and test apps |
