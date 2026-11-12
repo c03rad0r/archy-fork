@@ -74,7 +74,7 @@
         <span v-if="pkg.state === 'running' && pkg.health === 'unhealthy'" class="w-1.5 h-1.5 rounded-full bg-orange-400 animate-pulse"></span>
         {{ getStatusLabel(pkg.state, pkg.health, pkg['exit-code']) }}
       </span>
-      <p v-if="blockedReason" :title="blockedReason" class="min-w-0 truncate text-xs leading-snug text-yellow-200/80">
+      <p v-if="blockedReason && !uiLoading" :title="blockedReason" class="min-w-0 truncate text-xs leading-snug text-yellow-200/80">
         {{ blockedReason }}
       </p>
     </div>
@@ -154,6 +154,11 @@
         {{ t('common.launch') }}
         <svg v-if="opensInTab(id)" class="hidden md:block w-3.5 h-3.5 opacity-60" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" /></svg>
       </button>
+      <button
+        v-else-if="uiLoading"
+        disabled
+        class="flex-1 px-4 py-2 glass-button glass-button-sm rounded-lg text-sm font-medium flex items-center justify-center gap-1.5"
+      >UI Loading</button>
       <!-- Start (play icon) -->
       <button
         v-if="!isWebOnly && !isLoading && (pkg.state === 'stopped' || pkg.state === 'exited')"
@@ -325,6 +330,7 @@ const isTransitioning = computed(() => {
   return s === 'starting' || s === 'installing' || s === 'stopping' || s === 'restarting' || s === 'updating' || (s === 'running' && h === 'starting')
 })
 const blockedReason = computed(() => launchBlockedReason(props.id, props.pkg))
+const uiLoading = computed(() => blockedReason.value.startsWith('Web UI not ready:'))
 </script>
 
 <style scoped>
