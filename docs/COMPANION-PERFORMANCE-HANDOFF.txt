@@ -92,7 +92,9 @@ Evidence and acceptance limits
 - Android: 73 unit tests passed, including observer APDU exchange, rejection of
   malformed/self/trusted invitations, no credential forwarding on redirects,
   fresh-contact verification, actionable timeout, particle visibility/motion,
-  and early scatter. APK builds and in-place installs passed.
+  and early scatter. Final source APK build (including Rust, no skip) and all
+  73 Android tests passed. Earlier in-place installs passed; no phone was
+  attached for the final APK install.
 - Physical NFC invitation transfers observed around 296–328 ms once ISO-DEP
   connected. Role acquisition/retries take additional time. These are not
   complete peering times. One phone still lacked confirmed state from its node.
@@ -102,11 +104,14 @@ Evidence and acceptance limits
   direct server LAN still took roughly 30–35 s in earlier tests; do not call
   mobile handover solved. A local upstream three-node reproducer confirms a
   stale direct edge can block a live alternative path until remote cleanup.
-- Final consolidated UI run: 170 tests in 14 files passed; vue-tsc passed.
+- Final consolidated UI run: 170 tests in 14 files passed; vue-tsc and the
+  complete production build (including AIUI preparation) passed.
   Standalone native Rust: 28 tests passed. Browser fixtures: all three engines
   passed 15 phone first-level tab checks each, and seven Cloud grid checks each
   at desktop and phone sizes (six profiles). Fixture results and route-commit
   timings are not deployed node data-ready timings.
+- The pinned upstream parser accepted the final generated node configuration;
+  lookup pacing, zero extra suppression, LAN and handshake assertions passed.
 - Full two-phone observer creation, both PEERED completions, offline retry,
   backend deployment, final maintainer UI/sound acceptance, and USB hardware
   transport acceptance remain release checks, not completed tests.
@@ -147,3 +152,15 @@ trusted access or turn a battery-powered Companion into a transit router.
 Direct FIPS transport links and available relay paths are separate. More useful
 reachable mesh links can improve resilience, but adding an observer row alone
 must not be advertised as automatically strengthening everyone else's routes.
+
+Publication record
+
+Initial ngit proposal:
+https://gitworkshop.dev/nevent1qqsylyfy9njwmps6rh6ewe6nyktqlvkpnec63la3vhapytugs0tvulcpz3mhxue69uhhyetvv9ujumn8d96zuer9wck3tyzw
+Node implementation commit: e99d339f (included with dashboard and Companion).
+No merge, UAT approval, backend deployment or public APK release is implied.
+At submission origin/main remained bc48ef6b; no incoming divergence.
+Direct relay HTTPS refs confirmed the same main and the initial proposal head.
+The required mirror helper audit could not complete: ngit's transport attempts
+encountered the pre-existing missing object f7208e17691b088b488eb170f8697aefdf9edc2a.
+Full mirror parity is NOT established; resolve before public release.
