@@ -1,19 +1,15 @@
 import { mount } from '@vue/test-utils'
-import { afterEach, expect, it, vi } from 'vitest'
+import { expect, it } from 'vitest'
 import PaymentButtonProgress from '../PaymentButtonProgress.vue'
-afterEach(() => vi.useRealTimers())
-it('cycles playful text without announcing fictitious block waiting or success', async () => {
-  vi.useFakeTimers()
+it('keeps the approved spinner and action label without playful payment copy', async () => {
   const wrapper = mount(PaymentButtonProgress, { props: { label: 'Preparing your invoice…' } })
   expect(wrapper.attributes('aria-label')).toBe('Preparing your invoice…')
-  await vi.advanceTimersByTimeAsync(2800)
-  expect(wrapper.text()).toContain('Decentralisation.')
-  expect(wrapper.find('.payment-tick').exists()).toBe(false)
-  await vi.advanceTimersByTimeAsync(2800 * 3)
-  expect(wrapper.text()).not.toContain('Next block.')
+  expect(wrapper.text()).toBe('Preparing your invoice…')
+  expect(wrapper.find('svg.animate-spin').exists()).toBe(true)
+  expect(wrapper.html()).not.toContain('payment-character')
   await wrapper.setProps({ success: true })
   expect(wrapper.attributes('aria-label')).toBe('Payment complete')
-  expect(wrapper.find('.payment-tick').exists()).toBe(true)
+  expect(wrapper.text()).toBe('Paid')
+  expect(wrapper.find('svg.animate-spin').exists()).toBe(false)
   wrapper.unmount()
-  expect(vi.getTimerCount()).toBe(0)
 })
