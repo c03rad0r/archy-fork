@@ -7,6 +7,7 @@ const STEP_ROUTE_OVERRIDES: Record<string, string> = {
   'create-passphrase': '/dashboard/settings',
   'create-backup': '/dashboard/settings',
   'save-backup': '/dashboard/settings',
+  'connect-immich-cloud': '/dashboard/cloud',
   'external-access': '/dashboard/setup/external-access',
   'publish-website': '/dashboard/setup/website',
   // Channel steps land directly on the Lightning channels screen (which

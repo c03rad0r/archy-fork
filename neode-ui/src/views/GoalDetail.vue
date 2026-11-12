@@ -159,6 +159,11 @@
                     v-else-if="step.id === 'connect-justworks-payments'"
                     @connected="completeVerifyStep(step)"
                   />
+                  <ImmichBackupStep
+                    v-else-if="isImmichBackupStep(step.id)"
+                    :step-id="step.id"
+                    @completed="completeVerifyStep(step)"
+                  />
                   <div v-else-if="isChannelStep(step.id) || step.id === 'verify-routing'" class="space-y-3">
                     <div class="flex flex-wrap gap-2">
                       <button @click="openConfigureStep(step)" class="glass-button px-4 py-2 rounded-lg text-sm">Manage channels</button>
@@ -258,6 +263,8 @@ import type { GoalStep } from '@/types/goals'
 import { goalStepRouteOverride } from './goals/goalStepActions'
 import { isChannelStep, lightningSetupError, type SetupChannel } from './goals/lightningCompletion'
 import BackButton from '@/components/BackButton.vue'
+import ImmichBackupStep from '@/components/ImmichBackupStep.vue'
+import { isImmichBackupStep } from './goals/immichBackup'
 import ReceiveBitcoinModal from '@/components/ReceiveBitcoinModal.vue'
 import { rpcClient } from '@/api/rpc-client'
 import {
@@ -304,7 +311,7 @@ const GOAL_COMPLETION_CTA: Record<string, { label: string; route?: string | { pa
   // old CTA launched the standalone File Browser app, which lost the Cloud
   // navigation context and bypassed the original in-app file browser view.
   'file-browser': { label: 'Open my cloud files', route: { path: '/dashboard/cloud', query: { tab: 'mine' } } },
-  'store-files': { label: 'Open my cloud (Nextcloud)', launchAppId: 'nextcloud' },
+  'backup-photos-videos': { label: 'Open my Immich library', route: { path: '/dashboard/cloud', query: { tab: 'libraries' } } },
   'create-identity': { label: 'Go to my identity', route: '/dashboard/web5' },
   'back-up-everything': { label: 'Go to backups', route: '/dashboard/settings' },
 }

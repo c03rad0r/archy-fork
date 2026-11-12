@@ -13,6 +13,7 @@ describe('goalStepActions', () => {
     expect(goalStepRouteOverride(step({ id: 'setup-nostr' }))).toBe('/dashboard/web5')
     expect(goalStepRouteOverride(step({ id: 'export-identity' }))).toBe('/dashboard/web5/credentials')
     expect(goalStepRouteOverride(step({ id: 'create-passphrase' }))).toBe('/dashboard/settings')
+    expect(goalStepRouteOverride(step({ id: 'connect-immich-cloud' }))).toBe('/dashboard/cloud')
   })
 
   it('routes channel steps to the Lightning channels screen', () => {
