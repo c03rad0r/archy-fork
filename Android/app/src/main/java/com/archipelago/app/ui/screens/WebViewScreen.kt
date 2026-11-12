@@ -1,11 +1,14 @@
 package com.archipelago.app.ui.screens
 
+import com.archipelago.app.network.probeTcpOrigin
+
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.view.ViewGroup
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import android.webkit.CookieManager
 import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
@@ -118,6 +121,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.archipelago.app.fips.FipsNative
+import com.archipelago.app.fips.FipsPreferences
 import org.json.JSONObject
 
 /** Open a URL in the phone's default browser (genuinely external links). */
@@ -564,18 +569,6 @@ private fun injectTopInset(view: WebView, deliveredInsets: android.view.WindowIn
     )
 }
 
-/** True when a TCP listener answers at [base]'s host:port within [timeoutMs]. */
-private fun tcpAnswers(base: String, timeoutMs: Int): Boolean = try {
-    val u = android.net.Uri.parse(base)
-    val port = if (u.port != -1) u.port else if (u.scheme == "https") 443 else 80
-    java.net.Socket().use {
-        it.connect(java.net.InetSocketAddress(u.host, port), timeoutMs)
-        true
-    }
-} catch (_: Exception) {
-    false
-}
-
 /** Last origin that actually answered, per LAN|mesh pair — so a relaunch
  *  starts loading in milliseconds instead of re-running discovery probes.
  *  Persisted: the in-memory map alone only survived the process, which made
@@ -601,7 +594,8 @@ private object StartUrlCache {
     fun key(lanUrl: String, meshUrl: String?) = "$lanUrl|${meshUrl ?: ""}"
 }
 
-/** Fastest answering origin. THREE probes race in parallel — the persisted
+/** Keep a running mesh on its stable origin across physical network changes.
+ * Without a running mesh, THREE probes race in parallel — the persisted
  *  last-good origin (short timeout: it usually answers in ~10-50 ms on LAN or
  *  a warm mesh session), the LAN URL, and the mesh ULA (patient — a cold
  *  session may still be establishing). Racing the cached probe instead of
@@ -619,12 +613,22 @@ private suspend fun pickStartUrl(
 ): String =
     withContext(Dispatchers.IO) {
         val key = StartUrlCache.key(lanUrl, meshUrl)
+        // Consent and saved peers also cover the cold-start interval before
+        // native reports running. Otherwise a fast LAN probe wins that race
+        // and strands the WebView on a local-only origin when Wi-Fi disappears.
+        val meshReady = meshUrl != null && FipsNative.available &&
+            (FipsNative.isRunning() || (android.net.VpnService.prepare(context) == null &&
+                FipsPreferences(context).hasPeers()))
+        if (meshReady && meshUrl != null) {
+            StartUrlCache.put(context, key, meshUrl)
+            return@withContext meshUrl
+        }
         val cached = StartUrlCache.get(context, key)
         val winner = kotlinx.coroutines.coroutineScope {
             val racers = buildList {
-                cached?.let { c -> add(async { if (tcpAnswers(c, 1200)) c else null }) }
-                add(async { if (tcpAnswers(lanUrl, 2500)) lanUrl else null })
-                meshUrl?.let { m -> add(async { if (tcpAnswers(m, 8_000)) m else null }) }
+                cached?.let { c -> add(async { if (probeTcpOrigin(c, 1200)) c else null }) }
+                add(async { if (probeTcpOrigin(lanUrl, 2500)) lanUrl else null })
+                meshUrl?.let { m -> add(async { if (probeTcpOrigin(m, 8_000)) m else null }) }
             }
             var pending = racers.toMutableList()
             var result: String? = null
@@ -772,6 +776,7 @@ fun WebViewScreen(
     val savedServers by prefs.savedServers.collectAsState(initial = emptyList())
     val activeServer by prefs.activeServer.collectAsState(initial = null)
     var showHubMenu by remember { mutableStateOf(false) }
+    var showBump by remember { mutableStateOf(false) }
     var showPairScanner by remember { mutableStateOf(false) }
 
     val gestureHintSeen by prefs.gestureHintSeen.collectAsState(initial = true)
@@ -846,14 +851,18 @@ fun WebViewScreen(
                 val mesh = meshFallbackUrl ?: return@launch
                 val current = webView?.url ?: startUrl ?: return@launch
                 val onMesh = current.startsWith(mesh)
+                // FIPS rebinds the underlying sockets. Hopping a healthy mesh
+                // session to a LAN origin during that brief recovery discards
+                // browser-origin state and can require another login.
+                if (onMesh && FipsNative.available && FipsNative.isRunning()) return@launch
                 val currentOrigin = if (onMesh) mesh else serverUrl
-                val alive = withContext(Dispatchers.IO) { tcpAnswers(currentOrigin, 2_000) }
+                val alive = withContext(Dispatchers.IO) { probeTcpOrigin(currentOrigin, 2_000) }
                 if (alive) return@launch
                 // Mesh probes get patience: the tunnel is re-homing onto
                 // this same new network and a session rebuild takes seconds.
                 val other = if (onMesh) serverUrl else mesh
                 val otherAlive = withContext(Dispatchers.IO) {
-                    tcpAnswers(other, if (onMesh) 2_500 else 10_000)
+                    probeTcpOrigin(other, if (onMesh) 2_500 else 10_000)
                 }
                 if (!otherAlive) return@launch
                 StartUrlCache.put(
@@ -1474,8 +1483,7 @@ fun WebViewScreen(
                             textAlign = TextAlign.Center,
                         )
                     } else {
-                        Image(
-                            painter = painterResource(id = R.drawable.ic_logo),
+                        com.archipelago.app.ui.components.ArchipelagoBadge(
                             contentDescription = null,
                             modifier = Modifier.size(96.dp),
                         )
@@ -1605,9 +1613,31 @@ fun WebViewScreen(
             onKeyboard = { showHubMenu = false; onRemoteKeyboard() },
             onBackToWebView = { showHubMenu = false },
             onMeshParty = onMeshParty?.let { open -> { showHubMenu = false; open() } },
+            onBump = { showHubMenu = false; showBump = true },
             signerPairRequest = signerPairRequest,
             onSignerPairHandled = { signerPairRequest = null },
         )
+
+        if (showBump) {
+            // Keep credentials scoped to a configured node, including scheme/port.
+            val current = webView?.url?.let { runCatching { it.toHttpUrlOrNull() }.getOrNull() }
+            val allowed = listOfNotNull(serverUrl, meshFallbackUrl).mapNotNull {
+                runCatching { it.toHttpUrlOrNull() }.getOrNull()
+            }
+            val origin = current?.takeIf { value -> allowed.any { it.scheme == value.scheme && it.host == value.host && it.port == value.port } }
+                ?.newBuilder()?.encodedPath("/")?.query(null)?.fragment(null)?.build()?.toString()?.trimEnd('/')
+            androidx.compose.ui.window.Dialog(
+                onDismissRequest = { showBump = false },
+                properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+            ) {
+            com.archipelago.app.bump.BumpScreen(
+                origin = origin,
+                cookie = origin?.let { CookieManager.getInstance().getCookie(it) }.orEmpty(),
+                nodeName = activeServer?.displayName().orEmpty(),
+                onClose = { showBump = false },
+            )
+            }
+        }
 
         // Pairing-QR scan launched from the menu's Nodes page; the menu stays
         // open behind it so the new entry appears as soon as it closes.

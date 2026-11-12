@@ -104,12 +104,7 @@ fun NESPortraitController(
                 Spacer(Modifier.height(12.dp))
 
                 // Logo
-                Image(
-                    painter = painterResource(id = R.drawable.ic_logo_wide),
-                    contentDescription = "Archipelago",
-                    modifier = Modifier.width(140.dp),
-                    colorFilter = ColorFilter.tint(if (isClassic) NES.ClassicLabel else c.label),
-                )
+                ArchipelagoBadge(modifier = Modifier.size(56.dp))
 
                 Spacer(Modifier.height(12.dp))
 

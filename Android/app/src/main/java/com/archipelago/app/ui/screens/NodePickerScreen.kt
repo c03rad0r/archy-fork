@@ -101,8 +101,7 @@ fun NodePickerScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
         ) {
-            Image(
-                painter = painterResource(id = R.drawable.ic_logo),
+            com.archipelago.app.ui.components.ArchipelagoBadge(
                 contentDescription = "Archipelago",
                 modifier = Modifier.size(88.dp),
             )

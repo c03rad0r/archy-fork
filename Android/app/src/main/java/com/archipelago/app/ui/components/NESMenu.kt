@@ -109,6 +109,7 @@ fun NESMenu(
     onKeyboard: () -> Unit,
     onBackToWebView: (() -> Unit)? = null,
     onMeshParty: (() -> Unit)? = null,
+    onBump: (() -> Unit)? = null,
     // Remote-signer pairing request (nostrconnect://… deep link, or a scan):
     // non-null opens the hub on the signer sub-page and pairs. Consumed once
     // the signer section hands it back via [onSignerPairHandled].
@@ -136,7 +137,7 @@ fun NESMenu(
             AnimatedVisibility(visible = visible, enter = fadeIn() + scaleIn(initialScale = 0.95f), exit = fadeOut() + scaleOut(targetScale = 0.95f)) {
                 MenuPanel(
                     servers, activeServer, onDismiss, onSelectServer, onAddServer, onScanQr,
-                    onEditServer, onRemoveServer, onRemote, onKeyboard, onBackToWebView, onMeshParty,
+                    onEditServer, onRemoveServer, onRemote, onKeyboard, onBackToWebView, onMeshParty, onBump,
                     signerPairUri = pendingSignerPair,
                     onSignerScan = { signerScan = true },
                     onSignerPairHandled = {
@@ -181,6 +182,7 @@ private fun MenuPanel(
     onKeyboard: () -> Unit,
     onBackToWebView: (() -> Unit)?,
     onMeshParty: (() -> Unit)?,
+    onBump: (() -> Unit)?,
     signerPairUri: String?,
     onSignerScan: () -> Unit,
     onSignerPairHandled: () -> Unit,
@@ -283,6 +285,9 @@ private fun MenuPanel(
                 // a connection the user doesn't have.
                 if (FipsNative.available && activeServer?.isFipsNode() == true) {
                     HubCard(Icons.Default.Bolt, "FIPS Mesh", "Mesh identity & status") { page = HubPage.FIPS }
+                }
+                if (onBump != null) {
+                    HubCard(Icons.Default.Groups, "Bump to peer", "Bring phones together · observer access") { onBump() }
                 }
                 if (onMeshParty != null) {
                     HubCard(Icons.Default.Groups, "Mesh Party", "Phone-to-phone chat & beam") { onMeshParty() }

@@ -58,9 +58,7 @@ import kotlinx.coroutines.delay
 @Composable
 fun IntroScreen(
     onContinue: () -> Unit,
-    // Mesh Party works with no node at all (phone↔phone) — offered right on
-    // the first screen so a friend who just got the app can join a party.
-    onMeshParty: () -> Unit = {},
+    onMeshParty: (() -> Unit)? = null,
 ) {
     val logoAlpha = remember { Animatable(0f) }
     var showContent by remember { mutableStateOf(false) }
@@ -108,8 +106,7 @@ fun IntroScreen(
             verticalArrangement = Arrangement.Center,
         ) {
             // Circular badge logo
-            Image(
-                painter = painterResource(id = R.drawable.ic_logo),
+            com.archipelago.app.ui.components.ArchipelagoBadge(
                 contentDescription = "Archipelago",
                 modifier = Modifier
                     .size(160.dp)
@@ -153,13 +150,14 @@ fun IntroScreen(
                         modifier = Modifier.fillMaxWidth().height(56.dp),
                     )
 
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    GlassButton(
-                        text = stringResource(R.string.mesh_party),
-                        onClick = onMeshParty,
-                        modifier = Modifier.fillMaxWidth().height(48.dp),
-                    )
+                    if (onMeshParty != null) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        GlassButton(
+                            text = stringResource(R.string.mesh_party),
+                            onClick = onMeshParty,
+                            modifier = Modifier.fillMaxWidth().height(48.dp),
+                        )
+                    }
                 }
             }
         }

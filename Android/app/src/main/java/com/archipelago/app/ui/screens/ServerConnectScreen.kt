@@ -324,8 +324,7 @@ fun ServerConnectScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
         ) {
             // Circular badge logo
-            Image(
-                painter = painterResource(id = R.drawable.ic_logo),
+            com.archipelago.app.ui.components.ArchipelagoBadge(
                 contentDescription = "Archipelago",
                 modifier = Modifier.size(96.dp),
             )

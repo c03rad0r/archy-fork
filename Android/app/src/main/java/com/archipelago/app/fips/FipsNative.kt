@@ -33,6 +33,8 @@ object FipsNative {
     external fun stop()
     external fun isRunning(): Boolean
     external fun statusJson(): String
+    /** Owned duplicates: callers must close each after binding to an Android Network. */
+    external fun duplicateUdpSockets(): IntArray
 
     data class Identity(val secret: String, val npub: String, val address: String)
 

@@ -163,12 +163,7 @@ fun NESController(
                     Modifier.align(Alignment.Center),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.ic_logo_wide),
-                        contentDescription = "Archipelago",
-                        modifier = Modifier.width(180.dp),
-                        colorFilter = ColorFilter.tint(if (isClassic) NES.ClassicLabel else c.label),
-                    )
+                    ArchipelagoBadge(modifier = Modifier.size(64.dp))
                     Spacer(Modifier.height(10.dp))
                     Inlay(c, Modifier.padding(horizontal = 4.dp)) {
                         Row(

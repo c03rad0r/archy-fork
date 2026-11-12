@@ -57,4 +57,5 @@
     <string name="pick_node_hint">Choose the Archipelago this session connects to. The FIPS mesh only comes up for mesh nodes.</string>
     <string name="pick_node_add">Add another node</string>
     <string name="connect_to_node">Connect to your node</string>
+    <string name="bump_title">Bump to peer</string>
 </resources>

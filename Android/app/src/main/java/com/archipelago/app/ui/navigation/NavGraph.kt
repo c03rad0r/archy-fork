@@ -217,9 +217,6 @@ fun AppNavHost(
 
         composable(Routes.INTRO) {
             IntroScreen(
-                onMeshParty = {
-                    navController.navigate(Routes.MESH_PARTY)
-                },
                 onContinue = {
                     scope.launch {
                         prefs.markIntroSeen()
@@ -271,9 +268,6 @@ fun AppNavHost(
                     onRemoteKeyboard = {
                         navController.navigate("${Routes.REMOTE_INPUT}?keyboard=true")
                     },
-                    onMeshParty = {
-                        navController.navigate(Routes.MESH_PARTY)
-                    },
                 )
             }
         }
@@ -290,9 +284,6 @@ fun AppNavHost(
             RemoteInputScreen(
                 onBack = {
                     navController.popBackStack()
-                },
-                onMeshParty = {
-                    navController.navigate(Routes.MESH_PARTY)
                 },
                 startInKeyboard = entry.arguments?.getBoolean("keyboard") == true,
             )

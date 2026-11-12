@@ -51,8 +51,7 @@ fun MeshLoadingScreen(
             // The app's own badge — the same ringed mark as the launcher icon
             // and the system splash, so launch → splash → this screen is one
             // continuous identity.
-            Image(
-                painter = painterResource(id = R.drawable.ic_logo),
+            com.archipelago.app.ui.components.ArchipelagoBadge(
                 contentDescription = null,
                 modifier = Modifier.size(112.dp),
             )
