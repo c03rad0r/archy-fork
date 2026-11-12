@@ -66,6 +66,7 @@
         @close="closeSession"
       />
       <div v-else class="md:hidden app-session-mobile-bar">
+        <AppLoginDetails v-if="!auth.sessionClosed && !props.suspended && appId" :key="appId" :app-id="appId" toolbar />
         <button class="app-session-bar-btn" aria-label="Back" @click="iframeGoBack">
           <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7" />
@@ -96,7 +97,7 @@
       <!-- Host-owned signer stays inside the active app surface. This keeps
            the context visible and works unchanged in the companion WebView. -->
       <FreshAuthorizationModal :scope="rentalBridge.authorizationScope" />
-      <RentalPurchaseConsent v-if="!nostrBridge.showConsent.value && !showIdentityPicker && !registrationBridge.request.value" :request="rentalBridge.request.value" :quote="rentalBridge.quote.value" :phase="rentalBridge.phase.value" :progress="rentalBridge.progress.value" :error="rentalBridge.error.value" :payment-method="rentalBridge.paymentMethod.value" :fee-limit="rentalBridge.feeLimit.value" :selection-locked="rentalBridge.selectionLocked.value" @select-method="rentalBridge.selectMethod" @set-fee-limit="rentalBridge.setFeeLimit" @cancel-unpaid="rentalBridge.cancelUnpaid" @review="rentalBridge.review" @approve="rentalBridge.approve" @cancel="rentalBridge.cancel" />
+      <RentalPurchaseConsent v-if="!nostrBridge.showConsent.value && !showIdentityPicker && !registrationBridge.request.value" :request="rentalBridge.request.value" :quote="rentalBridge.quote.value" :phase="rentalBridge.phase.value" :progress="rentalBridge.progress.value" :error="rentalBridge.error.value" :payment-method="rentalBridge.paymentMethod.value" :fee-limit="rentalBridge.feeLimit.value" :selection-locked="rentalBridge.selectionLocked.value" :external-check-requested="rentalBridge.externalCheckRequested.value" :external-check-in-flight="rentalBridge.externalCheckInFlight.value" @select-method="rentalBridge.selectMethod" @change-method="rentalBridge.changeExternalMethod" @check-payment="rentalBridge.checkExternalPayment" @set-fee-limit="rentalBridge.setFeeLimit" @cancel-unpaid="rentalBridge.cancelUnpaid" @review="rentalBridge.review" @approve="rentalBridge.approve" @cancel="rentalBridge.cancel" />
       <MediaRegistrationConsent v-if="!nostrBridge.showConsent.value"
         :request="registrationBridge.request.value" :phase="registrationBridge.phase.value"
         :error="registrationBridge.error.value" @approve="registrationBridge.approve" @resolve="registrationBridge.approveResolution" @cancel="registrationBridge.cancel" />
@@ -144,6 +145,7 @@ import { useMediaRegistrationBridge } from '@/composables/useMediaRegistrationBr
 import { useRentalPurchaseBridge } from '@/composables/useRentalPurchaseBridge'
 import { isAutoTabApp, rememberAutoTabApp, forgetAutoTabApp } from '@/utils/autoTabApps'
 import AppSessionHeader from './appSession/AppSessionHeader.vue'
+import AppLoginDetails from '@/components/AppLoginDetails.vue'
 import AppSessionFrame from './appSession/AppSessionFrame.vue'
 import MobileGamepad from './appSession/MobileGamepad.vue'
 import {

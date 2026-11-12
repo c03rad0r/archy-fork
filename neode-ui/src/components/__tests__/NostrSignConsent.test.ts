@@ -17,6 +17,7 @@ describe('NostrSignConsent', () => {
     expect(wrapper.find('.absolute.inset-0').exists()).toBe(true)
     expect(wrapper.text()).toContain('Approve this request?')
     expect(wrapper.text()).toContain('Git issue')
+    expect(wrapper.find('.nostr-consent-actions').findAll('button').map(button => button.text())).toEqual(['Deny', 'Approve'])
   })
 
   it('uses the shared identity animation while the node signs', () => {

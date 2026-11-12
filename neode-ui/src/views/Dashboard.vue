@@ -106,8 +106,8 @@
     <HealthNotifications />
     <SignerLoginNotice :navigation-height="mobileTabPaddingTop ?? 0" />
 
-    <!-- First-use companion intro overlay -->
-    <CompanionIntroOverlay :defer-automatic="!!appLauncher.panelAppId || appLauncher.isOpen || route.name === 'app-session'" />
+    <!-- Companion pairing opens from explicit controls in the dashboard. -->
+    <CompanionIntroOverlay />
   </div>
 </template>
 

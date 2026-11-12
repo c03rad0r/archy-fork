@@ -185,6 +185,24 @@ const NGINX_RENTAL_PLAYBACK_BLOCK: &str = r#"
     }
 "#;
 
+const NGINX_FILM_PLAYBACK_BLOCK: &str = r#"
+    # Session-bound metered film playback: keep opaque handles and segments private.
+    location ^~ /api/film-playback/ {
+        proxy_pass http://127.0.0.1:5678;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header Cookie $http_cookie;
+        proxy_set_header Origin $http_origin;
+        proxy_set_header Range $http_range;
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_connect_timeout 10s;
+        proxy_read_timeout 40s;
+        error_page 502 503 = @backend_unavailable;
+        error_page 504 = @backend_timeout;
+    }
+"#;
+
 const NGINX_PEER_CONTENT_BLOCK: &str = "\n    # Peer content streaming proxy (B3) — Range-streams a peer's media file.\n    # Long read timeout: this path also serves full-file downloads of large\n    # media (#38), which can take minutes over Tor; 120s aborted them.\n    location /api/peer-content/ {\n        proxy_pass http://127.0.0.1:5678;\n        proxy_http_version 1.1;\n        proxy_set_header Host $host;\n        proxy_set_header Cookie $http_cookie;\n        proxy_set_header Range $http_range;\n        proxy_buffering off;\n        proxy_connect_timeout 10s;\n        proxy_read_timeout 900s;\n        error_page 502 503 = @backend_unavailable;\n        error_page 504 = @backend_timeout;\n    }\n";
 
 /// Inserted into every server block lacking the Pine node-status proxy.
@@ -2091,6 +2109,9 @@ fn heal_rental_playback_route(content: &str) -> String {
             if !current_server.contains("location /api/rental-playback/ {") {
                 output.push_str(NGINX_RENTAL_PLAYBACK_BLOCK);
             }
+            if !current_server.contains("location ^~ /api/film-playback/ {") {
+                output.push_str(NGINX_FILM_PLAYBACK_BLOCK);
+            }
             output.push_str(anchor);
         } else {
             output.push_str(part);
@@ -2371,18 +2392,24 @@ async fn patch_nginx_conf(path: &str) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn rental_playback_route_repairs_each_vhost_without_enabling_cache() {
+    fn rental_and_film_playback_routes_repair_each_vhost_without_enabling_cache() {
         let original = "server {\n    location /lnd-connect-info { proxy_pass http://127.0.0.1:5678; }\n}\nserver {\n    location /lnd-connect-info { proxy_pass http://127.0.0.1:5678; }\n}";
         let fixed = super::heal_rental_playback_route(original);
         assert_eq!(fixed.matches("location /api/rental-playback/ {").count(), 2);
+        assert_eq!(fixed.matches("location ^~ /api/film-playback/ {").count(), 2);
         assert_eq!(super::heal_rental_playback_route(&fixed), fixed);
-        assert_eq!(fixed.matches("proxy_cache off;").count(), 2);
+        assert_eq!(fixed.matches("proxy_cache off;").count(), 4);
         assert_eq!(
             fixed.matches("proxy_set_header Range $http_range;").count(),
-            2
+            4
         );
         let partial = fixed.replacen(super::NGINX_RENTAL_PLAYBACK_BLOCK, "", 1);
-        assert_eq!(super::heal_rental_playback_route(&partial), fixed);
+        let repaired = super::heal_rental_playback_route(&partial);
+        assert_eq!(repaired.matches("location /api/rental-playback/ {").count(), 2);
+        assert_eq!(repaired.matches("location ^~ /api/film-playback/ {").count(), 2);
+        assert_eq!(super::heal_rental_playback_route(&repaired), repaired);
+        let partial_film = fixed.replacen(super::NGINX_FILM_PLAYBACK_BLOCK, "", 1);
+        assert_eq!(super::heal_rental_playback_route(&partial_film), fixed);
     }
 
     #[test]

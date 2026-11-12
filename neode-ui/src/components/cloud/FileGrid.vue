@@ -38,6 +38,7 @@
         v-for="item in items"
         :key="item.path"
         :item="item"
+        :price-sats="priceFor?.(item)"
         @navigate="$emit('navigate', $event)"
         @delete="$emit('delete', $event)"
         @play="(path, name) => $emit('play', path, name)"
@@ -52,6 +53,7 @@
         v-for="item in items"
         :key="item.path"
         :item="item"
+        :price-sats="priceFor?.(item)"
         @navigate="$emit('navigate', $event)"
         @delete="$emit('delete', $event)"
         @play="(path, name) => $emit('play', path, name)"
@@ -73,6 +75,7 @@ withDefaults(defineProps<{
   items: FileBrowserItem[]
   loading: boolean
   viewMode?: 'list' | 'grid'
+  priceFor?: (item: FileBrowserItem) => number | undefined
 }>(), {
   viewMode: 'grid',
 })

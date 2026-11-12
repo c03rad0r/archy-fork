@@ -275,6 +275,14 @@ impl DockerPackageScanner {
                     },
                 },
                 available_update,
+                deployed_revision: if app_id == "indeedhub" || app_id == "indeehub" {
+                    super::deployed_release::for_running_image(
+                        &container.image,
+                        container.image_id.as_deref(),
+                    )
+                } else {
+                    None
+                },
                 installed: Some(InstalledPackageDataEntry {
                     current_dependents: HashMap::new(),
                     current_dependencies: HashMap::new(),
@@ -442,6 +450,7 @@ fn restore_absent_installed(
             exit_code: None,
             started_at: None,
             image: String::new(),
+            image_id: None,
             created: String::new(),
             ports: Vec::new(),
             lan_address: None,
@@ -704,6 +713,7 @@ mod lifecycle_regression_tests {
             exit_code: None,
             started_at: None,
             image: String::new(),
+            image_id: None,
             created: String::new(),
             ports: Vec::new(),
             lan_address: None,

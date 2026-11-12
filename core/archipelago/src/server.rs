@@ -1575,7 +1575,9 @@ async fn peer_late_bind_loop(
 ///
 /// Anything not on this list returns 404 on the peer listener.
 pub fn is_peer_allowed_path(path: &str) -> bool {
-    if crate::streaming::film_publication::is_route(path) { return true; }
+    if crate::streaming::film_publication::is_route(path) {
+        return true;
+    }
     // Exact matches
     matches!(
         path,
@@ -1614,6 +1616,7 @@ pub fn is_peer_allowed_path(path: &str) -> bool {
         // Free IndeeHub playback. Stream and key authorization is delegated
         // to IndeeHub; encrypted public segments are safe to proxy verbatim.
         || path.starts_with("/api/public-indeehub-stream/")
+        || path.starts_with("/api/public-indeehub-poster/")
         || path.starts_with("/api/public-indeehub-media/")
         || path.starts_with("/api/public-indeehub-key/")
 }
@@ -1981,6 +1984,7 @@ fn merge_preserving_transitional(
         manifest: fresh.manifest.clone(),
         installed: fresh.installed.clone(),
         available_update: fresh.available_update.clone(),
+        deployed_revision: fresh.deployed_revision.clone(),
     }
 }
 
@@ -2514,6 +2518,7 @@ mod merge_tests {
             install_progress: None,
             uninstall_stage: None,
             available_update: None,
+            deployed_revision: None,
         }
     }
 

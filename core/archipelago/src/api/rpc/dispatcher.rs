@@ -455,6 +455,7 @@ impl RpcHandler {
             "film.stop" => self.handle_film("stop",params,session_token).await,
             "film.status" => self.handle_film("status",params,session_token).await,
             "content.playback-handle" => self.handle_playback_handle(params, session_token).await,
+            "content.free-playback-handle" => self.handle_free_playback_handle(params, session_token).await,
             "content.playback-prepare" => self.handle_playback_prepare(params, session_token).await,
             "content.playback-start" => self.handle_playback_start(params, session_token).await,
             "content.playback-status" => self.handle_playback_status(params, session_token).await,
@@ -464,6 +465,9 @@ impl RpcHandler {
             "content.native-rental-inspect" => {
                 self.handle_native_rental_inspect(params, session_token)
                     .await
+            },
+            "content.native-rental-saved-payment" => {
+                self.handle_native_rental_saved_payment(params, session_token).await
             },
             "content.onchain-cancel" => self.handle_onchain_operation(params, "cancel").await,
             "content.onchain-attempt" => self.handle_onchain_operation(params, "lookup").await,

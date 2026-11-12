@@ -39,6 +39,7 @@ impl RpcHandler {
         fee_limit_sats: u64,
         max_wallet_debit: u64,
         consent: Option<PurchaseConsent>,
+        renewal_from_operation_id: Option<String>,
     ) -> Result<serde_json::Value> {
         anyhow::ensure!(
             !external || (fee_limit_sats == 0 && consent.is_none()),
@@ -53,10 +54,7 @@ impl RpcHandler {
             .price_sats
             .checked_add(fee_limit_sats)
             .context("Debit overflow")?;
-        anyhow::ensure!(
-            debit <= 9_007_199_254_740_991 && max_wallet_debit >= debit,
-            "Explicit maximum wallet debit required"
-        );
+        anyhow::ensure!(debit <= 9_007_199_254_740_991, "Debit overflow");
         let (state, _) = self.state_manager.get_snapshot().await;
         crate::container::registration_pin::installed_context(data, &identity, &state)?;
         let _lock = crate::content_payment_admission::lock(
@@ -66,19 +64,78 @@ impl RpcHandler {
             &expected.content_id,
         )
         .await?;
-        self.ensure_onchain_allows_other_rail(&buyer, &expected.seller_did, &expected.content_id)
+        // A settled rental may be reopened with a zero debit allowance. Check
+        // its exact saved selection under the admission lock before admitting
+        // that read-only lookup. Every new checkout and every consent still
+        // needs the original explicit debit cap.
+        let settled_original_lookup = if zero_debit_lookup_allowed(
+            max_wallet_debit,
+            consent.is_some(),
+            renew_expired,
+            external,
+            true,
+        ) {
+            let journal = Journal::open(data).await?;
+            if let Some(record) =
+                journal.buyer_for(&buyer, &expected.seller_did, &expected.content_id)?
+            {
+                let exact_settled_original = record
+                    .last
+                    .as_ref()
+                    .is_some_and(|status| status.state == Phase::Settled)
+                    && journal
+                        .checkout_buyer(&record.binding.id)?
+                        .is_some_and(|saved| {
+                            !saved.external
+                                && saved.publication == publication
+                                && saved.fee_limit_sats == fee_limit_sats
+                                && saved.binding == record.binding
+                        });
+                zero_debit_lookup_allowed(
+                    max_wallet_debit,
+                    consent.is_some(),
+                    renew_expired,
+                    external,
+                    exact_settled_original,
+                )
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        anyhow::ensure!(
+            max_wallet_debit >= debit || settled_original_lookup,
+            "Explicit maximum wallet debit required"
+        );
+        let renewal = self
+            .verify_cross_rail_renewal(
+                &publication,
+                &buyer,
+                &expected.seller_did,
+                &expected.content_id,
+                "lightning",
+                renew_expired,
+                renewal_from_operation_id.as_deref(),
+            )
             .await?;
-        {
-            let cashu = crate::content_purchase::Journal::open(data).await?;
-            anyhow::ensure!(
-                cashu
-                    .find_buyers(&buyer, &expected.seller_did, &expected.content_id)
-                    .await?
-                    .iter()
-                    .all(|r| r.phase == crate::content_purchase::BuyerPhase::Cancelled),
-                "Recover the original Cashu purchase; no rail switch"
-            );
-        }
+        // A different-rail renewal requires the exact settled operation and
+        // seller-confirmed expiry. Unresolved operations still block payment.
+        self.ensure_onchain_allows_rental_switch(
+            &buyer,
+            &expected.seller_did,
+            &expected.content_id,
+            &publication,
+            renewal.as_ref(),
+        )?;
+        self.ensure_cashu_allows_rental_switch(
+            &buyer,
+            &expected.seller_did,
+            &expected.content_id,
+            &publication,
+            renewal.as_ref(),
+        )
+        .await?;
         if renew_expired {
             let candidate = {
                 let journal = Journal::open(data).await?;
@@ -322,6 +379,12 @@ impl RpcHandler {
                 .context("Original settlement grant unavailable")?;
             return Ok(serde_json::json!({"state":"entitled","operation_id":binding.id}));
         }
+        // The zero-cap exception is only a lookup of an already settled
+        // operation. If recovery cannot reconfirm it, stop before the payer.
+        anyhow::ensure!(
+            !settled_original_lookup,
+            "Original settled rental could not be verified"
+        );
         if !matches!(status.state, Phase::Issued) {
             return Ok(
                 serde_json::json!({"state":"unknown","operation_id":binding.id,"recovery_required":true}),
@@ -342,7 +405,7 @@ impl RpcHandler {
             exposed.external_exposure = true;
             journal.save_buyer(&exposed)?;
             return Ok(
-                serde_json::json!({"state":"external_payment_required", "rail":"lightning",
+                serde_json::json!({"state":"external_payment_required", "rail":"lightning","payment_origin":"external",
                 "operation_id":binding.id,"invoice":bolt11,"price_sats":binding.price_sats,
                 "network":selection.metadata.network,"payee":selection.metadata.payee}),
             );
@@ -385,6 +448,37 @@ impl RpcHandler {
             Ok(
                 serde_json::json!({"state":"unknown","operation_id":binding.id,"recovery_required":true}),
             )
+        }
+    }
+}
+
+fn zero_debit_lookup_allowed(
+    max_wallet_debit: u64,
+    has_consent: bool,
+    renew_expired: bool,
+    external: bool,
+    exact_settled_original: bool,
+) -> bool {
+    max_wallet_debit == 0 && !has_consent && !renew_expired && !external && exact_settled_original
+}
+
+#[cfg(test)]
+mod zero_debit_lookup_tests {
+    use super::zero_debit_lookup_allowed;
+
+    #[test]
+    fn only_exact_settled_original_can_reopen_without_debit_allowance() {
+        assert!(zero_debit_lookup_allowed(0, false, false, false, true));
+        for (cap, consent, renewal, external, settled) in [
+            (0, false, false, false, false), // New or unverified operation.
+            (0, true, false, false, true),   // A consent must retain a debit cap.
+            (0, false, true, false, true),   // Renewal is a new purchase.
+            (0, false, false, true, true),   // External requests use their own path.
+            (1, false, false, false, true),  // Partial caps cannot masquerade as lookup.
+        ] {
+            assert!(!zero_debit_lookup_allowed(
+                cap, consent, renewal, external, settled
+            ));
         }
     }
 }

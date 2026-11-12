@@ -478,6 +478,7 @@ fn parse_podman_ps_json(stdout: &[u8]) -> Result<Vec<ContainerStatus>> {
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string(),
+                image_id: c.get("ImageID").and_then(|v| v.as_str()).map(str::to_owned),
                 created: c
                     .get("Created")
                     .and_then(|v| v.as_str())
@@ -546,6 +547,7 @@ fn parse_podman_inspect_json(stdout: &[u8], requested_name: &str) -> Result<Cont
             })
             .unwrap_or("")
             .to_string(),
+        image_id: c.get("Image").and_then(|v| v.as_str()).map(str::to_owned),
         created: c
             .get("Created")
             .and_then(|v| v.as_str())
@@ -939,7 +941,7 @@ impl ContainerRuntime for DockerRuntime {
         let mut cmd = self.docker_async();
         cmd.arg("inspect")
             .arg("--format")
-            .arg("{{.Id}}|{{.Name}}|{{.State.Status}}|{{.Config.Image}}|{{.Created}}|{{.NetworkSettings.Ports}}")
+            .arg("{{.Id}}|{{.Name}}|{{.State.Status}}|{{.Config.Image}}|{{.Created}}|{{.NetworkSettings.Ports}}|{{.Image}}")
             .arg(name);
 
         let output = cmd.output().await.context("Failed to inspect container")?;
@@ -963,6 +965,7 @@ impl ContainerRuntime for DockerRuntime {
             exit_code: None,
             started_at: None,
             image: parts[3].to_string(),
+            image_id: parts.get(6).map(|s| (*s).to_string()),
             created: parts[4].to_string(),
             ports: vec![],
             lan_address: None,
@@ -1027,6 +1030,7 @@ impl ContainerRuntime for DockerRuntime {
                 exit_code: container["ExitCode"].as_i64().map(|c| c as i32),
                 started_at: None,
                 image: container["Image"].as_str().unwrap_or("").to_string(),
+                image_id: container["ImageID"].as_str().map(str::to_owned),
                 created: container["CreatedAt"].as_str().unwrap_or("").to_string(),
                 ports,
                 lan_address: None,

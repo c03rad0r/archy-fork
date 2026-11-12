@@ -134,6 +134,34 @@ pub(crate) enum ResultState {
     },
     Ready(Receipt),
 }
+// A publication command may advance the project's edit revision after the
+// first signed registration. That changes the staging render key, which binds
+// the revision, even when every delivered segment and metered term is identical.
+// Keep the original signed receipt and its immutable cached rendition in that
+// case. A different manifest or identity must still create a distinct film.
+fn existing_receipt(
+    stored: &Stored,
+    manifest: &Manifest,
+    identity: &NodeIdentity,
+    producer: &str,
+    project_id: &str,
+    app_audience: &str,
+) -> Result<Receipt> {
+    stored.receipt.validate(identity, &stored.manifest)?;
+    anyhow::ensure!(
+        stored.render_sha256.len() == 64
+            && stored
+                .render_sha256
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            && stored.manifest == *manifest
+            && stored.receipt.producer == producer
+            && stored.receipt.project_id == project_id
+            && stored.receipt.app_audience == app_audience,
+        "Original film registration changed"
+    );
+    Ok(stored.receipt.clone())
+}
 pub(crate) async fn prepare(
     data: &Path,
     identity: &NodeIdentity,
@@ -173,16 +201,14 @@ pub(crate) async fn prepare(
     let directory = io::private_directory(&registry, &hash)?;
     io::lock_operation(&directory, limits, Instant::now() + Duration::from_secs(30))?;
     if let Some(stored) = read(&directory)? {
-        stored.receipt.validate(identity, &stored.manifest)?;
-        anyhow::ensure!(
-            stored.manifest == manifest
-                && stored.render_sha256 == render
-                && stored.receipt.producer == binding.producer
-                && stored.receipt.project_id == binding.asset.project_id
-                && stored.receipt.app_audience == pin.app_audience,
-            "Original film registration changed"
-        );
-        return Ok(ResultState::Ready(stored.receipt));
+        return Ok(ResultState::Ready(existing_receipt(
+            &stored,
+            &manifest,
+            identity,
+            &binding.producer,
+            &binding.asset.project_id,
+            &pin.app_audience,
+        )?));
     }
     let mut receipt = Receipt {
         version: 1,
@@ -343,6 +369,107 @@ mod tests {
         };
         receipt.signature = identity.sign(&receipt.preimage().unwrap());
         receipt.validate(&identity, &manifest).unwrap();
+        let stored = Stored {
+            receipt: receipt.clone(),
+            manifest: manifest.clone(),
+            // This is the original revision's cache key. A later publication
+            // revision can stage identical clear segments under another key.
+            render_sha256: "11".repeat(32),
+        };
+        assert_eq!(
+            existing_receipt(
+                &stored,
+                &manifest,
+                &identity,
+                &receipt.producer,
+                &receipt.project_id,
+                &receipt.app_audience
+            )
+            .unwrap()
+            .signature,
+            receipt.signature
+        );
+        let invalid_cache_key = Stored {
+            receipt: receipt.clone(),
+            manifest: manifest.clone(),
+            render_sha256: "../old-render".into(),
+        };
+        assert!(existing_receipt(
+            &invalid_cache_key,
+            &manifest,
+            &identity,
+            &receipt.producer,
+            &receipt.project_id,
+            &receipt.app_audience
+        )
+        .is_err());
+        let other_identity = NodeIdentity::load_or_create(&root.path().join("other-identity"))
+            .await
+            .unwrap();
+        assert!(existing_receipt(
+            &stored,
+            &manifest,
+            &other_identity,
+            &receipt.producer,
+            &receipt.project_id,
+            &receipt.app_audience
+        )
+        .is_err());
+        let mut different_manifest = manifest.clone();
+        different_manifest.segments[0].sha256 = "dd".repeat(32);
+        assert!(existing_receipt(
+            &stored,
+            &different_manifest,
+            &identity,
+            &receipt.producer,
+            &receipt.project_id,
+            &receipt.app_audience
+        )
+        .is_err());
+        let mut different_source = manifest.clone();
+        different_source.source_sha256 = "ee".repeat(32);
+        assert!(existing_receipt(
+            &stored,
+            &different_source,
+            &identity,
+            &receipt.producer,
+            &receipt.project_id,
+            &receipt.app_audience
+        )
+        .is_err());
+        let mut different_policy = manifest.clone();
+        different_policy.policy.price_sats += 1;
+        assert!(existing_receipt(
+            &stored,
+            &different_policy,
+            &identity,
+            &receipt.producer,
+            &receipt.project_id,
+            &receipt.app_audience
+        )
+        .is_err());
+        for (producer, project, audience) in [
+            (
+                "bb".repeat(32),
+                receipt.project_id.clone(),
+                receipt.app_audience.clone(),
+            ),
+            (
+                receipt.producer.clone(),
+                "film-b".into(),
+                receipt.app_audience.clone(),
+            ),
+            (
+                receipt.producer.clone(),
+                receipt.project_id.clone(),
+                "another-app".into(),
+            ),
+        ] {
+            assert!(existing_receipt(
+                &stored, &manifest, &identity, &producer, &project, &audience
+            )
+            .is_err());
+        }
         for field in [
             "project", "audience", "producer", "cap", "price", "duration", "source",
         ] {

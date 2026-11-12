@@ -332,7 +332,7 @@ function stopProbeProgress() {
   if (probeTicker) { clearInterval(probeTicker); probeTicker = null }
 }
 
-const devicePath = computed(() => mesh.flashFlowPath ?? mesh.undismissedDetectedDevices[0] ?? '')
+const devicePath = computed(() => mesh.flashFlowPath ?? mesh.detectedSetupPath ?? '')
 const show = computed(() => !!devicePath.value)
 const deviceImage = computed(() =>
   resolveMeshDeviceImage(
@@ -449,6 +449,7 @@ function dismiss() {
     return
   }
   if (devicePath.value) mesh.dismissDetectedDevice(devicePath.value)
+  mesh.closeDetectedSetup()
 }
 
 /** Use the radio exactly as flashed: no config writes, firmware pinned to
@@ -465,6 +466,7 @@ async function keepAsIs() {
       manage_radio: false,
     })
     mesh.dismissDetectedDevice(path)
+    mesh.closeDetectedSetup()
     // The Mesh view lives under the dashboard shell — a bare /mesh 404s.
     void router.push('/dashboard/mesh')
   } catch (e) {
@@ -512,6 +514,7 @@ async function applySetup() {
         .catch(() => {})
     }
     mesh.dismissDetectedDevice(path)
+    mesh.closeDetectedSetup()
     void router.push('/dashboard/mesh')
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Failed to configure the mesh radio'

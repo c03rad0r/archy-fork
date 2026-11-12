@@ -95,6 +95,7 @@
             <FileCard
               v-if="r.item"
               :item="r.item"
+              :price-sats="priceFor(r.item)"
               @delete="handleDelete"
               @share="handleShare"
               @play="handlePlay"
@@ -144,6 +145,7 @@
           v-for="item in filteredMyFiles"
           :key="item.path"
           :item="item"
+          :price-sats="priceFor(item)"
           @delete="handleDelete"
           @share="handleShare"
           @play="handlePlay"
@@ -470,7 +472,7 @@
       :filepath="shareTarget.path"
       :is-dir="shareTarget.isDir"
       @close="shareTarget = null"
-      @saved="shareTarget = null"
+      @saved="shareTarget = null; refreshSharePrices()"
     />
 
     <!-- Media viewer for own files -->
@@ -508,6 +510,7 @@ import { rememberRecentFile } from '@/composables/useRecentFiles'
 import { useCloudScrollMemory } from '@/composables/useCloudScrollMemory'
 import { useStickyAppsHeader } from '@/composables/useStickyAppsHeader'
 import { computed, ref, watch, onActivated, onMounted, onUnmounted } from 'vue'
+import { useOwnedSharePrices } from '@/composables/useOwnedSharePrices'
 import { useRouter, useRoute, RouterLink } from 'vue-router'
 import { cloudSelection } from './federation/connectionNavigation'
 import { useAppStore } from '../stores/app'
@@ -536,6 +539,8 @@ const router = useRouter()
 const route = useRoute()
 const store = useAppStore()
 const cloudStore = useCloudStore()
+const { priceFor, refresh: refreshSharePrices } = useOwnedSharePrices()
+void refreshSharePrices()
 const resources = useResourcesStore()
 const audioPlayer = useAudioPlayer()
 
@@ -753,10 +758,15 @@ const myFilesResource = useCachedResource<FileBrowserItem[]>({
 })
 const myFiles = computed(() => [...(myFilesResource.entry.data ?? []), ...connected.files.map(sourceFile)])
 const myFilesLoading = computed(() => myFilesResource.entry.loadState === 'loading')
+let myFilesSkippedWhileBrowserUnavailable = false
 
 /** Depth-limited walk of the section folders; flat file list, capped. */
 async function fetchMyFiles(): Promise<FileBrowserItem[]> {
-  if (!fileBrowserRunning.value) return []
+  if (!fileBrowserRunning.value) {
+    myFilesSkippedWhileBrowserUnavailable = true
+    return []
+  }
+  myFilesSkippedWhileBrowserUnavailable = false
   const ok = await cloudStore.init()
   if (!ok) return []
   const out: FileBrowserItem[] = []
@@ -1173,8 +1183,16 @@ onActivated(() => {
 
 // File Browser can finish its startup scan after we mount — pick counts up
 // the moment it becomes available instead of showing a permanent blank.
-watch(fileBrowserRunning, (running) => {
-  if (running) loadCounts()
+watch(fileBrowserRunning, async (running) => {
+  if (!running) return
+  loadCounts()
+  if (activeTab.value !== 'mine') return
+  // An early My Files visit may have cached [] while package status was still
+  // loading. A refresh that joins that in-flight fetch can also inherit [].
+  await loadMyFiles(true)
+  if (myFilesSkippedWhileBrowserUnavailable && fileBrowserRunning.value && activeTab.value === 'mine') {
+    await loadMyFiles(true)
+  }
 })
 
 async function loadPeers() {

@@ -387,6 +387,97 @@ mod tests {
         }
     }
     #[tokio::test]
+    async fn paid_sale_later_retains_exact_output_evidence_once_without_repayment() {
+        let root = tempfile::tempdir().unwrap();
+        let identity = crate::identity::NodeIdentity::load_or_create(&root.path().join("identity"))
+            .await
+            .unwrap();
+        let binding = Binding {
+            id: uuid::Uuid::new_v4().to_string(),
+            buyer_did: crate::identity::did_key_from_pubkey_hex(&hex::encode([2; 32])).unwrap(),
+            seller_did: identity.did_key().unwrap(),
+            content_id: "later-evidence".into(),
+            price_sats: 546,
+            rental: None,
+        };
+        let wallet = fixture();
+        let journal = Journal::open(root.path()).await.unwrap();
+        journal
+            .prepare_revenue_selected(
+                binding.clone(),
+                RetainedFile {
+                    sha256: "a".repeat(64),
+                    size: 10,
+                    filename: "later.txt".into(),
+                    mime_type: "text/plain".into(),
+                },
+                ChainNetwork::Mainnet,
+                None,
+                Some(ProfitSource::ContentFileSale),
+            )
+            .unwrap();
+        let no_proof = Fixture {
+            address: wallet.address.clone(),
+            proof: Settlement { outputs: vec![] },
+        };
+        let first = super::super::drive(&journal, &binding, true, &no_proof)
+            .await
+            .unwrap();
+        assert!(first.paid && first.settlement.is_none());
+        let mut invalid = wallet.proof.clone();
+        invalid.outputs[0].amount_sats -= 1;
+        let invalid_wallet = Fixture {
+            address: wallet.address.clone(),
+            proof: invalid,
+        };
+        let unchanged = super::super::drive(&journal, &binding, false, &invalid_wallet)
+            .await
+            .unwrap();
+        assert_eq!(unchanged, first);
+        let mut valid = wallet.proof.clone();
+        valid.outputs[0].raw_header_hex = None;
+        let valid_wallet = Fixture {
+            address: wallet.address.clone(),
+            proof: valid.clone(),
+        };
+        let recovered = super::super::drive(&journal, &binding, false, &valid_wallet)
+            .await
+            .unwrap();
+        assert!(recovered.paid && recovered.settlement.is_some());
+        assert_eq!(recovered.allocation, first.allocation);
+        assert_eq!(recovered.binding, first.binding);
+        assert_eq!(recovered.source, first.source);
+        assert_eq!(recovered.settlement.as_ref(), Some(&valid));
+        assert_eq!(
+            super::super::drive(&journal, &binding, false, &valid_wallet)
+                .await
+                .unwrap(),
+            recovered
+        );
+        drop(journal);
+        let pending = crate::wallet::profits::get_networking_profits(root.path())
+            .await
+            .unwrap();
+        assert_eq!(pending.unknown_sats, Some(546));
+        assert!(pending.recent.is_empty());
+        retain_headers(root.path(), &recovered, wallet.proof)
+            .await
+            .unwrap();
+        let confirmed = crate::wallet::profits::get_networking_profits(root.path())
+            .await
+            .unwrap();
+        assert_eq!(confirmed.total_sats, Some(546));
+        assert_eq!(confirmed.unknown_sats, Some(0));
+        assert_eq!(confirmed.recent.len(), 1);
+        let first_receipt =
+            std::fs::read(root.path().join("wallet/profits-receipts-v2.json")).unwrap();
+        reconcile(root.path()).await.unwrap();
+        assert_eq!(
+            std::fs::read(root.path().join("wallet/profits-receipts-v2.json")).unwrap(),
+            first_receipt
+        );
+    }
+    #[tokio::test]
     async fn onchain_earnings_original_confirmed_output_and_block_time_replay_once() {
         let root = tempfile::tempdir().unwrap();
         let identity = crate::identity::NodeIdentity::load_or_create(&root.path().join("identity"))

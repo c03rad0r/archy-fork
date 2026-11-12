@@ -99,6 +99,7 @@
         <FileGrid
           :key="cloudStore.currentPath"
           :items="cloudStore.sortedItems"
+          :price-for="priceFor"
           :loading="cloudStore.loading"
           :view-mode="viewMode"
         :uploading="!!cloudStore.upload?.active"
@@ -141,7 +142,7 @@
       :filepath="shareTarget.path"
       :is-dir="shareTarget.isDir"
       @close="shareTarget = null"
-      @saved="shareTarget = null"
+      @saved="shareTarget = null; refreshSharePrices()"
     />
 
     <!-- Media Lightbox -->
@@ -163,6 +164,7 @@
 
 <script setup lang="ts">
 import { rememberRecentFile } from '@/composables/useRecentFiles'
+import { useOwnedSharePrices } from '@/composables/useOwnedSharePrices'
 import { useCloudScrollMemory } from '@/composables/useCloudScrollMemory'
 import UploadProgress from '@/components/cloud/UploadProgress.vue'
 import { ref, computed, watch } from 'vue'
@@ -185,6 +187,8 @@ const router = useRouter()
 const route = useRoute()
 const store = useAppStore()
 const cloudStore = useCloudStore()
+const { priceFor, refresh: refreshSharePrices } = useOwnedSharePrices()
+void refreshSharePrices()
 useCloudScrollMemory(cloudScrollRoot, () => !cloudStore.loading)
 const CLOUD_VIEW_KEY = 'archy.cloud.view-mode'
 function savedViewMode(): 'list' | 'grid' {

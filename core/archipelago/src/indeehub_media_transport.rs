@@ -7,9 +7,11 @@ use std::time::Duration;
 const MEDIA: &str = "/api/public-indeehub-media/";
 const KEY: &str = "/api/public-indeehub-key/";
 const STREAM: &str = "/api/public-indeehub-stream/";
+const POSTER: &str = "/api/public-indeehub-poster/";
 pub(crate) const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
 pub(crate) const MAX_CATALOG_BYTES: usize = 8 * 1024 * 1024;
 pub(crate) const MAX_KEY_BYTES: usize = 4096;
+pub(crate) const MAX_POSTER_BYTES: usize = 8 * 1024 * 1024;
 
 pub(crate) fn local_client() -> Result<reqwest::Client> {
     Ok(reqwest::Client::builder()
@@ -59,6 +61,124 @@ pub(crate) fn media_type(value: &str) -> Result<(String, bool)> {
 
 fn valid_id(id: &str) -> bool {
     uuid::Uuid::parse_str(id).is_ok_and(|parsed| parsed.to_string() == id)
+}
+
+pub(crate) fn poster_id(id: &str) -> Result<()> {
+    ensure!(valid_id(id), "Invalid poster identity");
+    Ok(())
+}
+
+/// Only a poster owned by the catalog project may cross the peer boundary.
+/// Decode once and rebuild the URL to reject encoded separators or traversal.
+pub(crate) fn poster_path(value: &str, id: &str) -> Result<String> {
+    poster_id(id)?;
+    let prefix = format!("/storage/projects/{id}/poster/");
+    let filename = value
+        .strip_prefix(&prefix)
+        .context("Poster is not owned by film")?;
+    ensure!(
+        !filename.is_empty()
+            && !filename.contains('/')
+            && !filename.contains('?')
+            && !filename.contains('#')
+            && !filename.contains('\\'),
+        "Invalid poster path"
+    );
+    let decoded = percent_encoding::percent_decode_str(filename)
+        .decode_utf8()
+        .context("Invalid poster encoding")?;
+    ensure!(
+        !decoded.is_empty()
+            && decoded != "."
+            && decoded != ".."
+            && decoded.len() <= 255
+            && decoded
+                .chars()
+                .all(|character| character != '/' && character != '\\' && !character.is_control()),
+        "Invalid poster filename"
+    );
+    let encoded =
+        percent_encoding::utf8_percent_encode(&decoded, percent_encoding::NON_ALPHANUMERIC)
+            .to_string();
+    Ok(format!("{prefix}{encoded}"))
+}
+
+pub(crate) fn poster_type(value: &str) -> Result<&'static str> {
+    let mime = value
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    match mime.as_str() {
+        "image/jpeg" => Ok("image/jpeg"),
+        "image/png" => Ok("image/png"),
+        "image/webp" => Ok("image/webp"),
+        "image/avif" => Ok("image/avif"),
+        _ => anyhow::bail!("Unsupported poster type"),
+    }
+}
+
+pub(crate) fn poster_listing(listing: &Value, id: &str) -> Result<String> {
+    poster_id(id)?;
+    ensure!(
+        listing.get("id").and_then(Value::as_str) == Some(id)
+            && listing.get("status").and_then(Value::as_str) == Some("published"),
+        "Film is not publicly listed"
+    );
+    let title = listing
+        .get("title")
+        .and_then(Value::as_str)
+        .context("Missing film title")?;
+    let signed = listing.get("offerEvent").context("Missing signed film")?;
+    let bytes = serde_json::to_vec(signed)?;
+    ensure!(bytes.len() <= 32 * 1024, "Signed film too large");
+    let event: nostr_sdk::Event = serde_json::from_slice(&bytes)?;
+    event.verify()?;
+    let kind = signed
+        .get("kind")
+        .and_then(Value::as_u64)
+        .context("Missing signed kind")?;
+    ensure!(
+        matches!(kind, 34235 | 34236),
+        "Unsupported signed film kind"
+    );
+    let tags = signed
+        .get("tags")
+        .and_then(Value::as_array)
+        .context("Missing film tags")?;
+    ensure!(tags.len() <= 128, "Too many film tags");
+    let unique = |name: &str| -> Result<&str> {
+        let mut matches = tags.iter().filter_map(|tag| {
+            let tag = tag.as_array()?;
+            (tag.first()?.as_str()? == name).then_some(tag)
+        });
+        let tag = matches.next().context("Missing film tag")?;
+        ensure!(
+            tag.len() == 2 && matches.next().is_none(),
+            "Ambiguous film tag"
+        );
+        tag[1].as_str().context("Invalid film tag")
+    };
+    ensure!(
+        unique("d")? == id && unique("title")? == title,
+        "Signed film identity does not match listing"
+    );
+    let protocol = unique("protocol")?;
+    ensure!(
+        matches!(protocol, "archipelago-rental-v1" | "archipelago-film-v2")
+            && tags
+                .iter()
+                .any(|tag| tag.as_array().is_some_and(|parts| parts.len() == 2
+                    && parts[0].as_str() == Some("t")
+                    && parts[1].as_str() == Some(protocol))),
+        "Unsupported signed film protocol"
+    );
+    let poster = listing
+        .get("poster")
+        .and_then(Value::as_str)
+        .context("Missing poster")?;
+    poster_path(poster, id)
 }
 
 fn valid_object(object: &str) -> bool {
@@ -116,7 +236,9 @@ pub(crate) fn peer_request<'a>(
     path: &'a str,
 ) -> Result<crate::fips::dial::PeerRequest<'a>> {
     validate_peer(peer)?;
-    if let Some(tail) = path.strip_prefix(MEDIA) {
+    if let Some(id) = path.strip_prefix(POSTER) {
+        poster_id(id)?;
+    } else if let Some(tail) = path.strip_prefix(MEDIA) {
         media_tail(tail)?;
     } else if let Some(tail) = path.strip_prefix(KEY) {
         key_tail(tail)?;
@@ -297,6 +419,77 @@ mod tests {
     use super::*;
     const ID: &str = "11111111-1111-4111-8111-111111111111";
     const OTHER: &str = "22222222-2222-4222-8222-222222222222";
+
+    #[test]
+    fn poster_route_binds_to_project_and_rejects_storage_escape() {
+        let valid = format!("/storage/projects/{ID}/poster/cover%20one.jpg");
+        assert_eq!(
+            poster_path(&valid, ID).unwrap(),
+            format!("/storage/projects/{ID}/poster/cover%20one%2Ejpg")
+        );
+        assert!(
+            peer_request(None, "peer.onion", &format!("{POSTER}{ID}"))
+                .unwrap()
+                .require_fips
+        );
+        for invalid in [
+            format!("/storage/projects/{OTHER}/poster/cover.jpg"),
+            format!("/storage/projects/{ID}/master/cover.jpg"),
+            format!("/storage/projects/{ID}/poster/../master.jpg"),
+            format!("/storage/projects/{ID}/poster/%2e%2e"),
+            format!("/storage/projects/{ID}/poster/cover%2Fmaster.jpg"),
+            format!("/storage/projects/{ID}/poster/cover.jpg?x=y"),
+            format!("https://peer.invalid/storage/projects/{ID}/poster/cover.jpg"),
+        ] {
+            assert!(poster_path(&invalid, ID).is_err(), "{invalid}");
+        }
+        assert!(peer_request(None, "peer.onion", &format!("{POSTER}bad/id")).is_err());
+    }
+
+    #[test]
+    fn poster_mime_is_image_only() {
+        for mime in ["image/jpeg", "image/png", "image/webp", "image/avif"] {
+            assert!(poster_type(mime).is_ok());
+        }
+        for mime in [
+            "image/svg+xml",
+            "text/html",
+            "application/octet-stream",
+            "video/mp4",
+        ] {
+            assert!(poster_type(mime).is_err());
+        }
+    }
+
+    #[test]
+    fn poster_listing_requires_matching_signed_publication() {
+        let poster = format!("/storage/projects/{ID}/poster/cover.jpg");
+        let listing = json!({"id": ID, "status": "published", "title": "Film",
+            "poster": poster, "offerEvent": null});
+        assert!(poster_listing(&listing, ID).is_err());
+        let mut invalid = listing.clone();
+        invalid["offerEvent"] = json!({"id":"0".repeat(64),"pubkey":"0".repeat(64),
+            "created_at": 1, "kind":34235,"tags":[["d", ID],["title","Film"]],
+            "content":"","sig":"0".repeat(128)});
+        assert!(poster_listing(&invalid, ID).is_err());
+        assert!(poster_listing(&invalid, OTHER).is_err());
+        let tags = [
+            ("d", ID),
+            ("title", "Film"),
+            ("protocol", "archipelago-rental-v1"),
+            ("t", "archipelago-rental-v1"),
+        ]
+        .into_iter()
+        .map(|(key, value)| nostr_sdk::Tag::parse(vec![key.to_owned(), value.to_owned()]).unwrap());
+        let signed = nostr_sdk::EventBuilder::new(nostr_sdk::Kind::Custom(34235), "")
+            .tags(tags)
+            .sign_with_keys(&nostr_sdk::Keys::generate())
+            .unwrap();
+        invalid["offerEvent"] = serde_json::to_value(signed).unwrap();
+        assert!(poster_listing(&invalid, ID).is_ok());
+        invalid["title"] = json!("Other title");
+        assert!(poster_listing(&invalid, ID).is_err());
+    }
 
     #[tokio::test]
     async fn local_media_client_never_follows_redirects() {

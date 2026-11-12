@@ -1,5 +1,5 @@
 <template>
-  <div class="sticky top-0 z-30 flex items-center gap-3 border-b border-white/10 px-4 py-3 bg-black/60 backdrop-blur-md md:bg-transparent md:backdrop-blur-none">
+  <div class="sticky top-0 z-30 hidden md:flex items-center gap-3 border-b border-white/10 px-4 py-3 bg-black/60 backdrop-blur-md md:bg-transparent md:backdrop-blur-none">
     <!-- Back / Forward navigation -->
     <div class="hidden md:flex items-center gap-0.5">
       <button class="app-session-btn" aria-label="Back" title="Go back" @click="$emit('goBack')">

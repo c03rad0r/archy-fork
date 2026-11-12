@@ -58,10 +58,8 @@ pub struct SessionPolicy {
     pub idle_timeout_secs: u64,
     /// Hard ceiling from login, regardless of activity. `None` = no cap.
     pub absolute_timeout_secs: Option<u64>,
-    /// Re-prompt for the password before actions that move money, however
-    /// fresh the session is. Independent of the timeouts on purpose: it is
-    /// the control that matters when funds are involved, and it costs the
-    /// operator nothing the rest of the time.
+    /// Optional password confirmation before actions that move money.
+    /// Disabled by default; owner sessions and explicit payment approval remain.
     pub reauth_for_funds: bool,
 }
 
@@ -75,7 +73,7 @@ impl Default for SessionPolicy {
             // session that outlived the token which could refresh it would
             // be an oddity.
             absolute_timeout_secs: Some(30 * 24 * 3600),
-            reauth_for_funds: true,
+            reauth_for_funds: false,
         }
     }
 }
@@ -150,10 +148,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn defaults_match_the_previous_hardcoded_behaviour() {
+    fn payment_password_is_opt_in_and_session_expiry_is_preserved() {
         let p = SessionPolicy::default();
         assert_eq!(p.idle_timeout_secs, 86_400);
-        assert!(p.reauth_for_funds);
+        assert!(!p.reauth_for_funds);
     }
 
     #[test]

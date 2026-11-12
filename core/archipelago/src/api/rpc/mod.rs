@@ -1,4 +1,3 @@
-mod feedback;
 mod analytics;
 mod appgate;
 mod ark;
@@ -16,6 +15,7 @@ mod dispatcher;
 mod dwn;
 mod federation;
 mod fedimint;
+mod feedback;
 mod film;
 mod fips;
 mod handshake;
@@ -30,6 +30,7 @@ mod onchain_rental;
 mod playback;
 mod purchase;
 mod reauth;
+mod rental_renewal;
 // pub(crate): 13-10's `assistant::backends::select_backend` reuses
 // `mesh::assistant::detect_ollama()` (D-04) rather than re-probing —
 // matches the existing `pub(crate) mod bitcoin_relay;`/`pub(crate) mod
@@ -192,6 +193,7 @@ fn native_consent_origin_allowed(method: &str, headers: &hyper::HeaderMap, dev_m
             | "content.rental-purchase"
             | "content.native-rental-checkout"
             | "content.native-rental-inspect"
+            | "content.native-rental-saved-payment"
             | "content.native-rental-history"
             | "content.onchain-cancel"
             | "content.onchain-attempt"
@@ -211,6 +213,7 @@ fn native_consent_origin_allowed(method: &str, headers: &hyper::HeaderMap, dev_m
             | "content.purchase"
             | "content.cancel-purchase"
             | "content.playback-handle"
+            | "content.free-playback-handle"
             | "content.playback-status"
             | "content.playback-prepare"
             | "content.playback-start"
@@ -1413,6 +1416,7 @@ mod nostr_signing_origin_tests {
             "content.rental-purchase",
             "content.native-rental-checkout",
             "content.native-rental-inspect",
+            "content.native-rental-saved-payment",
             "content.native-rental-history",
             "content.onchain-cancel",
             "content.onchain-attempt",

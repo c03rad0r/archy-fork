@@ -7,10 +7,10 @@
     <p v-if="connected.error" role="alert" class="text-sm text-red-400">{{ connected.error }} <button class="underline" @click="connected.refresh(true)">Try again</button></p>
     <p v-if="connected.loading && !connected.sources.length" class="text-white/50 text-sm">Loading your connections…</p>
     <p v-else-if="!connected.sources.length && !connected.error" class="glass-card p-6 text-white/60">Install and set up Nextcloud or Immich to include its files here automatically.</p>
-    <p v-for="issue in connected.setupIssues" :key="issue.kind" role="status" class="glass-card p-4 text-sm text-white/65">{{ sourceAppName(issue.kind) }}: {{ issue.message }}</p>
+    <p v-for="issue in connected.setupIssues" :key="issue.connection_id ?? issue.kind" role="status" class="glass-card p-4 text-sm text-white/65">{{ sourceAppName(issue.kind) }}: {{ issue.message }}</p>
     <div v-for="source in connected.sources" :key="source.connection_id" class="glass-card p-4 flex items-center gap-3" data-connected-app>
       <img :src="source.identity?.kind === 'immich' ? '/assets/img/app-icons/immich.png' : '/assets/img/app-icons/nextcloud.webp'" alt="" class="w-10 h-10 rounded-lg shrink-0 object-contain" />
-      <div class="flex-1 min-w-0"><h3 class="font-semibold text-white">{{ sourceAppName(source.identity?.kind) }}</h3><p class="text-xs text-white/50 truncate">{{ source.identity?.account_id }}</p><p class="text-xs mt-1" :class="source.error ? 'text-red-400' : 'text-emerald-400'">{{ source.error || 'Connected' }}</p></div>
+      <div class="flex-1 min-w-0"><h3 class="font-semibold text-white">{{ sourceAppName(source.identity?.kind) }}</h3><p class="text-xs text-white/50 truncate">{{ source.identity?.account_id }}</p><p class="text-xs mt-1" :class="sourceStatus(source) === 'Connected' ? 'text-emerald-400' : 'text-red-400'">{{ sourceStatus(source) }}</p></div>
       <button class="glass-button px-3 py-2 rounded-lg text-sm shrink-0" :aria-label="`Disconnect ${sourceAppName(source.identity?.kind)}`" @click="disconnectTarget = source.connection_id; disconnectError = ''">Disconnect</button>
     </div>
     <BaseModal :show="setupOpen" title="Connect a cloud file app" max-width="max-w-lg" @close="closeSetup">
@@ -39,11 +39,14 @@
 import { onMounted, onUnmounted, ref } from 'vue'
 import BaseModal from '@/components/BaseModal.vue'
 import { useCloudSourcesStore, sourceAppName } from '@/stores/cloudSources'
-import { cloudSources, type SourceKind } from '@/api/cloud-sources'
+import { cloudSources, type ConfiguredSource, type SourceKind } from '@/api/cloud-sources'
 const connected = useCloudSourcesStore()
 const advanced = ref(false)
 const setupOpen = ref(false), kind = ref<SourceKind>('nextcloud'), login = ref(''), password = ref(''), key = ref(''), connecting = ref(false), setupError = ref('')
 const disconnectTarget = ref(''), disconnecting = ref(false), disconnectError = ref('')
+function sourceStatus(source: ConfiguredSource) {
+  return source.error || connected.setupIssues.find(issue => issue.kind === source.identity?.kind && (!issue.connection_id || issue.connection_id === source.connection_id))?.message || 'Connected'
+}
 let generation = 0, disposed = false, setupAbort: AbortController | null = null
 function closeSetup() { generation++; setupAbort?.abort(); setupOpen.value = false; advanced.value = false; login.value = ''; password.value = ''; key.value = ''; setupError.value = ''; connecting.value = false }
 async function connect() {

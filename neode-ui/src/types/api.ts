@@ -104,6 +104,8 @@ export interface PackageDataEntry {
   /** Live label for the current uninstall step ("Stopping containers (2/5)", …). */
   'uninstall-stage'?: string | null
   'available-update'?: string | null
+  /** Verified revision of this node's installed artifact, if available. */
+  'deployed-revision'?: string | null
 }
 
 export interface Manifest {

@@ -169,6 +169,18 @@ describe('native saved-master v2 confirmation boundary',()=>{
     expect(rpc.call.mock.calls.filter(([v])=>v.method==='media.master.prepare')).toHaveLength(1)
     expect(f.bridge.request.value).toBeNull()
   })
+  it('uses the short resolve timeout only for an explicit revision review',async()=>{
+    const f=fixture()
+    await f.send('master-resolve',{ownerId:'owner',producer:intent.producer,asset:binding.asset})
+    await f.send('master-resolve',{ownerId:'owner',producer:intent.producer,asset:binding.asset,fastReview:true})
+    const calls=rpc.call.mock.calls.map(([v])=>v).filter(v=>v.method==='media.master.resolve')
+    expect(calls[0].params).toEqual({ownerId:'owner',producer:intent.producer,asset:binding.asset})
+    expect(calls[1].params).toEqual({ownerId:'owner',producer:intent.producer,asset:binding.asset,fastReview:true})
+    await f.send('master-approve',{operation})
+    const all=rpc.call.mock.calls.map(([v])=>v).filter(v=>v.method==='media.master.resolve')
+    const last=all[all.length-1]
+    expect(last?.params).toEqual({ownerId:'owner',producer:intent.producer,asset:binding.asset})
+  })
   it.each(['price','source','owner'])('never substitutes changed %s on an approved retry',async field=>{
     const f=fixture();await f.send('master-approve',{operation});f.bridge.approve();const approval=f.child.postMessage.mock.lastCall![0].result
     f.bridge.dispose();const next=fixture(),changed=structuredClone(operation)

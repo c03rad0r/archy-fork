@@ -21,14 +21,29 @@ pub(crate) struct Binding {
     pub purchase: Purchase,
     session: [u8; 32],
 }
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct FreeBinding {
+    pub context: InstalledAppContext,
+    pub seller_onion: String,
+    pub seller_did: String,
+    pub content_id: String,
+    pub sha256: String,
+    pub publication: crate::native_rental_checkout::Publication,
+    session: [u8; 32],
+}
 struct Entry {
     binding: Binding,
     until: Instant,
     lease_expires: Option<u64>,
 }
+struct FreeEntry {
+    binding: FreeBinding,
+    until: Instant,
+}
 #[derive(Default)]
 pub(crate) struct PlaybackHandles {
     entries: Mutex<HashMap<String, Entry>>,
+    free_entries: Mutex<HashMap<String, FreeEntry>>,
 }
 
 fn session_fingerprint(session: &str) -> [u8; 32] {
@@ -44,6 +59,93 @@ fn valid_handle(value: &str) -> bool {
             .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
 }
 impl PlaybackHandles {
+    pub async fn issue_free(
+        &self,
+        data_dir: &Path,
+        context: InstalledAppContext,
+        session: &str,
+        publication: crate::native_rental_checkout::Publication,
+    ) -> Result<String> {
+        anyhow::ensure!(!session.is_empty(), "Owner session required");
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_secs();
+        publication.verify_free_fresh(now)?;
+        let source = publication.free_source()?;
+        let id = source
+            .content_id
+            .strip_prefix("registered_")
+            .context("Invalid free content")?;
+        let parsed = uuid::Uuid::parse_str(id)?;
+        anyhow::ensure!(
+            parsed.to_string() == id && parsed.get_version_num() == 4,
+            "Invalid free content"
+        );
+        let seller_onion =
+            crate::content_purchase_transport::seller_onion_for_did(data_dir, &source.node_did)
+                .await?;
+        let peer = crate::federation::load_unique_payment_peer(data_dir, &seller_onion).await?;
+        anyhow::ensure!(peer.did == source.node_did, "Free seller binding changed");
+        let binding = FreeBinding {
+            context,
+            seller_onion: seller_onion.trim_end_matches(".onion").to_owned(),
+            seller_did: source.node_did,
+            content_id: source.content_id,
+            sha256: source.sha256,
+            publication,
+            session: session_fingerprint(session),
+        };
+        let now = Instant::now();
+        let mut entries = self
+            .free_entries
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Free playback handles unavailable"))?;
+        entries.retain(|_, entry| now < entry.until);
+        if let Some((handle, _)) = entries.iter().find(|(_, entry)| entry.binding == binding) {
+            return Ok(handle.clone());
+        }
+        anyhow::ensure!(
+            entries.len() < MAX_HANDLES,
+            "Too many free playback handles"
+        );
+        let until = now
+            .checked_add(HANDLE_LIFETIME)
+            .context("Playback clock overflow")?;
+        let handle = loop {
+            let mut bytes = [0u8; 32];
+            rand::rngs::OsRng.fill_bytes(&mut bytes);
+            let handle = hex::encode(bytes);
+            if !entries.contains_key(&handle) {
+                break handle;
+            }
+        };
+        entries.insert(handle.clone(), FreeEntry { binding, until });
+        Ok(handle)
+    }
+
+    pub fn lookup_free(
+        &self,
+        handle: &str,
+        session: &str,
+        context: &InstalledAppContext,
+    ) -> Result<FreeBinding> {
+        anyhow::ensure!(valid_handle(handle), "Invalid free playback handle");
+        let now = Instant::now();
+        let mut entries = self
+            .free_entries
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Free playback handles unavailable"))?;
+        entries.retain(|_, entry| now < entry.until);
+        let binding = &entries
+            .get(handle)
+            .context("Unknown free playback handle")?
+            .binding;
+        anyhow::ensure!(
+            binding.session == session_fingerprint(session) && &binding.context == context,
+            "Free playback session changed"
+        );
+        Ok(binding.clone())
+    }
     /// Invoked only after normal owner-session/CSRF checks and the native broker's
     /// verified installed-app/account authorization for this saved purchase.
     /// It does not contact the seller, spend, open bytes, or start a rental lease.
@@ -177,6 +279,54 @@ impl PlaybackHandles {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn free_handle_never_outlives_or_escapes_the_owner_app_session() {
+        let handles = PlaybackHandles::default();
+        let original = binding();
+        let publication = serde_json::from_value(serde_json::json!({
+            "id":"a".repeat(64),"pubkey":"b".repeat(64),"created_at":1000,
+            "kind":34235,"tags":[],"content":"","sig":"c".repeat(128),
+        }))
+        .unwrap();
+        let binding = FreeBinding {
+            context: original.context.clone(),
+            seller_onion: "seller".into(),
+            seller_did: "seller-did".into(),
+            content_id: "registered_fixture".into(),
+            sha256: "d".repeat(64),
+            publication,
+            session: session_fingerprint("original-session"),
+        };
+        let handle = "e".repeat(64);
+        handles.free_entries.lock().unwrap().insert(
+            handle.clone(),
+            FreeEntry {
+                binding: binding.clone(),
+                until: Instant::now() + Duration::from_secs(60),
+            },
+        );
+        assert!(handles
+            .lookup_free(&handle, "original-session", &original.context)
+            .is_ok());
+        assert!(handles
+            .lookup_free(&handle, "another-session", &original.context)
+            .is_err());
+        let mut changed = original.context;
+        changed.app_audience.push_str("-changed");
+        assert!(handles
+            .lookup_free(&handle, "original-session", &changed)
+            .is_err());
+        handles
+            .free_entries
+            .lock()
+            .unwrap()
+            .get_mut(&handle)
+            .unwrap()
+            .until = Instant::now();
+        assert!(handles
+            .lookup_free(&handle, "original-session", &binding.context)
+            .is_err());
+    }
     fn binding() -> Binding {
         let buyer = crate::identity::did_key_from_pubkey_hex(&hex::encode([1; 32])).unwrap();
         Binding {

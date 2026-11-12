@@ -89,6 +89,7 @@ mod tests {
             health: None,
             exit_code: None,
             started_at: None,
+            image_id: None,
             created: String::new(),
             ports: vec![],
             lan_address: None,

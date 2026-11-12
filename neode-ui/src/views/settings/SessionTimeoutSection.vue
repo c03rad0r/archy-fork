@@ -19,7 +19,7 @@ type Policy = {
 
 const idle = ref<number>(86400)
 const absolute = ref<number | null>(30 * 24 * 3600)
-const reauthForFunds = ref(true)
+const reauthForFunds = ref(false)
 const loading = ref(true)
 const saving = ref(false)
 const saved = ref(false)
@@ -135,7 +135,7 @@ onMounted(load)
         <input v-model="reauthForFunds" type="checkbox" class="mt-1 accent-orange-500" />
         <span class="text-sm text-white/80">
           Ask for my password again before sending funds
-          <span class="block text-xs text-white/50">Recommended. Applies however recently you signed in.</span>
+          <span class="block text-xs text-white/50">Optional. Off by default. Your Pay action still confirms the amount and wallet.</span>
         </span>
       </label>
 

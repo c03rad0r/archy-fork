@@ -1112,6 +1112,7 @@ mod tests {
             install_progress: None,
             uninstall_stage: None,
             available_update: None,
+            deployed_revision: None,
         }
     }
 

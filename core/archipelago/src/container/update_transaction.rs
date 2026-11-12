@@ -96,12 +96,23 @@ fn open_lifecycle_file(data: &Path) -> Result<(std::fs::File, PathBuf)> {
 /// lifecycle writers, including supervised updates in another process. It does
 /// not grant journal mutation methods and cannot constrain host administrators.
 pub(crate) fn read_lease(data: &Path) -> Result<std::fs::File> {
+    try_read_lease(data)?.ok_or_else(|| anyhow::anyhow!(BUSY))
+}
+
+/// Probe without waiting. Callers that need a bounded wait must release any
+/// per-app lock before retrying, so a lifecycle writer cannot deadlock behind
+/// a reader that is itself waiting for the writer's global lock.
+pub(crate) fn try_read_lease(data: &Path) -> Result<Option<std::fs::File>> {
     let (file, _) = open_lifecycle_file(data)?;
-    anyhow::ensure!(
-        unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } == 0,
-        "An app lifecycle operation is active; retry when it completes"
-    );
-    Ok(file)
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } == 0 {
+        return Ok(Some(file));
+    }
+    let error = std::io::Error::last_os_error();
+    if error.kind() == std::io::ErrorKind::WouldBlock {
+        Ok(None)
+    } else {
+        Err(error.into())
+    }
 }
 
 const BUSY: &str = "An app lifecycle operation is active; retry when it completes";
@@ -119,9 +130,9 @@ pub(crate) const BACKGROUND_LOCK_WAIT: std::time::Duration = std::time::Duration
 /// small node), so it checks this between apps and yields early.
 static WAITING: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 
-struct Waiting(PathBuf);
+pub(crate) struct Waiting(PathBuf);
 impl Waiting {
-    fn register(data: &Path) -> Self {
+    pub(crate) fn register(data: &Path) -> Self {
         WAITING.lock().unwrap().push(data.to_path_buf());
         Self(data.to_path_buf())
     }

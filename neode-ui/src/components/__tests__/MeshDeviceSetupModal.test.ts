@@ -5,6 +5,7 @@ import MeshDeviceSetupModal from '../mesh/MeshDeviceSetupModal.vue'
 
 const state = reactive({
   flashFlowPath: null as string | null,
+  detectedSetupPath: null as string | null,
   undismissedDetectedDevices: [] as string[],
   status: {
     device_type: 'meshcore',
@@ -13,6 +14,8 @@ const state = reactive({
   flashDevice: vi.fn(),
   flashStatus: vi.fn(),
   closeFlashFlow: vi.fn(),
+  closeDetectedSetup: vi.fn(),
+  dismissDetectedDevice: vi.fn(),
   probeDevice: vi.fn(),
 })
 vi.mock('@/stores/mesh', () => ({ useMeshStore: () => state }))
@@ -31,6 +34,7 @@ async function open() {
 describe('LoRa firmware board selection', () => {
   beforeEach(() => {
     state.flashFlowPath = null
+    state.detectedSetupPath = null
     state.flashDevice.mockReset()
     state.flashStatus.mockReset()
     state.flashStatus.mockResolvedValue({ active: false })
@@ -138,7 +142,7 @@ describe('LoRa firmware board selection', () => {
     const wrapper = mount(MeshDeviceSetupModal, {
       global: { stubs: { BaseModal: { template: '<div><slot /></div>' } } },
     })
-    state.undismissedDetectedDevices = ['/dev/fixture']
+    state.detectedSetupPath = '/dev/fixture'
     await flushPromises()
     await wrapper.findAll('button').find(b => b.text() === 'Flash Firmware…')!.trigger('click')
     await wrapper.findAll('select')[0]!.setValue('reticulum')
@@ -151,6 +155,22 @@ describe('LoRa firmware board selection', () => {
     finish({ kind: 'reticulum' })
     await flushPromises()
     expect(wrapper.text()).toContain('Erase & Flash Now')
+    wrapper.unmount()
+  })
+
+  it('never opens over another page for a newly detected radio without an explicit setup action', async () => {
+    state.undismissedDetectedDevices = ['/dev/fixture']
+    const wrapper = mount(MeshDeviceSetupModal, {
+      global: { stubs: { BaseModal: { props: ['show'], template: '<div v-if="show" role="dialog"><slot /></div>' } } },
+    })
+    await flushPromises()
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+    expect(state.probeDevice).not.toHaveBeenCalled()
+    state.probeDevice.mockResolvedValue({ kind: 'reticulum' })
+    state.detectedSetupPath = '/dev/fixture'
+    await flushPromises()
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(true)
+    expect(state.probeDevice).toHaveBeenCalledWith('/dev/fixture')
     wrapper.unmount()
   })
 })

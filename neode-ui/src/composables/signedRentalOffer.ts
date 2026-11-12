@@ -32,6 +32,6 @@ export function checkedRentalOffer(input: unknown): RentalOffer {
   const fields = ['nodeDid', 'contentId', 'sha256', 'priceSats', 'viewingSeconds', 'paymentMethods'] as const
   if (Object.keys(terms).length !== fields.length || fields.some(k => JSON.stringify(terms[k]) !== JSON.stringify(offer.terms?.[k]))
     || !Array.isArray(terms.paymentMethods) || !terms.paymentMethods.some(m => m === 'cashu' || m === 'lightning' || m === 'onchain')
-    || !Number.isSafeInteger(terms.priceSats) || terms.priceSats <= 0) throw new Error('Native rental: Not offered.')
+    || !Number.isSafeInteger(terms.priceSats) || terms.priceSats < 0) throw new Error('Native rental: Not offered.')
   return { ...structuredClone(offer), signedEvent: event, terms }
 }
