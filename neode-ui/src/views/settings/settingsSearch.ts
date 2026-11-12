@@ -19,6 +19,7 @@ export const SETTINGS_SEARCH: SettingsSearchEntry[] = [
   { id: 'ssh', tab: 'system', title: 'SSH over mesh', keywords: 'remote terminal access peers allowed sources command port 22' },
   { id: 'webhooks', tab: 'system', title: 'Webhook notifications', keywords: 'url secret events alerts crash container update available disk space warning backup complete test' },
   { id: 'maintenance', tab: 'system', title: 'Node maintenance', keywords: 'network diagnostics reboot restart shutdown power factory reset erase delete' },
+  { id: 'feedback', tab: 'help', title: 'Send beta feedback', keywords: 'help support report issue bug diagnostics private review screenshot publish' },
 ]
 export function searchSettings(query: string) {
   const words = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean)

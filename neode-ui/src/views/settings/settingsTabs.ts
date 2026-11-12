@@ -3,6 +3,7 @@ export const SETTINGS_TABS = [
   { id: 'security', label: 'Security' },
   { id: 'ai', label: 'AI' },
   { id: 'system', label: 'System' },
+  { id: 'help', label: 'Help & Feedback' },
 ] as const
 export function settingsTab(tab: unknown) {
   return SETTINGS_TABS.find(item => item.id === tab)?.id || 'general'

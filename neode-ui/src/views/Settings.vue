@@ -23,12 +23,42 @@ import BackupSection from '@/views/settings/BackupSection.vue'
 import SshOverMeshCard from '@/views/settings/SshOverMeshCard.vue'
 import WebhookSection from '@/views/settings/WebhookSection.vue'
 import SystemDangerZone from '@/views/settings/SystemDangerZone.vue'
+import BetaFeedbackReview from '@/components/BetaFeedbackReview.vue'
 const route = useRoute()
 const router = useRouter()
 const store = useAppStore()
 const activeTab = computed(() => settingsTab(route.query.tab))
 const searchQuery = ref('')
 const searchResults = computed(() => searchSettings(searchQuery.value))
+const feedbackOpen = ref(false)
+const feedbackTrigger = ref<HTMLButtonElement | null>(null)
+const feedbackOverlay = ref<HTMLElement | null>(null)
+async function openFeedback() {
+  feedbackOpen.value = true
+  await nextTick()
+  feedbackOverlay.value?.querySelector<HTMLElement>('button[aria-label="Close beta feedback"]')?.focus()
+}
+async function closeFeedback() {
+  feedbackOpen.value = false
+  await nextTick()
+  feedbackTrigger.value?.focus()
+}
+function onFeedbackKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape') {
+    event.stopPropagation()
+    void closeFeedback()
+    return
+  }
+  if (event.key !== 'Tab') return
+  const focusable = Array.from(feedbackOverlay.value?.querySelectorAll<HTMLElement>(
+    'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), a[href]',
+  ) ?? [])
+  if (!focusable.length) return
+  const first = focusable[0]!
+  const last = focusable[focusable.length - 1]!
+  if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus() }
+  else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus() }
+}
 async function openSearchResult(result: SettingsSearchEntry) {
   searchQuery.value = ''
   await router.push({ path: '/dashboard/settings', query: { tab: result.tab } })
@@ -40,6 +70,7 @@ async function openSearchResult(result: SettingsSearchEntry) {
 const stickyHeaderRef = ref<HTMLElement | null>(null)
 const { contentUnderHeader } = useStickyAppsHeader(stickyHeaderRef)
 watch(activeTab, async () => {
+  if (activeTab.value !== 'help') feedbackOpen.value = false
   await nextTick()
   stickyHeaderRef.value?.closest('.dashboard-scroll-panel')?.scrollTo({ top: 0 })
 })
@@ -95,15 +126,29 @@ async function logout() {
       <div id="settings-webhooks" tabindex="-1" class="settings-search-target"><WebhookSection /></div>
       <div id="settings-maintenance" tabindex="-1" class="settings-search-target"><SystemDangerZone /></div>
     </section>
+    <section v-else-if="activeTab === 'help'" aria-label="Help and feedback settings">
+      <div id="settings-feedback" tabindex="-1" class="settings-search-target glass-card p-5 sm:p-6">
+        <h2 class="text-lg font-semibold">Help &amp; Feedback</h2>
+        <p class="mt-2 text-sm text-white/70">Describe a beta issue and review the private report before sharing it. Diagnostics and screenshots are never sent automatically.</p>
+        <button ref="feedbackTrigger" data-testid="settings-send-beta-feedback" type="button" class="glass-button mt-4 rounded-lg px-5 py-3" @click="openFeedback">Send beta feedback</button>
+      </div>
+    </section>
 
     </div>
     <div class="mt-6 app-header-mobile">
       <button type="button" class="glass-button w-full md:w-auto px-5 py-3 rounded-lg" @click="logout">Log out</button>
     </div>
+    <Teleport to="body">
+      <div v-if="feedbackOpen" ref="feedbackOverlay" class="feedback-overlay" @keydown="onFeedbackKeydown">
+        <div class="feedback-dialog-shell"><BetaFeedbackReview id="settings-feedback-dialog" :open="feedbackOpen" @close="closeFeedback" /></div>
+      </div>
+    </Teleport>
   </div>
 </template>
 
 <style scoped>
 .settings-search-target { scroll-margin-top: 5rem; }
 .settings-search-target:focus { outline: 1px solid rgba(251,146,60,.4); outline-offset: 4px; border-radius: 12px; }
+.feedback-overlay { position: fixed; inset: 0; z-index: 3000; display: grid; place-items: center; padding: max(12px, env(safe-area-inset-top, 0px)) max(12px, env(safe-area-inset-right, 0px)) max(12px, env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px)); background: rgba(0, 0, 0, .68); }
+.feedback-dialog-shell { position: relative; width: min(100%, 760px); height: min(100%, 840px); min-height: 0; }
 </style>

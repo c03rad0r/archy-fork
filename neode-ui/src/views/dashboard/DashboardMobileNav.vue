@@ -69,7 +69,7 @@
     :class="{ 'mobile-top-tabs-scrolled': topTabsScrolled }"
     class="md:hidden fixed left-0 right-0 z-40 px-4 glass-piece mobile-top-tabs"
     style="top: calc(var(--safe-area-top, env(safe-area-inset-top, 0px)) + 12px);">
-    <nav class="mode-switcher mode-switcher-full mobile-tab-controls" aria-label="Settings categories">
+    <nav class="mode-switcher mode-switcher-full mobile-tab-controls settings-mobile-tabs" aria-label="Settings categories">
       <RouterLink v-for="tab in SETTINGS_TABS" :key="tab.id" :to="{ path: '/dashboard/settings', query: { tab: tab.id } }"
         :aria-busy="isPending({ path: '/dashboard/settings', query: { tab: tab.id } }) || undefined"
         class="mode-switcher-btn" :class="{ 'mode-switcher-btn-active': settingsTab(route.query.tab) === tab.id }"
@@ -382,4 +382,6 @@ function getIconPath(iconName: string): string[] {
 .mobile-tab-controls a {
   touch-action: manipulation;
 }
+.settings-mobile-tabs { overflow-x: auto; justify-content: flex-start; scrollbar-width: none; }
+.settings-mobile-tabs a { flex: 0 0 auto; white-space: nowrap; }
 </style>
