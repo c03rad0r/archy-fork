@@ -117,6 +117,12 @@ export function useRentalPurchaseBridge(context: FrameContext) {
   const playbackBindings = new Map<string, PlaybackBinding>()
   const originalStates = new Map<string,string>()
   const originalPayments = new Map<string, {method:RentalMethod;feeLimit?:number;settledOperation?:string;recoveryOperation?:string}>()
+  // A publication can have several settled rentals. Keep seller inspections
+  // separate until every saved settled operation has been checked; the last
+  // response may belong to an older, expired rental.
+  const savedSettledIds = new Map<string, Set<string>>()
+  const savedInspections = new Map<string, Map<string, {state:string; payment?:{method:RentalMethod;feeLimit?:number;settledOperation?:string;recoveryOperation?:string}}>>()
+  const inspectionEpoch = new Map<string, number>()
   let externalToken = ''
   let stopWait: (() => void) | undefined
   let paymentPoll: ReturnType<typeof setTimeout> | undefined
@@ -403,11 +409,20 @@ export function useRentalPurchaseBridge(context: FrameContext) {
         && context.appId() === 'indeedhub' && frameOrigin() === origin
       try {
         const signed = checkedRentalOffer(offer)
+        const epoch = (inspectionEpoch.get(signed.eventId) ?? 0) + (operationId === undefined ? 1 : 0)
+        if (operationId === undefined) {
+          inspectionEpoch.set(signed.eventId, epoch)
+          savedSettledIds.delete(signed.eventId)
+          savedInspections.delete(signed.eventId)
+          originalPayments.delete(signed.eventId)
+          originalStates.set(signed.eventId, 'multiple_saved_payments')
+        }
         const value = await rentalRpc<{appId:string;appOrigins:string[]}>({method:'media.registration.context',params:{},timeout:5000})
         if (!selected()) return
         if (value.appId !== 'indeedhub' || !value.appOrigins.some(expected => installedOriginMatches(origin,expected))) throw new Error('Installed app changed.')
         const result = await rentalRpc<Record<string,unknown>>({method:'content.native-rental-inspect',params:{publication:signed.signedEvent,...(operationId === undefined ? {} : {operation_id:operationId})},timeout:30000,maxRetries:0})
         if (!selected()) return
+        if ((inspectionEpoch.get(signed.eventId) ?? 0) !== epoch) return
         if (result.state === 'multiple_saved_payments' && operationId === undefined) {
           const items = result.items
           if (!Array.isArray(items) || items.length < 2 || items.length > 100) throw new Error('Invalid saved rental choices.')
@@ -425,6 +440,8 @@ export function useRentalPurchaseBridge(context: FrameContext) {
           })
           originalPayments.delete(signed.eventId)
           originalStates.set(signed.eventId, 'multiple_saved_payments')
+          savedSettledIds.set(signed.eventId, new Set(safeItems.filter(item => item.state === 'settled').map(item => item.operation_id)))
+          savedInspections.set(signed.eventId, new Map())
           source.postMessage({type:'archipelago-rental-response',id,result:{state:'multiple_saved_payments',items:safeItems}},origin)
           return
         }
@@ -442,7 +459,7 @@ export function useRentalPurchaseBridge(context: FrameContext) {
             && !(positiveInteger(start) && positiveInteger(end) && end - start === signed.terms.viewingSeconds)) throw new Error('Original window changed.')
           safe = {...safe, operation_id:result.operation_id,started_at:start,expires_at:end}
         }
-        originalPayments.delete(signed.eventId)
+        let verifiedPayment: {method:RentalMethod;feeLimit?:number;settledOperation?:string;recoveryOperation?:string} | undefined
         if (result.payment_method !== undefined) {
           if (!['active','expired','recovery'].includes(result.state as string)) throw new Error('Unexpected original payment.')
           const method = result.payment_method
@@ -451,14 +468,43 @@ export function useRentalPurchaseBridge(context: FrameContext) {
           if (method === 'lightning' && (!Number.isSafeInteger(fee) || (fee as number) < 0 || !Number.isSafeInteger((fee as number) + signed.terms.priceSats))) throw new Error('Original fee limit changed.')
           if (result.payment_origin !== undefined && !['node','external'].includes(result.payment_origin as string)) throw new Error('Original payment origin changed.')
           const originalMethod:RentalMethod = result.payment_origin === 'external' ? (method === 'onchain' ? 'external-onchain' : method === 'lightning' ? 'external-lightning' : 'external-cashu') : method as 'cashu'|'lightning'|'onchain'
-          originalPayments.set(signed.eventId, {method:originalMethod,
+          verifiedPayment = {method:originalMethod,
             ...(['active','expired'].includes(result.state as string) ? {settledOperation:result.operation_id as string} : {}),
             ...(result.state === 'recovery' ? {recoveryOperation:result.operation_id as string} : {}),
-            ...(['lightning','onchain'].includes(method as string) && Number.isSafeInteger(fee) ? {feeLimit:fee as number} : {})})
+            ...(['lightning','onchain'].includes(method as string) && Number.isSafeInteger(fee) ? {feeLimit:fee as number} : {})}
           safe.payment_method = method
           safe.payment_origin = result.payment_origin
         }
-        originalStates.set(signed.eventId, result.state as string)
+        const settledIds = savedSettledIds.get(signed.eventId)
+        const inspections = savedInspections.get(signed.eventId)
+        if (operationId !== undefined && settledIds && !settledIds.has(operationId)) throw new Error('Selected original purchase is not a saved settled rental.')
+        if (operationId !== undefined && settledIds?.has(operationId) && inspections) {
+          inspections.set(operationId, {state:result.state as string,payment:verifiedPayment})
+          const complete = [...settledIds].every(savedId => inspections.has(savedId))
+          const active = complete ? [...settledIds].filter(savedId => inspections.get(savedId)?.state === 'active') : []
+          const selected = event.data.select_operation === true && complete && active.length > 1 && active.includes(operationId)
+          const unique = complete && active.length === 1 && active[0] === operationId
+          // A later expired inspection must not downgrade the selected active
+          // rental. Multiple active rentals require an explicit user choice.
+          if (selected || unique) {
+            originalPayments.delete(signed.eventId)
+            if (verifiedPayment) originalPayments.set(signed.eventId, verifiedPayment)
+            originalStates.set(signed.eventId, 'active')
+          } else if (complete && active.length === 1) {
+            const activePayment = inspections.get(active[0]!)?.payment
+            originalPayments.delete(signed.eventId)
+            if (activePayment) originalPayments.set(signed.eventId, activePayment)
+            originalStates.set(signed.eventId, 'active')
+          } else {
+            originalPayments.delete(signed.eventId)
+            originalStates.set(signed.eventId, 'multiple_saved_payments')
+          }
+        } else {
+          if (event.data.select_operation === true) throw new Error('Selected original purchase is unknown.')
+          originalPayments.delete(signed.eventId)
+          if (verifiedPayment) originalPayments.set(signed.eventId, verifiedPayment)
+          originalStates.set(signed.eventId, result.state as string)
+        }
         source.postMessage({type:'archipelago-rental-response',id,result:safe},origin)
       } catch {
         if (selected()) source.postMessage({type:'archipelago-rental-response',id,error:'Original purchase could not be verified. Recover it without another payment.'},origin)
@@ -550,9 +596,11 @@ export function useRentalPurchaseBridge(context: FrameContext) {
     // Changing rail requires a separate seller-confirmed cancellation protocol.
     if ((originalState === 'recovery' && (!originalPayment || event.data.renewExpired === true))
       || (originalState === 'active' && !originalPayment?.settledOperation)
+      || originalState === 'multiple_saved_payments'
       || (originalState === 'expired' && event.data.renewExpired !== true)) {
       (event.source as Window).postMessage({type:'archipelago-rental-response',id,error:originalState === 'expired'
         ? 'Your rental has ended. A new rental requires a separate payment choice.'
+        : originalState === 'multiple_saved_payments' ? 'Choose a seller-verified saved rental before continuing. No new payment was started.'
         : 'Your earlier payment could not be verified. No new payment was started.'},event.origin)
       return
     }

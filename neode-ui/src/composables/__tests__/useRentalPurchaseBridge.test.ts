@@ -223,6 +223,56 @@ describe('native rental confirmation', () => {
   expect(f.child.postMessage.mock.lastCall?.[0]?.result).toMatchObject({state:'active',operation_id:newId})
   expect(rpc.call.mock.calls.some(([call])=>call.method==='content.native-rental-checkout')).toBe(false)
  })
+ it.each(['active-first','expired-first'])('uses the unique seller-verified active on-chain rental after %s candidate inspections', async order=>{
+  const f=fixture(), oldId='11111111-1111-4111-8111-111111111111', newId='22222222-2222-4222-8222-222222222222'
+  const railTerms={...terms,priceSats:600,paymentMethods:['lightning','onchain']}
+  const event=finalizeEvent({kind:34235,created_at:1000,content:'',tags:[['d','fixture'],['title','Film'],['protocol','archipelago-rental-v1'],['t','archipelago-rental-v1'],['rental',JSON.stringify(railTerms)]]},new Uint8Array(32).fill(7))
+  const railOffer={title:'Film',terms:railTerms,signedEvent:event,eventId:event.id,producer:event.pubkey}
+  rpc.call.mockImplementation(async({method,params})=>method==='media.registration.context'?installed:
+    method==='content.native-rental-inspect'?params.operation_id===newId
+      ? {state:'active',operation_id:newId,started_at:null,expires_at:null,payment_method:'onchain',payment_origin:'node',fee_limit_sats:946}
+      : params.operation_id===oldId
+        ? {state:'expired',operation_id:oldId,started_at:1000,expires_at:4600,payment_method:'lightning',payment_origin:'node',fee_limit_sats:3}
+        : {state:'multiple_saved_payments',items:[
+          {operation_id:oldId,payment_method:'lightning',payment_origin:'node',state:'settled'},
+          {operation_id:newId,payment_method:'onchain',payment_origin:'node',state:'settled'},
+        ]}:
+    method==='content.native-rental-checkout'?{state:'entitled',operation_id:newId}:
+    method==='content.playback-handle'?{handle:'d'.repeat(64),expires_at:null}:
+    Promise.reject(new Error('Unexpected RPC')))
+  const inspect=(operation_id?:string)=>f.bridge.handle({data:{type:'archipelago-rental-request',playbackProtocol:2,id:'cccccccc-cccc-4ccc-8ccc-cccccccccccc',action:'inspect',offer:railOffer,...(operation_id?{operation_id}:{})},origin:'https://node.test:7778',source:f.child} as unknown as MessageEvent)
+  const request=()=>f.bridge.handle({data:{type:'archipelago-rental-request',playbackProtocol:2,id:'dddddddd-dddd-4ddd-8ddd-dddddddddddd',offer:railOffer,paymentMethod:'onchain'},origin:'https://node.test:7778',source:f.child} as unknown as MessageEvent)
+  await inspect()
+  const ids=order==='active-first'?[newId,oldId]:[oldId,newId]
+  await inspect(ids[0]);await request()
+  expect(rpc.call.mock.calls.some(([call])=>call.method==='content.native-rental-checkout')).toBe(false)
+  await inspect(ids[1]);await request()
+  const checkouts=rpc.call.mock.calls.filter(([call])=>call.method==='content.native-rental-checkout')
+  expect(checkouts).toHaveLength(1)
+  expect(checkouts[0]![0].params).toMatchObject({payment_method:'onchain',max_wallet_debit:0})
+  expect(checkouts[0]![0].params.consent).toBeUndefined()
+  expect(f.child.postMessage.mock.lastCall?.[0]?.result).toMatchObject({operation_id:newId,playbackProtocol:2})
+ })
+ it('requires an explicit exact active choice when two saved rentals are active', async()=>{
+  const f=fixture(), first='11111111-1111-4111-8111-111111111111', second='22222222-2222-4222-8222-222222222222'
+  rpc.call.mockImplementation(async({method,params})=>method==='media.registration.context'?installed:
+    method==='content.native-rental-inspect'?params.operation_id
+      ? {state:'active',operation_id:params.operation_id,started_at:null,expires_at:null,payment_method:'cashu',payment_origin:'node'}
+      : {state:'multiple_saved_payments',items:[first,second].map(operation_id=>({operation_id,payment_method:'cashu',payment_origin:'node',state:'settled'}))}:
+    method==='content.native-rental-checkout'?{state:'entitled',operation_id:second}:
+    method==='content.playback-handle'?{handle:'d'.repeat(64),expires_at:null}:
+    Promise.reject(new Error('Unexpected RPC')))
+  const inspect=(operation_id?:string,select_operation=false)=>f.bridge.handle({data:{type:'archipelago-rental-request',playbackProtocol:2,id:'cccccccc-cccc-4ccc-8ccc-cccccccccccc',action:'inspect',offer,...(operation_id?{operation_id}:{}),...(select_operation?{select_operation:true}:{})},origin:'https://node.test:7778',source:f.child} as unknown as MessageEvent)
+  await inspect();await inspect(first);await inspect(second)
+  await f.send()
+  expect(rpc.call.mock.calls.some(([call])=>call.method==='content.native-rental-checkout')).toBe(false)
+  await inspect('33333333-3333-4333-8333-333333333333',true)
+  expect(f.child.postMessage.mock.lastCall?.[0]?.error).toContain('could not be verified')
+  expect(rpc.call.mock.calls.some(([call])=>call.method==='content.native-rental-checkout')).toBe(false)
+  await inspect(second,true);await f.send()
+  expect(rpc.call.mock.calls.filter(([call])=>call.method==='content.native-rental-checkout')).toHaveLength(1)
+  expect(f.child.postMessage.mock.lastCall?.[0]?.result?.operation_id).toBe(second)
+ })
  it('recovers the original Lightning rail and fee without accepting a changed app choice', async()=>{
   const f=fixture()
   rpc.call.mockImplementation(async({method})=>method==='media.registration.context'?installed:method==='content.native-rental-inspect'?{state:'active',operation_id:quote.operation_id,started_at:null,expires_at:null,payment_method:'lightning',fee_limit_sats:3,capability:'private'}:quote)
