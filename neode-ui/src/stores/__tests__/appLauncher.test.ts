@@ -298,14 +298,11 @@ describe('useAppLauncherStore', () => {
       expect(store.panelAppId).toBeNull()
     })
 
-    it('opens GitWorkshop in the companion native WebView, never a dashboard iframe', () => {
+    it.each(['archipelago-source', 'blossom', 'indeedhub'])('keeps %s connected to the parent signer in Companion', (appId) => {
       const store = useAppLauncherStore()
-      store.openSession('archipelago-source')
-      expect(openInApp).toHaveBeenCalledWith(
-        'http://192.0.2.10/app/archipelago-source/npub1w3sqdkrhn0gyuvsex32effzgnfpyde6qrrc4u467flg5e9txh4wsfn5vjg/relay.ngit.dev/archy',
-      )
-      expect(store.panelAppId).toBeNull()
-      expect(store.isOpen).toBe(false)
+      store.openSession(appId)
+      expect(openInApp).not.toHaveBeenCalled()
+      expect(store.panelAppId).toBe(appId)
     })
 
     it('open() never falls through to the iframe overlay', () => {

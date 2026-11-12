@@ -102,6 +102,7 @@ function sendIdentity(identity: SelectedIdentity) {
     pubkey: identity.pubkey,
     nostr_pubkey: identity.nostr_pubkey,
     nostr_npub: identity.nostr_npub,
+    origin: identity.origin,
   }
   parentPost({ type: 'archipelago:signer-identity', identity: publicIdentity })
 }

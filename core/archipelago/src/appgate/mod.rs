@@ -35,6 +35,7 @@
 
 pub mod identity;
 pub mod listener;
+mod signer_provider;
 pub mod tls;
 
 use crate::auth::AuthManager;
@@ -207,6 +208,14 @@ impl AppGate {
             req.extensions_mut().insert(SecureTransport(true));
         }
         let path = req.uri().path().to_string();
+        // Public static platform code only; never proxy this reserved script
+        // to GitWorkshop's HTML fallback or attach session credentials.
+        if signer_provider::is_provider_path(&app.app_id, &path) {
+            return signer_provider::serve(req.method(), std::path::Path::new(
+                "/opt/archipelago/web-ui/nostr-provider.js",
+            )).await;
+        }
+
         // A dashboard same-origin proxy strips `/app/<id>/` before this gate
         // sees the URI. Carry that trusted proxy mount into the challenge's
         // form/assets and its post-login redirect so the browser stays inside

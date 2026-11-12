@@ -115,6 +115,12 @@ export const NEW_TAB_APPS = new Set([
  * WebView; doing that to one of these apps would sever its postMessage bridge. */
 export const HOST_FRAME_APPS = new Set([
   ...GENERATED_HOST_FRAME_APPS,
+  // These node-provided NIP-07 apps need the dashboard's authenticated
+  // parent bridge. A standalone signer iframe cannot express IPv6
+  // cross-port ancestors in Chromium CSP; do not relax that boundary.
+  'archipelago-source',
+  'blossom',
+  'indeedhub',
 ])
 
 /** Sites known to block iframes -- skip the timeout and go straight to fallback */
@@ -161,14 +167,13 @@ export function resolveAppUrl(
   const ext = EXTERNAL_URLS[id]
   if (ext) return ext
 
-  // GitWorkshop is deliberately mounted below the dashboard origin. This is
-  // the only launch shape that survives every supported ingress (LAN,
-  // Tailscale, FIPS, Tor and reverse proxies) without assuming that a second
-  // high port is reachable through the same address.
+  // Give GitWorkshop its app-gate origin, not dashboard DOM/cookie authority.
+  // Its compiled router still uses the /app/archipelago-source base path,
+  // which the container also serves directly on its authenticated app port.
   if (id === 'archipelago-source') {
-    const base = PROXY_APPS['archipelago-source']!
+    const base = `${appOrigin(8337, id)}/app/archipelago-source`
     const path = routeQueryPath || DEFAULT_GITWORKSHOP_REPO_PATH
-    return base.replace(/\/+$/, '') + (path.startsWith('/') ? path : `/${path}`)
+    return base + (path.startsWith('/') ? path : `/${path}`)
   }
 
   // Bitcoin UI is a host-network companion on :8334. Do not launch it via
