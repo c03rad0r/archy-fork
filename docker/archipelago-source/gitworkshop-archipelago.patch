@@ -44,7 +44,7 @@ index 6894507..a917f5d 100644
 -    <script src="/theme-init.js"></script>
 +    <script src="%BASE_URL%theme-init.js"></script>
 +    <script src="%BASE_URL%archipelago-nostrdb-config.js"></script>
-+    <script data-no-nip98 src="/nostr-provider.js?v=tab-signer-v4"></script>
++    <script data-no-nip98 src="/nostr-provider.js?v=tab-signer-v6"></script>
    </head>
    <body>
      <div id="root">

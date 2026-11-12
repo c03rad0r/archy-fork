@@ -23,7 +23,10 @@ pub(super) async fn serve(method: &Method, file: &Path) -> Response<Body> {
                 "application/javascript; charset=utf-8",
             )
             .header(header::CONTENT_LENGTH, bytes.len())
-            .header(header::CACHE_CONTROL, "no-cache")
+            // A previously served SPA fallback may have been cached at an
+            // older provider URL. Never let this exact script become a
+            // reusable browser cache entry across node upgrades.
+            .header(header::CACHE_CONTROL, "no-store")
             .header("X-Content-Type-Options", "nosniff")
             .body(if method == Method::HEAD {
                 Body::empty()
@@ -68,6 +71,7 @@ mod tests {
             get.headers()[header::CONTENT_TYPE],
             "application/javascript; charset=utf-8"
         );
+        assert_eq!(get.headers()[header::CACHE_CONTROL], "no-store");
         assert!(!get.headers().contains_key(header::SET_COOKIE));
         let length = get.headers()[header::CONTENT_LENGTH].clone();
         assert_eq!(
