@@ -146,6 +146,10 @@ const loginTransition = useLoginTransitionStore()
 
 const showZoomIn = ref(false)
 const pendingTimers: ReturnType<typeof setTimeout>[] = []
+let leftHomeDuringWelcome = false
+watch(() => route.name, (name, previous) => {
+  if (previous === 'home' && name !== 'home') leftHomeDuringWelcome = true
+})
 
 function scheduledTimeout(fn: () => void, ms: number) {
   const id = setTimeout(fn, ms)
@@ -287,6 +291,7 @@ function onContentTouchEnd(e: TouchEvent) {
 
 onMounted(() => {
   document.body.classList.add('dashboard-active')
+  if (route.name !== 'home') leftHomeDuringWelcome = true
   if (loginTransition.justCompletedOnboarding) {
     // Full glitchy reveal — only on the very first dashboard entry
     // right after onboarding (one-time event, persists in feel).
@@ -310,17 +315,16 @@ onMounted(() => {
       loginTransition.setIntroCinematicPlaying(false)
     }, 8000)
     scheduledTimeout(() => {
-      loginTransition.setStartWelcomeTyping(true)
+      if (!leftHomeDuringWelcome && route.name === 'home') loginTransition.setStartWelcomeTyping(true)
       loginTransition.setPendingWelcomeTyping(false)
     }, 4000)
   } else if (loginTransition.justLoggedIn) {
-    // Regular re-login — no zoom, no glitch. Just land on the
-    // dashboard and kick off the welcome typing quickly.
-    playDashboardLoadOomph()
+    // Returning login has typing only, even if local onboarding cache was cleared.
+    // The boom belongs to the explicit first-onboarding branch above.
     loginTransition.setPendingWelcomeTyping(true)
     loginTransition.setJustLoggedIn(false)
     scheduledTimeout(() => {
-      loginTransition.setStartWelcomeTyping(true)
+      if (!leftHomeDuringWelcome && route.name === 'home') loginTransition.setStartWelcomeTyping(true)
       loginTransition.setPendingWelcomeTyping(false)
     }, 300)
   }
@@ -333,6 +337,8 @@ onBeforeUnmount(() => {
   // Timers are cleared below; make sure overlays waiting on the cinematic
   // aren't left blocked forever if we unmount mid-reveal.
   loginTransition.setIntroCinematicPlaying(false)
+  loginTransition.setPendingWelcomeTyping(false)
+  loginTransition.setStartWelcomeTyping(false)
   window.removeEventListener('keydown', handleKioskShortcuts)
   for (const id of pendingTimers) clearTimeout(id)
   pendingTimers.length = 0

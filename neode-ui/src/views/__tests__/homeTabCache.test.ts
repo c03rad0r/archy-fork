@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Home from '../Home.vue'
 import HomeWalletCard from '../home/HomeWalletCard.vue'
 import RefreshIndicator from '@/components/RefreshIndicator.vue'
+import { useLoginTransitionStore } from '@/stores/loginTransition'
 
 vi.mock('vue-router', () => ({
   useRoute: () => ({ query: {} }),
@@ -153,6 +154,37 @@ afterEach(() => {
 })
 
 describe('Home tab cache (Task 2): system/update/storage groups + wallet freshness', () => {
+  it('consumes login typing once and shows the static title after leaving and revisiting Home', async () => {
+    const wrapper = mountHomeHost()
+    const transition = useLoginTransitionStore()
+    await settle()
+
+    transition.setStartWelcomeTyping(true)
+    await wrapper.vm.$nextTick()
+    expect(transition.startWelcomeTyping).toBe(false)
+    expect(wrapper.find('.typing-caret').exists()).toBe(true)
+
+    await toggleTab(wrapper, false)
+    expect(transition.pendingWelcomeTyping).toBe(false)
+    await toggleTab(wrapper, true)
+    expect(wrapper.find('.typing-caret').exists()).toBe(false)
+    expect(wrapper.find('.home-welcome-title').text()).toBe('home.title')
+    wrapper.unmount()
+  })
+  it('drops a delayed welcome trigger while Home is deactivated', async () => {
+    const wrapper = mountHomeHost()
+    const transition = useLoginTransitionStore()
+    await settle()
+    await toggleTab(wrapper, false)
+
+    transition.setStartWelcomeTyping(true)
+    await wrapper.vm.$nextTick()
+    expect(transition.startWelcomeTyping).toBe(false)
+    await toggleTab(wrapper, true)
+    expect(wrapper.find('.typing-caret').exists()).toBe(false)
+    expect(wrapper.find('.home-welcome-title').text()).toBe('home.title')
+    wrapper.unmount()
+  })
   it('reactivating inside the TTL issues zero new RPCs for the system, update and storage-usage groups', async () => {
     const wrapper = mountHomeHost()
     await settle()
