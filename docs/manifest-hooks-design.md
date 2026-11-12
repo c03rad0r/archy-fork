@@ -3,8 +3,8 @@
 **Status:** implemented through Phase 4 (see §6; updated 2026-07-08) — only declarative `pre_start` remains · originally Task #20
 (indeedhub, netbird) off legacy Rust installers.
 
-See `docs/APP-PACKAGING-MIGRATION-PLAN.md`
-("controlled hooks").
+See the current [manifest hooks specification](app-manifest-spec.md#hooks)
+for the supported contract. This page records the original design decision.
 
 ---
 
