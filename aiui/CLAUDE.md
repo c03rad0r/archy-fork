@@ -276,7 +276,9 @@ type(scope): description
 
 ### Branches
 
-`main` (production), `dev` (integration), `feat/description`, `fix/description`
+These branch names describe the standalone AIUI project. In the Archipelago
+repository, follow the root `AGENTS.md` for canonical ngit review, Gitea
+mirroring and publication authority.
 
 ### Rules
 
@@ -284,7 +286,7 @@ type(scope): description
 - All tests pass, TypeScript strict passes, no lint errors
 - No force push to main/dev
 - Never commit `.env.local`, secrets, or `node_modules`
-- Squash merge features, tag releases `v1.0.0`
+- Merge and tag only under the current repository's reviewed release process.
 
 ## Archipelago (Archy) Integration
 

@@ -1,5 +1,9 @@
 # Archipelago API Reference
 
+This is a hand-maintained method overview. The listed method names were checked
+against the current RPC source on 2026-11-12; exact parameters, auth rules and
+responses must be verified in the handlers and tests for the selected commit.
+
 All endpoints use JSON-RPC over HTTP POST to `/rpc/v1`.
 
 **Request format:**

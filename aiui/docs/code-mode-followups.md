@@ -1,4 +1,7 @@
-# Code Mode UI — Future Work
+# Code Mode UI — historical proposals
+
+These March 2026 ideas were moved out of auto-loaded agent memory. Recheck
+current source and the active release backlog before treating any item as open.
 
 ## After content surfacing is complete, implement:
 
