@@ -1,6 +1,6 @@
 <template>
   <div v-scroll-fade class="cloud-files-scroll flex-1 min-h-0 overflow-y-auto">
-    <div>
+    <div :class="!loading && items.length === 0 ? 'min-h-full flex flex-col' : undefined">
     <!-- Loading skeleton -->
     <div v-if="loading && items.length === 0" :class="viewMode === 'grid' ? 'cloud-card-grid' : 'cloud-file-list'">
       <div
@@ -24,12 +24,12 @@
     </div>
 
     <!-- Empty state -->
-    <div v-else-if="items.length === 0" class="flex flex-col items-center justify-center py-16 text-center">
-      <svg class="w-16 h-16 text-white/10 mb-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+    <div v-else-if="items.length === 0" class="flex-1 min-h-48 flex flex-col items-center justify-center px-4 py-8 text-center">
+      <svg class="w-16 h-16 text-white/50 mb-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" />
       </svg>
-      <p class="text-white/50 text-sm">This folder is empty</p>
-      <p class="text-white/30 text-xs mt-1">Upload files to get started</p>
+      <p class="text-white/80 text-sm">This folder is empty</p>
+      <p class="text-white/60 text-xs mt-1">Upload files to get started</p>
     </div>
 
     <!-- Grid view -->

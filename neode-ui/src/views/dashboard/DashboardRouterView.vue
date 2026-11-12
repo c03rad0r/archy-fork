@@ -5,6 +5,7 @@
         <component
           :is="wrapperFor(route.path)"
           :key="route.path"
+          :data-dashboard-route="route.path"
           :mobile-tab-padding-top="mobileTabPaddingTop"
           :needs-mobile-back-button-space="needsMobileBackButtonSpace"
         >
@@ -57,6 +58,7 @@ import { RouterView } from 'vue-router'
 import { useRouteTransitions } from './useRouteTransitions'
 import { KEEP_ALIVE_MAX } from './keepAliveRoutes'
 import { isFullBleedPath, keepAliveIncludeNames, wrapperFor } from './dashboardViewWrappers'
+import { useDashboardScrollMemory } from './useDashboardScrollMemory'
 
 defineProps<{
   mobileTabPaddingTop: number | null
@@ -65,4 +67,5 @@ defineProps<{
 
 const { getTransitionName } = useRouteTransitions()
 const keepAliveIncludes = keepAliveIncludeNames()
+useDashboardScrollMemory()
 </script>

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch, nextTick } from 'vue'
+import { computed, ref, nextTick } from 'vue'
 import { useRoute, useRouter, RouterLink } from 'vue-router'
 import { useAppStore } from '@/stores/app'
 import { useStickyAppsHeader } from '@/composables/useStickyAppsHeader'
@@ -61,7 +61,7 @@ function onFeedbackKeydown(event: KeyboardEvent) {
 }
 async function openSearchResult(result: SettingsSearchEntry) {
   searchQuery.value = ''
-  await router.push({ path: '/dashboard/settings', query: { tab: result.tab } })
+  await router.push({ path: '/dashboard/settings', query: { tab: result.tab }, hash: `#settings-${result.id}` })
   await nextTick()
   const target = document.getElementById(`settings-${result.id}`)
   target?.scrollIntoView({ block: 'start' })
@@ -69,10 +69,8 @@ async function openSearchResult(result: SettingsSearchEntry) {
 }
 const stickyHeaderRef = ref<HTMLElement | null>(null)
 const { contentUnderHeader } = useStickyAppsHeader(stickyHeaderRef)
-watch(activeTab, async () => {
+watch(activeTab, () => {
   if (activeTab.value !== 'help') feedbackOpen.value = false
-  await nextTick()
-  stickyHeaderRef.value?.closest('.dashboard-scroll-panel')?.scrollTo({ top: 0 })
 })
 async function logout() {
   try { await store.logout() } finally { await router.push('/login') }
