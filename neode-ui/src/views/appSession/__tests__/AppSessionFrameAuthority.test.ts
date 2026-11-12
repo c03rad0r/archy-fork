@@ -65,6 +65,19 @@ describe('AppSessionFrame authority lifetime', () => {
     expect(frame.get('iframe').attributes('allow')).toBe("clipboard-write 'src'")
   })
 
+  it('keeps a cross-port app frame on its own origin after an opaque fallback', async () => {
+    mountFrame()
+    expect(frame.get('iframe').attributes('sandbox')).toBeUndefined()
+    await frame.setProps({ appUrl: '/app/alby/' })
+    expect(frame.get('iframe').attributes('sandbox')).toBe(
+      'allow-scripts allow-forms allow-downloads allow-modals allow-popups allow-popups-to-escape-sandbox',
+    )
+    expect(frame.get('iframe').attributes('sandbox')).not.toContain('allow-same-origin')
+    await frame.setProps({ appUrl: 'https://app.example:8337/app/alby/' })
+    expect(frame.get('iframe').attributes('sandbox')).toBeUndefined()
+    expect(frame.get('iframe').attributes('allow')).toBe("clipboard-write 'src'")
+  })
+
   it.each([{ iframeBlocked: true }, { uiReadyBlocked: true }, { appUrl: '' }])(
     'destroys the context when its caller revokes rendering with %j', async (props) => {
       mountFrame()
