@@ -4,9 +4,9 @@
 ZXing-Java pipeline proves insufficient in field testing. Companion-only —
 touches `Android/` and nothing else.*
 
-Related: [`qr-scanner-snappiness-handover.md`](qr-scanner-snappiness-handover.md)
-(web + native survey, 2026-07-29), [`companion-pairing-qr.md`](companion-pairing-qr.md)
-(the payload being scanned).
+Related: [`companion-pairing-qr.md`](companion-pairing-qr.md) describes the
+payload being scanned. The July 2026 scanner handover is historical and is not
+present in this repository's current tree.
 
 ## Where we actually landed first
 
