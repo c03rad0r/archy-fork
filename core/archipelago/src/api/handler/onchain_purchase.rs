@@ -217,6 +217,18 @@ impl crate::content_onchain_seller::Wallet for NativeSellerWallet<'_> {
             .received(address, amount)
             .await
     }
+    async fn received_with_evidence(
+        &self,
+        address: &str,
+        amount: u64,
+    ) -> Result<(bool, Option<crate::content_onchain_seller::profits::Settlement>)> {
+        crate::content_onchain_seller::Wallet::received_with_evidence(
+            &self.0.onchain_purchase_wallet().await?,
+            address,
+            amount,
+        )
+        .await
+    }
 }
 impl ApiHandler {
     pub(super) async fn handle_onchain_purchase(
