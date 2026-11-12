@@ -83,7 +83,7 @@ index 0f681e7..16dff02 100644
 
  /**
   * Handles public GitWorkshop links in native builds. This stays inside the
-@@ -365,9 +367,46 @@ function LegacyRedirect() {
+@@ -365,9 +367,59 @@ function LegacyRedirect() {
    return <RepoLayout />;
  }
 
@@ -92,6 +92,7 @@ index 0f681e7..16dff02 100644
 +  const login = useLoginActions();
 +  const loginRef = useRef(login.extension);
 +  const loginRunning = useRef(false);
++  const autoLoginStarted = useRef(false);
 +  loginRef.current = login.extension;
 +
 +  useEffect(() => {
@@ -106,7 +107,7 @@ index 0f681e7..16dff02 100644
 +    ).archipelagoNostr;
 +    if (!bridge?.onIdentitySelected) return;
 +
-+    return bridge.onIdentitySelected(() => {
++    const runLogin = () => {
 +      if (accounts.getActive() || loginRunning.current) return;
 +      loginRunning.current = true;
 +      void loginRef
@@ -117,7 +118,19 @@ index 0f681e7..16dff02 100644
 +        .finally(() => {
 +          loginRunning.current = false;
 +        });
-+    });
++    };
++    const unsubscribe = bridge.onIdentitySelected(runLogin);
++    const nativeSigner = (window as Window & {
++      ArchipelagoSigner?: { postMessage?: (message: string) => void };
++    }).ArchipelagoSigner;
++    // Native INIT only binds authority. Request the normal NIP-07 login once
++    // after React mounts: a saved selection can resume, otherwise the broker
++    // shows its visible chooser. The in-flight guard prevents duplicate login.
++    if (nativeSigner?.postMessage && !autoLoginStarted.current) {
++      autoLoginStarted.current = true;
++      runLogin();
++    }
++    return unsubscribe;
 +  }, []);
 +
 +  return null;
