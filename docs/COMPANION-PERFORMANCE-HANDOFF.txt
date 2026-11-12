@@ -195,3 +195,27 @@ acceptance. Build instructions and provenance are in companion-performance.
 Main-only mirror audit passes via origin and direct relay Git. Historical audit
 remains blocked by the pre-existing dangling local v1.7.115-alpha tag; scoped
 audits no longer enumerate unrelated tags. No tag was deleted or rewritten.
+
+Private FIPS installation checkpoint (not physical handover acceptance)
+
+Both Framework and Yaya now have package 0.5.3+archy.handoff1, candidate SHA-256
+69a029196555a5d729a4c9e4448e319bc5b927cbb33859acff20fa651ea047d7.
+The builder receipt records immutable image
+bb3e78b4832298f4f9ce9cca8a8a8261a4faf8723eccf6df7b76adf77988b34a
+and patch SHA-256
+21c629bf738298697edce64096f6cb8340ee294bce9f40c0d896cd4bc4650822.
+Official 0.5.3 rollback packages remain in each node's .cache/companion-update;
+old binaries/config/public identity are in
+/var/backups/companion-handoff1-20261112. Both managed FIPS services and TUNs
+are active, existing identities verified, and the packaged duplicate service
+stays masked. Three Yaya-to-Framework mesh pings passed with no loss; Framework
+to Yaya mesh HTTP returned 200. These are connectivity smoke checks, not
+mobile handover latency or two-phone Bump acceptance. Application backends
+remain unchanged at the installed 7935ac49 hash pending integrated qualification.
+
+Integrated source qualification: vue-tsc passes; the Cloud/rental retest passes
+114 tests after resolving combined pagination behavior. Keep completed pages
+on later transport failure, discard revision-invalid results, and cache only
+complete listings. Shared browser fixtures pass 15 first-level tab checks per
+engine on phone viewport plus seven Cloud checks for all desktop/phone engine
+profiles. Chromium, Firefox and WebKit are covered; physical phone UAT is not.
