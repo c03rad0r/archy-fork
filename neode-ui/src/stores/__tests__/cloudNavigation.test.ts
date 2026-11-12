@@ -32,7 +32,7 @@ describe('Cloud folder loading', () => {
     const job = store.navigate('/@sources/source')
     await flushPromises()
     expect(store.items.map(i => i.name)).toEqual(['first'])
-    expect(store.loading).toBe(true)
+    expect(store.loading).toBe(false)
     expect(cloudSources.browse).toHaveBeenLastCalledWith('source', [], 2, expect.any(AbortSignal), 'stable')
     next.resolve({ items: [item('second')], next_page: null, listing_revision: 'stable' })
     await job

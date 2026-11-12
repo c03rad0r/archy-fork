@@ -124,6 +124,7 @@ export const useCloudStore = defineStore('cloud', () => {
       currentPath.value = path
     }
     error.value = null
+    let invalidListing = false
     try {
       if (path.startsWith('/@sources/')) {
         const [, , encodedId, ...segments] = path.split('/')
@@ -138,15 +139,17 @@ export const useCloudStore = defineStore('cloud', () => {
           if (pages.has(page)) throw new Error('Repeated page from app. Refresh to try again.')
           pages.add(page)
           const result = await cloudSources.browse(id, segments.map(decodeURIComponent), page, signal, revision)
-          if (revision && result.listing_revision !== revision) throw new Error('This folder changed. Refresh to try again.')
-          revision = result.listing_revision ?? undefined
           if (seq !== navSeq) return
+          if (revision && result.listing_revision !== revision) {
+            invalidListing = true
+            throw new Error('This folder changed. Refresh to try again.')
+          }
+          revision = result.listing_revision ?? undefined
           uploadAllowed.value = result.upload === true
           sourceStore.register(result.items); resultItems.push(...result.items.map(sourceFile))
           // Immich libraries can span many pages. Show each completed page so
           // a later page failure cannot turn already loaded files into an
           // apparently empty connected app.
-          apply(path, [...resultItems])
           loading.value = false
           page = result.next_page
           // Render the first page while the remaining pages arrive. Only
@@ -181,6 +184,12 @@ export const useCloudStore = defineStore('cloud', () => {
     } catch (e) {
       // Keep showing the cached listing on a failed revalidate.
       if (seq !== navSeq) return
+      if (invalidListing) {
+        items.value = []
+        pathCache.delete(path)
+        error.value = e instanceof Error ? e.message : 'This folder changed. Refresh to try again.'
+        return
+      }
       // The Cloud home screen may already have indexed this Immich library.
       // Use those verified results when a fresh root-page request fails.
       if (path.startsWith('/@sources/') && !items.value.length) {
