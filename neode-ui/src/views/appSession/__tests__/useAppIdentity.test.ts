@@ -70,7 +70,10 @@ describe('useAppIdentity explicit identity selection', () => {
   it('does not send an identity or request a proof for an unrelated app', async () => {
     const postMessage = vi.fn()
     const frame = ref({ src: 'https://node.example:9000/', contentWindow: { postMessage } } as unknown as HTMLIFrameElement)
-    const identity = useAppIdentity(ref('unrelated'), frame, ref(false))
+    const showPicker = ref(false)
+    const identity = useAppIdentity(ref('unrelated'), frame, showPicker)
+    identity.handleIdentityRequest(true)
+    expect(showPicker.value).toBe(false)
     identity.onIdentitySelected({ ...alice, nostr_pubkey: 'a'.repeat(64) })
     await Promise.resolve()
     expect(postMessage).not.toHaveBeenCalled()

@@ -104,6 +104,7 @@ export function useAppIdentity(
 
   /** Handle identity request messages from iframe */
   function handleIdentityRequest(force = false) {
+    if (!isIdentityAwareApp(appId.value) && !usesCopiedNostrProvider(appId.value)) return
     epoch++
     if (IS_DEMO) return
     const stored = getStoredIdentity()
