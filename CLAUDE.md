@@ -14,7 +14,7 @@ manifest-driven, rootless, secure, and 100%-uptime-capable, with third-party
 developers publishing via an external/decentralized registry.
 
 Detailed sub-plans:
-- App platform / packaging phases + security model → [`docs/APP-PACKAGING-MIGRATION-PLAN.md`](docs/APP-PACKAGING-MIGRATION-PLAN.md)
+- Current app packaging contract → [`docs/app-developer-guide.md`](docs/app-developer-guide.md) and [`docs/app-manifest-spec.md`](docs/app-manifest-spec.md)
 - Registry-distributed manifests → [`docs/registry-manifest-design.md`](docs/registry-manifest-design.md)
 - External/decentralized marketplace for devs → [`docs/marketplace-protocol.md`](docs/marketplace-protocol.md)
 - App manifest schema → [`docs/app-manifest-spec.md`](docs/app-manifest-spec.md)

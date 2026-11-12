@@ -1,6 +1,11 @@
-# Release OTA and ISO from immutable reviewed source
+# Historical 2.0.3-alpha OTA and ISO procedure
 
-Current target: **2.0.3-alpha**. The numeric patch must exceed deployed
+This is a version-specific record, not the current release procedure. The
+commands below name old tags and artifacts. Use the current
+[Release & Testing](../Release%20%26%20Testing/README.md) scope and exact release
+instructions before preparing or publishing a newer build.
+
+Historical target: **2.0.3-alpha**. The numeric patch had to exceed deployed
 `2.0.0-alpha+uat`: the updater ignores suffixes when comparing versions.
 The existing `v2.0.1-alpha` and `v2.0.2-alpha` source tags are retained unchanged.
 Administrator-recovery and target-specific manifest corrections belong to this

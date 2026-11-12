@@ -119,6 +119,14 @@ docs: clarify app deployment flow
 test: cover catalog drift check
 ```
 
+## Release notes
+
+Write at least three curated, operator-facing bullets for each release. Explain
+what changed, why it matters, what to expect and any known limitations. Raw
+`git log --oneline` output is not release documentation.
+`scripts/check-release-manifest.sh` enforces the manifest notes gate before
+artifact publication.
+
 ## Reporting bugs
 
 Include:
