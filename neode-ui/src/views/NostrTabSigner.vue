@@ -46,6 +46,40 @@ const appOrigin = ref('')
 const showIdentityPicker = ref(false)
 const queuedRequests: MessageEvent[] = []
 let hideTimer: ReturnType<typeof setTimeout> | null = null
+const nativeMode = new URLSearchParams(window.location.search).get('native') === '1'
+const nativeHost = nativeMode
+  ? (window as Window & { ArchipelagoSignerHost?: { postMessage: (message: string) => void; onmessage?: (event: { data: string }) => void } }).ArchipelagoSignerHost
+  : undefined
+let nativeSession = ''
+let nativeInitSeen = false
+let nativeCancelled = false
+
+// The existing bridges require a MessageEvent source. In native mode this
+// source is a local adapter whose only output is the origin-scoped Android
+// transport. It never exposes the node-origin broker DOM to the app.
+const nativeFrameWindow = {
+  postMessage(message: Record<string, unknown>, targetOrigin: string) {
+    if (!nativeHost || !nativeSession || nativeCancelled || targetOrigin !== appOrigin.value) return
+    nativeHost.postMessage(JSON.stringify(message))
+  },
+} as unknown as Window
+const brokerFrameWindow = () => nativeMode ? nativeFrameWindow : window.parent
+
+function nativePost(message: Record<string, unknown>) {
+  nativeHost?.postMessage(JSON.stringify(message))
+}
+
+function nativeAppOriginMatches(appIdValue: string, origin: string): boolean {
+  const ports: Record<string, string> = {
+    indeedhub: '7778', blossom: '8191', 'archipelago-source': '8337',
+    gashboard: '1337', podsteadr: '8095', kithmoot: '8189',
+  }
+  try {
+    const url = new URL(origin)
+    return !!ports[appIdValue] && url.origin === origin && url.port === ports[appIdValue]
+      && !url.username && !url.password && isSameNodeAppOrigin(origin)
+  } catch { return false }
+}
 
 function getStoredIdentity(): SelectedIdentity | null {
   if (!appId.value) return null
@@ -67,6 +101,7 @@ function clearStoredIdentity() {
 }
 
 function parentPost(message: Record<string, unknown>) {
+  if (nativeMode) { nativePost(message); return }
   window.parent.postMessage(message, appOrigin.value || '*')
 }
 
@@ -109,11 +144,11 @@ function sendIdentity(identity: SelectedIdentity) {
 
 const registrationBridge = useMediaRegistrationBridge({
   consentBusy: (): boolean => rentalBridge.isBusy(),
-  appId: () => appId.value, appUrl: () => appOrigin.value, frameWindow: () => window.parent,
+  appId: () => appId.value, appUrl: () => appOrigin.value, frameWindow: brokerFrameWindow,
 })
 const rentalBridge = useRentalPurchaseBridge({
   consentBusy: (): boolean => bridge.showConsent.value || showIdentityPicker.value || registrationBridge.isBusy(),
-  appId: () => appId.value, appUrl: () => appOrigin.value, frameWindow: () => window.parent,
+  appId: () => appId.value, appUrl: () => appOrigin.value, frameWindow: brokerFrameWindow,
 })
 watch(rentalBridge.filmRequest, request => { if (request) showSigner(); else hideSigner() })
 watch(rentalBridge.request, request => { if (request) showSigner(); else hideSigner() })
@@ -123,7 +158,7 @@ const bridge = useNostrBridge(getStoredIdentity, {
   appId: () => appId.value,
   appName: () => appName.value,
   appUrl: () => appOrigin.value,
-  frameWindow: () => window.parent,
+  frameWindow: brokerFrameWindow,
 })
 
 // Keep the app-side broker frame hidden for silent/remembered requests. It is
@@ -180,13 +215,15 @@ function cancelIdentitySelection() {
   const requests = queuedRequests.splice(0)
   for (const request of requests) {
     const id = (request.data as { id?: unknown } | null)?.id
-    window.parent.postMessage({ type: 'nostr-response', id, error: 'Identity selection cancelled' }, request.origin)
+    if (nativeMode) nativeFrameWindow.postMessage({ type: 'nostr-response', id, error: 'Identity selection cancelled' }, request.origin)
+    else window.parent.postMessage({ type: 'nostr-response', id, error: 'Identity selection cancelled' }, request.origin)
   }
   parentPost({ type: 'archipelago:signer-identity-cancelled' })
   hideSigner()
 }
 
 function onMessage(event: MessageEvent) {
+  if (nativeMode) return
   if (event.source !== window.parent) return
   const data = event.data as Record<string, unknown> | null
   if (!data) return
@@ -243,6 +280,61 @@ function onMessage(event: MessageEvent) {
   void handleRequest(event)
 }
 
+function onNativeMessage(event: { data: string }) {
+  if (!nativeMode || !nativeHost || nativeCancelled || typeof event.data !== 'string' || event.data.length > 131072) return
+  let data: Record<string, unknown>
+  try { data = JSON.parse(event.data) as Record<string, unknown> } catch { return }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return
+  if (data.type === 'archipelago:signer-init') {
+    const id = typeof data.appId === 'string' ? data.appId : ''
+    const origin = typeof data.appOrigin === 'string' ? data.appOrigin : ''
+    const session = typeof data.session === 'string' ? data.session : ''
+    if (nativeInitSeen || !nativeAppOriginMatches(id, origin) || !/^[A-Za-z0-9_-]{16,128}$/.test(session)) return
+    nativeInitSeen = true
+    nativeSession = session
+    appId.value = id
+    appName.value = (typeof data.appName === 'string' ? data.appName : 'App').slice(0, 120)
+    appOrigin.value = origin
+    nativePost({ type: 'archipelago:signer-initialized', session })
+    const stored = getStoredIdentity()
+    if (stored) {
+      sendIdentity(stored)
+      hideSigner(400)
+    } else {
+      showIdentityPicker.value = true
+      showSigner()
+    }
+    return
+  }
+  if (!nativeSession || !nativeInitSeen) return
+  if (data.type === 'archipelago:signer-cancel') {
+    if (data.session !== nativeSession) return
+    if (showIdentityPicker.value) cancelIdentitySelection()
+    queuedRequests.splice(0)
+    bridge.cancelPending()
+    registrationBridge.cancel()
+    rentalBridge.cancel()
+    showIdentityPicker.value = false
+    hideSigner()
+    nativeCancelled = true
+    return
+  }
+  if (!['archipelago:signer-select-identity', 'archipelago:signer-clear-session',
+    'archipelago-rental-request', 'archipelago-media-registration-request', 'nostr-request'].includes(String(data.type))) return
+  const synthetic = { data, origin: appOrigin.value, source: nativeFrameWindow } as MessageEvent
+  // The native listener already verified exact app origin, main frame, current
+  // URL and navigation generation. Reuse the canonical consent and RPC paths.
+  if (data.type === 'archipelago:signer-select-identity') { showIdentityPicker.value = true; showSigner(); return }
+  if (data.type === 'archipelago:signer-clear-session') {
+    clearStoredIdentity(); queuedRequests.splice(0); showIdentityPicker.value = false
+    bridge.cancelPending(); registrationBridge.cancel(); rentalBridge.cancel(); hideSigner(); return
+  }
+  if (data.type === 'archipelago-rental-request') { void rentalBridge.handle(synthetic); return }
+  if (data.type === 'archipelago-media-registration-request') { void registrationBridge.handle(synthetic); return }
+  if (!getStoredIdentity()) { queuedRequests.push(synthetic); showIdentityPicker.value = true; showSigner(); return }
+  void handleRequest(synthetic)
+}
+
 onMounted(() => {
   // This route is rendered inside a full-viewport broker iframe. The global
   // dashboard stylesheet gives body a solid black canvas and animated
@@ -252,13 +344,23 @@ onMounted(() => {
   // app beneath it.
   document.documentElement.classList.add('nostr-signer-route')
   document.body.classList.add('nostr-signer-route')
-  window.addEventListener('message', onMessage)
-  window.parent.postMessage({ type: 'archipelago:signer-ready' }, '*')
+  if (nativeMode) {
+    if (nativeHost) {
+      nativeHost.onmessage = onNativeMessage
+      nativePost({ type: 'archipelago:signer-ready' })
+    }
+  } else {
+    window.addEventListener('message', onMessage)
+    window.parent.postMessage({ type: 'archipelago:signer-ready' }, '*')
+  }
 })
 onBeforeUnmount(() => {
   registrationBridge.dispose(); rentalBridge.dispose()
   if (hideTimer !== null) clearTimeout(hideTimer)
-  window.removeEventListener('message', onMessage)
+  if (nativeMode) {
+    nativeCancelled = true
+    if (nativeHost) nativeHost.onmessage = undefined
+  } else window.removeEventListener('message', onMessage)
   document.documentElement.classList.remove('nostr-signer-route')
   document.body.classList.remove('nostr-signer-route')
 })

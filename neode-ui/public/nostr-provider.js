@@ -2,8 +2,10 @@
  * NIP-07 Nostr Provider Shim — Archipelago
  *
  * In an Archipelago iframe, requests go directly to the parent dashboard.
- * In a browser tab or companion WebView, a dashboard-origin signer frame
- * supplies the same identity picker and consent UI. No opener is required,
+ * In a browser tab, a dashboard-origin signer frame supplies the same identity
+ * picker and consent UI. Companion uses a scoped native transport to a visible
+ * node-origin broker while retaining the existing app WebView presentation.
+ * No opener is required,
  * and private keys never leave the node backend.
  */
 (function () {
@@ -14,11 +16,15 @@
   var providerScript = document.currentScript;
   var autoNip98 = !(providerScript && providerScript.hasAttribute('data-no-nip98'));
   var embedded = window !== window.top;
+  var nativeTransport = !embedded && window.ArchipelagoSigner &&
+    typeof window.ArchipelagoSigner.postMessage === 'function'
+    ? window.ArchipelagoSigner : null;
   var pending = {}, rentalPending = {}, mediaPending = {}, nextId = 1, queuedMessages = [];
   var identitySelection = null;
   var selectedIdentity = null, identitySubscribers = [];
   var selectedPublicKey = null, selectedPublicKeyTimer = null;
-  var signerFrame = null, signerReady = embedded, signerInitialised = embedded;
+  var signerFrame = null, signerReady = embedded || !!nativeTransport,
+    signerInitialised = embedded || !!nativeTransport;
   var signerVisible = false, signerHideWaiters = [];
   var appReady = embedded || document.readyState === 'complete';
 
@@ -34,7 +40,10 @@
     if (configured) return configured;
     var route = window.location.pathname.match(/^\/app\/([a-z0-9._-]+)(?:\/|$)/i);
     if (route) return route[1].toLowerCase();
-    var ports = { '7778': 'indeedhub', '8337': 'archipelago-source' };
+    var ports = {
+      '7778': 'indeedhub', '8191': 'blossom', '8337': 'archipelago-source',
+      '1337': 'gashboard', '8095': 'podsteadr', '8189': 'kithmoot'
+    };
     return ports[window.location.port] || ('app-' + (window.location.port || 'dashboard'));
   }
 
@@ -45,13 +54,17 @@
   }
 
   function postToSigner(message) {
-    var origin = dashboardOrigin();
-    if (!origin) return;
     if (embedded) {
+      var origin = dashboardOrigin();
+      if (!origin) return;
       // Match the receive-side origin check and the standalone signer path.
       // A foreign/navigated parent must not receive signing inputs or native
       // rental/media capabilities merely because it embeds this app.
       window.parent.postMessage(message, origin);
+      return;
+    }
+    if (nativeTransport) {
+      nativeTransport.postMessage(JSON.stringify(message));
       return;
     }
     if (!signerFrame) createSignerFrame();
@@ -66,8 +79,8 @@
   }
 
   function setSignerVisible(visible) {
-    if (!signerFrame) return;
     signerVisible = visible;
+    if (!signerFrame) return;
     signerFrame.style.display = 'block';
     signerFrame.style.visibility = 'visible';
     signerFrame.style.pointerEvents = visible ? 'auto' : 'none';
@@ -105,7 +118,7 @@
 
   function createSignerFrame() {
     var origin = dashboardOrigin();
-    if (!origin || embedded || signerFrame) return;
+    if (!origin || embedded || nativeTransport || signerFrame) return;
     signerFrame = document.createElement('iframe');
     signerFrame.id = 'archipelago-nostr-signer';
     signerFrame.title = 'Archipelago Nostr signer';
@@ -336,9 +349,9 @@
     return selectedIdentity && Object.assign({}, selectedIdentity);
   }
 
-  window.addEventListener('message', function (e) {
+  function onSignerMessage(e, fromNative) {
     var trustedOrigin = dashboardOrigin();
-    var validSource = trustedOrigin && (embedded
+    var validSource = fromNative ? !!nativeTransport : trustedOrigin && (embedded
       ? e.source === window.parent && e.origin === trustedOrigin
       : signerFrame && e.source === signerFrame.contentWindow && e.origin === trustedOrigin);
     if (!validSource || !e.data) return;
@@ -401,7 +414,17 @@
     if (!handler) return;
     delete pending[e.data.id];
     e.data.error ? handler.reject(new Error(e.data.error)) : handler.resolve(e.data.result);
-  });
+  }
+  window.addEventListener('message', function (e) { onSignerMessage(e, false); });
+  if (nativeTransport) {
+    nativeTransport.onmessage = function (event) {
+      if (!event || typeof event.data !== 'string' || event.data.length > 131072) return;
+      var data;
+      try { data = JSON.parse(event.data); } catch (_) { return; }
+      if (!data || typeof data !== 'object' || Array.isArray(data)) return;
+      onSignerMessage({ data: data }, true);
+    };
+  }
 
   window.nostr = {
     getPublicKey: getPublicKey,
@@ -604,7 +627,7 @@
   // Only identity-aware apps open the chooser eagerly. The provider is also
   // injected into several ordinary app proxies; those stay untouched unless
   // they actually invoke a NIP-07 method, which lazily creates the broker.
-  if (!embedded && ['indeedhub', 'nostrudel', 'archipelago-source'].indexOf(inferAppId()) !== -1) {
+  if (!embedded && !nativeTransport && ['indeedhub', 'nostrudel', 'archipelago-source'].indexOf(inferAppId()) !== -1) {
     createSignerFrame();
   }
 
