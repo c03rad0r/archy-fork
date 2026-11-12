@@ -26,7 +26,9 @@
 
 use super::telemetry::{self, FallbackReason};
 use anyhow::{Context, Result};
+use std::collections::VecDeque;
 use std::net::{IpAddr, Ipv6Addr};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use tokio::net::UdpSocket;
 
@@ -171,11 +173,41 @@ fn delivery_redirect_policy(single: bool) -> reqwest::redirect::Policy {
 }
 
 fn client_with_delivery_policy(timeout: Duration, single: bool) -> reqwest::Client {
+    // Catalog/preview requests reuse TCP connections across calls.
+    // Building a client per request discarded reqwest's keep-alive pool and
+    // made every thumbnail pay for another mesh TCP handshake. Keep the
+    // single-delivery path separate, retaining its existing redirect policy.
+    if single {
+        return build_client(timeout, true);
+    }
+    static CLIENTS: OnceLock<Mutex<VecDeque<(Duration, reqwest::Client)>>> = OnceLock::new();
+    let mut clients = CLIENTS
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(index) = clients.iter().position(|(budget, _)| *budget == timeout) {
+        let entry = clients.remove(index).expect("matched client");
+        let client = entry.1.clone();
+        clients.push_back(entry);
+        return client;
+    }
+    let client = build_client(timeout, false);
+    // Callers may choose arbitrary budgets; bound retained connection pools.
+    if clients.len() == 16 {
+        clients.pop_front();
+    }
+    clients.push_back((timeout, client.clone()));
+    client
+}
+
+fn build_client(timeout: Duration, single: bool) -> reqwest::Client {
     reqwest::Client::builder()
         .no_proxy()
         .redirect(delivery_redirect_policy(single))
         .timeout(timeout)
         .connect_timeout(Duration::from_secs(8))
+        .pool_idle_timeout(Duration::from_secs(30))
+        .pool_max_idle_per_host(2)
         .user_agent("archipelago-fips/1")
         .build()
         .expect("static reqwest client config")
@@ -947,6 +979,50 @@ impl<'a> PeerRequest<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn successive_catalog_clients_reuse_the_same_tcp_connection() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/content/catalog", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            // Accept exactly once: a second fresh connection would leave the
+            // second request waiting and fail the outer timeout.
+            let (mut socket, _) = listener.accept().await.unwrap();
+            for _ in 0..2 {
+                let mut header = Vec::new();
+                while !header.ends_with(b"\r\n\r\n") {
+                    let mut byte = [0];
+                    assert_eq!(socket.read(&mut byte).await.unwrap(), 1);
+                    header.push(byte[0]);
+                    assert!(header.len() < 8192);
+                }
+                socket
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+                    .await
+                    .unwrap();
+            }
+        });
+        let result = tokio::time::timeout(Duration::from_secs(3), async {
+            for _ in 0..2 {
+                let response = client_with_timeout(Duration::from_millis(2345))
+                    .get(&url)
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(response.text().await.unwrap(), "{}");
+            }
+        })
+        .await;
+        if result.is_err() {
+            server.abort();
+        }
+        assert!(
+            result.is_ok(),
+            "second catalog call did not reuse the connection"
+        );
+        server.await.unwrap();
+    }
 
     #[test]
     fn rental_control_routes_are_exact_and_cannot_be_purchase_routes() {

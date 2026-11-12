@@ -558,7 +558,7 @@ impl RpcHandler {
             "federation.list-nodes" => self.handle_federation_list_nodes().await,
             "federation.remove-node" => self.handle_federation_remove_node(params).await,
             "federation.set-trust" => self.handle_federation_set_trust(params).await,
-            "federation.sync-state" => self.handle_federation_sync_state().await,
+            "federation.sync-state" => self.handle_federation_sync_state(params).await,
             "federation.get-state" => self.handle_federation_get_state().await,
             "federation.peer-joined" => self.handle_federation_peer_joined(params).await,
             "federation.deploy-app" => self.handle_federation_deploy_app(params).await,

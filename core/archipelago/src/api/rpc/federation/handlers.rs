@@ -13,6 +13,27 @@ use tracing::{debug, info, warn};
 
 const FEDERATION_PROTOCOL: &str = "https://archipelago.dev/protocols/federation/v1";
 
+fn select_sync_nodes(
+    mut nodes: Vec<FederatedNode>,
+    params: Option<&serde_json::Value>,
+) -> Result<Vec<FederatedNode>> {
+    if let Some(value) = params.and_then(|p| p.get("did")) {
+        let did = value
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("Invalid peer DID"))?;
+        validate_did(did)?;
+        let peer = nodes
+            .iter()
+            .find(|node| node.did == did)
+            .ok_or_else(|| anyhow::anyhow!("Not found: federation peer"))?;
+        if peer.trust_level == TrustLevel::Untrusted {
+            anyhow::bail!("Cannot sync an untrusted federation peer");
+        }
+        nodes.retain(|node| node.did == did);
+    }
+    Ok(nodes)
+}
+
 impl RpcHandler {
     /// Register a federation node with the running mesh service so it's
     /// immediately addressable as a chat target. The mesh service seeds
@@ -448,11 +469,16 @@ impl RpcHandler {
         }))
     }
 
-    /// federation.sync-state — Manually trigger state sync with all federated peers.
+    /// federation.sync-state — Sync one requested peer, or all peers when omitted.
+    /// Bump must not queue verification behind unrelated offline peers.
     pub(in crate::api::rpc) async fn handle_federation_sync_state(
         &self,
+        params: Option<serde_json::Value>,
     ) -> Result<serde_json::Value> {
-        let nodes = federation::load_nodes(&self.config.data_dir).await?;
+        let nodes = select_sync_nodes(
+            federation::load_nodes(&self.config.data_dir).await?,
+            params.as_ref(),
+        )?;
 
         if nodes.is_empty() {
             return Ok(serde_json::json!({
@@ -1538,5 +1564,53 @@ impl RpcHandler {
             serde_json::json!({ "cancelled": cancel, "rejected": !cancel, "id": id,
             "notified": delivered, "delivery_pending": notify && !delivered }),
         )
+    }
+}
+
+#[cfg(test)]
+mod sync_selection_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn peer(byte: &str, trust: &str) -> FederatedNode {
+        let key = byte.repeat(32);
+        serde_json::from_value(json!({
+            "did": identity::did_key_from_pubkey_hex(&key).unwrap(),
+            "pubkey": key, "onion": "unreachable.onion", "trust_level": trust,
+            "added_at": "2026-11-12T00:00:00Z"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn targeted_sync_excludes_unrelated_offline_peers() {
+        let target = peer("22", "observer");
+        let wanted = target.did.clone();
+        let selected = select_sync_nodes(
+            vec![peer("11", "trusted"), target, peer("33", "observer")],
+            Some(&json!({"did": wanted})),
+        )
+        .unwrap();
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].did, wanted);
+    }
+
+    #[test]
+    fn invalid_or_untrusted_target_never_falls_back_to_syncing_everyone() {
+        let denied = peer("22", "untrusted");
+        let unknown = peer("33", "observer");
+        assert!(select_sync_nodes(
+            vec![peer("11", "trusted")],
+            Some(&json!({"did":unknown.did}))
+        )
+        .is_err());
+        assert!(select_sync_nodes(vec![peer("11", "trusted")], Some(&json!({"did":42}))).is_err());
+        assert!(select_sync_nodes(vec![denied.clone()], Some(&json!({"did":denied.did}))).is_err());
+        assert_eq!(
+            select_sync_nodes(vec![peer("11", "trusted"), unknown], None)
+                .unwrap()
+                .len(),
+            2
+        );
     }
 }

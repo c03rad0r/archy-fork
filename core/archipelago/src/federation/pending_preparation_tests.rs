@@ -96,7 +96,7 @@ fn mint_input() -> MintInput {
         fips_npub: None,
     }
 }
-async fn mint(dir: &Path, row_id: String, input: MintInput) -> Result<String> {
+async fn mint(dir: &Path, row_id: String, input: MintInput) -> anyhow::Result<String> {
     let decision = std::sync::Arc::new(outbound_decision_guard().await);
     protected_owner::mint_invitation(dir, row_id, input, decision).await
 }
