@@ -491,6 +491,7 @@
         </div>
       </Transition>
     </Teleport>
+    <BetaFundsWarningModal :show="showFundsNotice" @continue="continueToPaymentChoices" @leave="leavePaymentChoices" />
   </div>
 </template>
 
@@ -511,6 +512,8 @@ import type { FileBrowserItem } from '@/api/filebrowser-client'
 import { vScrollFade } from '@/directives/scrollFade'
 import BackButton from '@/components/BackButton.vue'
 import PaymentButtonProgress from '@/components/PaymentButtonProgress.vue'
+import BetaFundsWarningModal from '@/components/BetaFundsWarningModal.vue'
+import { useBetaFundsNotice } from '@/composables/useBetaFundsNotice'
 
 const props = defineProps<{
   peerId?: string
@@ -725,6 +728,19 @@ async function saveOwned(item: CatalogItem) {
 // wallet (instant), or a Lightning invoice drawn on the SELLER's node that
 // they can pay from any external wallet by scanning a QR.
 const payItem = ref<CatalogItem | null>(null)
+const fundsNotice = useBetaFundsNotice()
+const showFundsNotice = ref(false)
+const pendingPayItem = ref<CatalogItem | null>(null)
+function leavePaymentChoices() {
+  showFundsNotice.value = false
+  pendingPayItem.value = null
+}
+function continueToPaymentChoices() {
+  const item = pendingPayItem.value
+  fundsNotice.acknowledge()
+  leavePaymentChoices()
+  if (item) openPayModal(item)
+}
 const paymentGeneration = ref(0)
 const paymentOperations = usePeerPaymentOperations(() => {
   const peer = props.peerId || currentPeer.value?.onion
@@ -1317,6 +1333,11 @@ async function downloadFile(item: CatalogItem) {
 }
 
 function openPayModal(item: CatalogItem) {
+  if (!fundsNotice.acknowledged.value) {
+    pendingPayItem.value = item
+    showFundsNotice.value = true
+    return
+  }
   paymentOperations.releaseExternalQuote()
   if (paymentResumeTimer) { clearTimeout(paymentResumeTimer); paymentResumeTimer = null }
   savedCashuPayment.value = false

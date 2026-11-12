@@ -7,6 +7,7 @@ import { rpcClient } from '@/api/rpc-client'
 
 vi.mock('vue-router', () => ({
   RouterLink: { template: '<a><slot /></a>' },
+  useRoute: () => ({ fullPath: '/dashboard/cloud/peers/peer.onion' }),
   useRouter: () => ({ push: vi.fn() }),
 }))
 

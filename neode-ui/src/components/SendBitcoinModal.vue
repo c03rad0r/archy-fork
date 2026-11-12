@@ -1,5 +1,5 @@
 <template>
-  <BaseModal :show="show" :title="t('web5.sendBitcoinTitle')" max-width="max-w-2xl" content-class="max-h-[90vh] overflow-y-auto" @close="close">
+  <BaseModal :show="sendAllowed" :title="t('web5.sendBitcoinTitle')" max-width="max-w-2xl" content-class="max-h-[90vh] overflow-y-auto" @close="close">
         <!-- ============ SUCCESS PANE — the payment's moment, not a footnote ============ -->
         <template v-if="successInfo">
           <PaymentSuccessPane
@@ -204,6 +204,7 @@
         </div>
         </template>
   </BaseModal>
+  <BetaFundsWarningModal :show="show && !fundsNotice.acknowledged.value" @continue="fundsNotice.acknowledge" @leave="close" />
 </template>
 
 <script setup lang="ts">
@@ -213,11 +214,15 @@ import { rpcClient } from '@/api/rpc-client'
 import { useLightningRequired } from '@/composables/useLightningRequired'
 import BaseModal from '@/components/BaseModal.vue'
 import PaymentSuccessPane, { type SuccessRow } from '@/components/PaymentSuccessPane.vue'
+import BetaFundsWarningModal from '@/components/BetaFundsWarningModal.vue'
+import { useBetaFundsNotice } from '@/composables/useBetaFundsNotice'
 
 const { t } = useI18n()
 const lightning = useLightningRequired()
 
 const props = defineProps<{ show: boolean }>()
+const fundsNotice = useBetaFundsNotice()
+const sendAllowed = computed(() => props.show && fundsNotice.acknowledged.value)
 const emit = defineEmits<{ close: []; sent: []; scan: [] }>()
 
 // 'auto' remains in the type for the effectiveMethod logic but is no longer
@@ -327,7 +332,7 @@ watch(sendMethod, (m) => {
 // Every open starts from a blank slate. Stale state from the previous send —
 // destination, amount, and above all an armed "send all funds" toggle — is
 // dangerous to inherit invisibly (operator feedback 2026-08-05).
-watch(() => props.show, (shown) => {
+watch(sendAllowed, (shown) => {
   if (!shown) return
   sendMethod.value = 'lightning'
   amountUnit.value = 'sats'

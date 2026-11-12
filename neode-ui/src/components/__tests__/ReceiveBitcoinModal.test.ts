@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import ReceiveBitcoinModal from '../ReceiveBitcoinModal.vue'
 import EcashSeedBackup from '../EcashSeedBackup.vue'
 import { rpcClient } from '@/api/rpc-client'
+import { BETA_FUNDS_NOTICE_KEY } from '@/composables/useBetaFundsNotice'
 
 vi.mock('vue-router', () => ({
   useRoute: () => ({ fullPath: '/dashboard' }),
@@ -31,6 +32,7 @@ vi.mock('@/composables/useLightningRequired', () => ({
 beforeEach(() => {
   vi.useRealTimers()
   vi.clearAllMocks()
+  localStorage.setItem(BETA_FUNDS_NOTICE_KEY, 'acknowledged')
   document.body.innerHTML = ''
 })
 

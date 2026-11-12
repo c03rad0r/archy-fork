@@ -1,5 +1,5 @@
 <template>
-  <BaseModal :manage-history="manageHistory !== false" :show="show && !receiveSuccess" :title="t('web5.receiveBitcoinTitle')" max-width="max-w-2xl" content-class="max-h-[90vh] overflow-y-auto" @close="close">
+  <BaseModal :manage-history="manageHistory !== false" :show="receiveAllowed && !receiveSuccess" :title="t('web5.receiveBitcoinTitle')" max-width="max-w-2xl" content-class="max-h-[90vh] overflow-y-auto" @close="close">
         <!-- Method tabs -->
         <div class="flex gap-1 mb-4 p-1 bg-white/5 rounded-lg">
           <button
@@ -112,7 +112,7 @@
        payment moment. It is not an inline status inside the receive form. -->
   <BaseModal
     :manage-history="manageHistory !== false"
-    :show="show && !!receiveSuccess"
+    :show="receiveAllowed && !!receiveSuccess"
     title="Payment received"
     max-width="max-w-2xl"
     content-class="max-h-[90vh] overflow-y-auto"
@@ -130,10 +130,11 @@
       @done="close"
     />
   </BaseModal>
+  <BetaFundsWarningModal :show="show && !fundsNotice.acknowledged.value" @continue="fundsNotice.acknowledge" @leave="close" />
 </template>
 
 <script setup lang="ts">
-import { ref, nextTick, watch, onUnmounted } from 'vue'
+import { ref, computed, nextTick, watch, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { rpcClient } from '@/api/rpc-client'
 import BaseModal from '@/components/BaseModal.vue'
@@ -142,6 +143,8 @@ import EcashSeedBackup from '@/components/EcashSeedBackup.vue'
 import PaymentSuccessPane, { type SuccessRow } from '@/components/PaymentSuccessPane.vue'
 import { explainReceiveAddressFailure } from '@/utils/bitcoinReceive'
 import { useLightningRequired } from '@/composables/useLightningRequired'
+import { useBetaFundsNotice } from '@/composables/useBetaFundsNotice'
+import BetaFundsWarningModal from '@/components/BetaFundsWarningModal.vue'
 
 const { t } = useI18n()
 const lightning = useLightningRequired()
@@ -156,8 +159,10 @@ const props = defineProps<{
   autoGenerate?: boolean
 }>()
 const emit = defineEmits<{ close: []; received: []; scan: [] }>()
+const fundsNotice = useBetaFundsNotice()
+const receiveAllowed = computed(() => props.show && fundsNotice.acknowledged.value)
 
-watch(() => props.show, (open) => {
+watch(receiveAllowed, (open) => {
   if (!open) {
     stopWatchingPayment()
     stopWatchingInvoice()
@@ -288,7 +293,7 @@ function startLnClaimPoll() {
 
 async function pollLnClaims() {
   if (lnClaimInFlight) return
-  if (!props.show || !lnAddress.value) {
+  if (!receiveAllowed.value || !lnAddress.value) {
     stopLnClaimPoll()
     return
   }
@@ -309,7 +314,7 @@ async function pollLnClaims() {
     })
     // The user may have closed the modal while the relay fetch was in flight.
     // Do not resurrect its status or emit a stale received event afterward.
-    if (!props.show || !lnAddress.value) return
+    if (!receiveAllowed.value || !lnAddress.value) return
     const receiptId = res?.receipt_id || 0
     const isNewReceipt = receiptId > 0 && receiptId !== lastLnReceiptId.value
     const receiptAt = res?.receipt_at || 0
@@ -345,7 +350,7 @@ async function pollLnClaims() {
 onUnmounted(stopLnClaimPoll)
 
 // Fetch the address the first time the operator opens the ecash tab.
-watch([receiveMethod, () => props.show], ([m, open]) => {
+watch([receiveMethod, receiveAllowed], ([m, open]) => {
   if (m === 'ecash' && open) {
     lnWatchStartedAt.value = Math.floor(Date.now() / 1000)
     void loadLnAddress()
@@ -374,7 +379,7 @@ function startWatchingPayment() {
 }
 
 async function checkForPayment() {
-  if (!props.show || !onchainAddress.value) {
+  if (!receiveAllowed.value || !onchainAddress.value) {
     stopWatchingPayment()
     return
   }
@@ -436,7 +441,7 @@ function startWatchingInvoice() {
 }
 
 async function checkInvoice() {
-  if (!props.show || !invoiceRHash.value) {
+  if (!receiveAllowed.value || !invoiceRHash.value) {
     stopWatchingInvoice()
     return
   }

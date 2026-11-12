@@ -4,8 +4,10 @@ import { keepCashuAttempt, readCashuAttempt, EXPIRED_CASHU_QUOTE_NATIVE, type Ca
 import { createPinia } from 'pinia'
 import PeerFiles from '../PeerFiles.vue'
 import { rpcClient } from '@/api/rpc-client'
+import { BETA_FUNDS_NOTICE_KEY } from '@/composables/useBetaFundsNotice'
 vi.mock('vue-router', () => ({
   RouterLink: { template: '<a><slot /></a>' },
+  useRoute: () => ({ fullPath: '/dashboard/cloud/peers/peer.onion' }),
   useRouter: () => ({ push: vi.fn() }),
 }))
 vi.mock('@/api/rpc-client', () => ({ rpcClient: { call: vi.fn(), federationListNodes: vi.fn(), payLightningInvoice: vi.fn() } }))
@@ -29,7 +31,7 @@ async function open() {
   return { wrapper, vm }
 }
 beforeEach(() => {
-  localStorage.clear(); vi.clearAllMocks()
+  localStorage.clear(); localStorage.setItem(BETA_FUNDS_NOTICE_KEY, 'acknowledged'); vi.clearAllMocks()
   vi.mocked(rpcClient.federationListNodes).mockResolvedValue({ nodes: [] } as never)
   vi.mocked(rpcClient.call).mockImplementation(async ({ method }) => {
     if (method === 'content.purchase') return cashuQuoteFixture
@@ -40,6 +42,24 @@ beforeEach(() => {
   })
   nativePay.mockReset().mockResolvedValue({ status: 'succeeded' } as never)
   download.mockReset().mockResolvedValue({error:'Original payment is unresolved'})
+})
+describe('first paid Cloud file action', () => {
+  it('shows the beta notice before opening payment choices or requesting a quote', async () => {
+    localStorage.removeItem(BETA_FUNDS_NOTICE_KEY)
+    const wrapper = mount(PeerFiles, { props: { peerId: 'peer.onion' }, global: { plugins: [createPinia()], stubs: { Teleport: true } } })
+    await flushPromises()
+    const vm = (wrapper.vm as any).$.setupState
+    vm.openPayModal(item)
+    await flushPromises()
+    expect(vm.showFundsNotice).toBe(true)
+    expect(vm.payItem).toBeNull()
+    expect(vi.mocked(rpcClient.call).mock.calls.some(([request]) =>
+      ['content.purchase', 'content.invoice-create', 'content.invoice-pay', 'content.onchain-expose', 'content.onchain-pay'].includes(request.method),
+    )).toBe(false)
+    vm.leavePaymentChoices()
+    expect(localStorage.getItem(BETA_FUNDS_NOTICE_KEY)).toBeNull()
+    wrapper.unmount()
+  })
 })
 describe('Lightning file delivery recovery', () => {
   it('keeps the QR Copy and payment actions reachable in one modal scrollport', async () => {

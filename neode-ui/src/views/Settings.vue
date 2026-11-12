@@ -24,6 +24,8 @@ import SshOverMeshCard from '@/views/settings/SshOverMeshCard.vue'
 import WebhookSection from '@/views/settings/WebhookSection.vue'
 import SystemDangerZone from '@/views/settings/SystemDangerZone.vue'
 import BetaFeedbackReview from '@/components/BetaFeedbackReview.vue'
+import BetaFundsWarningModal from '@/components/BetaFundsWarningModal.vue'
+import { useBetaFundsNotice } from '@/composables/useBetaFundsNotice'
 const route = useRoute()
 const router = useRouter()
 const store = useAppStore()
@@ -31,6 +33,18 @@ const activeTab = computed(() => settingsTab(route.query.tab))
 const searchQuery = ref('')
 const searchResults = computed(() => searchSettings(searchQuery.value))
 const feedbackOpen = ref(false)
+const fundsNoticeOpen = ref(false)
+const fundsNotice = useBetaFundsNotice()
+const fundsNoticeTrigger = ref<HTMLButtonElement | null>(null)
+async function closeFundsNotice() {
+  fundsNoticeOpen.value = false
+  await nextTick()
+  fundsNoticeTrigger.value?.focus()
+}
+function acknowledgeFundsNotice() {
+  fundsNotice.acknowledge()
+  void closeFundsNotice()
+}
 const feedbackTrigger = ref<HTMLButtonElement | null>(null)
 const feedbackOverlay = ref<HTMLElement | null>(null)
 async function openFeedback() {
@@ -70,7 +84,10 @@ async function openSearchResult(result: SettingsSearchEntry) {
 const stickyHeaderRef = ref<HTMLElement | null>(null)
 const { contentUnderHeader } = useStickyAppsHeader(stickyHeaderRef)
 watch(activeTab, () => {
-  if (activeTab.value !== 'help') feedbackOpen.value = false
+  if (activeTab.value !== 'help') {
+    feedbackOpen.value = false
+    fundsNoticeOpen.value = false
+  }
 })
 async function logout() {
   try { await store.logout() } finally { await router.push('/login') }
@@ -130,6 +147,11 @@ async function logout() {
         <p class="mt-2 text-sm text-white/70">Describe a beta issue and review the private report before sharing it. Diagnostics and screenshots are never sent automatically.</p>
         <button ref="feedbackTrigger" data-testid="settings-send-beta-feedback" type="button" class="glass-button mt-4 rounded-lg px-5 py-3" @click="openFeedback">Send beta feedback</button>
       </div>
+      <div id="settings-beta-funds" tabindex="-1" class="settings-search-target glass-card p-5 sm:p-6">
+        <h2 class="text-lg font-semibold">Beta funds notice</h2>
+        <p class="mt-2 text-sm text-white/70">Review the notice shown before your first wallet funding or send action in this browser.</p>
+        <button ref="fundsNoticeTrigger" type="button" class="glass-button mt-4 rounded-lg px-5 py-3" @click="fundsNoticeOpen = true">Review funds notice</button>
+      </div>
     </section>
 
     </div>
@@ -141,6 +163,7 @@ async function logout() {
         <div class="feedback-dialog-shell"><BetaFeedbackReview id="settings-feedback-dialog" :open="feedbackOpen" @close="closeFeedback" /></div>
       </div>
     </Teleport>
+    <BetaFundsWarningModal :show="fundsNoticeOpen" revisit @continue="acknowledgeFundsNotice" @leave="closeFundsNotice" />
   </div>
 </template>
 

@@ -2,6 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import SendBitcoinModal from '../SendBitcoinModal.vue'
 import { rpcClient } from '@/api/rpc-client'
+import { BETA_FUNDS_NOTICE_KEY } from '@/composables/useBetaFundsNotice'
 
 vi.mock('@/api/rpc-client', () => ({ rpcClient: { call: vi.fn() } }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (s: string) => s }) }))
@@ -9,6 +10,7 @@ vi.mock('@/composables/useLightningRequired', () => ({ useLightningRequired: () 
 
 beforeEach(() => {
   vi.clearAllMocks()
+  localStorage.setItem(BETA_FUNDS_NOTICE_KEY, 'acknowledged')
   vi.mocked(rpcClient.call).mockImplementation(async ({ method }) => {
     if (method === 'lnd.getinfo') return { balance_sats: 100000 } as never
     if (method === 'lnd.estimatefee') return { fee_sat: 500, sat_per_vbyte: 3 } as never
