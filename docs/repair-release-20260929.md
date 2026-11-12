@@ -2,7 +2,8 @@
 
 **Status: 1.8.21 PUBLISHED — see the completion record at the end.**
 
-The next release is tracked in [the current execution checklist](next-release-20260930.md).
+The subsequent 1.8.22 release is complete; see its
+[acceptance record](release-1.8.22-acceptance.md).
 The dated entries below preserve the investigation history.
 
 User requires all tasks completed and tested on the development box before the
