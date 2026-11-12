@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, nextTick } from 'vue'
+import { computed, ref, nextTick, watch } from 'vue'
 import { useRoute, useRouter, RouterLink } from 'vue-router'
 import { useAppStore } from '@/stores/app'
 import { useStickyAppsHeader } from '@/composables/useStickyAppsHeader'
