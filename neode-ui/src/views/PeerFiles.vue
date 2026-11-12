@@ -2196,8 +2196,8 @@ defineExpose({ loadCatalog })
   min-width: 0;
 }
 .payment-qr-footer {
-  position: sticky;
-  bottom: 0;
+  /* Keep Copy above the actions in the same scrollport at short mobile heights. */
+  position: static;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr) minmax(0, 1fr);
   margin: 0.75rem -1.25rem -1.25rem;
   padding: 0.5rem 1.25rem calc(0.5rem + env(safe-area-inset-bottom));
