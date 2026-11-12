@@ -29,6 +29,7 @@ impl RpcHandler {
         fee_limit: Option<u64>,
         maximum: u64,
         consent: Option<PurchaseConsent>,
+        renewal_from_operation_id: Option<String>,
     ) -> Result<Value> {
         anyhow::ensure!(
             !external || (consent.is_none() && fee_limit.is_none()),
@@ -164,6 +165,7 @@ impl RpcHandler {
                     "create"
                 },
                 Some(selection.clone()),
+                renewal_from_operation_id.clone(),
             )
             .await?;
         let id = state["operation_id"]
@@ -209,6 +211,7 @@ impl RpcHandler {
                     Some(params.clone()),
                     "prepare",
                     Some(selection.clone()),
+                    renewal_from_operation_id.clone(),
                 )
                 .await?;
             record = Journal::read_existing(data, &id)?.context("Original quote missing")?;
@@ -243,8 +246,13 @@ impl RpcHandler {
             );
         }
         params["plan_sha256"] = json!(hash);
-        self.handle_onchain_operation_bound(Some(params), "pay", Some(selection))
-            .await?;
+        self.handle_onchain_operation_bound(
+            Some(params),
+            "pay",
+            Some(selection),
+            renewal_from_operation_id,
+        )
+        .await?;
         Ok(
             json!({"state":"onchain_pending","rail":"onchain","operation_id":id,"network":state["network"],"price_sats":expected.price_sats}),
         )

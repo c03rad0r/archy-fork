@@ -1,4 +1,3 @@
-mod feedback;
 mod analytics;
 mod appgate;
 mod ark;
@@ -16,6 +15,7 @@ mod dispatcher;
 mod dwn;
 mod federation;
 mod fedimint;
+mod feedback;
 mod film;
 mod fips;
 mod handshake;
@@ -30,6 +30,7 @@ mod onchain_rental;
 mod playback;
 mod purchase;
 mod reauth;
+mod rental_renewal;
 // pub(crate): 13-10's `assistant::backends::select_backend` reuses
 // `mesh::assistant::detect_ollama()` (D-04) rather than re-probing —
 // matches the existing `pub(crate) mod bitcoin_relay;`/`pub(crate) mod

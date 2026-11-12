@@ -39,6 +39,7 @@ impl RpcHandler {
         fee_limit_sats: u64,
         max_wallet_debit: u64,
         consent: Option<PurchaseConsent>,
+        renewal_from_operation_id: Option<String>,
     ) -> Result<serde_json::Value> {
         anyhow::ensure!(
             !external || (fee_limit_sats == 0 && consent.is_none()),
@@ -107,28 +108,34 @@ impl RpcHandler {
             max_wallet_debit >= debit || settled_original_lookup,
             "Explicit maximum wallet debit required"
         );
-        // Displaying an external invoice cannot debit this node. Retain any
-        // earlier on-chain receive request independently so the customer can
-        // switch QR methods without cancellation or a status preflight.
-        if !external {
-            self.ensure_onchain_allows_other_rail(
+        let renewal = self
+            .verify_cross_rail_renewal(
+                &publication,
                 &buyer,
                 &expected.seller_did,
                 &expected.content_id,
+                "lightning",
+                renew_expired,
+                renewal_from_operation_id.as_deref(),
             )
             .await?;
-        }
-        {
-            let cashu = crate::content_purchase::Journal::open(data).await?;
-            anyhow::ensure!(
-                cashu
-                    .find_buyers(&buyer, &expected.seller_did, &expected.content_id)
-                    .await?
-                    .iter()
-                    .all(|r| r.phase == crate::content_purchase::BuyerPhase::Cancelled),
-                "Recover the original Cashu purchase; no rail switch"
-            );
-        }
+        // A different-rail renewal requires the exact settled operation and
+        // seller-confirmed expiry. Unresolved operations still block payment.
+        self.ensure_onchain_allows_rental_switch(
+            &buyer,
+            &expected.seller_did,
+            &expected.content_id,
+            &publication,
+            renewal.as_ref(),
+        )?;
+        self.ensure_cashu_allows_rental_switch(
+            &buyer,
+            &expected.seller_did,
+            &expected.content_id,
+            &publication,
+            renewal.as_ref(),
+        )
+        .await?;
         if renew_expired {
             let candidate = {
                 let journal = Journal::open(data).await?;

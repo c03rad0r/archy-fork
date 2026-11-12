@@ -209,9 +209,11 @@ impl RpcHandler {
         // Retain each rail's operation independently; switching checkout tabs
         // must not require cancellation/settlement of another receive request.
         let external_cloud_quote = !params.content_id.starts_with("registered_")
-            && params.external_exposure && matches!(action, "create" | "status");
+            && params.external_exposure
+            && matches!(action, "create" | "status");
         if !external_cloud_quote
-            && (matches!(action, "create" | "pay" | "retry") || params.external_exposure) {
+            && (matches!(action, "create" | "pay" | "retry") || params.external_exposure)
+        {
             self.ensure_onchain_allows_other_rail(&buyer, &peer.did, &params.content_id)
                 .await?;
             let cashu = crate::content_purchase::Journal::open(&self.config.data_dir).await?;
@@ -498,7 +500,67 @@ impl RpcHandler {
             }
         }
         drop(journal);
-        self.ensure_invoice_allows_other_rail(buyer, seller, content).await
+        self.ensure_invoice_allows_other_rail(buyer, seller, content)
+            .await
+    }
+
+    /// An externally displayed invoice is a retained receive request, not a
+    /// native send. An explicit alternate signed rental method may proceed
+    /// under the cross-rail admission lock without polling the old invoice.
+    /// Keep the original invoice and operation for later payment recovery.
+    pub(super) async fn ensure_invoice_allows_rental_switch(
+        &self,
+        buyer: &str,
+        seller: &str,
+        content: &str,
+        publication: &crate::native_rental_checkout::Publication,
+        renewal: Option<&super::rental_renewal::VerifiedExpiredRental>,
+    ) -> Result<()> {
+        let journal = Journal::open(&self.config.data_dir).await?;
+        if let Some(record) = journal.buyer_for(buyer, seller, content)? {
+            let selected = journal.checkout_buyer(&record.binding.id)?;
+            let authority = journal.buyer_rental_authority(&record.binding)?;
+            let verified_expired = renewal.is_some_and(|proof| {
+                proof.matches(
+                    "lightning",
+                    &record.binding.id,
+                    buyer,
+                    seller,
+                    content,
+                    publication,
+                ) && selected.as_ref().is_some_and(|selection| {
+                    selection.publication == *publication && selection.binding == record.binding
+                }) && record.last.as_ref().is_some_and(|status| {
+                    status.binding == record.binding && status.state == Phase::Settled
+                }) && authority.is_some()
+            });
+            if verified_expired {
+                return Ok(());
+            }
+            let receive_only = selected.as_ref().is_some_and(|selection| {
+                selection.external
+                    && selection.publication == *publication
+                    && selection.binding == record.binding
+            }) && record.binding.rental.is_some()
+                && record.external_exposure
+                && !record.native_dispatched
+                && !record.native_retired
+                && record.native_replacement.is_none()
+                && record.native_result.is_none()
+                && record.last.as_ref().is_some_and(|status| {
+                    status.binding == record.binding
+                        && status.state == Phase::Issued
+                        && !status.can_switch_method
+                        && status.source.is_none()
+                })
+                && authority.is_none();
+            if receive_only {
+                return Ok(());
+            }
+        }
+        drop(journal);
+        self.ensure_invoice_allows_other_rail(buyer, seller, content)
+            .await
     }
 
     /// Caller holds content_payment_admission before entering any rail journal.
