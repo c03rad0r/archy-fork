@@ -155,25 +155,32 @@ python3 scripts/check-app-catalog-drift.py --release --strict
 
 `scripts/generate-app-catalog.py` requires Python with PyYAML installed.
 
-## Documentation map
+## New Developer Reading List
 
-The full, grouped index lives at **[docs/README.md](docs/README.md)**. The most
-common entry points:
+Start here, in order:
 
-| Doc | Purpose |
-|-----|---------|
-| [Architecture](docs/architecture.md) ([visual guide](docs/architecture.html)) | Current system layers and source map |
-| [Developer Guide](docs/developer-guide.md) | Local setup, code workflow, testing |
-| [API Reference](docs/api-reference.md) | JSON-RPC API overview |
-| [App Developer Guide](docs/app-developer-guide.md) | How to package and test apps |
-| [App Manifest Spec](docs/app-manifest-spec.md) | Manifest schema and validation rules |
-| [Nostr Git Source Hosting Plan](docs/nostr-git-source-hosting.md) | ngit/NIP-34 contribution workflow and maintainer model |
-| [Apps README](apps/README.md) | Packaged app catalog overview |
-| [Image Recipe](image-recipe/README.md) | Bootable image build flow |
-| [OS updates](docs/os-updates.md) | Application and protected OS update boundaries |
-| [Release & Testing](Release%20%26%20Testing/README.md) | Current release scope, evidence levels, open gates |
-| [Roadmap](docs/ROADMAP.md) | Public direction, not an execution status |
-| [Archive](docs/archive/) | Historical plans, audits, and handoffs |
+1. This README for the product, source tree and published release distinction.
+2. [Documentation index](docs/README.md) for a task-based map.
+3. [Working rules](AGENTS.md) and [contribution guide](CONTRIBUTING.md) for
+   safe checks and the canonical ngit workflow.
+4. [Developer guide](docs/developer-guide.md) for local setup and the source map.
+5. [OS architecture](docs/architecture.md) and its [visual HTML guide](docs/architecture.html)
+   for system layers, trust and update boundaries.
+6. [Release & Testing](Release%20%26%20Testing/README.md) for current scope and
+   the evidence required before calling a build accepted.
+
+Then read the documents for the area you are changing:
+
+| Area | Guides |
+| --- | --- |
+| Backend and API | [API reference](docs/api-reference.md) · [container lifecycle](docs/container-lifecycle.md) |
+| App packaging | [App developer guide](docs/app-developer-guide.md) · [manifest spec](docs/app-manifest-spec.md) · [Quadlet compilation](docs/quadlet-compilation.md) · [secrets](docs/secrets.md) · [catalog distribution](docs/registry-manifest-design.md) · [packaged apps](apps/README.md) |
+| Installer and OS updates | [Image recipe](image-recipe/README.md) · [OS updates](docs/os-updates.md) · [protected updater contract](docs/OS-OTA-CONTRACT-20261103.md) |
+| Network and security | [Nostr Git workflow](docs/nostr-git-source-hosting.md) · [multi-node architecture](docs/multi-node-architecture.md) · [external access and websites](docs/external-access-and-websites.md) · [security policy](SECURITY.md) |
+
+The [roadmap](docs/ROADMAP.md) describes direction. The
+[documentation index](docs/README.md) links to dated designs and historical
+evidence when you need them; those records do not replace current acceptance.
 
 ## Contributing
 
