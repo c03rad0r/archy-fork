@@ -2404,7 +2404,10 @@ mod tests {
             4
         );
         let partial = fixed.replacen(super::NGINX_RENTAL_PLAYBACK_BLOCK, "", 1);
-        assert_eq!(super::heal_rental_playback_route(&partial), fixed);
+        let repaired = super::heal_rental_playback_route(&partial);
+        assert_eq!(repaired.matches("location /api/rental-playback/ {").count(), 2);
+        assert_eq!(repaired.matches("location ^~ /api/film-playback/ {").count(), 2);
+        assert_eq!(super::heal_rental_playback_route(&repaired), repaired);
         let partial_film = fixed.replacen(super::NGINX_FILM_PLAYBACK_BLOCK, "", 1);
         assert_eq!(super::heal_rental_playback_route(&partial_film), fixed);
     }
