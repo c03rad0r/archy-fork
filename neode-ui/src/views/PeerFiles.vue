@@ -429,16 +429,14 @@
                   </svg>
                   <PaymentButtonProgress label="Preparing your address…" />
                 </div>
-                <div v-else-if="onchainData">
+                <template v-else-if="onchainData">
                   <div v-if="onchainQr" class="payment-qr-graphic bg-white rounded-xl p-3 inline-block my-5">
                     <img :src="onchainQr" alt="On-chain payment QR" class="w-48 h-48" />
                   </div>
-                  <div class="rounded-xl border border-white/10 p-3 text-left">
-                    <p class="text-xs uppercase tracking-wider text-white/45">Bitcoin address</p>
-                    <code class="mt-2 block break-all font-mono text-sm text-white/75">{{ onchainData.address }}</code>
-                    <button class="mt-2 min-h-11 text-sm text-orange-300" @click="copyOnchain">{{ onchainCopied ? 'Copied' : 'Copy' }}</button>
-                  </div>
-                </div>
+                  <p class="mt-2 text-left text-xs uppercase tracking-wider text-white/45">Bitcoin address</p>
+                  <code class="mt-2 block break-all text-left font-mono text-sm text-white/75">{{ onchainData.address }}</code>
+                  <button class="mt-2 block min-h-11 text-left text-sm text-orange-300" @click="copyOnchain">{{ onchainCopied ? 'Copied' : 'Copy' }}</button>
+                </template>
                 <p v-if="onchainError" class="text-sm text-red-400 mt-3">{{ onchainError }}</p>
               </div>
 
@@ -454,20 +452,18 @@
                   </svg>
                   <PaymentButtonProgress label="Preparing your invoice…" />
                 </div>
-                <div v-else-if="invoiceData">
+                <template v-else-if="invoiceData">
                   <div v-if="invoiceQr" class="payment-qr-graphic bg-white rounded-xl p-3 inline-block my-5">
                     <img :src="invoiceQr" alt="Lightning invoice QR" class="w-48 h-48" />
                   </div>
-                  <div class="rounded-xl border border-white/10 p-3 text-left">
-                    <p class="text-xs uppercase tracking-wider text-white/45">Lightning invoice</p>
-                    <div class="mt-2 flex min-w-0 items-center gap-2">
-                      <code class="min-w-0 flex-1 truncate font-mono text-sm text-white/75" :title="invoiceExpanded ? undefined : 'Expand to read the full invoice'">{{ invoiceData.bolt11 }}</code>
-                      <button type="button" class="min-h-11 shrink-0 text-sm text-orange-300" @click="copyInvoice">{{ invoiceCopied ? 'Copied' : 'Copy' }}</button>
-                    </div>
-                    <button type="button" class="mt-1 min-h-11 text-xs text-white/60" :aria-expanded="invoiceExpanded" aria-controls="payment-full-invoice" @click="invoiceExpanded = !invoiceExpanded">{{ invoiceExpanded ? 'Hide full invoice' : 'Show full invoice' }}</button>
-                    <code v-if="invoiceExpanded" id="payment-full-invoice" class="mt-1 block break-all font-mono text-[11px] leading-4 text-white/75">{{ invoiceData.bolt11 }}</code>
+                  <p class="mt-2 text-left text-xs uppercase tracking-wider text-white/45">Lightning invoice</p>
+                  <div class="mt-2 flex min-w-0 items-center gap-2">
+                    <code class="min-w-0 flex-1 truncate text-left font-mono text-sm text-white/75" :title="invoiceExpanded ? undefined : 'Expand to read the full invoice'">{{ invoiceData.bolt11 }}</code>
+                    <button type="button" class="min-h-11 shrink-0 text-sm text-orange-300" @click="copyInvoice">{{ invoiceCopied ? 'Copied' : 'Copy' }}</button>
                   </div>
-                </div>
+                  <button type="button" class="mt-1 block min-h-11 text-left text-xs text-white/60" :aria-expanded="invoiceExpanded" aria-controls="payment-full-invoice" @click="invoiceExpanded = !invoiceExpanded">{{ invoiceExpanded ? 'Hide full invoice' : 'Show full invoice' }}</button>
+                  <code v-if="invoiceExpanded" id="payment-full-invoice" class="mt-1 block break-all text-left font-mono text-[11px] leading-4 text-white/75">{{ invoiceData.bolt11 }}</code>
+                </template>
                 <p v-if="invoiceError" class="text-sm text-red-400 mt-3">{{ invoiceError }}</p>
                 <button v-if="invoiceError && !invoiceWaiting && !invoiceData" type="button" class="glass-button min-h-11 w-full mt-3 rounded-lg" :disabled="paymentActionBusy" @click="payWithInvoice">Try again</button>
               </div>

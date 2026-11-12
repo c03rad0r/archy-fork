@@ -53,6 +53,13 @@ describe('Lightning file delivery recovery', () => {
     const copy = modal.findAll('button').find(button => button.text() === 'Copy')!
     expect(modal.classes()).toContain('overflow-y-auto')
     expect(modal.find('.payment-qr-scroll').exists()).toBe(false)
+    expect(modal.find('.payment-qr-request').exists()).toBe(false)
+    expect(modal.find('.rounded-xl.border').exists()).toBe(false)
+    expect(modal.text()).toContain('ln-test')
+    expect(modal.find('button[aria-expanded="false"]').text()).toBe('Show full invoice')
+    await modal.find('button[aria-expanded="false"]').trigger('click')
+    await flushPromises()
+    expect(modal.get('button[aria-expanded="true"]').text()).toBe('Hide full invoice')
     expect(copy.element.compareDocumentPosition(footer.element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(footer.element.contains(copy.element)).toBe(false)
     expect(modal.text()).toContain('Lightning invoice')
