@@ -7,9 +7,14 @@ const state = vi.hoisted(() => ({ launcher: null as any }))
 vi.mock('@/stores/appLauncher', () => ({ useAppLauncherStore: () => state.launcher }))
 vi.mock('@/stores/uiMode', () => ({ useUIModeStore: () => ({ isEasy: false, isChat: false }) }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
+vi.mock('@/router/dashboardWarmup', () => ({ scheduleDashboardWarmup: () => vi.fn() }))
+vi.mock('@/composables/usePendingNavigation', async () => {
+  const { ref } = await import('vue')
+  return { usePendingNavigation: () => ref(null) }
+})
 vi.mock('vue-router', () => ({
   useRoute: () => ({ path: '/dashboard/discover', name: 'discover', query: {} }),
-  useRouter: () => ({ push: vi.fn() }),
+  useRouter: () => ({ push: vi.fn(), resolve: (to: any) => ({ fullPath: typeof to === 'string' ? to : `${to.path}?tab=${to.query.tab}` }) }),
   RouterLink: { template: '<a><slot /></a>' },
 }))
 

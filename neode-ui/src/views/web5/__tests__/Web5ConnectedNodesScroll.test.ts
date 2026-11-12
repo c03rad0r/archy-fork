@@ -10,6 +10,7 @@ import Web5ConnectedNodes from '../Web5ConnectedNodes.vue'
 enableAutoUnmount(afterEach)
 
 vi.mock('vue-router', () => ({
+  onBeforeRouteLeave: vi.fn(),
   useRouter: () => ({ push: vi.fn() }),
 }))
 

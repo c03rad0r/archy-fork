@@ -2,7 +2,7 @@
   <div v-scroll-fade class="cloud-files-scroll flex-1 min-h-0 overflow-y-auto">
     <div>
     <!-- Loading skeleton -->
-    <div v-if="loading" :class="viewMode === 'grid' ? 'cloud-card-grid' : 'cloud-file-list'">
+    <div v-if="loading && items.length === 0" :class="viewMode === 'grid' ? 'cloud-card-grid' : 'cloud-file-list'">
       <div
         v-for="i in 6"
         :key="i"
@@ -61,6 +61,7 @@
         @preview="$emit('preview', $event)"
       />
     </div>
+    <div v-if="loading && items.length > 0" role="status" class="py-3 text-center text-sm text-white/50">Loading more files…</div>
     </div>
   </div>
 </template>

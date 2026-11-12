@@ -60,6 +60,7 @@ export const useCloudStore = defineStore('cloud', () => {
   const pathCache = new Map<string, FileBrowserItem[]>()
   // Last-wins guard for overlapping navigations (fast folder hopping).
   let navSeq = 0
+  let navigationController: AbortController | null = null
 
   const breadcrumbs = computed(() => {
     const parts = currentPath.value.split('/').filter(Boolean)
@@ -97,21 +98,30 @@ export const useCloudStore = defineStore('cloud', () => {
 
   async function navigate(path: string): Promise<void> {
     const seq = ++navSeq
+    navigationController?.abort()
+    navigationController = new AbortController()
+    const { signal } = navigationController
     uploadAllowed.value = !path.startsWith('/@sources/')
     const apply = (p: string, result: FileBrowserItem[]) => {
       if (seq !== navSeq) return // a newer navigation superseded this one
+      pathCache.delete(p)
       pathCache.set(p, result)
+      if (pathCache.size > 50) pathCache.delete(pathCache.keys().next().value!)
       items.value = result
       currentPath.value = p
     }
     // Stale-while-revalidate: show the cached listing for this path
     // immediately (no spinner), then refresh it underneath.
     const cached = pathCache.get(path)
+    loading.value = true
     if (cached) {
+      pathCache.delete(path)
+      pathCache.set(path, cached)
       items.value = cached
       currentPath.value = path
     } else {
-      loading.value = true
+      items.value = []
+      currentPath.value = path
     }
     error.value = null
     try {
@@ -119,6 +129,7 @@ export const useCloudStore = defineStore('cloud', () => {
         const [, , encodedId, ...segments] = path.split('/')
         const id = decodeURIComponent(encodedId!), sourceStore = useCloudSourcesStore()
         await sourceStore.ensureLoaded()
+        if (signal.aborted) return
         if (!sourceStore.sources.some(source => source.connection_id === id)) throw new Error('This app is disconnected.')
         const resultItems: FileBrowserItem[] = []
         let page: number | null = 1, revision: string | undefined
@@ -126,7 +137,7 @@ export const useCloudStore = defineStore('cloud', () => {
         while (page !== null && seq === navSeq) {
           if (pages.has(page)) throw new Error('Repeated page from app. Refresh to try again.')
           pages.add(page)
-          const result = await cloudSources.browse(id, segments.map(decodeURIComponent), page, undefined, revision)
+          const result = await cloudSources.browse(id, segments.map(decodeURIComponent), page, signal, revision)
           if (revision && result.listing_revision !== revision) throw new Error('This folder changed. Refresh to try again.')
           revision = result.listing_revision ?? undefined
           if (seq !== navSeq) return
@@ -138,34 +149,34 @@ export const useCloudStore = defineStore('cloud', () => {
           apply(path, [...resultItems])
           loading.value = false
           page = result.next_page
+          // Render the first page while the remaining pages arrive. Only
+          // complete listings enter the cache; interrupted scans stay partial.
+          items.value = [...resultItems]
+          currentPath.value = path
         }
         apply(path, resultItems)
         return
       }
+      if (signal.aborted) return
       if (!authenticated.value) {
         const ok = await init()
+        if (signal.aborted) return
         if (!ok) {
           error.value = 'Failed to authenticate with File Browser'
           return
         }
       }
       try {
-        apply(path, await fileBrowserClient.listDirectory(path))
-      } catch {
-        // Directory may not exist — try to create it, then retry
-        if (path !== '/') {
-          try {
-            const parentPath = path.substring(0, path.lastIndexOf('/')) || '/'
-            const dirName = path.substring(path.lastIndexOf('/') + 1)
-            await fileBrowserClient.createFolder(parentPath, dirName)
-            apply(path, await fileBrowserClient.listDirectory(path))
-          } catch {
-            // Fall back to root
-            apply('/', await fileBrowserClient.listDirectory('/'))
-          }
-        } else {
-          throw new Error('Failed to list root directory')
-        }
+        apply(path, await fileBrowserClient.listDirectory(path, signal))
+      } catch (failure) {
+        // Preserve first-use provisioning of the built-in categories, but
+        // only after an actual 404. A timeout or auth error must never cause
+        // writes, retries, or a confusing redirect to the root folder.
+        const missingCategory = failure instanceof Error && 'status' in failure
+          && failure.status === 404 && ['/Photos', '/Music', '/Documents'].includes(path)
+        if (!missingCategory || signal.aborted) throw failure
+        await fileBrowserClient.createFolder('/', path.slice(1))
+        if (!signal.aborted) apply(path, await fileBrowserClient.listDirectory(path, signal))
       }
     } catch (e) {
       // Keep showing the cached listing on a failed revalidate.
@@ -246,6 +257,7 @@ export const useCloudStore = defineStore('cloud', () => {
 
   function reset(): void {
     navSeq++
+    navigationController?.abort()
     authenticated.value = false
     uploadController?.abort()
     currentPath.value = '/'

@@ -41,7 +41,7 @@
     <!-- Error -->
     <div v-if="catalogError && catalogItems.length === 0" class="glass-card p-6">
       <div class="alert-error mb-4">{{ catalogError }}</div>
-      <button class="glass-button px-4 py-2 rounded-lg text-sm" @click="loadCatalog">Retry</button>
+      <button class="glass-button px-4 py-2 rounded-lg text-sm" @click="loadCatalog()">Retry</button>
     </div>
 
     <!-- Empty -->
@@ -508,6 +508,7 @@ import { RouterLink, useRouter } from 'vue-router'
 import QRCode from 'qrcode'
 import { rpcClient } from '@/api/rpc-client'
 import { useResourcesStore } from '@/stores/resources'
+import { usePeerPreviewsStore } from '@/stores/peerPreviews'
 import { useAudioPlayer } from '@/composables/useAudioPlayer'
 import MediaLightbox from '@/components/cloud/MediaLightbox.vue'
 import type { FileBrowserItem } from '@/api/filebrowser-client'
@@ -539,6 +540,7 @@ interface CatalogItem {
 }
 
 const resources = useResourcesStore()
+const peerPreviews = usePeerPreviewsStore()
 const currentPeer = ref<PeerNode | null>(null)
 const downloading = ref<string | null>(null)
 const playing = ref<string | null>(null)
@@ -1090,16 +1092,21 @@ onMounted(async () => {
           currentPeer.value = peers.find((p: PeerNode) => p.onion === props.peerId) || null
         })
         .catch(() => { /* continue with just the onion address */ }),
-      loadCatalog(),
+      loadCatalog(false),
       loadOwned(),
     ])
   }
   // No peerId → peerOnion is empty and `loading` stays false on its own.
 })
 
-function loadCatalog(): Promise<void> {
+function loadCatalog(force = true): Promise<void> {
   const onion = peerOnion.value
   if (!onion) return Promise.resolve()
+  // Cloud's scan already fetched this same catalog. Opening it immediately
+  // should reuse that result; explicit Retry/refresh still contacts the peer.
+  const cached = browseEntry()
+  if (!force && cached.data !== null && !cached.error && cached.fetchedAt !== null
+    && Date.now() - cached.fetchedAt < 30_000) return Promise.resolve()
   return resources.refresh<PeerBrowse>(`cloud.peer-browse:${onion}`, async () => {
     const t0 = Date.now()
     const result = await rpcClient.call<{ items?: CatalogItem[]; transport?: string }>({
@@ -1120,14 +1127,19 @@ function loadCatalog(): Promise<void> {
 // The fan-out is capped (3 concurrent) and aborts on unmount — it used to
 // fire one 30s RPC per media item all at once, unbounded.
 const previewAborter = new AbortController()
-onUnmounted(() => { previewAborter.abort(); closePayModal(); closeViewer() })
+const thumbnailUrls = new Set<string>()
+onUnmounted(() => {
+  previewAborter.abort(); closePayModal(); closeViewer()
+  for (const url of thumbnailUrls) URL.revokeObjectURL(url)
+  thumbnailUrls.clear()
+})
 const previewQueued = new Set<string>()
 let previewQueue: CatalogItem[] = []
 let previewWorkers = 0
 const PREVIEW_CONCURRENCY = 3
 
 function pumpPreviews(onion: string) {
-  while (previewWorkers < PREVIEW_CONCURRENCY && previewQueue.length > 0) {
+  while (!previewAborter.signal.aborted && previewWorkers < PREVIEW_CONCURRENCY && previewQueue.length > 0) {
     const item = previewQueue.shift()!
     previewWorkers++
     void loadPreview(onion, item).finally(() => {
@@ -1151,19 +1163,31 @@ watch(catalogItems, (items) => {
 }, { immediate: true })
 
 async function loadPreview(onion: string, item: CatalogItem) {
+  const generation = peerPreviews.currentGeneration()
+  const key = JSON.stringify([onion, item.id, item.mime_type, item.size_bytes])
+  const show = (blob: Blob) => {
+    if (previewAborter.signal.aborted) return
+    const url = URL.createObjectURL(blob)
+    thumbnailUrls.add(url)
+    previewUrls[item.id] = url
+  }
+  const cached = peerPreviews.get(key)
+  if (cached) { show(cached); return }
   try {
     const result = await rpcClient.call<{ data?: string; content_type?: string }>({
       method: 'content.preview-peer',
       params: { onion, content_id: item.id },
+      priority: 'background',
       timeout: 30000,
       maxRetries: 1,
       signal: previewAborter.signal,
     })
-    if (result?.data) {
+    if (!previewAborter.signal.aborted && generation === peerPreviews.currentGeneration() && result?.data) {
       const mime = result.content_type || item.mime_type
       const bytes = Uint8Array.from(atob(result.data), c => c.charCodeAt(0))
       const blob = new Blob([bytes], { type: mime })
-      previewUrls[item.id] = URL.createObjectURL(blob)
+      peerPreviews.put(key, blob)
+      show(blob)
     }
   } catch {
     // Preview not available — icon fallback is fine

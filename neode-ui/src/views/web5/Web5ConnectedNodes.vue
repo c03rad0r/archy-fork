@@ -231,8 +231,8 @@
 <script setup lang="ts">
 import { vScrollFade } from '@/directives/scrollFade'
 import Web5CardIcon from './Web5CardIcon.vue'
-import { ref, computed, onMounted, onUnmounted } from 'vue'
-import { useRouter } from 'vue-router'
+import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue'
+import { useRouter, onBeforeRouteLeave } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { rpcClient } from '@/api/rpc-client'
 import { useMessageToast } from '@/composables/useMessageToast'
@@ -294,8 +294,26 @@ const peerReachableLocal = ref<Record<string, ReachabilitySample>>(cached.peerRe
 const now = ref(Date.now())
 let ageTimer: ReturnType<typeof setInterval> | undefined
 let peerGeneration = 0
-onMounted(() => { ageTimer = setInterval(() => { now.value = Date.now() }, 15_000) })
-onUnmounted(() => { clearInterval(ageTimer); peerGeneration++ })
+let peerProbes: AbortController | undefined
+function startAgeTimer() {
+  clearInterval(ageTimer)
+  now.value = Date.now()
+  ageTimer = setInterval(() => { now.value = Date.now() }, 15_000)
+}
+function stopPeerRefresh() {
+  peerGeneration++
+  peerProbes?.abort()
+  peerProbes = undefined
+  loadingPeers.value = false
+  clearInterval(ageTimer)
+}
+onMounted(startAgeTimer)
+onActivated(startAgeTimer)
+// Leave guards run before the next route's lazy import. Cancelling only on
+// deactivation would leave probes occupying HTTP connections while it loads.
+onBeforeRouteLeave(stopPeerRefresh)
+onDeactivated(stopPeerRefresh)
+onUnmounted(stopPeerRefresh)
 function availability(peer: Peer) { return nodeAvailability(peerReachableLocal.value[peer.onion], now.value) }
 function availabilityText(peer: Peer) {
   const status = availability(peer)
@@ -376,6 +394,9 @@ function persistCache() {
 }
 async function loadPeers() {
   if (loadingPeers.value) return
+  peerProbes?.abort()
+  const probes = new AbortController()
+  peerProbes = probes
   const generation = ++peerGeneration
   loadingPeers.value = true
   peersError.value = ''
@@ -411,7 +432,7 @@ async function loadPeers() {
     while (pending.length && generation === peerGeneration) {
       const peer = pending.shift()!
       let reachable: boolean | null = null
-      try { reachable = (await rpcClient.checkPeerReachable(peer.onion)).reachable } catch { /* unknown */ }
+      try { reachable = (await rpcClient.checkPeerReachable(peer.onion, probes.signal)).reachable } catch { /* unknown */ }
       if (generation !== peerGeneration) return
       now.value = Date.now()
       peerReachableLocal.value[peer.onion] = {

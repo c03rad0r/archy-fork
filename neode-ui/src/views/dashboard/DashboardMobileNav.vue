@@ -7,24 +7,25 @@
     style="top: calc(var(--safe-area-top, env(safe-area-inset-top, 0px)) + 12px);"
   >
     <div class="mode-switcher mode-switcher-full mobile-tab-controls">
-      <RouterLink v-if="uiMode.isEasy" to="/dashboard/apps?tab=goals" class="mode-switcher-btn" :class="{ 'mode-switcher-btn-active': route.query.tab === 'goals' || (uiMode.isEasy && route.path === '/dashboard/apps' && !route.query.tab) || isGoalRoute(route.path) }">Goals</RouterLink>
+      <RouterLink v-if="uiMode.isEasy" :aria-busy="isPending('/dashboard/apps?tab=goals') || undefined" to="/dashboard/apps?tab=goals" class="mode-switcher-btn" :class="{ 'mode-switcher-btn-active': route.query.tab === 'goals' || (uiMode.isEasy && route.path === '/dashboard/apps' && !route.query.tab) || isGoalRoute(route.path) }">Goals</RouterLink>
       <RouterLink
         to="/dashboard/apps?tab=apps"
+        :aria-busy="isPending('/dashboard/apps?tab=apps') || undefined"
         class="mode-switcher-btn"
         :class="{ 'mode-switcher-btn-active': (route.path === '/dashboard/apps' || route.path.startsWith('/dashboard/apps/')) && !(uiMode.isEasy && !route.query.tab) && !['goals', 'web', 'services'].includes(String(route.query.tab)) && route.query.tab !== 'websites' }"
-        @click.prevent="router.push({ path: '/dashboard/apps', query: { tab: 'apps' } })"
       >My Apps</RouterLink>
       <RouterLink
         to="/dashboard/discover"
+        :aria-busy="isPending('/dashboard/discover') || undefined"
         class="mode-switcher-btn"
         :class="{ 'mode-switcher-btn-active': route.path === '/dashboard/marketplace' || route.path.startsWith('/dashboard/marketplace/') || route.path === '/dashboard/discover' }"
       >App Store</RouterLink>
-      <RouterLink v-if="!uiMode.isEasy" to="/dashboard/apps?tab=goals" class="mode-switcher-btn" :class="{ 'mode-switcher-btn-active': route.query.tab === 'goals' || (uiMode.isEasy && route.path === '/dashboard/apps' && !route.query.tab) || isGoalRoute(route.path) }">Goals</RouterLink>
+      <RouterLink v-if="!uiMode.isEasy" :aria-busy="isPending('/dashboard/apps?tab=goals') || undefined" to="/dashboard/apps?tab=goals" class="mode-switcher-btn" :class="{ 'mode-switcher-btn-active': route.query.tab === 'goals' || (uiMode.isEasy && route.path === '/dashboard/apps' && !route.query.tab) || isGoalRoute(route.path) }">Goals</RouterLink>
       <RouterLink
         to="/dashboard/apps?tab=web"
+        :aria-busy="isPending('/dashboard/apps?tab=web') || undefined"
         class="mode-switcher-btn"
         :class="{ 'mode-switcher-btn-active': route.query.tab === 'web' || route.query.tab === 'services' || route.query.tab === 'websites' }"
-        @click.prevent="router.push({ path: '/dashboard/apps', query: { tab: 'web' } })"
       >Web</RouterLink>
     </div>
   </div>
@@ -39,21 +40,25 @@
     <div class="mode-switcher mode-switcher-full mobile-tab-controls">
       <RouterLink
         to="/dashboard/web5"
+        :aria-busy="isPending('/dashboard/web5') || undefined"
         class="mode-switcher-btn"
         :class="{ 'mode-switcher-btn-active': route.path === '/dashboard/web5' || route.path.startsWith('/dashboard/web5/') }"
       >Web5</RouterLink>
       <RouterLink
         to="/dashboard/cloud"
+        :aria-busy="isPending('/dashboard/cloud') || undefined"
         class="mode-switcher-btn"
         :class="{ 'mode-switcher-btn-active': route.path === '/dashboard/cloud' || route.path.startsWith('/dashboard/cloud/') }"
       >Cloud</RouterLink>
       <RouterLink
         to="/dashboard/server"
+        :aria-busy="isPending('/dashboard/server') || undefined"
         class="mode-switcher-btn"
         :class="{ 'mode-switcher-btn-active': route.path === '/dashboard/server' || route.path.startsWith('/dashboard/server/') }"
       >Network</RouterLink>
       <RouterLink
         to="/dashboard/mesh"
+        :aria-busy="isPending('/dashboard/mesh') || undefined"
         class="mode-switcher-btn"
         :class="{ 'mode-switcher-btn-active': route.path === '/dashboard/mesh' || route.path.startsWith('/dashboard/mesh/') }"
       >Mesh</RouterLink>
@@ -66,6 +71,7 @@
     style="top: calc(var(--safe-area-top, env(safe-area-inset-top, 0px)) + 12px);">
     <nav class="mode-switcher mode-switcher-full mobile-tab-controls" aria-label="Settings categories">
       <RouterLink v-for="tab in SETTINGS_TABS" :key="tab.id" :to="{ path: '/dashboard/settings', query: { tab: tab.id } }"
+        :aria-busy="isPending({ path: '/dashboard/settings', query: { tab: tab.id } }) || undefined"
         class="mode-switcher-btn" :class="{ 'mode-switcher-btn-active': settingsTab(route.query.tab) === tab.id }"
         :aria-current="settingsTab(route.query.tab) === tab.id ? 'page' : undefined">{{ tab.label }}</RouterLink>
     </nav>
@@ -77,6 +83,7 @@
     ref="mobileTabBar"
     data-mobile-tab-bar
     :aria-label="t('dashboard.mobileNav')"
+    :aria-busy="pendingPath !== null || undefined"
     class="md:hidden fixed floating-mobile-nav rounded-xl border border-glass-border shadow-glass z-50 glass-piece"
     :class="{ 'glass-throw-tabbar': showZoomIn }"
 
@@ -86,10 +93,12 @@
         v-for="item in mobileNavItems"
         :key="item.path"
         :to="item.path"
+        :aria-busy="pendingPath === item.path || undefined"
         aria-current-value="page"
         @click="appLauncher.closePanel()"
         class="flex items-center justify-center w-12 h-12 rounded-xl text-white/70 transition-all duration-300 relative z-10"
         :class="{
+          'nav-tab-pending': pendingPath === item.path,
           'nav-tab-active': navigationTabForRoute(route.path) === item.path || (item.isCombined && item.path === '/dashboard/web5' && ['/dashboard/cloud', '/dashboard/server', '/dashboard/mesh'].includes(navigationTabForRoute(route.path)))
         }"
         :exact-active-class="item.isCombined ? undefined : 'nav-tab-active'"
@@ -112,8 +121,9 @@
       <button
         @click="router.push('/dashboard/chat')"
         aria-label="AIUI chat"
+        :aria-busy="pendingPath === '/dashboard/chat' || undefined"
         :aria-current="navigationTabForRoute(route.path) === '/dashboard/chat' ? 'page' : undefined"
-        :class="{ 'nav-tab-active': navigationTabForRoute(route.path) === '/dashboard/chat' }"
+        :class="{ 'nav-tab-active': navigationTabForRoute(route.path) === '/dashboard/chat', 'nav-tab-pending': pendingPath === '/dashboard/chat' }"
         class="chat-launcher-btn-mobile flex items-center justify-center w-12 h-12 rounded-xl transition-all duration-300 relative z-10"
       >
         <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -128,10 +138,12 @@
 import { isGoalRoute, navigationTabForRoute } from './useRouteTransitions'
 import { SETTINGS_TABS, settingsTab } from '../settings/settingsTabs'
 import { computed, ref, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
-import { RouterLink, useRouter, useRoute } from 'vue-router'
+import { RouterLink, useRouter, useRoute, type RouteLocationRaw } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAppLauncherStore } from '@/stores/appLauncher'
 import { useUIModeStore } from '@/stores/uiMode'
+import { usePendingNavigation } from '@/composables/usePendingNavigation'
+import { scheduleDashboardWarmup } from '@/router/dashboardWarmup'
 
 interface NavItem {
   path: string
@@ -146,6 +158,19 @@ defineProps<{
 
 const { t } = useI18n()
 const router = useRouter()
+const pendingPath = usePendingNavigation(router)
+let stopWarmup: (() => void) | undefined
+function isPending(to: RouteLocationRaw) {
+  return pendingPath.value === router.resolve(to).fullPath
+}
+function warmVisibleTabs() {
+  stopWarmup?.()
+  if (viewportWidth.value > MOBILE_LAYOUT_MAX_WIDTH) return
+  const top = showNetworkTabs.value
+    ? ['/dashboard/web5', '/dashboard/cloud', '/dashboard/server', '/dashboard/mesh']
+    : showAppsTabs.value ? ['/dashboard/apps', '/dashboard/discover'] : []
+  stopWarmup = scheduleDashboardWarmup(router, [...top, ...mobileNavItems.value.map(item => item.path)])
+}
 const route = useRoute()
 const appLauncher = useAppLauncherStore()
 const uiMode = useUIModeStore()
@@ -254,6 +279,7 @@ function onInsetsInjected() {
 }
 
 onMounted(() => {
+  warmVisibleTabs()
   document.addEventListener('scroll', updateTopTabsScrolled, { capture: true, passive: true })
   updateTopTabsScrolled()
   updateTabBarHeight()
@@ -276,10 +302,13 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  stopWarmup?.()
   document.removeEventListener('scroll', updateTopTabsScrolled, true)
   window.removeEventListener('resize', onResize)
   window.removeEventListener('archy-insets', onInsetsInjected)
 })
+
+watch([showAppsTabs, showNetworkTabs, showSettingsTabs], warmVisibleTabs)
 
 // Re-measure on route changes
 watch(() => route.fullPath, () => {
@@ -334,3 +363,23 @@ function getIconPath(iconName: string): string[] {
   return icons[iconName] || []
 }
 </script>
+
+<style scoped>
+.mobile-tab-controls a[aria-busy='true'] {
+  outline: 2px solid currentColor;
+  outline-offset: -3px;
+}
+.nav-tab-pending::after {
+  content: '';
+  position: absolute;
+  inset: 3px;
+  border: 2px solid currentColor;
+  border-radius: 10px;
+  opacity: .65;
+}
+[data-mobile-tab-bar] a,
+[data-mobile-tab-bar] button,
+.mobile-tab-controls a {
+  touch-action: manipulation;
+}
+</style>

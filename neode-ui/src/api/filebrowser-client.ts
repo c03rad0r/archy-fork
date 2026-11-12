@@ -150,10 +150,10 @@ class FileBrowserClient {
     return res
   }
 
-  async listDirectory(path: string): Promise<FileBrowserItem[]> {
+  async listDirectory(path: string, signal?: AbortSignal): Promise<FileBrowserItem[]> {
     const safePath = sanitizePath(path)
-    const res = await this.authedFetch(`${this.baseUrl}/api/resources${encodeFilePath(safePath)}`)
-    if (!res.ok) throw new Error(`File Browser is not available (HTTP ${res.status})`)
+    const res = await this.authedFetch(`${this.baseUrl}/api/resources${encodeFilePath(safePath)}`, { signal })
+    if (!res.ok) throw Object.assign(new Error(`File Browser is not available (HTTP ${res.status})`), { status: res.status })
     // When File Browser isn't installed, nginx falls through to the SPA and
     // returns index.html (200, text/html); when it's down it returns 502.
     // Either way res.json() would throw the opaque "Unexpected token '<'"

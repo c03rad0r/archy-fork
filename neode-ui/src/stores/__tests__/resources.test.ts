@@ -79,6 +79,42 @@ describe('resources store — stale-while-revalidate semantics', () => {
     expect(e.data).toEqual({ n: 42 })
   })
 
+  it.each(['evict', 'clearAll'] as const)('keeps a replacement fetch deduplicated after %s while the old fetch settles', async (operation) => {
+    const store = useResourcesStore()
+    let resolveOld!: (value: string) => void
+    let resolveNew!: (value: string) => void
+    const old = store.refresh('peer', () => new Promise<string>(resolve => { resolveOld = resolve }), { persist: true })
+    if (operation === 'evict') store.evict('peer')
+    else store.clearAll()
+    const fresh = store.refresh('peer', () => new Promise<string>(resolve => { resolveNew = resolve }), { persist: true })
+    resolveOld('old catalog')
+    await old
+    expect(sessionStorage.getItem('resource:peer')).toBeNull()
+    const duplicate = vi.fn(async () => 'duplicate')
+    const joined = store.refresh('peer', duplicate, { persist: true })
+    expect(duplicate).not.toHaveBeenCalled()
+    resolveNew('new catalog')
+    await Promise.all([fresh, joined])
+    expect(store.entry('peer', true).data).toBe('new catalog')
+  })
+
+  it('allows retry after a fetcher throws synchronously', async () => {
+    const store = useResourcesStore()
+    await store.refresh('peer', () => { throw new Error('offline') }, { persist: false })
+    await store.refresh('peer', async () => 'recovered', { persist: false })
+    expect(store.entry('peer', false).data).toBe('recovered')
+  })
+
+  it('tracks failure age but does not classify leaving a page as an unreachable peer', async () => {
+    const store = useResourcesStore()
+    await store.refresh('peer', async () => { throw new DOMException('Left page', 'AbortError') }, { persist: false })
+    expect(store.entry('peer', false)).toMatchObject({ loadState: 'idle', error: null, failedAt: null })
+    await store.refresh('peer', async () => { throw new Error('offline') }, { persist: false })
+    expect(store.entry('peer', false).failedAt).toBe(Date.now())
+    await store.refresh('peer', async () => 'online', { persist: false })
+    expect(store.entry('peer', false).failedAt).toBeNull()
+  })
+
   it('optimistic update applies immediately and rollback restores', async () => {
     const store = useResourcesStore()
     await store.refresh('k7', async () => ['a'], { persist: true })

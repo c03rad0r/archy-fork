@@ -1,4 +1,5 @@
 // RPC Client for connecting to Archipelago backend
+import { httpRpcSlots, needsRpcSlots, type RequestPriority } from './requestSlots'
 import {
   cancelFreshAuthorization, protectedOperationLabels, requestFreshAuthorization, freshAuthorizationScopeLease, type FreshAuthorizationScope,
 } from '@/services/freshAuthorization'
@@ -23,6 +24,8 @@ export interface RPCOptions {
   /** Collapse concurrent identical calls (same method + params) into one
    * request. Opt-in: only safe for reads. */
   dedup?: boolean
+  /** Background scans leave capacity for navigation and selected folders. */
+  priority?: RequestPriority
 }
 
 export interface RPCResponse<T> {
@@ -177,14 +180,18 @@ class RPCClient {
     let csrfRefreshed = false
 
     for (let attempt = 0; attempt < maxRetries; attempt++) {
-      if (external?.aborted) throw new Error('Aborted')
+      if (external?.aborted) throw new DOMException('Aborted', 'AbortError')
       const controller = new AbortController()
       const timeoutId = setTimeout(() => controller.abort(), timeout)
       const onExternalAbort = () => controller.abort()
       external?.addEventListener('abort', onExternalAbort, { once: true })
       let applicationError = false
+      let releaseSlot: (() => void) | undefined
 
       try {
+        if (needsRpcSlots(this.baseUrl)) {
+          releaseSlot = await httpRpcSlots.acquire(controller.signal, options.priority)
+        }
         const headers: Record<string, string> = {
           'Content-Type': 'application/json',
         }
@@ -200,9 +207,6 @@ class RPCClient {
           body: JSON.stringify({ method, params }),
           signal: controller.signal,
         })
-
-        clearTimeout(timeoutId)
-        external?.removeEventListener('abort', onExternalAbort)
 
         if (!response.ok) {
           // Session expired — debounced redirect to login
@@ -279,14 +283,15 @@ class RPCClient {
 
         return data.result as T
       } catch (error) {
+        releaseSlot?.()
         clearTimeout(timeoutId)
         external?.removeEventListener('abort', onExternalAbort)
         // A parsed RPC refusal is final, even if its message mentions network failures.
         if (applicationError) throw error
-        if (error instanceof Error) {
+        if (error instanceof Error || error instanceof DOMException) {
           if (error.name === 'AbortError') {
             // Caller-initiated abort is final — never retried.
-            if (external?.aborted) throw new Error('Aborted')
+            if (external?.aborted) throw new DOMException('Aborted', 'AbortError')
             const timeoutErr = new Error('Request timeout')
             if (attempt < maxRetries - 1) {
               const delay = 600 * (attempt + 1)
@@ -305,6 +310,10 @@ class RPCClient {
           throw error
         }
         throw new Error('Unknown error occurred')
+      } finally {
+        releaseSlot?.()
+        clearTimeout(timeoutId)
+        external?.removeEventListener('abort', onExternalAbort)
       }
     }
 
@@ -651,12 +660,15 @@ class RPCClient {
     })
   }
 
-  async checkPeerReachable(onion: string): Promise<{ onion: string; reachable: boolean }> {
+  async checkPeerReachable(onion: string, signal?: AbortSignal): Promise<{ onion: string; reachable: boolean }> {
     return this.call({
       method: 'node-check-peer',
       params: { onion },
       // Backend health-dial timeout is 12s — 15s here covers RPC overhead.
       timeout: 15000,
+      signal,
+      priority: 'background',
+      maxRetries: 1,
     })
   }
 
@@ -1008,8 +1020,8 @@ class RPCClient {
   // `handshake.poll` queues inbound requests into the federation pending
   // inbox for manual approval (it does NOT auto-accept).
 
-  async nostrDiscoveryStatus(): Promise<{ enabled: boolean; npub?: string | null; name?: string | null }> {
-    return this.call({ method: 'nostr.discovery-status', params: {} })
+  async nostrDiscoveryStatus(signal?: AbortSignal): Promise<{ enabled: boolean; npub?: string | null; name?: string | null }> {
+    return this.call({ method: 'nostr.discovery-status', params: {}, signal })
   }
 
   async nostrSetDiscovery(enabled: boolean, name?: string): Promise<{ enabled: boolean }> {
@@ -1022,7 +1034,7 @@ class RPCClient {
     })
   }
 
-  async handshakeDiscover(): Promise<{
+  async handshakeDiscover(signal?: AbortSignal): Promise<{
     nodes: Array<{
       nostr_pubkey: string
       nostr_npub: string
@@ -1031,7 +1043,7 @@ class RPCClient {
       name?: string | null
     }>
   }> {
-    return this.call({ method: 'handshake.discover', params: {}, timeout: 30000 })
+    return this.call({ method: 'handshake.discover', params: {}, timeout: 30000, maxRetries: 1, priority: 'background', signal })
   }
 
   async handshakeConnect(

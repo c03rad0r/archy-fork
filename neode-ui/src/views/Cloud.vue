@@ -509,9 +509,9 @@
 import { rememberRecentFile } from '@/composables/useRecentFiles'
 import { useCloudScrollMemory } from '@/composables/useCloudScrollMemory'
 import { useStickyAppsHeader } from '@/composables/useStickyAppsHeader'
-import { computed, ref, watch, onActivated, onMounted, onUnmounted } from 'vue'
+import { computed, ref, watch, onActivated, onDeactivated, onMounted, onUnmounted } from 'vue'
 import { useOwnedSharePrices } from '@/composables/useOwnedSharePrices'
-import { useRouter, useRoute, RouterLink } from 'vue-router'
+import { useRouter, useRoute, RouterLink, onBeforeRouteLeave } from 'vue-router'
 import { cloudSelection } from './federation/connectionNavigation'
 import { useAppStore } from '../stores/app'
 import { useCloudStore } from '../stores/cloud'
@@ -909,21 +909,25 @@ const peerBrowseKey = (onion: string) => `cloud.peer-browse:${onion}`
 // PREVIEW_CONCURRENCY pattern PeerFiles.vue already uses for the identical
 // class of problem (content.preview-peer fan-out).
 const BROWSE_PEER_TIMEOUT_MS = 10_000
-const browsePeerAborter = new AbortController()
-onUnmounted(() => browsePeerAborter.abort())
+let browsePeerAborter = new AbortController()
+const stopPeerScan = () => browsePeerAborter.abort()
+onBeforeRouteLeave(stopPeerScan)
+onDeactivated(stopPeerScan)
+onUnmounted(stopPeerScan)
 
-function browsePeer(peer: PeerNode): Promise<void> {
+function browsePeer(peer: PeerNode, signal: AbortSignal): Promise<void> {
   return resources.refresh<PeerBrowse>(peerBrowseKey(peer.onion), async () => {
     const t0 = Date.now()
     const res = await rpcClient.call<{ items?: CatalogItem[]; transport?: string }>({
       method: 'content.browse-peer',
       params: { onion: peer.onion },
       timeout: BROWSE_PEER_TIMEOUT_MS,
+      priority: 'background',
       // One slow/unreachable peer must cost its timeout ONCE, not ×3 —
       // the retry loop is why one dead peer meant a 90s spinner.
       maxRetries: 1,
       dedup: true,
-      signal: browsePeerAborter.signal,
+      signal,
     })
     return { items: res?.items ?? [], transport: res?.transport ?? null, latencyMs: Date.now() - t0 }
   }, { persist: true }) // matches peerBrowseEntry()'s explicit persist:true for this same key
@@ -938,12 +942,12 @@ function browsePeer(peer: PeerNode): Promise<void> {
  * these can be simultaneously in flight (see BROWSE_PEER_TIMEOUT_MS note
  * above). Matches PeerFiles.vue's PREVIEW_CONCURRENCY convention. */
 const BROWSE_PEER_CONCURRENCY = 3
-async function runBrowsePeerPool(targets: PeerNode[]): Promise<void> {
+async function runBrowsePeerPool(targets: PeerNode[], signal: AbortSignal): Promise<void> {
   let cursor = 0
   async function worker(): Promise<void> {
-    while (cursor < targets.length) {
+    while (!signal.aborted && cursor < targets.length) {
       const peer = targets[cursor++]!
-      await browsePeer(peer).catch(() => {}) // errors already land in the resource's own error state
+      await browsePeer(peer, signal).catch(() => {}) // errors already land in the resource's own error state
     }
   }
   const workerCount = Math.min(BROWSE_PEER_CONCURRENCY, targets.length)
@@ -1007,14 +1011,20 @@ const peerFilesLoading = computed(() =>
  * each peer renders as it resolves regardless of the cap (the aggregation
  * above is reactive per-entry, not gated on the whole batch finishing). */
 async function loadPeerFiles(force = false) {
+  const { signal } = browsePeerAborter
+  if (signal.aborted) return
   if (peerNodes.value.length === 0) await loadPeers()
+  if (signal.aborted) return
   const targets = peerNodes.value.filter(p => {
     if (force) return true
     const e = peerBrowseEntry(p.onion)
+    // A dead peer should not restart its timeout on every Cloud revisit.
+    // Explicit Refresh and opening that peer's folder still retry immediately.
+    if (e.failedAt != null && Date.now() - e.failedAt < 30_000) return false
     const stale = e.fetchedAt === null || Date.now() - e.fetchedAt > 30_000
     return e.loadState === 'idle' || e.loadState === 'error' ? true : stale
   })
-  await runBrowsePeerPool(targets)
+  await runBrowsePeerPool(targets, signal)
 }
 
 const filteredPeerFiles = computed(() =>
@@ -1163,9 +1173,11 @@ function loadCounts() {
 // KeepAlive round-trip, exactly as before.
 let cloudFreshMount = true
 async function syncOnEntry() {
+  const { signal } = browsePeerAborter
   void connected.refresh()
   loadCounts()
   await loadPeers()
+  if (signal.aborted) return
   // Warm the per-peer browse cache in the background: peer cards get their
   // FIPS/Tor badge and the Peer Files tab is instant. Staleness-gated, so
   // quick revisits don't refetch.
@@ -1178,6 +1190,7 @@ onMounted(() => {
 })
 onActivated(() => {
   if (cloudFreshMount) { cloudFreshMount = false; return }
+  browsePeerAborter = new AbortController()
   void syncOnEntry()
 })
 

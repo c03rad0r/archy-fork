@@ -26,6 +26,8 @@ export interface ResourceEntry<T = unknown> {
   /** Epoch ms of the last SUCCESSFUL fetch (drives TTL + stale badges). */
   fetchedAt: number | null
   error: string | null
+  /** Last failed attempt, used to pace optional background scans. */
+  failedAt?: number | null
 }
 
 const SNAPSHOT_PREFIX = 'resource:'
@@ -110,6 +112,7 @@ export const useResourcesStore = defineStore('resources', () => {
         loadState: snap ? 'ready' : 'idle',
         fetchedAt: snap ? snap.fetchedAt : null,
         error: null,
+        failedAt: null,
       })
       entries.set(key, e)
       entryPersist.set(key, persist)
@@ -144,21 +147,29 @@ export const useResourcesStore = defineStore('resources', () => {
         const data = await fetcher()
         // A clearAll() (logout) ran while this fetch was in flight — drop
         // the result rather than repopulate a cache that was just purged.
-        if (generation !== startGeneration) return
+        if (generation !== startGeneration || entries.get(key) !== e) return
         e.data = data
         e.error = null
+        e.failedAt = null
         e.fetchedAt = Date.now()
         e.loadState = 'ready'
         if (opts.persist) writeSnapshot(key, data, e.fetchedAt)
       } catch (err) {
-        if (generation !== startGeneration) return
+        if (generation !== startGeneration || entries.get(key) !== e) return
+        if ((err instanceof Error || err instanceof DOMException) && err.name === 'AbortError') {
+          e.loadState = e.data !== null ? 'ready' : 'idle'
+          return
+        }
         e.error = err instanceof Error ? err.message : String(err)
+        e.failedAt = Date.now()
         // Keep last-known data visible; only 'error' when we have nothing.
         e.loadState = e.data !== null ? 'ready' : 'error'
-      } finally {
-        inflight.delete(key)
       }
-    })()
+    })().finally(() => {
+      // An older session/evicted entry may settle after a replacement fetch.
+      // Only its owner may release the dedup slot for this key.
+      if (inflight.get(key) === p) inflight.delete(key)
+    })
     inflight.set(key, p)
     return p
   }
@@ -217,6 +228,8 @@ export const useResourcesStore = defineStore('resources', () => {
   /** Drop a key entirely (memory + snapshot). */
   function evict(key: string): void {
     entries.delete(key)
+    entryPersist.delete(key)
+    inflight.delete(key)
     try {
       sessionStorage.removeItem(SNAPSHOT_PREFIX + key)
     } catch {
@@ -261,6 +274,7 @@ export const useResourcesStore = defineStore('resources', () => {
     inflight.clear()
     revalidators.clear()
     entries.clear()
+    entryPersist.clear()
     purgeAllSnapshots()
   }
 
