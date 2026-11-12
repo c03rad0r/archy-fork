@@ -40,10 +40,9 @@
     if (configured) return configured;
     var route = window.location.pathname.match(/^\/app\/([a-z0-9._-]+)(?:\/|$)/i);
     if (route) return route[1].toLowerCase();
-    var ports = {
-      '7778': 'indeedhub', '8191': 'blossom', '8337': 'archipelago-source',
-      '1337': 'gashboard', '8095': 'podsteadr', '8189': 'kithmoot'
-    };
+    // Preserve existing browser-tab identity scopes. Companion binds all six
+    // known app IDs from its verified launch port, never from this hint.
+    var ports = { '7778': 'indeedhub', '8337': 'archipelago-source' };
     return ports[window.location.port] || ('app-' + (window.location.port || 'dashboard'));
   }
 
