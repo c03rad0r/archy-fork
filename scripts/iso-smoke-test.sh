@@ -201,15 +201,14 @@ if [ -f "$WEB_UI/index.html" ]; then
         bad "AIUI payload missing or inconsistent with selected source"
     fi
 
-    COMPANION_META="$WEB_UI/packages/archipelago-companion.json"
-    COMPANION_APK="$WEB_UI/packages/archipelago-companion.apk"
-    EXPECTED_COMPANION_NAME="$(sed -n 's/^[[:space:]]*versionName = "\(.*\)"/\1/p' "$REPO/Android/app/build.gradle.kts" | head -1)"
-    EXPECTED_COMPANION_CODE="$(sed -n 's/^[[:space:]]*versionCode = \([0-9]*\).*/\1/p' "$REPO/Android/app/build.gradle.kts" | head -1)"
-    if [ -s "$COMPANION_APK" ] && [ "$(jq -r '.versionName // empty' "$COMPANION_META" 2>/dev/null)" = "$EXPECTED_COMPANION_NAME" ] \
-            && [ "$(jq -r '.versionCode // empty' "$COMPANION_META" 2>/dev/null)" = "$EXPECTED_COMPANION_CODE" ]; then
-        ok "Companion $EXPECTED_COMPANION_NAME (versionCode $EXPECTED_COMPANION_CODE) APK included"
+    # release_payload verifies the source APK's actual package, version, signing
+    # schemes and signer certificate. Compare the ISO bytes to that qualified APK;
+    # Gradle's base versionName omits the signed variant suffix.
+    if COMPANION_QUALIFIED="$(python3 "$REPO/scripts/iso_companion_check.py" \
+            --repo "$REPO" --web-ui "$WEB_UI" --version "$EXPECTED_VERSION")"; then
+        ok "Companion signed source APK and ISO bytes match: $COMPANION_QUALIFIED"
     else
-        bad "Companion APK/metadata missing or stale (expected $EXPECTED_COMPANION_NAME/$EXPECTED_COMPANION_CODE)"
+        bad "Companion APK/metadata differs from independently qualified source APK"
     fi
 
     SETTINGS_BUNDLE="$(grep -rlF "v$EXPECTED_VERSION" "$WEB_UI/assets" 2>/dev/null | head -1)"
