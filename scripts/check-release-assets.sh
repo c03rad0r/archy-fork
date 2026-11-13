@@ -102,4 +102,26 @@ if [ "$fail" -ne 0 ]; then
   echo "manifest live on main."
   exit 1
 fi
-echo "OK: all $n asset(s) for v${version} download and match the manifest."
+# Runtime-capable releases from v2.1.3 onward must also prove every declared
+# first-generation recovery alias before the feed can name the new version.
+# This inventory is committed public metadata, not a trust anchor: the fixed
+# installed production verifier authenticates each fetched historical manifest.
+legacy_required="$(python3 - "$MANIFEST" <<'PY'
+import json, re, sys
+m = json.load(open(sys.argv[1]))
+v = m.get('version', '')
+match = re.fullmatch(r'(\d+)\.(\d+)\.(\d+)(?:-[A-Za-z0-9.]+)?', v)
+if not match:
+    raise SystemExit('invalid release version')
+print('yes' if (tuple(map(int, match.groups())) >= (2, 1, 3) and
+    m.get('application_update') == {'version': 2, 'mode': 'signed-application-runtime'}) else 'no')
+PY
+)"
+if [ "$legacy_required" = yes ]; then
+  script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  inventory="$script_dir/../releases/legacy-compatibility-v${version}.json"
+  [ -f "$inventory" ] || { echo "REFUSING: required legacy compatibility inventory missing: $inventory" >&2; exit 1; }
+  python3 "$script_dir/check-release-legacy-assets.py" "$version" "$inventory" \
+    || { echo 'REFUSING: historical recovery assets are incomplete or invalid' >&2; exit 1; }
+fi
+echo "OK: all $n current asset(s) for v${version} download and match the manifest."
