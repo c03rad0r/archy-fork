@@ -40,15 +40,15 @@ index 853adb1..98f2225 100644
 @@ -665,6 +669,7 @@ impl Node {
              }
          }
- 
+
 +        entry.note_authenticated_ingress(*link_peer, crate::time::mono_ms());
          self.sessions.insert(*src_addr, entry);
- 
+
          // Strip FSP inner header (6 bytes)
 @@ -1061,7 +1066,10 @@ impl Node {
              let mut datagram = SessionDatagram::new(my_addr, *src_addr, ack_payload)
                  .with_ttl(self.config().node.session.default_ttl);
- 
+
 -            if let Err(e) = self.send_session_datagram(&mut datagram).await {
 +            if let Err(e) = self
 +                .send_session_datagram_via(&mut datagram, *link_peer)
@@ -71,7 +71,7 @@ index 853adb1..98f2225 100644
                  return;
 @@ -1193,7 +1204,10 @@ impl Node {
              .with_ttl(self.config().node.session.default_ttl);
- 
+
          // Route the ack back to the initiator
 -        if let Err(e) = self.send_session_datagram(&mut datagram).await {
 +        if let Err(e) = self
@@ -102,12 +102,12 @@ index 853adb1..98f2225 100644
 +        // Only after msg3 proves the static key and its source-address binding.
 +        new_entry.note_authenticated_ingress(*link_peer, crate::time::mono_ms());
          self.sessions.insert(*src_addr, new_entry);
- 
+
          // Flush any pending packets
 @@ -3163,8 +3184,7 @@ impl Node {
              return Ok(false);
          };
- 
+
 -        let Some(next_hop_addr) = self.find_next_hop(dest_addr).map(|peer| *peer.node_addr())
 -        else {
 +        let Some(next_hop_addr) = self.session_next_hop(dest_addr) else {
@@ -167,7 +167,7 @@ index 853adb1..98f2225 100644
 @@ -3644,6 +3699,15 @@ impl Node {
              }
          };
- 
+
 +        self.send_session_datagram_via(datagram, next_hop_addr)
 +            .await
 +    }
@@ -218,7 +218,7 @@ index bd4c8d9..53833b0 100644
      /// Set to 0 until the session is established.
 @@ -351,6 +354,18 @@ pub(crate) struct SessionEntry {
  }
- 
+
  impl SessionEntry {
 +    pub(crate) fn note_authenticated_ingress(&mut self, hop: NodeAddr, now_ms: u64) {
 +        self.authenticated_return_hop = if hop == self.remote_addr {
