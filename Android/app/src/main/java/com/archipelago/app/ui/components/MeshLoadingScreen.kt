@@ -17,12 +17,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.archipelago.app.R
 import com.archipelago.app.ui.theme.BitcoinOrange
+import com.archipelago.app.ui.theme.ErrorRed
 import com.archipelago.app.ui.theme.SurfaceBlack
 import com.archipelago.app.ui.theme.TextMuted
 import com.archipelago.app.ui.theme.TextPrimary
@@ -56,8 +61,11 @@ fun MeshLoadingScreen(
             LoadingParticleSphere()
             Spacer(Modifier.height(8.dp))
             Text(
-                text = if (mesh) "F*CK IPS MESH" else "CONNECTING",
-                color = BitcoinOrange,
+                text = if (mesh) buildAnnotatedString {
+                    withStyle(SpanStyle(color = ErrorRed)) { append("F*CK") }
+                    withStyle(SpanStyle(color = TextPrimary)) { append(" IPS MESH") }
+                } else AnnotatedString("CONNECTING"),
+                color = TextPrimary,
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = 4.sp,
