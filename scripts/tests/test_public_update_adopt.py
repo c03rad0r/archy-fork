@@ -130,6 +130,7 @@ class LegacyAdoption(unittest.TestCase):
         path.write_bytes(retained)
         self.ns['historical_frontend_modes'](self.ns['LEGACY_FRONTEND'])
         (self.root / 'routing').write_bytes(b'root authorized live routing\n')
+        (self.root / 'routing').chmod(0o644)
         return relative
 
     def test_accepts_original_signed_template_when_live_routing_differs(self):
