@@ -1,7 +1,7 @@
 <template>
-  <!-- Mobile: cap at 48% of the LIVE visible viewport (not dvh — see
+  <!-- Mobile: cap at 72% of the LIVE visible viewport (not dvh — see
        syncViewportHeightVar in main.ts) so the tx list doesn't fill the screen. -->
-  <BaseModal :show="show" :title="selectedTx ? `${kindLabel(selectedTx)} transaction` : direction === 'outgoing' ? 'Outgoing transactions' : t('transactions.title')" max-width="max-w-2xl" content-class="max-h-[calc(var(--visual-viewport-height,100dvh)*0.48)] md:max-h-[90vh] flex flex-col" @close="close">
+  <BaseModal :show="show" :title="selectedTx ? `${kindLabel(selectedTx)} transaction` : direction === 'outgoing' ? 'Outgoing transactions' : t('transactions.title')" max-width="max-w-2xl" content-class="transaction-modal max-h-[calc(var(--visual-viewport-height,100dvh)*0.72)] md:max-h-[90vh] flex flex-col" @close="close">
     <template #title-leading>
       <button v-if="selectedTx" type="button" class="transaction-back-button glass-button rounded-lg shrink-0 flex items-center justify-center" aria-label="Back to transactions" @click="selectedTx = null">
         <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m14 6-6 6 6 6" /></svg>
@@ -324,6 +324,13 @@ function formatTxTime(timestamp: number): string {
   return date.toLocaleDateString()
 }
 </script>
+
+<style>
+/* Cooperate with BaseModal's safe-area cap instead of competing with it. */
+@media (max-width: 767px) {
+  .transaction-modal { --modal-max-height: calc(var(--visual-viewport-height, 100dvh) * 0.72); }
+}
+</style>
 
 <style scoped>
 .transaction-filter-pills button { transition: background-color 180ms ease, color 180ms ease; }

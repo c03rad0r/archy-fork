@@ -150,5 +150,5 @@ useModalHistory(computed(() => props.show && props.manageHistory), close)
  padding-top: calc(16px + var(--safe-area-top, env(safe-area-inset-top, 0px)));
  padding-bottom: calc(16px + var(--safe-area-bottom, env(safe-area-inset-bottom, 0px)));
 }
-.safe-modal-overlay > [role="dialog"] { max-height: min(90dvh, calc(100dvh - 32px - var(--safe-area-top, env(safe-area-inset-top, 0px)) - var(--safe-area-bottom, env(safe-area-inset-bottom, 0px)))) !important; }
+.safe-modal-overlay > [role="dialog"] { max-height: min(var(--modal-max-height, 90dvh), calc(100dvh - 32px - var(--safe-area-top, env(safe-area-inset-top, 0px)) - var(--safe-area-bottom, env(safe-area-inset-bottom, 0px)))) !important; }
 </style>

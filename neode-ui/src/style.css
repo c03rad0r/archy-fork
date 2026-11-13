@@ -3310,7 +3310,11 @@ select::-ms-expand {
 .floating-mobile-nav {
   left: max(12px, env(safe-area-inset-left, 0px));
   right: max(12px, env(safe-area-inset-right, 0px));
-  bottom: calc(var(--visual-viewport-bottom, 0px) + 12px + var(--safe-area-bottom, env(safe-area-inset-bottom, 0px)));
+  /* Use the same visible frame as app controls, rather than a bottom offset
+     whose containing viewport may still be settling during mobile startup.
+     The measured tab-bar height already includes its 12px bottom gap. */
+  top: calc(var(--visual-viewport-top, 0px) + var(--visual-viewport-height, 100dvh) - var(--mobile-tab-bar-height, 88px) - var(--safe-area-bottom, env(safe-area-inset-bottom, 0px)));
+  bottom: auto;
   background: rgba(0, 0, 0, 0.25);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);

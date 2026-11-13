@@ -123,9 +123,10 @@ function syncViewportHeightVar() {
   try {
     const height = window.visualViewport?.height ?? window.innerHeight
     const top = window.visualViewport?.offsetTop ?? 0
-    document.documentElement.style.setProperty('--visual-viewport-height', `${height}px`)
+    // CSS updates dvh during browser-toolbar layout even if the JS resize
+    // notification arrives late. Never let a stale measurement enlarge it.
+    document.documentElement.style.setProperty('--visual-viewport-height', `min(100dvh, ${height}px)`)
     document.documentElement.style.setProperty('--visual-viewport-top', `${top}px`)
-    document.documentElement.style.setProperty('--visual-viewport-bottom', `${Math.max(0, window.innerHeight - top - height)}px`)
   } catch { /* non-browser environment */ }
 }
 syncViewportHeightVar()
