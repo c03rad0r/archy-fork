@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Keep the browser terminal's runtime and exact-authority proxy in releases."""
 
+import re
 from pathlib import Path
 
 
@@ -23,8 +24,28 @@ for location in terminal_locations:
     assert "proxy_set_header Host $http_host;" in block, "terminal proxy drops authority port"
     assert "proxy_set_header Origin $archy_terminal_origin;" in block
 
-assert nginx.count(
-    "location ~ ^/api/(peer|public)-indeehub-(stream|media|key)/ {"
-) == 2, "HTTP and HTTPS must proxy IndeeHub playback before the SPA fallback"
+def check_indeehub_proxy(config: str) -> None:
+    route = "location ~ ^/api/(peer|public)-indeehub-(stream|media|key|poster)/ {"
+    servers = config.split("\nserver {")[1:]
+    assert len(servers) == 2, "expected HTTP and HTTPS servers"
+    for server in servers:
+        assert server.count(route) == 1, "each server must proxy the exact IndeeHub routes"
+        route_at = server.index(route)
+        fallback = re.search(r"^\s*location / \{", server, re.M)
+        assert fallback and route_at < fallback.start(), "IndeeHub routes must precede the SPA fallback"
+        block = server[route_at:].split("}", 1)[0]
+        assert "proxy_pass http://127.0.0.1:5678;" in block
+        assert "proxy_set_header Host $http_host;" in block
+        assert "proxy_set_header Cookie $http_cookie;" in block
+
+
+check_indeehub_proxy(nginx)
+# The regression must still reject a missing poster route in either vhost.
+try:
+    check_indeehub_proxy(nginx.replace("|key|poster)/", "|key)/", 1))
+except AssertionError:
+    pass
+else:
+    raise AssertionError("missing poster route escaped the proxy regression")
 
 print("PASS terminal runtime packaging and proxy authority")
