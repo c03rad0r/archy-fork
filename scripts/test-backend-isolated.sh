@@ -156,6 +156,21 @@ if [[ ${ARCHY_TEST_RADIO_OWNER:-0} == 1 ]]; then
     --setenv=ARCHY_RADIO_FIXTURE=1 --setenv=ARCHY_RADIO_CLIENT=/opt/radio-test-client)
   test_command=(/usr/bin/python3 -B "$REPO/tests/regression/radio-owner.py")
 fi
+if [[ ${ARCHY_TEST_PACKAGE:-archipelago} == archipelago && ${ARCHY_TEST_RADIO_OWNER:-0} != 1 ]]; then
+  # The compiled binary lives below a private Reports checkout. Several root
+  # fixture tests drop to an unprivileged UID and re-exec current_exe; that UID
+  # must be able to traverse the binary path. Copy once into the unit's fresh
+  # isolated /tmp, never expose the source checkout or host /tmp to that UID.
+  test_command=(/usr/bin/bash -euc '
+    source=$1; shift
+    directory=$(mktemp -d /tmp/archy-isolated-test.XXXXXXXX)
+    chmod 0755 "$directory"
+    install -m 0555 -- "$source" "$directory/archipelago-tests"
+    cmp -s -- "$source" "$directory/archipelago-tests"
+    sha256sum -- "$source" "$directory/archipelago-tests"
+    exec "$directory/archipelago-tests" "$@"
+  ' archy-isolated-test "$executable" --test-threads="${ARCHY_TEST_THREADS:-4}" "$@")
+fi
 unit="archy-isolated-tests-$(date +%s)-$$"
 execution_profile=()
 if [[ ${ARCHY_TEST_PACKAGE:-archipelago} == archipelago ]]; then
