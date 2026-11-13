@@ -70,7 +70,7 @@
     class="md:hidden fixed left-0 right-0 z-40 px-4 glass-piece mobile-top-tabs"
     style="top: calc(var(--safe-area-top, env(safe-area-inset-top, 0px)) + 12px);">
     <nav class="mode-switcher mode-switcher-full mobile-tab-controls settings-mobile-tabs" aria-label="Settings categories">
-      <RouterLink v-for="tab in SETTINGS_TABS" :key="tab.id" :to="{ path: '/dashboard/settings', query: { tab: tab.id } }"
+      <RouterLink v-for="tab in MOBILE_SETTINGS_TABS" :key="tab.id" :to="{ path: '/dashboard/settings', query: { tab: tab.id } }"
         :aria-busy="isPending({ path: '/dashboard/settings', query: { tab: tab.id } }) || undefined"
         class="mode-switcher-btn" :class="{ 'mode-switcher-btn-active': settingsTab(route.query.tab) === tab.id }"
         :aria-current="settingsTab(route.query.tab) === tab.id ? 'page' : undefined">{{ tab.label }}</RouterLink>
@@ -136,7 +136,7 @@
 
 <script setup lang="ts">
 import { isGoalRoute, navigationTabForRoute } from './useRouteTransitions'
-import { SETTINGS_TABS, settingsTab } from '../settings/settingsTabs'
+import { MOBILE_SETTINGS_TABS, settingsTab } from '../settings/settingsTabs'
 import { computed, ref, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { RouterLink, useRouter, useRoute, type RouteLocationRaw } from 'vue-router'
 import { useI18n } from 'vue-i18n'

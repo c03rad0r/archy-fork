@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, nextTick, watch } from 'vue'
+import { computed, ref, nextTick, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute, useRouter, RouterLink } from 'vue-router'
 import { useAppStore } from '@/stores/app'
 import { useStickyAppsHeader } from '@/composables/useStickyAppsHeader'
@@ -29,7 +29,15 @@ import { useBetaFundsNotice } from '@/composables/useBetaFundsNotice'
 const route = useRoute()
 const router = useRouter()
 const store = useAppStore()
-const activeTab = computed(() => settingsTab(route.query.tab))
+const mobileQuery = typeof window !== 'undefined' && window.matchMedia ? window.matchMedia('(max-width: 767px)') : null
+const isMobile = ref(mobileQuery?.matches ?? false)
+const updateMobile = () => { isMobile.value = mobileQuery?.matches ?? false }
+onMounted(() => mobileQuery?.addEventListener('change', updateMobile))
+onBeforeUnmount(() => mobileQuery?.removeEventListener('change', updateMobile))
+const activeTab = computed(() => {
+  const tab = settingsTab(route.query.tab)
+  return isMobile.value && tab === 'help' ? 'general' : tab
+})
 const searchQuery = ref('')
 const searchResults = computed(() => searchSettings(searchQuery.value))
 const feedbackOpen = ref(false)
@@ -75,7 +83,8 @@ function onFeedbackKeydown(event: KeyboardEvent) {
 }
 async function openSearchResult(result: SettingsSearchEntry) {
   searchQuery.value = ''
-  await router.push({ path: '/dashboard/settings', query: { tab: result.tab }, hash: `#settings-${result.id}` })
+  const tab = isMobile.value && result.id === 'feedback' ? 'general' : result.tab
+  await router.push({ path: '/dashboard/settings', query: { tab }, hash: `#settings-${result.id}` })
   await nextTick()
   const target = document.getElementById(`settings-${result.id}`)
   target?.scrollIntoView({ block: 'start' })
@@ -84,7 +93,7 @@ async function openSearchResult(result: SettingsSearchEntry) {
 const stickyHeaderRef = ref<HTMLElement | null>(null)
 const { contentUnderHeader } = useStickyAppsHeader(stickyHeaderRef)
 watch(activeTab, () => {
-  if (activeTab.value !== 'help') {
+  if (activeTab.value !== 'help' && !(isMobile.value && activeTab.value === 'general')) {
     feedbackOpen.value = false
     fundsNoticeOpen.value = false
   }
@@ -111,12 +120,24 @@ async function logout() {
       <p class="text-sm text-white/60 mb-3" role="status">{{ searchResults.length }} {{ searchResults.length === 1 ? 'result' : 'results' }} across all settings</p>
       <p v-if="!searchResults.length" class="text-white/70">No matching settings. Try another keyword.</p>
       <button v-for="result in searchResults" :key="result.id" class="w-full text-left p-3 rounded-lg hover:bg-white/10 focus-visible:bg-white/10 flex items-center justify-between gap-3" @click="openSearchResult(result)">
-        <span>{{ result.title }}</span><span class="text-xs text-white/50">{{ SETTINGS_TABS.find(tab => tab.id === result.tab)?.label }} →</span>
+        <span>{{ result.title }}</span><span class="text-xs text-white/50">{{ isMobile && result.id === 'feedback' ? 'General' : SETTINGS_TABS.find(tab => tab.id === result.tab)?.label }} →</span>
       </button>
     </section>
     <div v-show="!searchQuery.trim()">
     <section v-if="activeTab === 'general'" :aria-label="'General settings'">
       <div id="settings-node" tabindex="-1" class="settings-search-target"><AccountInfoSection /></div>
+      <template v-if="isMobile">
+        <div id="settings-feedback" tabindex="-1" class="settings-search-target glass-card p-5 sm:p-6">
+          <h2 class="text-lg font-semibold">Help &amp; Feedback</h2>
+          <p class="mt-2 text-sm text-white/70">Describe a beta issue and review the private report before sharing it. Diagnostics and screenshots are never sent automatically.</p>
+          <button ref="feedbackTrigger" data-testid="settings-send-beta-feedback" type="button" class="glass-button mt-4 rounded-lg px-5 py-3" @click="openFeedback">Send beta feedback</button>
+        </div>
+        <div id="settings-beta-funds" tabindex="-1" class="settings-search-target glass-card p-5 sm:p-6">
+          <h2 class="text-lg font-semibold">Beta funds notice</h2>
+          <p class="mt-2 text-sm text-white/70">Review the notice shown before your first wallet funding or send action in this browser.</p>
+          <button ref="fundsNoticeTrigger" type="button" class="glass-button mt-4 rounded-lg px-5 py-3" @click="fundsNoticeOpen = true">Review funds notice</button>
+        </div>
+      </template>
       <div id="settings-interface" tabindex="-1" class="settings-search-target"><InterfaceModeSection /></div>
       <div id="settings-display" tabindex="-1" class="settings-search-target"><KioskDisplaySection /></div>
     </section>

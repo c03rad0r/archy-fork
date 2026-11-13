@@ -114,7 +114,7 @@
 <script setup lang="ts">
 import { useUIModeStore } from '@/stores/uiMode'
 const uiMode = useUIModeStore()
-import { SETTINGS_TABS, settingsTab } from './settings/settingsTabs'
+import { MOBILE_SETTINGS_TABS, settingsTab } from './settings/settingsTabs'
 import { computed, ref, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useAppStore } from '../stores/app'
@@ -273,7 +273,7 @@ function onContentTouchEnd(e: TouchEvent) {
   let activeKey = ''
   if (nav.showAppsTabs) { tabs = uiMode.isEasy ? [...APPS_TABS.filter(tab => tab.key === 'goals'), ...APPS_TABS.filter(tab => tab.key !== 'goals')] : APPS_TABS; activeKey = activeAppsKey() }
   else if (nav.showNetworkTabs) { tabs = NET_TABS; activeKey = activeNetKey() }
-  else if (nav.showSettingsTabs) { tabs = SETTINGS_TABS.map(tab => ({ key: tab.id, to: { path: '/dashboard/settings', query: { tab: tab.id } } })); activeKey = settingsTab(route.query.tab) }
+  else if (nav.showSettingsTabs) { tabs = MOBILE_SETTINGS_TABS.map(tab => ({ key: tab.id, to: { path: '/dashboard/settings', query: { tab: tab.id } } })); activeKey = settingsTab(route.query.tab) === 'help' ? 'general' : settingsTab(route.query.tab) }
   if (!tabs) return
 
   const idx = tabs.findIndex(tb => tb.key === activeKey)
