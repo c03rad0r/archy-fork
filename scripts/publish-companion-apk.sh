@@ -23,9 +23,9 @@ JAVA="${JAVA_HOME:-/opt/homebrew/opt/openjdk@17}"
 SDK="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
 
 if [ ! -x "$JAVA/bin/java" ] || [ ! -d "$SDK" ]; then
-  echo "publish-companion-apk: JDK or Android SDK not found — skipping." >&2
+  echo "publish-companion-apk: ERROR — JDK or Android SDK not found. Refusing publication." >&2
   echo "  (set JAVA_HOME and ANDROID_HOME to build the companion APK)" >&2
-  exit 0
+  exit 1
 fi
 export JAVA_HOME="$JAVA"
 export PATH="$JAVA/bin:$PATH"
@@ -56,8 +56,8 @@ echo "publish-companion-apk: clean build of debug APK…" >&2
 [ -f "$APK" ] || { echo "publish-companion-apk: ERROR — APK not produced at $APK" >&2; exit 1; }
 
 # 3. Force v1 + v2 + v3 signing (AGP's enableV1Signing flag is ignored here).
-BT="$(ls -d "$SDK"/build-tools/*/ | sort -V | tail -1)"
-ZIPALIGN="${BT}zipalign"; APKSIGNER="${BT}apksigner"
+BT="$(find "$SDK/build-tools" -mindepth 1 -maxdepth 1 -type d -print 2>/dev/null | sort -V | tail -1)"
+ZIPALIGN="${BT}/zipalign"; APKSIGNER="${BT}/apksigner"
 [ -x "$ZIPALIGN" ] && [ -x "$APKSIGNER" ] || {
   echo "publish-companion-apk: ERROR — zipalign/apksigner not found under $BT" >&2; exit 1; }
 [ -f "$KS" ] || { echo "publish-companion-apk: ERROR — keystore missing at $KS" >&2; exit 1; }
@@ -88,28 +88,22 @@ if ! grep -iq "Signer #1 certificate SHA-256 digest: $EXPECTED_SIGNER_SHA256" <<
 fi
 echo "publish-companion-apk: verified v1 + v2 + v3 signatures and existing signer." >&2
 
-# 5. Publish.
-mkdir -p "$(dirname "$DEST")"
-cp "$SIGNED" "$DEST"
-
-# Version metadata beside the APK: the dashboard's companion overlay reads
-# this to show which version the Download button installs. Extracted from
-# the gradle config that just built the APK, so it can never drift from it.
+# 5. Publish fresh bytes with consistent metadata. Refuse before staging
+# an older artifact if a required description is unavailable.
 META="${DEST%.apk}.json"
-V_NAME="$(sed -n 's/^[[:space:]]*versionName = "\(.*\)"/\1/p' Android/app/build.gradle.kts | head -1)"
-V_CODE="$(sed -n 's/^[[:space:]]*versionCode = \([0-9]*\).*/\1/p' Android/app/build.gradle.kts | head -1)"
-if [ -n "$V_NAME" ] && [ -n "$V_CODE" ]; then
-  printf '{\n  "versionName": "%s",\n  "versionCode": %s\n}\n' "$V_NAME" "$V_CODE" > "$META"
-  git add "$META"
-  echo "publish-companion-apk: staged $META (v$V_NAME, build $V_CODE)" >&2
-else
-  echo "publish-companion-apk: WARNING could not extract version from build.gradle.kts — $META not updated" >&2
-fi
+mkdir -p "$(dirname "$DEST")"
+STAGED="${DEST}.tmp.$$"
+META_STAGED="${META}.tmp.$$"
+rm -f "$STAGED" "$META_STAGED"
+trap 'rm -f "$STAGED" "$META_STAGED"' EXIT
+python3 "$ROOT/scripts/companion_apk_metadata.py" --aapt "${BT}/aapt" "$SIGNED" > "$META_STAGED"
+cp "$SIGNED" "$STAGED"
+mv "$STAGED" "$DEST"
+mv "$META_STAGED" "$META"
+git add "$DEST" "$META"
+echo "publish-companion-apk: staged $DEST and $META (version verified from signed APK)" >&2
 
 # Drop the legacy zipped artifact so the served download is the raw APK only.
 if [ -f "$OLD_ZIP" ]; then
   git rm -q --ignore-unmatch "$OLD_ZIP" 2>/dev/null || rm -f "$OLD_ZIP"
 fi
-
-git add "$DEST"
-echo "publish-companion-apk: staged $DEST" >&2
