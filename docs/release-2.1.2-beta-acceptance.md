@@ -10,3 +10,7 @@ An installed 2.1.0-beta.2 node authenticated and applied this exact signed appli
 The dashboard payload matches the previously maintainer-approved mobile and desktop build. Existing app/payment and Bump28 phone acceptance remain pinned to their recorded artifacts; this does not claim new payment, physical-device, fleet-wide or ISO testing.
 
 The feed is promoted only after full public downloads match every signed component hash and size and Companion Bump28 is publicly downloadable. OTA artifacts are uploaded first, followed by the APK, then update availability is enabled for nodes. ISO qualification remains separate; new first-install account/Wi-Fi setup and optional runtime hardening are deferred.
+
+## Rollout hold
+
+Update advertising is reverted to the previous signed feed while first-generation upgrades from 1.9.1-alpha and earlier supported releases are qualified. An actual 1.9.1-alpha upgrade exposed a missing signed historical-manifest asset; repeated pre-admission retries consumed system-partition space. The successful installed tests above covered the newer public owner and did not qualify this older path. APK availability is independent of this OTA hold.
