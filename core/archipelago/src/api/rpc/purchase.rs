@@ -828,21 +828,27 @@ mod native_checkout_tests {
         mut params: serde_json::Value,
         session: &Option<String>,
     ) -> Result<serde_json::Value> {
-        let grant = handler
-            .dispatch(
-                "auth.reauthenticate",
-                Some(serde_json::json!({
-                    "method": method, "params": params.clone(), "password": PASSWORD
-                })),
-                session,
-            )
-            .await
-            .expect("real password proof must authorize this exact fixture request");
-        assert!(grant["reauth_token"].as_str().is_some());
-        params["reauth_token"] = grant["reauth_token"].clone();
+        // A quote without explicit consent is intentionally exempt. Minting
+        // and attaching a token there leaves it unconsumed; RentalParams then
+        // correctly rejects that unknown field before the intended guard.
+        let needs_proof = params.get("consent").is_some_and(|value| !value.is_null());
+        if needs_proof {
+            let grant = handler
+                .dispatch(
+                    "auth.reauthenticate",
+                    Some(serde_json::json!({
+                        "method": method, "params": params.clone(), "password": PASSWORD
+                    })),
+                    session,
+                )
+                .await
+                .expect("real password proof must authorize this exact fixture request");
+            assert!(grant["reauth_token"].as_str().is_some());
+            params["reauth_token"] = grant["reauth_token"].clone();
+        }
         // Keep the central authorization dispatcher in the exercised path.
         let result = handler.dispatch(method, Some(params), session).await;
-        if let Err(error) = &result {
+        if let (true, Err(error)) = (needs_proof, &result) {
             assert!(
                 !error.to_string().starts_with("Requires fresh"),
                 "fixture proof did not reach the rental gate: {method}: {error}"
@@ -919,9 +925,12 @@ mod native_checkout_tests {
         )
         .await
         .unwrap_err();
-        assert!(missing
-            .to_string()
-            .contains("Signed rental publication required"));
+        assert!(
+            missing
+                .to_string()
+                .contains("Signed rental publication required"),
+            "{missing}"
+        );
         let owner = dispatch_with_fresh_proof(
             &handler,
             "content.rental-purchase",
@@ -930,7 +939,10 @@ mod native_checkout_tests {
         )
         .await
         .unwrap_err();
-        assert!(owner.to_string().contains("Owner preview required"));
+        assert!(
+            owner.to_string().contains("Owner preview required"),
+            "{owner}"
+        );
         // Use separate handler lifetimes for the independent phases, retaining
         // account/session/data while staying within the unchanged five-proof
         // budget. No limiter state or authorization policy is modified.
@@ -1004,9 +1016,12 @@ mod native_checkout_tests {
         )
         .await
         .unwrap_err();
-        assert!(error
-            .to_string()
-            .contains("Signed rental publication required"));
+        assert!(
+            error
+                .to_string()
+                .contains("Signed rental publication required"),
+            "{error}"
+        );
         foreign["publication"] = serde_json::to_value(&publication).unwrap();
         foreign["publication"]["content"] = "tampered".into();
         assert!(dispatch_with_fresh_proof(
