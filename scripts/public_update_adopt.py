@@ -195,6 +195,26 @@ def historical_frontend_modes(path):
         durable_mode(Path(directory), 0o555)
 
 
+def project_legacy_iso_frontend(retained, expected, old_version):
+    """Reproduce the 1.9.1 ISO UI input, which predates the OTA runtime bundle.
+
+    The signed OTA frontend archive carries archipelago-runtime for the old
+    updater. The 1.9.1 ISO instead installed web/dist/neode-ui directly. Only
+    complete absence of that one subtree is an ISO layout; every remaining
+    entry is still compared with the authenticated historical archive.
+    """
+    if old_version != '1.9.1-alpha':
+        return False
+    relative = Path('archipelago-runtime')
+    if os.path.lexists(retained / relative):
+        return False
+    runtime = expected / relative
+    if not runtime.is_dir() or runtime.is_symlink():
+        return False
+    adoption_reset_tree(runtime)
+    return True
+
+
 def retain_legacy_marker(tx, state):
     expected = state.get('legacy_marker_sha256')
     if expected is None or not os.path.lexists(LEGACY_MARKER):
@@ -354,6 +374,7 @@ def adopt_legacy_pair(bundle):
             retained, expected, incoming = LEGACY_FRONTEND / relative, tx / 'old-expected' / relative, tx / 'new-frontend' / relative
             if retained.is_file() and incoming.is_file() and digest_file(retained) == digest_file(incoming):
                 atomic(expected, secure_read(incoming, MAX_COMPONENT), 0o444)
+        project_legacy_iso_frontend(LEGACY_FRONTEND, tx / 'old-expected', old_version)
         if tree(LEGACY_FRONTEND) != tree(tx / 'old-expected'):
             raise ValueError('historical frontend backup contains unverified changes; preserve for review')
         adoption_reset_tree(tx / 'old-frontend')
