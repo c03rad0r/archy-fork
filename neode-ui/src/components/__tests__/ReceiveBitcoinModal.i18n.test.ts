@@ -12,10 +12,22 @@
 // future bad interpolation string in this component fails fast in `npm test`
 // instead of only in a live browser.
 import { flushPromises, mount } from '@vue/test-utils'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ReceiveBitcoinModal from '../ReceiveBitcoinModal.vue'
 import { rpcClient } from '@/api/rpc-client'
 import i18n from '@/i18n'
+import { BETA_FUNDS_NOTICE_KEY } from '@/composables/useBetaFundsNotice'
+
+beforeEach(() => {
+  // Test the ecash tab after the required notice has been acknowledged. Its
+  // first-action blocking behavior is covered in BetaFundsWarningModal.test.ts.
+  localStorage.setItem(BETA_FUNDS_NOTICE_KEY, 'acknowledged')
+})
+
+afterEach(() => {
+  localStorage.removeItem(BETA_FUNDS_NOTICE_KEY)
+  document.body.innerHTML = ''
+})
 
 vi.mock('@/api/rpc-client', () => ({
   rpcClient: { call: vi.fn() },

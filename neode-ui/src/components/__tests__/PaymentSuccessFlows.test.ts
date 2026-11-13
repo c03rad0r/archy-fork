@@ -1,9 +1,10 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import SendBitcoinModal from '../SendBitcoinModal.vue'
 import ReceiveBitcoinModal from '../ReceiveBitcoinModal.vue'
 import i18n from '@/i18n'
 import { rpcClient } from '@/api/rpc-client'
+import { BETA_FUNDS_NOTICE_KEY } from '@/composables/useBetaFundsNotice'
 
 vi.mock('@/api/rpc-client', () => ({
   rpcClient: {
@@ -23,9 +24,16 @@ vi.mock('@/composables/useLightningRequired', () => ({
   }),
 }))
 
+beforeEach(() => {
+  // Receipt assertions begin after the user's beta notice acknowledgement;
+  // BetaFundsWarningModal.test.ts verifies the first-action gate itself.
+  localStorage.setItem(BETA_FUNDS_NOTICE_KEY, 'acknowledged')
+})
+
 afterEach(() => {
   vi.clearAllMocks()
   document.body.innerHTML = ''
+  localStorage.removeItem(BETA_FUNDS_NOTICE_KEY)
 })
 
 describe('payment completion receipts', () => {
