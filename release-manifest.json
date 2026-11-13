@@ -1,36 +1,38 @@
 {
-  "application_update": {
-    "mode": "signed-application-runtime",
-    "version": 2
-  },
   "changelog": [
-    "Correct first-generation application upgrades with authenticated historical recovery files, bounded retry storage, and disk-space checks before archive expansion.",
-    "Preserve legacy generated web routing during adoption and retain recovery markers safely when system and data directories use separate filesystems.",
-    "Require historical recovery assets to be publicly verified before the corrected update can be advertised to supported older installations.",
-    "Retain the approved beta dashboard, app launch and signer UX, and Companion Bump28; wallets, payment records, app data and existing installation choices remain protected.",
-    "Correct the generic installer archive root-directory permissions for the separately qualified ISO; new first-install account and Wi-Fi setup remains deferred."
+    "Add an owner terminal with xterm rendering, preserved scrollback, focused keyboard handling and Codex skills preinstalled; restrict it to the dashboard origin.",
+    "Prevent monitoring alerts from lingering after the condition recovers.",
+    "Show free disk capacity (\"X free / Y total\", TB-aware) from live data on Home, Monitoring and Server instead of a stale cached snapshot.",
+    "Allow explicit renewal of expired IndeeHub rentals, and keep the IndeeHub provider injection idempotent when the app already bundles it.",
+    "Make IndeeHub native login, registration and media registration reliable on managed stacks; route the IndeeHub catalog and free playback across nodes through FIPS.",
+    "Add a private phone setup goal, shared hardware listings, GrapheneOS Pixel artwork and Archipelago router NIP-99 listings.",
+    "Open the file-browser goal in the native Cloud view.",
+    "Keep isolated backend tests hermetic and add an ARM proposal test lane.",
+    "Lightning rental on IndeeHub is not accepted: BTCPay is unconfigured on the IndeeHub API.",
+    "Metered ecash playback and the Shorty signed-in operator acceptance are not yet verified.",
+    "Remaining items in the post-1.8.22 regression checklist stay open.",
+    "Pre-existing historical mirror drift between ngit and Gitea is inventoried, not resolved."
   ],
   "components": [
     {
-      "current_version": "2.1.21",
-      "download_url": "https://source.archipelago-foundation.org/lfg2025/archy/releases/download/v2.1.21/archipelago",
+      "current_version": "1.9.1-alpha",
+      "download_url": "https://source.archipelago-foundation.org/lfg2025/archy/releases/download/v1.9.1-alpha/archipelago",
       "name": "archipelago",
-      "new_version": "2.1.21",
-      "sha256": "8691588761a2ff7fdcf493b1c945c68c1f22640baa2dd1bea1f44c596aba96c7",
-      "size_bytes": 80727144
+      "new_version": "1.9.1-alpha",
+      "sha256": "35f2ef259089bac2c8a9b9769ed228eacdcb7d95587ad9474596ec7ca7d0e235",
+      "size_bytes": 77367896
     },
     {
-      "current_version": "2.1.21",
-      "download_url": "https://source.archipelago-foundation.org/lfg2025/archy/releases/download/v2.1.21/archipelago-frontend-2.1.21.tar.gz",
-      "name": "archipelago-frontend-2.1.21.tar.gz",
-      "new_version": "2.1.21",
-      "sha256": "8ebe0ad7eb7cfadb7a196f7be757840096d6f6677c752d25588bf4c8cb729352",
-      "size_bytes": 127569497
+      "current_version": "1.9.1-alpha",
+      "download_url": "https://source.archipelago-foundation.org/lfg2025/archy/releases/download/v1.9.1-alpha/archipelago-frontend-1.9.1-alpha.tar.gz",
+      "name": "archipelago-frontend-1.9.1-alpha.tar.gz",
+      "new_version": "1.9.1-alpha",
+      "sha256": "d7c7de43245a4a7721f141516bf422fb6c741077d5f134304947d327a7b9f3a4",
+      "size_bytes": 107992893
     }
   ],
-  "release_date": "2026-11-13",
-  "signature": "1141d6d638799395b423bb17effb2239be8b395a9215eb283c567a53b33a533ba4de1ecfe79b8cd987d796acfed82d78c91eca7eb07fcb930bc76333663a480a",
+  "release_date": "2026-10-10",
+  "signature": "073cad00a5a87201f868f3015c1c6e74c6b35f0172418e458248de9fe95efcbc06664c9707b77b30e1213a2628dcedc5a53f1fb23a1fcb59ed05ae03b05da501",
   "signed_by": "did:key:z6Mkfu5LT8d4DjETtrkATvHh9Dvcbnr7zBCUwfau8Sw7DLWT",
-  "source_commit": "dc6fbc50d9d2b931c080b4cf9605c56b4ad60e07",
-  "version": "2.1.21"
+  "version": "1.9.1-alpha"
 }
