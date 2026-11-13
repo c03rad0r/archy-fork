@@ -873,8 +873,10 @@ mod native_checkout_tests {
         let params = serde_json::json!({"seller_did":identity.did_key().unwrap(),
             "content_id":"registered_fixture", "expected_sha256":"ab".repeat(32),
             "expected_price_sats":8,"expected_viewing_seconds":3600,"max_wallet_debit":8});
-        // Neither an anonymous caller nor a logged-in session without fresh
-        // proof may reach either payment-capable rental entrypoint.
+        // Quote/inspection without consent never asks for a payment password,
+        // even when the optional preference is enabled. The independent
+        // owner/publication guards still refuse this unsigned fixture before
+        // peer lookup or wallet work.
         for method in ["content.rental-purchase", "content.native-rental-checkout"] {
             for caller in [None, session.clone()] {
                 let error = handler
@@ -882,10 +884,32 @@ mod native_checkout_tests {
                     .await
                     .unwrap_err();
                 assert!(
-                    error.to_string().starts_with("Requires fresh"),
+                    error
+                        .to_string()
+                        .contains(if method == "content.rental-purchase" {
+                            "Owner preview required"
+                        } else {
+                            "Signed rental publication required"
+                        }),
                     "{method}: {error}"
                 );
             }
+            // Only an explicit payment consent crosses the fresh-authority
+            // boundary when the owner has opted into that preference.
+            let mut consented = params.clone();
+            consented["consent"] = serde_json::json!({
+                "operation_id": uuid::Uuid::new_v4().to_string(),
+                "envelope_sha256": "ab".repeat(32),
+                "wallet_debit_sats": 8
+            });
+            let error = handler
+                .dispatch(method, Some(consented), &session)
+                .await
+                .unwrap_err();
+            assert!(
+                error.to_string().starts_with("Requires fresh"),
+                "{method}: {error}"
+            );
         }
         let missing = dispatch_with_fresh_proof(
             &handler,
