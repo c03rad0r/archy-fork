@@ -1,5 +1,5 @@
 <template>
-  <div class="min-h-screen flex items-center justify-center p-4 relative z-10 login-fly-perspective">
+  <div class="login-viewport flex items-center justify-center p-4 relative z-10 login-fly-perspective">
     <div class="w-full max-w-md relative z-20">
       <!-- Login Card - flies towards user on success -->
       <div
@@ -797,6 +797,11 @@ async function restartOnboarding() {
 </script>
 
 <style scoped>
+.login-viewport {
+  min-height: 100dvh;
+  min-height: var(--visual-viewport-height, 100dvh);
+}
+
 /* Server startup progress bar */
 .startup-progress-track {
   height: 4px;
