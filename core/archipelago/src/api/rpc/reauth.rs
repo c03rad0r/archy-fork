@@ -264,6 +264,43 @@ mod tests {
     use super::super::tests_support::test_rpc_handler;
     use super::*;
 
+    async fn require_payment_password(handler: &RpcHandler) {
+        let mut policy = crate::settings::session_policy::SessionPolicy::default();
+        policy.reauth_for_funds = true;
+        crate::settings::session_policy::save(&handler.config.data_dir, policy)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn payment_password_is_optional_by_default_but_exports_remain_protected() {
+        let (handler, _dir) = test_rpc_handler().await;
+        assert!(
+            !crate::settings::session_policy::load(&handler.config.data_dir)
+                .await
+                .reauth_for_funds
+        );
+        let mut approval = Some(serde_json::json!({"handle":"fixture"}));
+        handler
+            .enforce_fresh_authorization("film.approve", &mut approval, &None)
+            .await
+            .unwrap();
+        assert_eq!(approval, Some(serde_json::json!({"handle":"fixture"})));
+        assert!(handler
+            .enforce_fresh_authorization("identity.export-keys", &mut None, &None)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains(REQUIRED));
+        require_payment_password(&handler).await;
+        assert!(handler
+            .enforce_fresh_authorization("film.approve", &mut approval, &None)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains(REQUIRED));
+    }
+
     #[tokio::test]
     async fn managed_app_logins_skip_fresh_proof_but_other_credentials_do_not() {
         let (handler, _directory) = test_rpc_handler().await;
@@ -304,6 +341,7 @@ mod tests {
     #[tokio::test]
     async fn purchase_quote_and_recovery_do_not_request_fresh_payment_authority() {
         let (handler, _directory) = test_rpc_handler().await;
+        require_payment_password(&handler).await;
         for method in [
             "content.purchase",
             "content.native-rental-checkout",
@@ -342,6 +380,7 @@ mod tests {
     #[tokio::test]
     async fn native_rental_payment_keeps_exact_single_use_funds_authorization() {
         let (handler, _directory) = test_rpc_handler().await;
+        require_payment_password(&handler).await;
         handler
             .auth_manager
             .setup_user("fixture-password")
@@ -413,6 +452,7 @@ mod tests {
     #[tokio::test]
     async fn film_allowance_approval_requires_bound_one_time_funds_authority() {
         let (handler, _dir) = test_rpc_handler().await;
+        require_payment_password(&handler).await;
         handler
             .auth_manager
             .setup_user("fixture-password")
@@ -457,6 +497,7 @@ mod tests {
     #[tokio::test]
     async fn grants_bind_session_operation_and_are_single_use() {
         let (handler, _dir) = test_rpc_handler().await;
+        require_payment_password(&handler).await;
         handler
             .auth_manager
             .setup_user("fixture-password")
@@ -497,6 +538,7 @@ mod tests {
     #[tokio::test]
     async fn stolen_device_and_restored_sessions_cannot_authorize_without_password() {
         let (handler, dir) = test_rpc_handler().await;
+        require_payment_password(&handler).await;
         handler
             .auth_manager
             .setup_user("fixture-password")
@@ -532,6 +574,7 @@ mod tests {
     #[tokio::test]
     async fn grants_reject_other_sessions_parameters_expiry_and_password_change() {
         let (handler, dir) = test_rpc_handler().await;
+        require_payment_password(&handler).await;
         handler
             .auth_manager
             .setup_user("fixture-password")
@@ -585,6 +628,7 @@ mod tests {
     #[tokio::test]
     async fn valid_session_and_csrf_still_cannot_spend_or_sign_without_fresh_proof() {
         let (handler, dir) = test_rpc_handler().await;
+        require_payment_password(&handler).await;
         handler
             .auth_manager
             .setup_user("fixture-password")

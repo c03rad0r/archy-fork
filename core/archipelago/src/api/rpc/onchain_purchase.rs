@@ -977,7 +977,9 @@ mod tests {
             .unwrap()
             .unwrap_err();
         assert!(
-            error.to_string().contains("original on-chain purchase"),
+            error.to_string().contains(
+                "Original on-chain rental must be recovered before choosing another method"
+            ),
             "{error:#}"
         );
         for consent in [
@@ -994,7 +996,9 @@ mod tests {
                 .await
                 .unwrap_err();
             assert!(
-                error.to_string().contains("original on-chain purchase"),
+                error.to_string().contains(
+                    "Original on-chain rental must be recovered before choosing another method"
+                ),
                 "{error:#}"
             );
         }

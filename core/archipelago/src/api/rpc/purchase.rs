@@ -861,6 +861,14 @@ mod native_checkout_tests {
             crate::session::SessionStore::new_for_tests(root.path().join("sessions.json"));
         let handler = checkout_handler(root.path(), &sessions).await;
         handler.auth_manager.setup_user(PASSWORD).await.unwrap();
+        // Exercise the optional funds-password policy explicitly. The owner
+        // preference defaults off, so an ordinary session must not be
+        // challenged solely for choosing a payment method.
+        let mut policy = crate::settings::session_policy::SessionPolicy::default();
+        policy.reauth_for_funds = true;
+        crate::settings::session_policy::save(root.path(), policy)
+            .await
+            .unwrap();
         let session = Some(sessions.create().await);
         let params = serde_json::json!({"seller_did":identity.did_key().unwrap(),
             "content_id":"registered_fixture", "expected_sha256":"ab".repeat(32),
