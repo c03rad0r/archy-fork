@@ -833,6 +833,8 @@ SYSTEMDSERVICE
     mkdir -p "$POLICY_ROOT/usr/lib/archipelago/host-policy"
     cp -a "$INPUT_STAGE/source/image-recipe/host-policy/." "$POLICY_ROOT/usr/lib/archipelago/host-policy/"
     python3 "$INPUT_STAGE/source/image-recipe/host-policy/provision.py" --root "$POLICY_ROOT"
+    chmod 755 "$POLICY_ROOT"
+    /usr/sbin/chroot "$POLICY_ROOT" /usr/sbin/runuser -u archipelago -- /bin/bash -c true
     tar --numeric-owner -cf "$ROOTFS_TAR" -C "$POLICY_ROOT" .
     rm -rf "$POLICY_ROOT"
     
@@ -841,6 +843,10 @@ SYSTEMDSERVICE
     echo "✅ Root filesystem created: $(du -h "$ROOTFS_TAR" | cut -f1)"
 else
     echo "✅ Using cached root filesystem: $(du -h "$ROOTFS_TAR" | cut -f1)"
+fi
+if [ "$(tar --occurrence=1 -tvf "$ROOTFS_TAR" . | awk 'NR == 1 {print $1}')" != drwxr-xr-x ]; then
+    echo 'Root filesystem archive root must be mode 0755' >&2
+    exit 1
 fi
 if [ -n "$UAT_KERNEL" ]; then
     python3 "$WORK_DIR/uat_kernel.py" cache "$WORK_DIR/uat-kernel.json" --archive "$ROOTFS_TAR"
@@ -2497,6 +2503,7 @@ mount "$EFI_PART" /mnt/target/boot/efi
 
 step "Installing system"
 run tar -xf "$ROOTFS_TAR" -C /mnt/target
+run chmod 755 /mnt/target
 
 # LUKS2 encryption for data partition
 step "Encrypting data partition"
