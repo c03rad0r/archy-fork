@@ -1,6 +1,6 @@
 # Changelog
 
-## v2.1.3-beta (2026-11-13)
+## v2.1.21 (2026-11-13)
 
 - Correct first-generation application upgrades with authenticated historical recovery files, bounded retry storage, and disk-space checks before archive expansion.
 - Preserve legacy generated web routing during adoption and retain recovery markers safely when system and data directories use separate filesystems.
