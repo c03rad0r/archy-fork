@@ -828,21 +828,27 @@ mod native_checkout_tests {
         mut params: serde_json::Value,
         session: &Option<String>,
     ) -> Result<serde_json::Value> {
-        let grant = handler
-            .dispatch(
-                "auth.reauthenticate",
-                Some(serde_json::json!({
-                    "method": method, "params": params.clone(), "password": PASSWORD
-                })),
-                session,
-            )
-            .await
-            .expect("real password proof must authorize this exact fixture request");
-        assert!(grant["reauth_token"].as_str().is_some());
-        params["reauth_token"] = grant["reauth_token"].clone();
+        // A quote without explicit consent is intentionally exempt. Minting
+        // and attaching a token there leaves it unconsumed; RentalParams then
+        // correctly rejects that unknown field before the intended guard.
+        let needs_proof = params.get("consent").is_some_and(|value| !value.is_null());
+        if needs_proof {
+            let grant = handler
+                .dispatch(
+                    "auth.reauthenticate",
+                    Some(serde_json::json!({
+                        "method": method, "params": params.clone(), "password": PASSWORD
+                    })),
+                    session,
+                )
+                .await
+                .expect("real password proof must authorize this exact fixture request");
+            assert!(grant["reauth_token"].as_str().is_some());
+            params["reauth_token"] = grant["reauth_token"].clone();
+        }
         // Keep the central authorization dispatcher in the exercised path.
         let result = handler.dispatch(method, Some(params), session).await;
-        if let Err(error) = &result {
+        if let (true, Err(error)) = (needs_proof, &result) {
             assert!(
                 !error.to_string().starts_with("Requires fresh"),
                 "fixture proof did not reach the rental gate: {method}: {error}"
@@ -861,12 +867,22 @@ mod native_checkout_tests {
             crate::session::SessionStore::new_for_tests(root.path().join("sessions.json"));
         let handler = checkout_handler(root.path(), &sessions).await;
         handler.auth_manager.setup_user(PASSWORD).await.unwrap();
+        // Exercise the optional funds-password policy explicitly. The owner
+        // preference defaults off, so an ordinary session must not be
+        // challenged solely for choosing a payment method.
+        let mut policy = crate::settings::session_policy::SessionPolicy::default();
+        policy.reauth_for_funds = true;
+        crate::settings::session_policy::save(root.path(), policy)
+            .await
+            .unwrap();
         let session = Some(sessions.create().await);
         let params = serde_json::json!({"seller_did":identity.did_key().unwrap(),
             "content_id":"registered_fixture", "expected_sha256":"ab".repeat(32),
             "expected_price_sats":8,"expected_viewing_seconds":3600,"max_wallet_debit":8});
-        // Neither an anonymous caller nor a logged-in session without fresh
-        // proof may reach either payment-capable rental entrypoint.
+        // Quote/inspection without consent never asks for a payment password,
+        // even when the optional preference is enabled. The independent
+        // owner/publication guards still refuse this unsigned fixture before
+        // peer lookup or wallet work.
         for method in ["content.rental-purchase", "content.native-rental-checkout"] {
             for caller in [None, session.clone()] {
                 let error = handler
@@ -874,10 +890,32 @@ mod native_checkout_tests {
                     .await
                     .unwrap_err();
                 assert!(
-                    error.to_string().starts_with("Requires fresh"),
+                    error
+                        .to_string()
+                        .contains(if method == "content.rental-purchase" {
+                            "Owner preview required"
+                        } else {
+                            "Signed rental publication required"
+                        }),
                     "{method}: {error}"
                 );
             }
+            // Only an explicit payment consent crosses the fresh-authority
+            // boundary when the owner has opted into that preference.
+            let mut consented = params.clone();
+            consented["consent"] = serde_json::json!({
+                "operation_id": uuid::Uuid::new_v4().to_string(),
+                "envelope_sha256": "ab".repeat(32),
+                "wallet_debit_sats": 8
+            });
+            let error = handler
+                .dispatch(method, Some(consented), &session)
+                .await
+                .unwrap_err();
+            assert!(
+                error.to_string().starts_with("Requires fresh"),
+                "{method}: {error}"
+            );
         }
         let missing = dispatch_with_fresh_proof(
             &handler,
@@ -887,9 +925,12 @@ mod native_checkout_tests {
         )
         .await
         .unwrap_err();
-        assert!(missing
-            .to_string()
-            .contains("Signed rental publication required"));
+        assert!(
+            missing
+                .to_string()
+                .contains("Signed rental publication required"),
+            "{missing}"
+        );
         let owner = dispatch_with_fresh_proof(
             &handler,
             "content.rental-purchase",
@@ -898,7 +939,10 @@ mod native_checkout_tests {
         )
         .await
         .unwrap_err();
-        assert!(owner.to_string().contains("Owner preview required"));
+        assert!(
+            owner.to_string().contains("Owner preview required"),
+            "{owner}"
+        );
         // Use separate handler lifetimes for the independent phases, retaining
         // account/session/data while staying within the unchanged five-proof
         // budget. No limiter state or authorization policy is modified.
@@ -972,9 +1016,12 @@ mod native_checkout_tests {
         )
         .await
         .unwrap_err();
-        assert!(error
-            .to_string()
-            .contains("Signed rental publication required"));
+        assert!(
+            error
+                .to_string()
+                .contains("Signed rental publication required"),
+            "{error}"
+        );
         foreign["publication"] = serde_json::to_value(&publication).unwrap();
         foreign["publication"]["content"] = "tampered".into();
         assert!(dispatch_with_fresh_proof(

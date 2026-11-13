@@ -287,7 +287,9 @@ impl BuyerRecord {
     /// Stable ordering for previously settled viewing windows. This is not
     /// playback authority; the selected receipt and seller window are checked.
     pub(crate) fn accepted_at(&self) -> Option<i64> {
-        self.acceptance.as_ref().map(|acceptance| acceptance.accepted_at)
+        self.acceptance
+            .as_ref()
+            .map(|acceptance| acceptance.accepted_at)
     }
 
     fn validate(&self) -> Result<()> {
@@ -1134,8 +1136,15 @@ impl Journal {
     }
     /// Metered credits settle independently; a retained settlement receipt is
     /// sufficient to buy the next credit without claiming film delivery.
-    pub(crate) async fn prepare_metered_buyer(&self, contract: &Contract, now: i64) -> Result<BuyerRecord> {
-        anyhow::ensure!(contract.content_id.starts_with("metered_"), "Not a metered credit");
+    pub(crate) async fn prepare_metered_buyer(
+        &self,
+        contract: &Contract,
+        now: i64,
+    ) -> Result<BuyerRecord> {
+        anyhow::ensure!(
+            contract.content_id.starts_with("metered_"),
+            "Not a metered credit"
+        );
         self.prepare_funded_buyer(contract, now, None, true).await
     }
     pub async fn prepare_external_buyer(
@@ -1177,7 +1186,9 @@ impl Journal {
             pending.iter().all(|record| matches!(
                 record.phase,
                 BuyerPhase::Delivered | BuyerPhase::Cancelled
-            ) || (metered && record.phase == BuyerPhase::ReceiptSaved && record.external_token().is_none())),
+            ) || (metered
+                && record.phase == BuyerPhase::ReceiptSaved
+                && record.external_token().is_none())),
             "An existing purchase must be recovered before a new operation is created"
         );
         contract.validate_new_at(now)?;

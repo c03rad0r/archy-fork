@@ -1,8 +1,8 @@
 //! Real journal/independent-process fixtures. Clock injection only REFUSES an
 //! otherwise qualified sample; it never supplies time or positive authority.
 use super::*;
-use nostr_sdk::prelude::*;
 use anyhow::Result;
+use nostr_sdk::prelude::*;
 use protected_owner::fixture as service;
 use std::sync::{
     atomic::{AtomicUsize, Ordering},

@@ -106,6 +106,12 @@ class BackendIsolationRunnerTests(unittest.TestCase):
                              '--setenv=ARCHY_TEST_C01_STARTUP=1', '--test-threads=1'):
                 self.assertIn(argument, args)
             self.assertIn('--setenv=ARCHY_TEST_C01_BINARY=' + str(executable), args)
+            copied = next(arg for arg in args if 'mktemp -d /tmp/archy-isolated-test.' in arg)
+            self.assertIn('chmod 0755 "$directory"', copied)
+            self.assertIn('install -m 0555 -- "$source"', copied)
+            self.assertIn('cmp -s -- "$source"', copied)
+            self.assertIn('exec "$directory/archipelago-tests" "$@"', copied)
+            self.assertIn(str(executable), args)
 
     def test_c01_startup_refuses_an_unsupported_isolator_before_compiling(self):
         result = subprocess.run(['bash', str(RUNNER)], capture_output=True, text=True,

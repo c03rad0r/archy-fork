@@ -4,6 +4,7 @@ import i18n from '@/i18n'
 import ScreensaverRing from '../ScreensaverRing.vue'
 import SendBitcoinModal from '../SendBitcoinModal.vue'
 import WalletScanModal from '../WalletScanModal.vue'
+import { BETA_FUNDS_NOTICE_KEY } from '@/composables/useBetaFundsNotice'
 
 // Both modals fetch balances/fees on open. None of that is what this suite is
 // about — stub the transport so mounting is deterministic and offline.
@@ -15,6 +16,9 @@ vi.mock('@/api/rpc-client', () => ({
 
 // WalletScanModal reaches for camera/QR APIs jsdom does not implement.
 beforeEach(() => {
+  // This suite starts after the explicit beta notice; its assertions concern
+  // the settled payment decoration. The notice flow has its own mounted test.
+  localStorage.setItem(BETA_FUNDS_NOTICE_KEY, 'acknowledged')
   if (!navigator.mediaDevices) {
     Object.defineProperty(navigator, 'mediaDevices', {
       value: { getUserMedia: vi.fn().mockRejectedValue(new Error('no camera')), enumerateDevices: vi.fn().mockResolvedValue([]) },
@@ -27,6 +31,7 @@ beforeEach(() => {
 // cases — otherwise one modal's nodes answer the next one's queries.
 afterEach(() => {
   document.body.innerHTML = ''
+  localStorage.removeItem(BETA_FUNDS_NOTICE_KEY)
 })
 
 const mountOpts = { props: { show: true }, global: { plugins: [i18n] } }

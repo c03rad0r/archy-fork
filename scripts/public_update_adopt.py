@@ -195,6 +195,32 @@ def historical_frontend_modes(path):
         durable_mode(Path(directory), 0o555)
 
 
+ISO_FRONTEND_OLD_RELEASES = frozenset(
+    [f'1.8.{minor}-alpha' for minor in range(13, 23)]
+    + ['1.9.0-alpha', '1.9.1-alpha']
+)
+
+
+def project_legacy_iso_frontend(retained, expected, old_version):
+    """Reproduce supported historical ISO UIs without the OTA runtime bundle.
+
+    These signed OTA frontend archives carry archipelago-runtime for the old
+    updater. Their ISO builders could install the UI dist directly instead.
+    Only complete absence of that one subtree is an ISO layout; every other
+    entry is still compared with the authenticated historical archive.
+    """
+    if old_version not in ISO_FRONTEND_OLD_RELEASES:
+        return False
+    relative = Path('archipelago-runtime')
+    if os.path.lexists(retained / relative):
+        return False
+    runtime = expected / relative
+    if not runtime.is_dir() or runtime.is_symlink():
+        return False
+    adoption_reset_tree(runtime)
+    return True
+
+
 def retain_legacy_marker(tx, state):
     expected = state.get('legacy_marker_sha256')
     if expected is None or not os.path.lexists(LEGACY_MARKER):
@@ -354,6 +380,7 @@ def adopt_legacy_pair(bundle):
             retained, expected, incoming = LEGACY_FRONTEND / relative, tx / 'old-expected' / relative, tx / 'new-frontend' / relative
             if retained.is_file() and incoming.is_file() and digest_file(retained) == digest_file(incoming):
                 atomic(expected, secure_read(incoming, MAX_COMPONENT), 0o444)
+        project_legacy_iso_frontend(LEGACY_FRONTEND, tx / 'old-expected', old_version)
         if tree(LEGACY_FRONTEND) != tree(tx / 'old-expected'):
             raise ValueError('historical frontend backup contains unverified changes; preserve for review')
         adoption_reset_tree(tx / 'old-frontend')

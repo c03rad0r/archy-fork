@@ -1,5 +1,9 @@
 # 2.1.21 beta application update acceptance
 
+**OTA hold — 2026-11-13:** The public update feeds were restored to the previous signed release after a fresh 1.9.1-alpha ISO installation failed 2.1.21 admission. Its existing web files matched the signed historical archive, but the ISO legitimately omitted the `archipelago-runtime` subtree bundled in the OTA archive. The guard rejected that layout before creating an owner transaction. The previous working code pair was restored and preservation checks passed.
+
+The successful upgrades recorded below remain valid for those tested installations; they do not qualify this newly identified ISO layout. Version 2.1.22 adds strict historical-ISO layout coverage and requires separate artifact and actual-node acceptance before rollout. Published 2.1.21 assets and its tag remain unchanged; the Companion APK is unaffected.
+
 Release source is frozen at commit `dc6fbc50d9d2b931c080b4cf9605c56b4ad60e07` and annotated tag `v2.1.21`. The production application update uses signed manifest SHA256 `e8bb5663ffd8f45b96460f68a8ad01be893bb1fdce202dae0ecb56be8f9bcfac`, backend SHA256 `8691588761a2ff7fdcf493b1c945c68c1f22640baa2dd1bea1f44c596aba96c7`, and full frontend archive SHA256 `8ebe0ad7eb7cfadb7a196f7be757840096d6f6677c752d25588bf4c8cb729352`. The manifest was authenticated against the installed pinned release root. Source and artifact gates are recorded separately from installed checks.
 
 An actual first-generation 1.9.1-alpha device completed the signed compatibility upgrade, including owner admission and independent preservation checks. A newer public-owner device completed the signed update. Supported recovery and repeat application were verified separately on the UAT node described below. These are two distinct installed update paths; neither stands in for the other.

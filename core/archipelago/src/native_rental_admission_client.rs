@@ -103,8 +103,12 @@ impl AdmissionConfig {
             .await
     }
     pub(crate) async fn metered_admit(&self, request: &[u8]) -> Result<Vec<u8>> {
-        anyhow::ensure!(request.len() <= 48 * 1024, "Film admission request too large");
-        self.admit_path("/archipelago/native/metered-admissions/admit", request).await
+        anyhow::ensure!(
+            request.len() <= 48 * 1024,
+            "Film admission request too large"
+        );
+        self.admit_path("/archipelago/native/metered-admissions/admit", request)
+            .await
     }
     async fn admit_path(&self, path: &str, request: &[u8]) -> Result<Vec<u8>> {
         let client = reqwest::Client::builder()

@@ -211,9 +211,11 @@ impl AppGate {
         // Public static platform code only; never proxy this reserved script
         // to GitWorkshop's HTML fallback or attach session credentials.
         if signer_provider::is_provider_path(&app.app_id, &path) {
-            return signer_provider::serve(req.method(), std::path::Path::new(
-                "/opt/archipelago/web-ui/nostr-provider.js",
-            )).await;
+            return signer_provider::serve(
+                req.method(),
+                std::path::Path::new("/opt/archipelago/web-ui/nostr-provider.js"),
+            )
+            .await;
         }
 
         // A dashboard same-origin proxy strips `/app/<id>/` before this gate

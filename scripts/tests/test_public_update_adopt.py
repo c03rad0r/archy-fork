@@ -116,6 +116,89 @@ class LegacyAdoption(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'historical frontend backup contains'): self.adopt()
         self.assertTrue(self.ns['LEGACY_MARKER'].exists())
 
+    def iso_runtime_fixture(self, old_version='1.9.1-alpha'):
+        # The authenticated OTA archive bundles runtime assets, whereas the
+        # historical ISO could install the qualified UI dist directly.
+        self.marker['previous_version'] = old_version
+        self.ns['LEGACY_MARKER'].write_text(json.dumps(self.marker))
+        self.install_release(old_version, b'old binary', {
+            'index.html': b'old UI', 'aiui/extra.html': b'accepted UI extra',
+            'archipelago-runtime/apps/fixture/manifest.yml': b'signed app',
+            'archipelago-runtime/scripts/fixture.sh': b'signed script',
+        })
+
+    def test_accepts_exact_191_iso_ui_without_ota_runtime_subtree(self):
+        self.iso_runtime_fixture()
+        state = self.adopt()
+        old = Path(state['transaction_path']) / 'old-frontend'
+        self.assertFalse((old / 'archipelago-runtime').exists())
+        self.assertEqual((old / 'index.html').read_bytes(), b'old UI')
+
+    def test_accepts_oldest_supported_iso_ui_without_ota_runtime_subtree(self):
+        self.iso_runtime_fixture('1.8.13-alpha')
+        state = self.adopt()
+        self.assertEqual(state['old_version'], '1.8.13-alpha')
+        self.assertFalse((Path(state['transaction_path']) / 'old-frontend/archipelago-runtime').exists())
+
+    def test_accepts_last_18_iso_ui_without_ota_runtime_subtree(self):
+        self.iso_runtime_fixture('1.8.22-alpha')
+        state = self.adopt()
+        self.assertEqual(state['old_version'], '1.8.22-alpha')
+
+    def test_accepts_first_19_iso_ui_without_ota_runtime_subtree(self):
+        self.iso_runtime_fixture('1.9.0-alpha')
+        state = self.adopt()
+        self.assertEqual(state['old_version'], '1.9.0-alpha')
+
+    def test_rejects_partially_retained_ota_runtime_subtree(self):
+        self.iso_runtime_fixture()
+        partial = self.ns['LEGACY_FRONTEND'] / 'archipelago-runtime/apps/fixture/manifest.yml'
+        partial.parent.mkdir(parents=True)
+        partial.write_bytes(b'signed app')
+        with self.assertRaisesRegex(ValueError, 'historical frontend backup contains'): self.adopt()
+
+    def test_rejects_runtime_symlink_without_touching_its_target(self):
+        self.iso_runtime_fixture()
+        outside = self.root / 'untrusted-runtime-target'
+        outside.mkdir()
+        sentinel = outside / 'sentinel'
+        sentinel.write_bytes(b'keep this external tree unchanged')
+        (self.ns['LEGACY_FRONTEND'] / 'archipelago-runtime').symlink_to(outside, target_is_directory=True)
+        with self.assertRaises((OSError, ValueError)):
+            self.adopt()
+        self.assertEqual(sentinel.read_bytes(), b'keep this external tree unchanged')
+        self.assertTrue(self.ns['LEGACY_MARKER'].exists())
+
+    def test_rejects_iso_projection_with_other_missing_file(self):
+        self.iso_runtime_fixture()
+        (self.ns['LEGACY_FRONTEND'] / 'aiui/extra.html').unlink()
+        with self.assertRaisesRegex(ValueError, 'historical frontend backup contains'): self.adopt()
+
+    def test_rejects_iso_projection_with_changed_existing_file(self):
+        self.iso_runtime_fixture()
+        path = self.ns['LEGACY_FRONTEND'] / 'index.html'
+        path.chmod(0o644)
+        path.write_bytes(b'changed UI')
+        with self.assertRaisesRegex(ValueError, 'historical frontend backup contains'): self.adopt()
+
+    def test_iso_projection_requires_exact_historical_version(self):
+        self.iso_runtime_fixture()
+        expected = self.root / 'expected'
+        expected.mkdir()
+        (expected / 'archipelago-runtime').mkdir()
+        self.assertFalse(self.ns['project_legacy_iso_frontend'](
+            self.ns['LEGACY_FRONTEND'], expected, '1.8.12-alpha'))
+        self.assertTrue((expected / 'archipelago-runtime').exists())
+
+    def test_iso_projection_allowlist_is_exact_supported_range(self):
+        allowed = self.ns['ISO_FRONTEND_OLD_RELEASES']
+        self.assertEqual(allowed, {
+            *(f'1.8.{minor}-alpha' for minor in range(13, 23)),
+            '1.9.0-alpha', '1.9.1-alpha',
+        })
+        self.assertNotIn('1.8.12-alpha', allowed)
+        self.assertNotIn('1.9.2-alpha', allowed)
+
     def test_rejects_modified_incoming_pair(self):
         self.ns['BINARY'].write_bytes(b'foreign current binary')
         with self.assertRaisesRegex(ValueError, 'exact signed incoming pair'): self.adopt()

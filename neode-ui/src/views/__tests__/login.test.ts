@@ -167,4 +167,162 @@ describe('Login View', () => {
       await form.trigger('submit')
     }
   })
+
+  it('keeps login disabled through 502/503 and reveals it after a reachable 401', async () => {
+    vi.useFakeTimers()
+    const originalFetch = globalThis.fetch
+    const health = vi.fn()
+      .mockResolvedValueOnce({ status: 502 })
+      .mockResolvedValueOnce({ status: 503 })
+      .mockResolvedValueOnce({ status: 401 })
+    vi.stubGlobal('fetch', health)
+    const wrapper = mountLogin()
+    try {
+      await flushPromises()
+      expect(health).toHaveBeenCalledTimes(2)
+      expect(wrapper.find('[role="status"]').exists()).toBe(true)
+      expect(wrapper.find('input[type="password"]').exists()).toBe(false)
+      expect(mockedRpc.call).not.toHaveBeenCalled()
+
+      await vi.advanceTimersByTimeAsync(2400)
+      await flushPromises()
+      expect(health).toHaveBeenCalledTimes(3)
+      expect(wrapper.find('[role="status"]').exists()).toBe(false)
+      expect(wrapper.find('input[type="password"]').attributes('disabled')).toBeUndefined()
+      expect(mockedRpc.call).toHaveBeenCalledWith(expect.objectContaining({ method: 'auth.isSetup' }))
+    } finally {
+      wrapper.unmount()
+      vi.stubGlobal('fetch', originalFetch)
+      vi.useRealTimers()
+    }
+  })
+
+  it('recovers from a transient health fetch rejection without entering setup', async () => {
+    vi.useFakeTimers()
+    const originalFetch = globalThis.fetch
+    const health = vi.fn().mockRejectedValueOnce(new TypeError('network unavailable'))
+      .mockResolvedValueOnce({ status: 200 })
+    vi.stubGlobal('fetch', health)
+    const wrapper = mountLogin()
+    try {
+      await vi.advanceTimersByTimeAsync(400)
+      await flushPromises()
+      expect(health).toHaveBeenCalledTimes(2)
+      expect(wrapper.find('input[type="password"]').exists()).toBe(true)
+      expect(wrapper.find('input[type="password"]').attributes('disabled')).toBeUndefined()
+      expect(wrapper.text()).not.toContain('Create Password')
+    } finally {
+      wrapper.unmount()
+      vi.stubGlobal('fetch', originalFetch)
+      vi.useRealTimers()
+    }
+  })
+
+  it('stops startup polling after the login view unmounts', async () => {
+    vi.useFakeTimers()
+    const originalFetch = globalThis.fetch
+    const health = vi.fn().mockResolvedValue({ status: 503 })
+    vi.stubGlobal('fetch', health)
+    const wrapper = mountLogin()
+    try {
+      await flushPromises()
+      expect(health).toHaveBeenCalledTimes(2)
+      wrapper.unmount()
+      await vi.advanceTimersByTimeAsync(10000)
+      expect(health).toHaveBeenCalledTimes(2)
+    } finally {
+      if (wrapper.exists()) wrapper.unmount()
+      vi.stubGlobal('fetch', originalFetch)
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([502, 503])('does not restart polling when an in-flight %i settles after unmount', async status => {
+    vi.useFakeTimers()
+    const originalFetch = globalThis.fetch
+    let finishProbe!: (response: { status: number }) => void
+    const pendingProbe = new Promise<{ status: number }>(resolve => { finishProbe = resolve })
+    const health = vi.fn().mockResolvedValueOnce({ status: 503 }).mockReturnValueOnce(pendingProbe)
+      .mockResolvedValue({ status: 503 })
+    vi.stubGlobal('fetch', health)
+    const wrapper = mountLogin()
+    try {
+      await flushPromises()
+      expect(health).toHaveBeenCalledTimes(2)
+      wrapper.unmount()
+      finishProbe({ status })
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(10000)
+      expect(health).toHaveBeenCalledTimes(2)
+    } finally {
+      if (wrapper.exists()) wrapper.unmount()
+      vi.stubGlobal('fetch', originalFetch)
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not reveal login or query setup when in-flight health succeeds after unmount', async () => {
+    vi.useFakeTimers()
+    const originalFetch = globalThis.fetch
+    let finishProbe!: (response: { status: number }) => void
+    const pendingProbe = new Promise<{ status: number }>(resolve => { finishProbe = resolve })
+    const health = vi.fn().mockResolvedValueOnce({ status: 503 }).mockReturnValueOnce(pendingProbe)
+    vi.stubGlobal('fetch', health)
+    const wrapper = mountLogin()
+    try {
+      await flushPromises()
+      expect(health).toHaveBeenCalledTimes(2)
+      wrapper.unmount()
+      finishProbe({ status: 200 })
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(mockedRpc.call).not.toHaveBeenCalled()
+      expect(health).toHaveBeenCalledTimes(2)
+    } finally {
+      if (wrapper.exists()) wrapper.unmount()
+      vi.stubGlobal('fetch', originalFetch)
+      vi.useRealTimers()
+    }
+  })
+
+  it('ignores an initial successful health response after unmount', async () => {
+    vi.useFakeTimers()
+    const originalFetch = globalThis.fetch
+    let finishProbe!: (response: { status: number }) => void
+    const health = vi.fn().mockReturnValue(new Promise<{ status: number }>(resolve => { finishProbe = resolve }))
+    vi.stubGlobal('fetch', health)
+    const wrapper = mountLogin()
+    try {
+      expect(health).toHaveBeenCalledTimes(1)
+      wrapper.unmount()
+      finishProbe({ status: 200 })
+      await flushPromises()
+      expect(mockedRpc.call).not.toHaveBeenCalled()
+      expect(health).toHaveBeenCalledTimes(1)
+    } finally {
+      if (wrapper.exists()) wrapper.unmount()
+      vi.stubGlobal('fetch', originalFetch)
+      vi.useRealTimers()
+    }
+  })
+
+  it('cancels the 400 ms reveal pause when unmounted after recovery', async () => {
+    vi.useFakeTimers()
+    const originalFetch = globalThis.fetch
+    const health = vi.fn().mockResolvedValueOnce({ status: 503 }).mockResolvedValueOnce({ status: 200 })
+    vi.stubGlobal('fetch', health)
+    const wrapper = mountLogin()
+    try {
+      await flushPromises()
+      expect(health).toHaveBeenCalledTimes(2)
+      wrapper.unmount()
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(mockedRpc.call).not.toHaveBeenCalled()
+      expect(health).toHaveBeenCalledTimes(2)
+    } finally {
+      if (wrapper.exists()) wrapper.unmount()
+      vi.stubGlobal('fetch', originalFetch)
+      vi.useRealTimers()
+    }
+  })
 })

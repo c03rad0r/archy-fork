@@ -69,9 +69,11 @@ impl Publication {
         );
         Ok(&tags[0][1])
     }
-    pub(crate) fn destination(&self)->Result<(String,String)> {
-        let event:nostr_sdk::Event=serde_json::from_value(serde_json::to_value(self)?)?;event.verify()?;
-        let t:Metered=serde_json::from_str(self.one("metered")?)?;Ok((t.node_did,t.content_id))
+    pub(crate) fn destination(&self) -> Result<(String, String)> {
+        let event: nostr_sdk::Event = serde_json::from_value(serde_json::to_value(self)?)?;
+        event.verify()?;
+        let t: Metered = serde_json::from_str(self.one("metered")?)?;
+        Ok((t.node_did, t.content_id))
     }
     pub(crate) fn verify(&self, receipt: &Receipt, now: u64) -> Result<()> {
         let bytes = serde_json::to_vec(self)?;

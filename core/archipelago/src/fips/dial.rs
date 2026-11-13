@@ -607,10 +607,19 @@ impl<'a> PeerRequest<'a> {
 
     /// Exactly the three authenticated film operations; never arbitrary app
     /// routes, source keys, management endpoints or automatic transport replay.
-    pub(crate) async fn send_metered_json<B:serde::Serialize>(self,data_dir:&std::path::Path,expected_seller:&str,body:&B)
-        -> Result<(reqwest::Response,crate::transport::TransportKind)> {
-        anyhow::ensure!(crate::streaming::film_publication::is_route(self.path),"Not a metered film route");
-        let (request,encoded)=self.prepare_authenticated_content_json(data_dir,expected_seller,body).await?;
+    pub(crate) async fn send_metered_json<B: serde::Serialize>(
+        self,
+        data_dir: &std::path::Path,
+        expected_seller: &str,
+        body: &B,
+    ) -> Result<(reqwest::Response, crate::transport::TransportKind)> {
+        anyhow::ensure!(
+            crate::streaming::film_publication::is_route(self.path),
+            "Not a metered film route"
+        );
+        let (request, encoded) = self
+            .prepare_authenticated_content_json(data_dir, expected_seller, body)
+            .await?;
         request.send_encoded_json(&encoded).await
     }
     async fn prepare_content_json<B: serde::Serialize>(

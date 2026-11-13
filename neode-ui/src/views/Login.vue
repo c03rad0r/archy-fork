@@ -347,6 +347,9 @@ const serverChecking = ref(true)
 const startupProgress = ref(0)
 let startupPollTimer: ReturnType<typeof setTimeout> | null = null
 let startupProgressInterval: ReturnType<typeof setInterval> | null = null
+let startupRevealTimer: ReturnType<typeof setTimeout> | null = null
+let finishStartupPoll: (() => void) | null = null
+let isUnmounted = false
 
 // Whether we're in setup mode (no password created yet)
 const isSetupMode = ref(false)
@@ -375,6 +378,7 @@ async function checkServerHealth(): Promise<boolean> {
 
 function pollServerStartup(): Promise<void> {
   return new Promise((resolve) => {
+    finishStartupPoll = () => { finishStartupPoll = null; resolve() }
     // Animate progress slowly while waiting
     startupProgressInterval = setInterval(() => {
       if (startupProgress.value < 90) {
@@ -385,14 +389,18 @@ function pollServerStartup(): Promise<void> {
 
     const poll = async () => {
       const healthy = await checkServerHealth()
+      if (isUnmounted) return
       if (healthy) {
         if (startupProgressInterval) clearInterval(startupProgressInterval)
         startupProgress.value = 100
         // Brief pause to show 100% before revealing form
-        await new Promise(r => setTimeout(r, 400))
-        serverReady.value = true
-        serverChecking.value = false
-        resolve()
+        startupRevealTimer = setTimeout(() => {
+          startupRevealTimer = null
+          if (isUnmounted) return
+          serverReady.value = true
+          serverChecking.value = false
+          finishStartupPoll?.()
+        }, 400)
         return
       }
       // Retry in 2s
@@ -415,9 +423,12 @@ function removeUnlockListeners() {
 }
 
 onBeforeUnmount(() => {
+  isUnmounted = true
   removeUnlockListeners()
   if (startupPollTimer) clearTimeout(startupPollTimer)
   if (startupProgressInterval) clearInterval(startupProgressInterval)
+  if (startupRevealTimer) clearTimeout(startupRevealTimer)
+  finishStartupPoll?.()
   if (confirmRestartTimer) clearTimeout(confirmRestartTimer)
 })
 
@@ -437,6 +448,7 @@ onMounted(async () => {
 
   // Check server health first
   const healthy = await checkServerHealth()
+  if (isUnmounted) return
   if (healthy) {
     serverReady.value = true
     serverChecking.value = false
@@ -444,6 +456,7 @@ onMounted(async () => {
     // Server not ready — start polling with progress bar
     await pollServerStartup()
   }
+  if (isUnmounted) return
 
   // Check if password has been set up — show setup form if not.
   //

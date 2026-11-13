@@ -254,6 +254,56 @@ init()
               </button>
             </div>
             <div class="overflow-y-auto flex-1 min-h-0 space-y-6 pr-1">
+              <!-- v2.1.22 -->
+              <div>
+                <div class="flex items-center gap-2 mb-3">
+                  <span class="text-xs font-mono px-2 py-0.5 rounded bg-orange-500/20 text-orange-300">v2.1.22</span>
+                  <span class="text-xs text-white/40">November 13, 2026</span>
+                </div>
+                <div class="space-y-3 text-sm text-white/80 pl-3 border-l border-white/10">
+                  <p>Support signed application upgrades from historical ISO installations as well as nodes previously updated over the air.</p>
+                  <p>Preserve the verified recovery layout when an older ISO omitted the bundled runtime directory; modified files and incomplete runtime bundles remain rejected.</p>
+                  <p>Stop login startup checks when leaving the login screen, including requests that finish after navigation.</p>
+                  <p>Restore missing release notes in Settings using the existing modal layout and styling.</p>
+                  <p>Retain the approved dashboard and app UX and Companion Bump28, with identity, wallet, payment and app data preservation checks required before rollout.</p>
+                </div>
+              </div>
+              <!-- v2.1.21 -->
+              <div>
+                <div class="flex items-center gap-2 mb-3">
+                  <span class="text-xs font-mono px-2 py-0.5 rounded bg-orange-500/20 text-orange-300">v2.1.21</span>
+                  <span class="text-xs text-white/40">November 13, 2026</span>
+                </div>
+                <div class="space-y-3 text-sm text-white/80 pl-3 border-l border-white/10">
+                  <p>Correct first-generation application upgrades with authenticated historical recovery files, bounded retry storage, and disk-space checks before archive expansion.</p>
+                  <p>Preserve legacy generated web routing during adoption and retain recovery markers safely when system and data directories use separate filesystems.</p>
+                  <p>Require historical recovery assets to be publicly verified before the corrected update can be advertised to supported older installations.</p>
+                  <p>Retain the approved beta dashboard, app launch and signer UX, and Companion Bump28; wallets, payment records, app data and existing installation choices remain protected.</p>
+                  <p>Correct the generic installer archive root-directory permissions for the separately qualified ISO; new first-install account and Wi-Fi setup remains deferred.</p>
+                </div>
+              </div>
+              <!-- v2.1.0-beta.2 -->
+              <div>
+                <div class="flex items-center gap-2 mb-3">
+                  <span class="text-xs font-mono px-2 py-0.5 rounded bg-orange-500/20 text-orange-300">v2.1.0-beta.2</span>
+                  <span class="text-xs text-white/40">November 10, 2026</span>
+                </div>
+                <div class="space-y-3 text-sm text-white/80 pl-3 border-l border-white/10">
+                  <p>Let already-running maintenance helpers finish before a signed application upgrade, including helpers queued during legacy startup.</p>
+                  <p>Pause new maintenance runs during the transaction and preserve active, stopped and disabled timer choices through upgrade and recovery.</p>
+                  <p>Retain the beta.1 startup handoff correction and authenticated recovery checks for interrupted upgrades.</p>
+                </div>
+              </div>
+              <!-- v2.1.0-beta.1 -->
+              <div>
+                <div class="flex items-center gap-2 mb-3">
+                  <span class="text-xs font-mono px-2 py-0.5 rounded bg-orange-500/20 text-orange-300">v2.1.0-beta.1</span>
+                  <span class="text-xs text-white/40">November 10, 2026</span>
+                </div>
+                <div class="space-y-3 text-sm text-white/80 pl-3 border-l border-white/10">
+                  <p>Fix signed legacy OTA adoption timing out when systemd reloads units during startup. Preserve the authenticated recovery pair and defer unit reloads until the independent worker stops the starting manager.</p>
+                </div>
+              </div>
               <!-- v2.1.0-beta -->
               <div>
                 <div class="flex items-center gap-2 mb-3">
