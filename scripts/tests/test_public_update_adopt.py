@@ -157,6 +157,18 @@ class LegacyAdoption(unittest.TestCase):
         partial.write_bytes(b'signed app')
         with self.assertRaisesRegex(ValueError, 'historical frontend backup contains'): self.adopt()
 
+    def test_rejects_runtime_symlink_without_touching_its_target(self):
+        self.iso_runtime_fixture()
+        outside = self.root / 'untrusted-runtime-target'
+        outside.mkdir()
+        sentinel = outside / 'sentinel'
+        sentinel.write_bytes(b'keep this external tree unchanged')
+        (self.ns['LEGACY_FRONTEND'] / 'archipelago-runtime').symlink_to(outside, target_is_directory=True)
+        with self.assertRaises((OSError, ValueError)):
+            self.adopt()
+        self.assertEqual(sentinel.read_bytes(), b'keep this external tree unchanged')
+        self.assertTrue(self.ns['LEGACY_MARKER'].exists())
+
     def test_rejects_iso_projection_with_other_missing_file(self):
         self.iso_runtime_fixture()
         (self.ns['LEGACY_FRONTEND'] / 'aiui/extra.html').unlink()
