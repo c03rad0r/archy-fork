@@ -68,8 +68,12 @@ class IsoCompanionCheck(unittest.TestCase):
         self.assertEqual(source, COMMIT)
         self.assertEqual(identity, self.qualified)
         self.assertEqual(call.call_count, 2)
-        self.assertEqual(call.call_args_list[0].args[0][-3:], ['source', '--version', '2.1.3-beta'])
-        self.assertEqual(call.call_args_list[1].args[0][-1], 'companion')
+        self.assertEqual(call.call_args_list[0].args[0][-5:],
+                         ['source', '--version', '2.1.3-beta', '--root', '/qualified/repo'])
+        self.assertEqual(call.call_args_list[1].args[0][-3:],
+                         ['companion', '--root', '/qualified/repo'])
+        self.assertEqual([item.kwargs['cwd'] for item in call.call_args_list],
+                         [Path('/qualified/repo'), Path('/qualified/repo')])
 
 
 if __name__ == '__main__':

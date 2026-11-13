@@ -28,11 +28,12 @@ def digest(path):
 def qualify(repo, version):
     script = str(repo / 'scripts/release_payload.py')
     source = subprocess.check_output(
-        [sys.executable, script, 'source', '--version', version], text=True).strip()
+        [sys.executable, script, 'source', '--version', version, '--root', str(repo)],
+        cwd=repo, text=True).strip()
     if not re.fullmatch(r'[0-9a-f]{40}', source):
         raise ValueError('release source qualification returned no exact commit')
     companion = json.loads(subprocess.check_output(
-        [sys.executable, script, 'companion'], text=True))
+        [sys.executable, script, 'companion', '--root', str(repo)], cwd=repo, text=True))
     return source, companion
 
 
