@@ -1,7 +1,7 @@
 {
   "name": "neode-ui",
   "private": true,
-  "version": "2.1.2-beta",
+  "version": "2.1.3-beta",
   "type": "module",
   "scripts": {
     "start": "./start-dev.sh",
