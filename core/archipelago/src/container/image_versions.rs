@@ -624,16 +624,14 @@ NOT_AN_IMAGE="something"
         );
     }
 
-    /// Opaque tags stay on the old behaviour: we cannot order them, so a
-    /// difference is still reported rather than silently swallowed.
+    /// Opaque tags cannot be ordered, so a difference alone must not show a
+    /// persistent, potentially false Update notice.
     #[test]
-    fn unorderable_tags_keep_previous_behaviour() {
+    fn unorderable_tags_do_not_advertise_unknown_updates() {
         let a = "example.test/lfg2025/minio:RELEASE.2024-11-07T00-52-20Z";
         let b = "example.test/lfg2025/minio:RELEASE.2024-10-01T00-00-00Z";
-        assert_eq!(
-            available_update_for_images(a, b),
-            Some("RELEASE.2024-11-07T00-52-20Z".to_string())
-        );
+        assert_eq!(available_update_for_images(a, b), None);
+        assert_eq!(available_update_for_images(b, a), None);
     }
 
     #[test]

@@ -438,7 +438,6 @@ mod fresh_authorization_boundary_tests {
         let (handler, _dir) = test_rpc_handler().await;
         for method in [
             "lnd.payinvoice",
-            "identity.nostr-sign",
             "identity.export-keys",
             "package.credentials-authorize",
         ] {
@@ -458,6 +457,30 @@ mod fresh_authorization_boundary_tests {
                 .unwrap_err();
             assert!(
                 error.to_string().contains("freshly authorize"),
+                "{method}: {error}"
+            );
+        }
+
+        // Nostr signing has its own visible consent flow and deliberately is
+        // not a password/TOTP reauthorization method. The assistant still has
+        // no signing tool arm, so model-supplied parameters cannot reach it.
+        for method in ["identity.nostr-sign", "node.nostr-sign"] {
+            let params = Some(serde_json::json!({"reauth_token":"model-supplied-not-authority"}));
+            let error = handler
+                .assistant_dispatch_tool(method, params.clone())
+                .await
+                .unwrap_err();
+            assert!(
+                error.to_string().contains("no such handler"),
+                "{method}: {error}"
+            );
+            let error = handler
+                .clone()
+                .assistant_dispatch_tool_spawn(method, params)
+                .await
+                .unwrap_err();
+            assert!(
+                error.to_string().contains("no such handler"),
                 "{method}: {error}"
             );
         }
