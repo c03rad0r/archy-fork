@@ -195,15 +195,21 @@ def historical_frontend_modes(path):
         durable_mode(Path(directory), 0o555)
 
 
-def project_legacy_iso_frontend(retained, expected, old_version):
-    """Reproduce the 1.9.1 ISO UI input, which predates the OTA runtime bundle.
+ISO_FRONTEND_OLD_RELEASES = frozenset(
+    [f'1.8.{minor}-alpha' for minor in range(13, 23)]
+    + ['1.9.0-alpha', '1.9.1-alpha']
+)
 
-    The signed OTA frontend archive carries archipelago-runtime for the old
-    updater. The 1.9.1 ISO instead installed web/dist/neode-ui directly. Only
-    complete absence of that one subtree is an ISO layout; every remaining
+
+def project_legacy_iso_frontend(retained, expected, old_version):
+    """Reproduce supported historical ISO UIs without the OTA runtime bundle.
+
+    These signed OTA frontend archives carry archipelago-runtime for the old
+    updater. Their ISO builders could install the UI dist directly instead.
+    Only complete absence of that one subtree is an ISO layout; every other
     entry is still compared with the authenticated historical archive.
     """
-    if old_version != '1.9.1-alpha':
+    if old_version not in ISO_FRONTEND_OLD_RELEASES:
         return False
     relative = Path('archipelago-runtime')
     if os.path.lexists(retained / relative):
