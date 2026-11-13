@@ -24,7 +24,8 @@ describe('Android Immich backup goal', () => {
     expect(goal.requiredApps).toEqual(['immich'])
     expect(goal.steps.map(step => step.id)).toEqual([
       'install-immich-server', 'install-immich-android', 'create-immich-account',
-      'connect-immich-cloud', 'enable-immich-android-backup', 'verify-immich-asset',
+      'connect-immich-android', 'enable-immich-android-backup',
+      'connect-immich-cloud', 'verify-immich-asset',
     ])
   })
 
@@ -43,6 +44,16 @@ describe('Android Immich backup goal', () => {
     await wrapper.get('button').trigger('click')
     expect(openSession).toHaveBeenCalledWith('immich')
     expect(wrapper.emitted('completed')).toBeUndefined()
+  })
+
+  it('makes Android home-server sign-in a separate manual step', async () => {
+    const wrapper = render('connect-immich-android')
+    expect(wrapper.text()).toContain('server address')
+    await wrapper.findAll('button')[0]!.trigger('click')
+    expect(openSession).toHaveBeenCalledWith('immich')
+    expect(wrapper.emitted('completed')).toBeUndefined()
+    await wrapper.findAll('button')[1]!.trigger('click')
+    expect(wrapper.emitted('completed')).toHaveLength(1)
   })
 
   it('requires a healthy saved Immich connection before advancing', async () => {

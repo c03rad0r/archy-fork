@@ -23,6 +23,12 @@
       </button>
     </template>
 
+    <template v-else-if="stepId === 'connect-immich-android'">
+      <p class="text-white/60">Open Immich on your home node to find its server address. Enter that address in Immich for Android and sign in there with your Immich account.</p>
+      <button type="button" class="glass-button glass-button-sm rounded-lg px-5 py-2 font-medium" @click="openImmich">Open home Immich</button>
+      <button type="button" class="glass-button glass-button-sm rounded-lg px-5 py-2 font-medium ml-2" @click="emit('completed')">I signed in on Android</button>
+    </template>
+
     <template v-else-if="stepId === 'connect-immich-cloud'">
       <p class="text-white/60">Use Cloud → Connect to add the Immich account from your home node.</p>
       <button type="button" class="glass-button glass-button-sm rounded-lg px-5 py-2 font-medium" @click="openCloud">

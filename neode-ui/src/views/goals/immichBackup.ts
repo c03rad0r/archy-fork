@@ -3,6 +3,7 @@ export const IMMICH_ANDROID_DOWNLOAD = 'https://get.immich.app/android'
 const STEP_IDS = new Set([
   'install-immich-android',
   'create-immich-account',
+  'connect-immich-android',
   'connect-immich-cloud',
   'enable-immich-android-backup',
   'verify-immich-asset',
