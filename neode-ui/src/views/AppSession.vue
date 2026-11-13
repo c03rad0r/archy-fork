@@ -830,6 +830,12 @@ onBeforeUnmount(() => {
 
 /* Mobile: full-bleed app sessions — no border, no radius, no shadow */
 @media (max-width: 767px) {
+  .app-session-backdrop-overlay {
+    /* The browser's bottom chrome can shorten the visible viewport without
+       moving fixed descendants. Anchor the whole session to that viewport. */
+    inset: 0 0 auto;
+    height: var(--visual-viewport-height, 100dvh);
+  }
   .app-session-root {
     height: 100%;
   }
@@ -870,7 +876,7 @@ onBeforeUnmount(() => {
 }
 .app-session-mobile-bar {
   display: flex;
-  position: fixed;
+  position: absolute;
   left: 0;
   right: 0;
   bottom: 0;
@@ -889,7 +895,6 @@ onBeforeUnmount(() => {
 }
 
 .app-session-inline .app-session-mobile-bar {
-  position: absolute;
   z-index: 20;
 }
 

@@ -30,7 +30,7 @@ describe('Settings View', () => {
 describe('Settings beta feedback entry', () => {
   it('puts the explicit entry in Help & Feedback and makes it searchable', () => {
     expect(SETTINGS_TABS.some(tab => tab.id === 'help' && tab.label === 'Help & Feedback')).toBe(true)
-    expect(MOBILE_SETTINGS_TABS.some(tab => tab.id === 'help')).toBe(false)
+    expect(MOBILE_SETTINGS_TABS.map(tab => tab.id)).not.toContain('help')
     expect(searchSettings('beta feedback')).toEqual(expect.arrayContaining([
       expect.objectContaining({ id: 'feedback', tab: 'help' }),
     ]))

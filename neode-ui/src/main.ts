@@ -115,16 +115,14 @@ function recordError(source: string, err: unknown, info?: string) {
 app.config.errorHandler = (err, _instance, info) => recordError('Vue Error', err, info)
 
 // Keep --visual-viewport-height in sync with the REAL visible viewport.
-// Mobile browsers (notably Brave Android with its custom bottom toolbar)
-// misreport dvh, leaving 100dvh layouts taller than the visible area — the
-// bottom of every page then hides behind the browser chrome and can never be
-// scrolled into view. window.innerHeight shares the reference frame of
-// position:fixed elements (the mobile tab bar), so sizing the dashboard off
-// it keeps scroll containers and the fixed bars consistent on every browser.
+// Mobile browser chrome can make both 100dvh and innerHeight larger than the
+// part the user can actually see. The visual viewport excludes those controls.
+// Keep overlays and scroll containers in that same visible frame.
 // CSS uses var(--visual-viewport-height, 100dvh) so this is a progressive fix.
 function syncViewportHeightVar() {
   try {
-    document.documentElement.style.setProperty('--visual-viewport-height', `${window.innerHeight}px`)
+    const height = window.visualViewport?.height ?? window.innerHeight
+    document.documentElement.style.setProperty('--visual-viewport-height', `${height}px`)
   } catch { /* non-browser environment */ }
 }
 syncViewportHeightVar()
