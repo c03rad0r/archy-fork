@@ -1,3 +1,4 @@
+import copy
 import importlib.util
 import json
 import os
@@ -5,6 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location('catalog_drift', ROOT / 'scripts/check-app-catalog-drift.py')
@@ -60,7 +62,24 @@ class CatalogCapabilities(unittest.TestCase):
             catalog = json.loads(target.read_text())
             baseline = json.loads((ROOT / 'releases/app-catalog.json').read_text())
             entry = catalog['apps']['nginx-proxy-manager']
-            self.assertEqual(entry['manifest'], baseline['apps']['nginx-proxy-manager']['manifest'])
+            generated_manifest = copy.deepcopy(entry['manifest'])
+            screenshots = generated_manifest['app']['metadata'].pop('screenshots')
+            self.assertEqual(screenshots, next(app['screenshots'] for app in
+                                               json.loads((ROOT / 'app-catalog/catalog.json').read_text())['apps']
+                                               if app['id'] == 'nginx-proxy-manager'))
+            self.assertTrue(screenshots)
+            for screenshot in screenshots:
+                self.assertTrue(screenshot['alt'].strip())
+                url = urlparse(screenshot['src'])
+                self.assertEqual((url.scheme, url.netloc), ('https', 'source.archipelago-foundation.org'))
+                prefix = '/lfg2025/archy/raw/branch/main/app-catalog/screenshots/nginx-proxy-manager/'
+                self.assertTrue(url.path.startswith(prefix))
+                self.assertFalse(url.query or url.fragment)
+                filename = url.path.removeprefix(prefix)
+                self.assertEqual(filename, Path(filename).name)
+                self.assertTrue((ROOT / 'app-catalog/screenshots/nginx-proxy-manager' /
+                                 filename).is_file())
+            self.assertEqual(generated_manifest, baseline['apps']['nginx-proxy-manager']['manifest'])
             self.assertEqual(set(entry['manifest_variants'][0]['requires']), {'runtime-migration-backup-v1', 'npm-legacy-host-gateway-v1'})
             selected = drift.load_catalog(target)['nginx-proxy-manager']
             self.assertEqual(selected['container']['network'], 'slirp4netns:allow_host_loopback=true,cidr=169.254.1.0/24')
