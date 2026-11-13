@@ -53,11 +53,8 @@ fun MeshLoadingScreen(
             // The app's own badge — the same ringed mark as the launcher icon
             // and the system splash, so launch → splash → this screen is one
             // continuous identity.
-            com.archipelago.app.ui.components.ArchipelagoBadge(
-                contentDescription = null,
-                modifier = Modifier.size(112.dp),
-            )
-            Spacer(Modifier.height(24.dp))
+            LoadingParticleSphere()
+            Spacer(Modifier.height(8.dp))
             Text(
                 text = if (mesh) "F*CK IPS MESH" else "CONNECTING",
                 color = BitcoinOrange,

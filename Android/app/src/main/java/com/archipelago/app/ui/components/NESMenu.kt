@@ -31,6 +31,8 @@ import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.SettingsBackupRestore
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.SportsEsports
@@ -110,6 +112,8 @@ fun NESMenu(
     onBackToWebView: (() -> Unit)? = null,
     onMeshParty: (() -> Unit)? = null,
     onBump: (() -> Unit)? = null,
+    onClearCache: (() -> Unit)? = null,
+    onLogoutHome: (() -> Unit)? = null,
     // Remote-signer pairing request (nostrconnect://… deep link, or a scan):
     // non-null opens the hub on the signer sub-page and pairs. Consumed once
     // the signer section hands it back via [onSignerPairHandled].
@@ -138,6 +142,7 @@ fun NESMenu(
                 MenuPanel(
                     servers, activeServer, onDismiss, onSelectServer, onAddServer, onScanQr,
                     onEditServer, onRemoveServer, onRemote, onKeyboard, onBackToWebView, onMeshParty, onBump,
+                    onClearCache, onLogoutHome,
                     signerPairUri = pendingSignerPair,
                     onSignerScan = { signerScan = true },
                     onSignerPairHandled = {
@@ -183,6 +188,8 @@ private fun MenuPanel(
     onBackToWebView: (() -> Unit)?,
     onMeshParty: (() -> Unit)?,
     onBump: (() -> Unit)?,
+    onClearCache: (() -> Unit)?,
+    onLogoutHome: (() -> Unit)?,
     signerPairUri: String?,
     onSignerScan: () -> Unit,
     onSignerPairHandled: () -> Unit,
@@ -314,7 +321,13 @@ private fun MenuPanel(
                     onDismiss()
                     restartCompanionApp(hubContext)
                 }
+                if (onClearCache != null) {
+                    HubCard(Icons.Default.DeleteSweep, "Clear cache", "Refresh this node and embedded web pages") { onClearCache() }
+                }
                 HubCard(Icons.Default.Dashboard, "Playback diagnostics", "Local background audio status") { page = HubPage.AUDIO }
+                if (onLogoutHome != null) {
+                    HubCard(Icons.Default.Logout, "Logout to home", "Leave this node and show the welcome screen") { onLogoutHome() }
+                }
                 val versionLabel = remember {
                     runCatching {
                         hubContext.packageManager
@@ -506,10 +519,12 @@ private fun HubCard(
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Box(
-            Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(BitcoinOrange.copy(alpha = 0.14f)),
+            Modifier.size(40.dp).clip(RoundedCornerShape(12.dp))
+                .background(Color.Black.copy(alpha = 0.72f))
+                .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(12.dp)),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(icon, contentDescription = title, tint = BitcoinOrange, modifier = Modifier.size(22.dp))
+            Icon(icon, contentDescription = title, tint = Color.White, modifier = Modifier.size(22.dp))
         }
         Column(Modifier.weight(1f)) {
             Text(title, color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)

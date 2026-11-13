@@ -89,7 +89,7 @@ val ClassicPalette = NESPalette(
 // buttons. Accents come from each button's ring.
 val DarkPalette = NESPalette(
     body = Color(0xA6121216), face = Color(0x8C0E0E12), ridge = Color(0x14FFFFFF),
-    label = Color(0xFF9A9A9A), labelMuted = Color(0xFF777777),
+    label = Color.White, labelMuted = Color(0xFFE8E8E8),
     dpad = Color(0xFF202024), dpadHi = Color(0xFF33333A),
     btn = Color(0x14FFFFFF), btnPress = Color(0x0AFFFFFF),
     capsule = Color(0x12FFFFFF), capsulePress = Color(0x08FFFFFF),
@@ -163,15 +163,20 @@ fun NESController(
                     Modifier.align(Alignment.Center),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    ArchipelagoBadge(modifier = Modifier.size(64.dp))
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_logo_wide),
+                        contentDescription = "Archipelago",
+                        modifier = Modifier.width(180.dp),
+                        colorFilter = ColorFilter.tint(if (isClassic) NES.ClassicLabel else Color.White),
+                    )
                     Spacer(Modifier.height(10.dp))
                     Inlay(c, Modifier.padding(horizontal = 4.dp)) {
                         Row(
                             Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                             horizontalArrangement = Arrangement.spacedBy(16.dp),
                         ) {
-                            CapsuleBtn("SELECT", c, 64.dp, 28.dp) { onKey("Escape") }
-                            CapsuleBtn("START", c, 64.dp, 28.dp) { onKey("Return") }
+                            CapsuleBtn("SELECT", ClassicPalette, 64.dp, 28.dp) { onKey("Escape") }
+                            CapsuleBtn("START", ClassicPalette, 64.dp, 28.dp) { onKey("Return") }
                         }
                     }
                 }
@@ -409,7 +414,7 @@ fun CapsuleBtn(label: String, c: NESPalette, w: Dp = 64.dp, h: Dp = 28.dp, onCli
         if (!p) Box(Modifier.fillMaxSize().clip(RoundedCornerShape(4.dp)).background(
             Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.05f), Color.Transparent))
         ))
-        Text(label, color = c.labelMuted, fontSize = 8.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+        Text(label, color = c.labelMuted, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.5.sp)
     }
 }
 

@@ -9,7 +9,7 @@
     <item android:offset="0" android:color="#FF999999"/><item android:offset="1" android:color="#FF000000"/>
    </gradient></aapt:attr>
   </path>
-  <path android:fillColor="#000000" android:strokeColor="#1FFFFFFF" android:strokeWidth="5.5" android:pathData="M25.6,512a486.4,486.4 0 1,0 972.8,0a486.4,486.4 0 1,0 -972.8,0z"/>
+  <path android:fillColor="#000000" android:strokeColor="#1FFFFFFF" android:strokeWidth="5.5" android:pathData="M10,512a502,502 0 1,0 1004,0a502,502 0 1,0 -1004,0z"/>
   <path android:fillColor="#FFFFFF" android:pathData="M357.614,318.0h72v72h-72zM436.152,318.0h72v72h-72zM515.766,318.0h72v72h-72zM595.379,318.0h72v72h-72zM595.379,396.46h72v72h-72zM673.917,396.46h72v72h-72zM278.0,475.994h72v72h-72zM357.614,475.994h72v72h-72zM436.152,475.994h72v72h-72zM515.766,475.994h72v72h-72zM595.379,475.994h72v72h-72zM673.917,475.994h72v72h-72zM278.0,555.529h72v72h-72zM357.614,555.529h72v72h-72zM595.379,555.529h72v72h-72zM673.917,555.529h72v72h-72zM357.614,633.989h72v72h-72zM436.152,633.989h72v72h-72zM515.766,633.989h72v72h-72zM595.379,633.989h72v72h-72z"/>
  </group>
 </vector>

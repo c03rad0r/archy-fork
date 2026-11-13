@@ -23,7 +23,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.archipelago.app.ui.theme.BitcoinOrange
+
+private val ProgressWhite = Color(0xFFFAFAFA)
 
 /** green-400 — the same "done" colour the web install overlay lands on. */
 private val DoneGreen = Color(0xFF4ADE80)
@@ -34,13 +35,13 @@ private val DoneGreen = Color(0xFF4ADE80)
  *
  * This is a direct port of the platform's install-progress overlay
  * (neode-ui SystemUpdate.vue `.install-overlay-bar-anim`): a third-width
- * orange stripe on a white/10 track, 1.8s ease-in-out, going full green on
+ * white stripe on a white/10 track, 1.8s ease-in-out, going full green on
  * success. Using the same loader natively is what makes the companion feel
  * like the same product as the node UI rather than a stock Android app.
  *
  * @param done      finished successfully — the bar fills solid green.
  * @param stalled   waiting on the user / something external — the bar parks
- *                  half-full in a dimmed orange instead of animating, so it
+ *                  half-full in a dimmed white instead of animating, so it
  *                  reads as "this needs you", not "still working".
  */
 @Composable
@@ -74,7 +75,7 @@ fun SlidingLoader(
                         .fillMaxWidth(0.5f)
                         .fillMaxHeight()
                         .clip(RoundedCornerShape(percent = 50))
-                        .background(BitcoinOrange.copy(alpha = 0.6f)),
+                        .background(ProgressWhite.copy(alpha = 0.6f)),
                 )
             } else {
                 // Keyframes copied from the web overlay: -100% → 120% → 300%
@@ -101,7 +102,7 @@ fun SlidingLoader(
                         .fillMaxHeight()
                         .graphicsLayer { translationX = offset * stripePx }
                         .clip(RoundedCornerShape(percent = 50))
-                        .background(BitcoinOrange),
+                        .background(ProgressWhite),
                 )
             }
         }

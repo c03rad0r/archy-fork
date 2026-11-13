@@ -151,6 +151,21 @@ private fun openExternalUrl(context: android.content.Context, url: String) {
  *  this when the task is genuinely finishing. */
 fun releaseKioskWebView() = KioskWebView.drop()
 
+/** Android shares its HTTP cache across WebViews, including embedded pages and
+ * app overlays. Clear it from the live kiosk and refresh the current node. */
+fun clearCompanionWebCache(view: WebView? = KioskWebView.instance) {
+    view ?: return
+    view.clearCache(true)
+    iconCache.evictAll()
+    // CacheStorage is separate from WebView's HTTP cache. Clear the current
+    // document's service-worker caches too, then reload even if JS fails.
+    view.evaluateJavascript(
+        "(async()=>{try{if(window.caches){for(const k of await caches.keys())await caches.delete(k)}" +
+            "if(navigator.serviceWorker){for(const r of await navigator.serviceWorker.getRegistrations())await r.unregister()}}catch(e){}location.reload()})()",
+        null,
+    )
+}
+
 /** A playing session is owned by the foreground media service after task close. */
 fun finishKioskActivity() {
     val view = KioskWebView.instance ?: return
@@ -688,6 +703,7 @@ private fun WebView.applyArchipelagoSettings() {
 fun WebViewScreen(
     serverUrl: String,
     onDisconnect: () -> Unit,
+    onLogoutHome: () -> Unit = {},
     onRemoteInput: () -> Unit = {},
     // Like onRemoteInput but landing on the keyboard (the hub menu's Keyboard card).
     onRemoteKeyboard: () -> Unit = {},
@@ -1489,7 +1505,7 @@ fun WebViewScreen(
                 LinearProgressIndicator(
                     progress = { loadProgress / 100f },
                     modifier = Modifier.fillMaxWidth(),
-                    color = BitcoinOrange,
+                    color = Color(0xFFFAFAFA),
                     trackColor = SurfaceBlack,
                 )
             }
@@ -1648,6 +1664,17 @@ fun WebViewScreen(
             onRemote = { showHubMenu = false; onRemoteInput() },
             onKeyboard = { showHubMenu = false; onRemoteKeyboard() },
             onBackToWebView = { showHubMenu = false },
+            onClearCache = {
+                showHubMenu = false
+                inAppLaunch = null
+                clearCompanionWebCache(webView)
+            },
+            onLogoutHome = {
+                showHubMenu = false
+                inAppLaunch = null
+                KioskWebView.drop()
+                onLogoutHome()
+            },
             onMeshParty = onMeshParty?.let { open -> { showHubMenu = false; open() } },
             onBump = { showHubMenu = false; showBump = true },
             signerPairRequest = signerPairRequest,
@@ -2111,7 +2138,7 @@ private fun InAppBrowser(
                     LinearProgressIndicator(
                         progress = { progress / 100f },
                         modifier = Modifier.width(220.dp),
-                        color = BitcoinOrange,
+                        color = Color(0xFFFAFAFA),
                         trackColor = TextMuted.copy(alpha = 0.2f),
                     )
                 }

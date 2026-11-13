@@ -44,6 +44,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
@@ -60,6 +61,8 @@ fun IntroScreen(
     onContinue: () -> Unit,
     onMeshParty: (() -> Unit)? = null,
 ) {
+    val context = LocalContext.current
+    val background = remember { CompanionBackgrounds.next(context) }
     val logoAlpha = remember { Animatable(0f) }
     var showContent by remember { mutableStateOf(false) }
 
@@ -77,7 +80,7 @@ fun IntroScreen(
     ) {
         // Reddish synthwave backdrop
         Image(
-            painter = painterResource(id = R.drawable.bg_synthwave),
+            painter = painterResource(id = background),
             contentDescription = null,
             modifier = Modifier.fillMaxSize(),
             contentScale = ContentScale.Crop,
@@ -108,6 +111,7 @@ fun IntroScreen(
             // Circular badge logo
             com.archipelago.app.ui.components.ArchipelagoBadge(
                 contentDescription = "Archipelago",
+                rimWidthDp = 1.8f,
                 modifier = Modifier
                     .size(160.dp)
                     // graphicsLayer defers the alpha read to the draw phase —

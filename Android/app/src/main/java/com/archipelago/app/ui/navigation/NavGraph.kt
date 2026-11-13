@@ -193,11 +193,15 @@ fun AppNavHost(
         }
     }
 
-    val startDestination = when {
-        introSeen == false -> Routes.INTRO
-        needsNodeChoice -> Routes.NODE_PICKER
-        activeServer != null -> Routes.WEB_VIEW
-        else -> Routes.SERVER_CONNECT
+    // Pick the initial screen once. Clearing the active node during "Logout to
+    // home" must not rebuild the graph with Connect as a new start screen.
+    val startDestination = remember {
+        when {
+            introSeen == false -> Routes.INTRO
+            needsNodeChoice -> Routes.NODE_PICKER
+            activeServer != null -> Routes.WEB_VIEW
+            else -> Routes.SERVER_CONNECT
+        }
     }
 
     NavHost(
@@ -282,6 +286,14 @@ fun AppNavHost(
                             }
                         }
                     },
+                    onLogoutHome = {
+                        scope.launch {
+                            prefs.clearActiveServer()
+                            navController.navigate(Routes.INTRO) {
+                                popUpTo(0) { inclusive = true }
+                            }
+                        }
+                    },
                     onRemoteInput = {
                         navController.navigate(Routes.REMOTE_INPUT)
                     },
@@ -304,6 +316,15 @@ fun AppNavHost(
             RemoteInputScreen(
                 onBack = {
                     navController.popBackStack()
+                },
+                onLogoutHome = {
+                    scope.launch {
+                        prefs.clearActiveServer()
+                        com.archipelago.app.ui.screens.releaseKioskWebView()
+                        navController.navigate(Routes.INTRO) {
+                            popUpTo(0) { inclusive = true }
+                        }
+                    }
                 },
                 startInKeyboard = entry.arguments?.getBoolean("keyboard") == true,
             )
