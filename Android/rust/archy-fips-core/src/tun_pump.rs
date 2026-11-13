@@ -1,7 +1,11 @@
 //! App-owned TUN bridge for upstream FIPS. Packet I/O stays in Rust, and
 //! nonblocking descriptors plus bounded waits allow idle tunnels to stop.
 use anyhow::{Context, Result};
-use fips::upper::tun::TunOutboundTx;
+#[cfg(feature = "experimental-usb")]
+use fips::ipv6tun as ipv6;
+#[cfg(feature = "stable-fips")]
+use fips::upper as ipv6;
+use ipv6::tun::TunOutboundTx;
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::sync::{
@@ -89,7 +93,7 @@ impl TunPump {
                                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
                             };
-                        fips::upper::tcp_mss::clamp_tcp_mss(&mut packet, max_mss);
+                        ipv6::tcp_mss::clamp_tcp_mss(&mut packet, max_mss);
                         match ready(fd.as_raw_fd(), libc::POLLOUT) {
                             Ok(false) => continue,
                             Err(_) => break,
@@ -158,7 +162,7 @@ fn prepare_outbound(packet: &mut [u8], max_mss: u16) -> bool {
     if packet.len() < 40 || packet[0] >> 4 != 6 || packet[24] != 0xfd {
         return false;
     }
-    fips::upper::tcp_mss::clamp_tcp_mss(packet, max_mss);
+    ipv6::tcp_mss::clamp_tcp_mss(packet, max_mss);
     true
 }
 
@@ -196,7 +200,8 @@ mod tests {
         for generation in 1..=2 {
             let (out_tx, mut out_rx) = tokio::sync::mpsc::channel(2);
             let (in_tx, in_rx) = mpsc::channel();
-            let pump = TunPump::start(tun.try_clone().unwrap().into(), out_tx, in_rx, 1143).unwrap();
+            let pump =
+                TunPump::start(tun.try_clone().unwrap().into(), out_tx, in_rx, 1143).unwrap();
             let mut packet = vec![0; 40];
             packet[0] = 0x60;
             packet[24] = 0xfd;

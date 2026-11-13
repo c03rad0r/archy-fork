@@ -18,8 +18,17 @@ name = "archy_fips_core"
 # rlib for host tests; cdylib for the Android shared library.
 crate-type = ["lib", "cdylib"]
 
+[features]
+default = ["stable-fips"]
+stable-fips = ["dep:fips-stable"]
+# Explicit private USB qualification build; never changes the stable APK pin.
+experimental-usb = ["dep:fips-usb"]
+
 [dependencies]
-fips = { package = "fips-mesh", git = "https://github.com/jmcorgan/fips", rev = "f4a5b4a8e61e340e6be7551608109a5c399f8353", default-features = false }
+# Generated from immutable f4a5b4a + reviewed startup patch by
+# Android/scripts/prepare-fips-source.py (Gradle runs it automatically).
+fips-stable = { package = "fips-mesh", path = "../fips-stable", version = "=0.5.3", default-features = false, optional = true }
+fips-usb = { package = "fips-mesh", git = "https://github.com/jmcorgan/fips", rev = "7ded9810f85278ee3e4b61a2b8c992a8948e6a4d", default-features = false, features = ["usb-host"], optional = true }
 anyhow = "1.0"
 serde_json = "1.0"
 hex = "0.4"

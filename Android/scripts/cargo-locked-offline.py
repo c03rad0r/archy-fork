@@ -25,10 +25,13 @@ def main():
     args = sys.argv[1:]
     if args == ['metadata', '--format-version', '1', '--no-deps']:
         args += ['--locked', '--offline']
-    elif args != ['build', '--release', '--locked', '--offline', '--manifest-path',
-                  str(Path.cwd() / 'Cargo.toml'), '--target', 'aarch64-linux-android',
-                  '--message-format', 'json-render-diagnostics']:
-        refuse()
+    else:
+        base = ['build', '--release', '--locked', '--offline']
+        suffix = ['--manifest-path', str(Path.cwd() / 'Cargo.toml'), '--target',
+                  'aarch64-linux-android', '--message-format', 'json-render-diagnostics']
+        preview = ['--no-default-features', '--features', 'experimental-usb']
+        if args not in (base + suffix, base + preview + suffix):
+            refuse()
     # Preserve every NDK toolchain key verbatim, including hyphenated names.
     env = dict(os.environ, CARGO_NET_OFFLINE='true', CARGO=real)
     os.execve(real, [real, *args], env)

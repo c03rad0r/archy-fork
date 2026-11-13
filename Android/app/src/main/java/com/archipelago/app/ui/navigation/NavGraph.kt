@@ -1,6 +1,7 @@
 package com.archipelago.app.ui.navigation
 
 import android.net.VpnService
+import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
@@ -22,6 +23,7 @@ import com.archipelago.app.data.ServerEntry
 import com.archipelago.app.data.ServerPreferences
 import com.archipelago.app.data.ServerQrParser
 import com.archipelago.app.fips.FipsManager
+import com.archipelago.app.ui.components.LaunchLoadingScreen
 import com.archipelago.app.ui.components.SignerLaunch
 import com.archipelago.app.ui.screens.FlareScreen
 import com.archipelago.app.ui.screens.IntroScreen
@@ -31,6 +33,7 @@ import com.archipelago.app.ui.screens.RemoteInputScreen
 import com.archipelago.app.ui.screens.ServerConnectScreen
 import com.archipelago.app.ui.screens.WebViewScreen
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -64,6 +67,7 @@ fun AppNavHost(
     pairUri: String? = null,
     onPairUriConsumed: () -> Unit = {},
     onReady: () -> Unit = {},
+    onRetryLaunch: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val prefs = remember { ServerPreferences(context) }
@@ -76,6 +80,23 @@ fun AppNavHost(
     val introSeen = launchState?.introSeen
     val activeServer = launchState?.activeServer
     val savedServers = launchState?.savedServers ?: emptyList()
+    var launchSlow by remember { mutableStateOf(false) }
+
+    // The normal DataStore read resolves before this quarter-second grace.
+    // If it does not, reveal the native loader and eventually offer a retry;
+    // never leave Android's system splash covering a stalled composition.
+    LaunchedEffect(launchState) {
+        if (launchState == null) {
+            delay(250)
+            onReady()
+            delay(8_000)
+            launchSlow = true
+            Log.w("ArchipelagoLaunch", "Saved-node launch state delayed beyond 8 seconds")
+        } else {
+            launchSlow = false
+            onReady()
+        }
+    }
 
     // Pairing entry from a deep link that carried no password — prefills the
     // connect form so the user lands on the password prompt for that server.
@@ -104,7 +125,10 @@ fun AppNavHost(
         }
     }
 
-    if (introSeen == null) return
+    if (introSeen == null) {
+        LaunchLoadingScreen(slow = launchSlow, onRetry = onRetryLaunch)
+        return
+    }
 
     // Ask which node when the user keeps more than one and this is a cold
     // start. Anything else (single node, mid-process Activity recreation,
@@ -124,10 +148,6 @@ fun AppNavHost(
         if (activeServer?.isFipsNode() != true) return@LaunchedEffect
         withContext(Dispatchers.IO) { FipsManager.autoStartIfReady(context) }
     }
-
-    // Launch state resolved — MainActivity holds the system splash until now,
-    // so the first visible frame is the real UI, never a black gap.
-    LaunchedEffect(Unit) { onReady() }
 
     // Declared after the introSeen gate so it can't fire before the NavHost
     // below has set the nav graph; pairUri stays pending until consumed here.

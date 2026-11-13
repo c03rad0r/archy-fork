@@ -27,7 +27,18 @@ struct MeshHandle {
     running: Arc<AtomicBool>,
     npub: String,
     address: String,
+    #[cfg(feature = "experimental-usb")]
+    usb: UsbSession,
 }
+
+#[cfg(feature = "experimental-usb")]
+struct UsbSession {
+    generation: u64,
+    attach: fips::transport::usb::UsbAttach,
+}
+
+#[cfg(feature = "experimental-usb")]
+static USB_IDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 static LIFECYCLE: Mutex<()> = Mutex::new(());
 static MESH: Mutex<Option<MeshHandle>> = Mutex::new(None);
@@ -91,6 +102,16 @@ pub fn build_config(secret: &str, peers: Vec<PeerConfig>, listen_port: u16) -> C
     });
     // TCP with no bind_addr = outbound-only (fallback when UDP is blocked).
     cfg.transports.tcp = TransportInstances::Single(Default::default());
+    #[cfg(feature = "experimental-usb")]
+    {
+        cfg.node.path.enabled = true;
+        cfg.transports.usb = TransportInstances::Single(fips::config::UsbConfig {
+            role: fips::config::TransportRole::Preferred,
+            // Android owns device enumeration and permission, not libusb.
+            host: Some(false),
+            ..Default::default()
+        });
+    }
     // Fast-connect profile — a phone opens the app and expects the node NOW.
     // Stock pacing is tuned for always-on routers: a failed discovery backs
     // off 30s, session resends gap out to 8-16s, dead links redial at
@@ -146,6 +167,11 @@ pub fn start(
     let peers = parse_peers(peers_json)?;
     let config = build_config(secret, peers, listen_port);
     let mut node = Node::new(config).map_err(|e| anyhow!("node init: {e}"))?;
+    #[cfg(feature = "experimental-usb")]
+    let usb = UsbSession {
+        generation: USB_IDS.fetch_add(1, Ordering::Relaxed),
+        attach: node.enable_app_owned_usb(),
+    };
     let (outbound, inbound) = node.enable_app_owned_tun();
     let udp_fds = node.enable_app_owned_udp_fd();
     let udp_sockets = Arc::new(Mutex::new(Vec::<OwnedFd>::new()));
@@ -238,6 +264,8 @@ pub fn start(
         running,
         npub: npub.clone(),
         address: address.clone(),
+        #[cfg(feature = "experimental-usb")]
+        usb,
     });
     Ok((npub, address))
 }
@@ -246,6 +274,45 @@ pub fn start(
 pub fn stop() {
     let _lifecycle = LIFECYCLE.lock().unwrap();
     stop_inner();
+}
+
+/// Zero for stable builds or a stopped node. Permission results must name the
+/// exact native generation they were requested for, never a replacement node.
+pub fn usb_generation() -> u64 {
+    #[cfg(feature = "experimental-usb")]
+    if let Ok(mesh) = MESH.lock() {
+        if let Some(handle) = mesh.as_ref().filter(|h| h.running.load(Ordering::SeqCst)) {
+            return handle.usb.generation;
+        }
+    }
+    0
+}
+
+/// Takes ownership of every nonnegative descriptor, including on rejection.
+/// No process-global pending queue: Android enumerates attachments after start.
+pub fn attach_usb(fd: i32, host: bool, generation: u64) -> bool {
+    if fd < 0 {
+        return false;
+    }
+    // SAFETY: JNI's contract transfers a detached, exclusively owned fd.
+    let owned = unsafe { OwnedFd::from_raw_fd(fd) };
+    #[cfg(feature = "experimental-usb")]
+    if let Ok(mesh) = MESH.lock() {
+        if let Some(handle) = mesh.as_ref().filter(|h| {
+            h.running.load(Ordering::SeqCst) && h.usb.generation == generation && generation != 0
+        }) {
+            let label = format!("android-{}", USB_IDS.fetch_add(1, Ordering::Relaxed));
+            if host {
+                handle.usb.attach.host_device(owned, label);
+            } else {
+                handle.usb.attach.accessory(owned, label);
+            }
+            return true;
+        }
+    }
+    let _ = (host, generation);
+    drop(owned);
+    false
 }
 
 fn stop_inner() {
@@ -383,5 +450,31 @@ mod tests {
             panic!("expected single UDP transport");
         };
         assert_eq!(udp.bind_addr.as_deref(), Some("0.0.0.0:2121"));
+    }
+}
+
+#[cfg(test)]
+mod usb_ownership_tests {
+    use super::*;
+    use std::io::Read;
+    use std::os::fd::IntoRawFd;
+    use std::os::unix::net::UnixStream;
+
+    #[test]
+    fn rejected_usb_descriptors_close_in_both_roles() {
+        for host in [false, true] {
+            let (owned, mut other) = UnixStream::pair().unwrap();
+            other
+                .set_read_timeout(Some(Duration::from_secs(1)))
+                .unwrap();
+            assert!(!attach_usb(owned.into_raw_fd(), host, 0));
+            assert_eq!(other.read(&mut [0_u8]).unwrap(), 0);
+        }
+        assert!(!attach_usb(-1, true, 0));
+    }
+
+    #[test]
+    fn stopped_node_never_exposes_a_usb_generation() {
+        assert_eq!(usb_generation(), 0);
     }
 }

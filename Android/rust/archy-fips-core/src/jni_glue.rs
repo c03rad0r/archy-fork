@@ -6,12 +6,32 @@
 use std::sync::Once;
 
 use jni::objects::{JClass, JString};
-use jni::sys::{jboolean, jint, jintArray, jstring};
+use jni::sys::{jboolean, jint, jintArray, jlong, jstring};
 use jni::JNIEnv;
 
 use crate::mesh;
 
 static LOG_INIT: Once = Once::new();
+
+#[no_mangle]
+pub extern "system" fn Java_com_archipelago_app_fips_FipsNative_usbGeneration(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jlong {
+    mesh::usb_generation() as jlong
+}
+
+/// Every nonnegative fd is consumed even when the generation is obsolete.
+#[no_mangle]
+pub extern "system" fn Java_com_archipelago_app_fips_FipsNative_attachUsb(
+    _env: JNIEnv,
+    _class: JClass,
+    fd: jint,
+    host: jboolean,
+    generation: jlong,
+) -> jboolean {
+    mesh::attach_usb(fd, host != 0, generation as u64) as jboolean
+}
 
 /// Return owned socket duplicates. Kotlin must adopt and close every fd.
 #[no_mangle]

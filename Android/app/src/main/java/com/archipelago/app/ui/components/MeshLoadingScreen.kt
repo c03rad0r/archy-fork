@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -80,6 +82,42 @@ fun MeshLoadingScreen(
                 modifier = Modifier.width(220.dp),
                 done = done,
             )
+        }
+    }
+}
+
+/** First frame while the saved node choice is being read. Keeps an Activity
+ * recreation recoverable even if that read stalls indefinitely. */
+@Composable
+fun LaunchLoadingScreen(slow: Boolean, onRetry: () -> Unit) {
+    Box(
+        Modifier.fillMaxSize().background(SurfaceBlack),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            ArchipelagoBadge(contentDescription = null, modifier = Modifier.size(112.dp))
+            Spacer(Modifier.height(24.dp))
+            Text(
+                text = if (slow) "Still loading saved nodes" else "Opening Companion",
+                color = TextPrimary,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(24.dp))
+            SlidingLoader(modifier = Modifier.width(220.dp))
+            if (slow) {
+                Spacer(Modifier.height(24.dp))
+                Button(
+                    onClick = onRetry,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = BitcoinOrange,
+                        contentColor = SurfaceBlack,
+                    ),
+                ) {
+                    Text("Try again")
+                }
+            }
         }
     }
 }

@@ -11,6 +11,15 @@
 //! JSON-over-strings, mirroring the myco / nostr-vpn embedding pattern:
 //! `generateIdentity`, `deriveIdentity`, `start`, `stop`, `isRunning`.
 
+#[cfg(all(feature = "stable-fips", feature = "experimental-usb"))]
+compile_error!("Select stable-fips OR experimental-usb, not both");
+#[cfg(not(any(feature = "stable-fips", feature = "experimental-usb")))]
+compile_error!("A pinned FIPS implementation must be selected");
+#[cfg(feature = "stable-fips")]
+extern crate fips_stable as fips;
+#[cfg(feature = "experimental-usb")]
+extern crate fips_usb as fips;
+
 pub mod backup;
 pub mod mesh;
 pub mod nostr;

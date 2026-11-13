@@ -59,8 +59,28 @@ class BumpProtocolTest {
             val chunk=bytes.copyOfRange(offset,minOf(offset+BumpExchange.CHUNK,bytes.size))
             host.process(BumpExchange.command(0x20,offset,chunk)); offset+=chunk.size
         }
-        assertArrayEquals(BumpExchange.BAD,host.process(BumpExchange.command(0x30,offset)))
+        assertArrayEquals(BumpExchange.SAME_NODE,host.process(BumpExchange.command(0x30,offset)))
         assertFalse(paired)
+    }
+    @Test fun sameNodeOnDifferentPhonesReportsFailureToBothWithoutPeering() {
+        val local=invite('a'); val remote=invite('a')
+        assertNotEquals(local.nonce,remote.nonce)
+        var failure: Exception?=null
+        var paired=false
+        val host=BumpExchange(local,{ failure=it }) { paired=true }
+        host.process(BumpExchange.SELECT)
+        val bytes=remote.encode()
+        var offset=0
+        while(offset<bytes.size) {
+            val chunk=bytes.copyOfRange(offset,minOf(offset+BumpExchange.CHUNK,bytes.size))
+            BumpExchange.payload(host.process(BumpExchange.command(0x20,offset,chunk)))
+            offset+=chunk.size
+        }
+        val response=host.process(BumpExchange.command(0x30,offset))
+        assertTrue(failure is BumpSameNodeException)
+        assertThrows(BumpSameNodeException::class.java) { BumpExchange.payload(response) }
+        assertFalse(paired)
+        assertArrayEquals(BumpExchange.BAD,host.process(BumpExchange.SELECT))
     }
     @Test fun rejectsOversizedPayloadBeforeJsonParsing() {
         assertThrows(IllegalArgumentException::class.java) { BumpInvite.parse(ByteArray(BumpInvite.MAX_BYTES+1)) }

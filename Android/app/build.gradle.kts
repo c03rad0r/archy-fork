@@ -3,6 +3,13 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val experimentalUsb = providers.gradleProperty("experimentalUsb").map { it.toBooleanStrict() }.orElse(false)
+gradle.taskGraph.whenReady {
+    check(!experimentalUsb.get() || allTasks.none { it.name.contains("Release") }) {
+        "Experimental USB is for private debug/UAT builds, not release publication"
+    }
+}
+
 android {
     namespace = "com.archipelago.app"
     compileSdk = 35
@@ -59,7 +66,7 @@ android {
             // Separate app ID so a debug/test build installs alongside the
             // release app instead of colliding on signature.
             applicationIdSuffix = ".debug"
-            versionNameSuffix = "-debug"
+            versionNameSuffix = if (experimentalUsb.get()) "-usb-preview-debug" else "-debug"
             signingConfig = signingConfigs.getByName("debug")
         }
         create("uat") {
@@ -118,11 +125,19 @@ android {
 val rustCrateDir = layout.projectDirectory.dir("../rust/archy-fips-core")
 val jniLibsDir = layout.projectDirectory.dir("src/main/jniLibs")
 
+tasks.register<Exec>("prepareFipsSource") {
+    // Verify generated source on every invocation, including offline builds.
+    commandLine("python3", file("../scripts/prepare-fips-source.py").absolutePath)
+}
+
 tasks.register<Exec>("buildRustArm64") {
+    dependsOn("prepareFipsSource")
     workingDir = rustCrateDir.asFile
     inputs.dir(rustCrateDir.dir("src"))
     inputs.file(rustCrateDir.file("Cargo.toml"))
     inputs.file(rustCrateDir.file("Cargo.lock"))
+    inputs.dir(layout.projectDirectory.dir("../rust/fips-stable"))
+    inputs.property("experimentalUsb", experimentalUsb)
     val cargoAdapter = layout.projectDirectory.file("../scripts/cargo-locked-offline.py")
     inputs.file(cargoAdapter)
     outputs.dir(jniLibsDir)
@@ -136,13 +151,13 @@ tasks.register<Exec>("buildRustArm64") {
             .listFiles()?.maxByOrNull { it.name }
         if (sdkNdk != null) environment("ANDROID_NDK_HOME", sdkNdk.absolutePath)
     }
-    commandLine(
+    commandLine(listOf(
         "$home/.cargo/bin/cargo-ndk", "ndk",
         "-t", "arm64-v8a",
         "--platform", "26",
         "-o", jniLibsDir.asFile.absolutePath,
         "build", "--release", "--locked", "--offline",
-    )
+    ) + if (experimentalUsb.get()) listOf("--no-default-features", "--features", "experimental-usb") else emptyList())
 }
 
 tasks.matching {

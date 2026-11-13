@@ -87,7 +87,13 @@ class BumpNfc(private val activity: Activity) {
                 result.complete(peer)
             }
         }
-        BumpNfcSession.exchange = BumpExchange(local, ::receive)
+        fun reject(failure: Exception) {
+            if (active && generation.get() == session && completed.compareAndSet(false, true)) {
+                Log.d("BumpNfc", "Exchange rejected: ${failure.javaClass.simpleName}")
+                result.completeExceptionally(failure)
+            }
+        }
+        BumpNfcSession.exchange = BumpExchange(local, ::reject, ::receive)
         BumpNfcSession.expiresAt = SystemClock.elapsedRealtime() + 120_000
         try {
             cardWindow(nfc)
@@ -122,7 +128,6 @@ class BumpNfc(private val activity: Activity) {
                                 bytes += chunk
                             }
                             val peer = BumpInvite.parse(bytes)
-                            require(peer.did != local.did && peer.pubkey != local.pubkey && peer.nonce != local.nonce)
                             val own = local.encode()
                             var offset = 0
                             while (offset < own.size) {
@@ -131,8 +136,12 @@ class BumpNfc(private val activity: Activity) {
                                 offset += chunk.size
                             }
                             BumpExchange.payload(iso.transceive(BumpExchange.command(0x30, own.size)))
+                            if (peer.did == local.did || peer.pubkey == local.pubkey) throw BumpSameNodeException()
+                            require(peer.nonce != local.nonce)
                             receive(peer)
                         }
+                    } catch (failure: BumpSameNodeException) {
+                        reject(failure)
                     } catch (failure: Exception) {
                         Log.d("BumpNfc", "Exchange interrupted: ${failure.javaClass.simpleName}")
                         // Tag separation is normal. Keep waiting until the screen's deadline.

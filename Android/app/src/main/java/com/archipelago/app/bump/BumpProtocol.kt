@@ -50,8 +50,10 @@ data class BumpInvite(val code: String, val did: String, val pubkey: String, val
     }
 }
 
+class BumpSameNodeException : IllegalArgumentException("Both phones are connected to the same node. Choose a different node on one phone.")
+
 /** Pure APDU state machine; bounded and ordered, so truncated/replayed writes cannot pair. */
-class BumpExchange(private val local: BumpInvite, private val received: (BumpInvite) -> Unit) {
+class BumpExchange(private val local: BumpInvite, private val rejected: (Exception) -> Unit = {}, private val received: (BumpInvite) -> Unit) {
     private val output = local.encode()
     private var input = byteArrayOf()
     private var selected = false
@@ -78,7 +80,13 @@ class BumpExchange(private val local: BumpInvite, private val received: (BumpInv
             0x30 -> {
                 if (command.size != 5 || offset != input.size) return BAD
                 val peer = runCatching { BumpInvite.parse(input) }.getOrNull() ?: return BAD
-                if (peer.did == local.did || peer.pubkey == local.pubkey || peer.nonce == local.nonce) return BAD
+                if (peer.did == local.did || peer.pubkey == local.pubkey) {
+                    committed = true
+                    input = byteArrayOf()
+                    rejected(BumpSameNodeException())
+                    return SAME_NODE
+                }
+                if (peer.nonce == local.nonce) return BAD
                 committed = true
                 input = byteArrayOf()
                 received(peer)
@@ -92,11 +100,13 @@ class BumpExchange(private val local: BumpInvite, private val received: (BumpInv
         const val CHUNK = 224
         val OK = byteArrayOf(0x90.toByte(), 0)
         val BAD = byteArrayOf(0x69, 0x85.toByte())
+        val SAME_NODE = byteArrayOf(0x69, 0x86.toByte())
         val SELECT = byteArrayOf(0, 0xA4.toByte(), 4, 0, (AID.length / 2).toByte()) +
             AID.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
         fun command(op: Int, offset: Int, data: ByteArray = byteArrayOf()) =
             byteArrayOf(0x80.toByte(), op.toByte(), (offset shr 8).toByte(), offset.toByte(), data.size.toByte()) + data
         fun payload(response: ByteArray): ByteArray {
+            if (response.contentEquals(SAME_NODE)) throw BumpSameNodeException()
             require(response.size >= 2 && response.takeLast(2).toByteArray().contentEquals(OK)) { "Bump interrupted. Hold the phones together and retry." }
             return response.copyOf(response.size - 2)
         }

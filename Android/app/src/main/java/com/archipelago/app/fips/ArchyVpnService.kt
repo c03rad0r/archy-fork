@@ -44,6 +44,7 @@ class ArchyVpnService : VpnService() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val meshStartMutex = Mutex()
+    private val usbController by lazy { UsbMeshController(this) }
     private var warmerJob: Job? = null
     private var handoffKickJob: Job? = null
     // Keep the Android interface alive while replacing stale native links.
@@ -97,11 +98,13 @@ class ArchyVpnService : VpnService() {
             Log.i(TAG, "mesh already running — keeping warm sessions")
             startSessionWarmer()
             registerNetworkHandoff()
+            usbController.start(FipsNative.usbGeneration())
             return
         }
         val transportPeersJson = resolveUdpPeerAddresses(peersJson)
         FipsManager.peersDirty = false
         // Re-establishing while running would strand the old fd; restart clean.
+        usbController.pause()
         if (FipsNative.isRunning()) FipsNative.stop()
 
         val pfd = try {
@@ -148,6 +151,7 @@ class ArchyVpnService : VpnService() {
         if (result.contains("\"error\"")) {
             shutdown()
         } else {
+            usbController.start(FipsNative.usbGeneration())
             // A restart creates fresh sockets even if the Network is unchanged.
             currentUnderlying?.let { bindTransportSockets(it) }
             startSessionWarmer()
@@ -305,6 +309,7 @@ class ArchyVpnService : VpnService() {
         currentCoroutineContext().ensureActive()
         if (shuttingDown || currentUnderlying != network) return
         val started = android.os.SystemClock.elapsedRealtime()
+        usbController.pause()
         val fd = ParcelFileDescriptor.dup(pfd.fileDescriptor).detachFd()
         val result = FipsNative.start(identity.secret, peers, fd, listenPort)
         if (shuttingDown) {
@@ -317,6 +322,7 @@ class ArchyVpnService : VpnService() {
             return
         }
         currentUnderlying?.let { bindTransportSockets(it) }
+        usbController.start(FipsNative.usbGeneration())
         Log.i(TAG, "mesh links restarted in ${android.os.SystemClock.elapsedRealtime() - started}ms; uplink current=${currentUnderlying == network}")
     }
 
@@ -351,6 +357,7 @@ class ArchyVpnService : VpnService() {
 
     private fun shutdown() {
         shuttingDown = true
+        usbController.close()
         warmerJob?.cancel()
         unregisterNetworkHandoff()
         FlareServer.stop()
@@ -364,6 +371,7 @@ class ArchyVpnService : VpnService() {
 
     override fun onDestroy() {
         shuttingDown = true
+        usbController.close()
         unregisterNetworkHandoff()
         FipsNative.stop()
         tunnel?.close()

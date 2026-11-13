@@ -126,7 +126,8 @@ fun BumpScreen(origin: String?, cookie: String, nodeName: String, onClose: () ->
             horizontalAlignment=Alignment.CenterHorizontally) {
             if (error != null) {
                 Text(if(mode.startsWith("preview")) "Connection failed" else error.orEmpty(),color=Color.White.copy(alpha=.7f),
-                    style=MaterialTheme.typography.bodyMedium,modifier=Modifier.padding(bottom=10.dp))
+                    style=MaterialTheme.typography.bodyMedium,textAlign=TextAlign.Center,
+                    modifier=Modifier.fillMaxWidth().padding(bottom=10.dp))
                 if(mode=="live") TextButton(onClick={
                     if(peer==null) { attempt++; return@TextButton }
                     scope.launch {
