@@ -350,7 +350,8 @@ describe('nostr-provider identity selection', () => {
     frames.shift()!(0)
     expect(raf).toHaveBeenCalledTimes(2)
     frames.shift()!(0)
-    await Promise.resolve()
+    // Flush the chained frame/promise continuation under fake timers.
+    await vi.advanceTimersByTimeAsync(0)
     const marker = JSON.parse(sessionStorage.getItem('archipelago:indeedhub:auth-reload:v1') || 'null')
     expect(marker).toEqual({ at: expect.any(Number), href: window.location.href })
   })
