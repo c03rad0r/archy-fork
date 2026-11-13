@@ -155,10 +155,14 @@ def runtime_prepare(tx, state):
     # runtime reads do not see a generic template replacing local settings.
     routing = Path(RUNTIME_OBJECTS['routing'][0])
     if routing.exists():
-        os.close(trusted_open(routing))
+        if state.get('adoption'):
+            routing_raw = legacy_routing_bytes(routing)
+        else:
+            os.close(trusted_open(routing))
+            routing_raw = secure_read(routing, 1024**2)
         command('/usr/sbin/nginx', '-t')
         template = payload / 'image-recipe/configs/nginx-archipelago.conf'
-        atomic(template, secure_read(routing, 1024**2), 0o444)
+        atomic(template, routing_raw, 0o444)
     record = {'schema': 1, 'version': state['new_version'],
               'backend_sha256': state['new']['binary'], 'transaction': state['id']}
     result = {}

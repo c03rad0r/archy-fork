@@ -195,6 +195,7 @@ def validate_archive(path, require_declaration=True):
     if (seen.get('index.html') != 'file' or
             (require_declaration and seen.get('archipelago-runtime/RELEASE-PAYLOAD.json') != 'file')):
         raise ValueError('application archive lacks required payload declarations')
+    return total, len(seen)
 
 
 def sync_directory(path):
