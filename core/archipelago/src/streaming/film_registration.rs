@@ -174,22 +174,25 @@ pub(crate) async fn prepare(
     let now = u64::try_from(chrono::Utc::now().timestamp())?;
     binding.validate(pin)?;
     verify_approval(binding, &policy, event, now)?;
-    let (manifest, path) =
-        match if data.join("native-metered-render.enabled").is_file() { super::film_render::prepare(data, identity, pin, binding, policy, limits).await? } else { film_source::prepare(data, identity, pin, binding, policy, limits).await? } {
-            Preparation::Preparing {
+    let (manifest, path) = match if data.join("native-metered-render.enabled").is_file() {
+        super::film_render::prepare(data, identity, pin, binding, policy, limits).await?
+    } else {
+        film_source::prepare(data, identity, pin, binding, policy, limits).await?
+    } {
+        Preparation::Preparing {
+            completed_segments,
+            total_segments,
+        } => {
+            return Ok(ResultState::Preparing {
                 completed_segments,
                 total_segments,
-            } => {
-                return Ok(ResultState::Preparing {
-                    completed_segments,
-                    total_segments,
-                })
-            }
-            Preparation::Ready {
-                manifest,
-                directory,
-            } => (manifest, directory),
-        };
+            })
+        }
+        Preparation::Ready {
+            manifest,
+            directory,
+        } => (manifest, directory),
+    };
     let render = path
         .file_name()
         .and_then(|n| n.to_str())

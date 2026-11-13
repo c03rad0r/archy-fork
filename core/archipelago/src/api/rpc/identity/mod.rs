@@ -1,5 +1,5 @@
-mod handlers;
 mod app_http_auth;
+mod handlers;
 
 use anyhow::Result;
 

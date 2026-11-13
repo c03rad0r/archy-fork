@@ -901,7 +901,11 @@ impl RpcHandler {
 
         // Check cache for cacheable methods
         let fresh_peer_list = rpc_req.method == "federation.list-nodes"
-            && params.as_ref().and_then(|p| p.get("fresh")).and_then(|v| v.as_bool()) == Some(true);
+            && params
+                .as_ref()
+                .and_then(|p| p.get("fresh"))
+                .and_then(|v| v.as_bool())
+                == Some(true);
         let is_cacheable = CACHEABLE_METHODS.contains(&rpc_req.method.as_str()) && !fresh_peer_list;
         if is_cacheable {
             if let Some(cached) = self.response_cache.get(&rpc_req.method).await {

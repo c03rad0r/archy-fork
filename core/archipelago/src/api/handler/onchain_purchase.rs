@@ -221,7 +221,10 @@ impl crate::content_onchain_seller::Wallet for NativeSellerWallet<'_> {
         &self,
         address: &str,
         amount: u64,
-    ) -> Result<(bool, Option<crate::content_onchain_seller::profits::Settlement>)> {
+    ) -> Result<(
+        bool,
+        Option<crate::content_onchain_seller::profits::Settlement>,
+    )> {
         crate::content_onchain_seller::Wallet::received_with_evidence(
             &self.0.onchain_purchase_wallet().await?,
             address,

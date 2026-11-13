@@ -2396,7 +2396,10 @@ mod tests {
         let original = "server {\n    location /lnd-connect-info { proxy_pass http://127.0.0.1:5678; }\n}\nserver {\n    location /lnd-connect-info { proxy_pass http://127.0.0.1:5678; }\n}";
         let fixed = super::heal_rental_playback_route(original);
         assert_eq!(fixed.matches("location /api/rental-playback/ {").count(), 2);
-        assert_eq!(fixed.matches("location ^~ /api/film-playback/ {").count(), 2);
+        assert_eq!(
+            fixed.matches("location ^~ /api/film-playback/ {").count(),
+            2
+        );
         assert_eq!(super::heal_rental_playback_route(&fixed), fixed);
         assert_eq!(fixed.matches("proxy_cache off;").count(), 4);
         assert_eq!(
@@ -2405,8 +2408,16 @@ mod tests {
         );
         let partial = fixed.replacen(super::NGINX_RENTAL_PLAYBACK_BLOCK, "", 1);
         let repaired = super::heal_rental_playback_route(&partial);
-        assert_eq!(repaired.matches("location /api/rental-playback/ {").count(), 2);
-        assert_eq!(repaired.matches("location ^~ /api/film-playback/ {").count(), 2);
+        assert_eq!(
+            repaired.matches("location /api/rental-playback/ {").count(),
+            2
+        );
+        assert_eq!(
+            repaired
+                .matches("location ^~ /api/film-playback/ {")
+                .count(),
+            2
+        );
         assert_eq!(super::heal_rental_playback_route(&repaired), repaired);
         let partial_film = fixed.replacen(super::NGINX_FILM_PLAYBACK_BLOCK, "", 1);
         assert_eq!(super::heal_rental_playback_route(&partial_film), fixed);

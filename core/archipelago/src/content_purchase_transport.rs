@@ -149,32 +149,83 @@ impl FipsPurchaseTransport {
         );
         Ok(serde_json::json!({"state":value["state"],"started_at":started,"expires_at":expires}))
     }
-    pub(crate) async fn metered_manifest(&self, content_id:&str) -> Result<crate::streaming::film_publication::Descriptor> {
-        let value:crate::streaming::film_publication::Descriptor = self.post_limited(
-            crate::streaming::film_publication::MANIFEST_ROUTE,&serde_json::json!({"content_id":content_id}),32*1024*1024).await?;
-        anyhow::ensure!(value.version==1 && value.receipt.content_id==content_id,"Original film descriptor changed");
-        value.receipt.verify(&self.seller_did,&value.manifest)?;
+    pub(crate) async fn metered_manifest(
+        &self,
+        content_id: &str,
+    ) -> Result<crate::streaming::film_publication::Descriptor> {
+        let value: crate::streaming::film_publication::Descriptor = self
+            .post_limited(
+                crate::streaming::film_publication::MANIFEST_ROUTE,
+                &serde_json::json!({"content_id":content_id}),
+                32 * 1024 * 1024,
+            )
+            .await?;
+        anyhow::ensure!(
+            value.version == 1 && value.receipt.content_id == content_id,
+            "Original film descriptor changed"
+        );
+        value.receipt.verify(&self.seller_did, &value.manifest)?;
         Ok(value)
     }
-    pub(crate) async fn metered_quote(&self, content_id:&str, segment:usize, publication:&crate::streaming::film_publication::Publication) -> Result<crate::streaming::film_publication::Quote> {
+    pub(crate) async fn metered_quote(
+        &self,
+        content_id: &str,
+        segment: usize,
+        publication: &crate::streaming::film_publication::Publication,
+    ) -> Result<crate::streaming::film_publication::Quote> {
         self.post(crate::streaming::film_publication::PREPARE_ROUTE,&serde_json::json!({"content_id":content_id,"segment":segment,"publication":publication})).await
     }
-    pub(crate) async fn metered_segment(&self, receipt:&crate::streaming::film_registration::Receipt, manifest:&crate::streaming::film::Manifest, index:usize) -> Result<Vec<u8>> {
-        use sha2::{Digest,Sha256};
-        receipt.verify(&self.seller_did,manifest)?;
-        let segment=manifest.segments.get(index).context("Unknown film segment")?;
-        let body=serde_json::json!({"content_id":receipt.content_id,"segment":index});
-        let (mut response,_) = crate::fips::dial::PeerRequest::new(Some(&self.fips_npub),&self.onion,crate::streaming::film_publication::SEGMENT_ROUTE)
-            .require_fips().single_delivery().timeout(Duration::from_secs(120))
-            .send_metered_json(&self.data_dir,&self.seller_did,&body).await?;
-        anyhow::ensure!(response.status()==reqwest::StatusCode::OK
-            && response.headers().get("content-length").and_then(|h|h.to_str().ok()).and_then(|s|s.parse::<u64>().ok())==Some(segment.size)
-            && response.headers().get("x-content-sha256").and_then(|h|h.to_str().ok())==Some(segment.sha256.as_str()),"Original film segment response changed");
-        let mut bytes=Vec::new();
-        while let Some(chunk)=response.chunk().await? {
-            anyhow::ensure!((bytes.len() as u64).saturating_add(chunk.len() as u64)<=segment.size,"Film segment too large");bytes.extend_from_slice(&chunk);
+    pub(crate) async fn metered_segment(
+        &self,
+        receipt: &crate::streaming::film_registration::Receipt,
+        manifest: &crate::streaming::film::Manifest,
+        index: usize,
+    ) -> Result<Vec<u8>> {
+        use sha2::{Digest, Sha256};
+        receipt.verify(&self.seller_did, manifest)?;
+        let segment = manifest
+            .segments
+            .get(index)
+            .context("Unknown film segment")?;
+        let body = serde_json::json!({"content_id":receipt.content_id,"segment":index});
+        let (mut response, _) = crate::fips::dial::PeerRequest::new(
+            Some(&self.fips_npub),
+            &self.onion,
+            crate::streaming::film_publication::SEGMENT_ROUTE,
+        )
+        .require_fips()
+        .single_delivery()
+        .timeout(Duration::from_secs(120))
+        .send_metered_json(&self.data_dir, &self.seller_did, &body)
+        .await?;
+        anyhow::ensure!(
+            response.status() == reqwest::StatusCode::OK
+                && response
+                    .headers()
+                    .get("content-length")
+                    .and_then(|h| h.to_str().ok())
+                    .and_then(|s| s.parse::<u64>().ok())
+                    == Some(segment.size)
+                && response
+                    .headers()
+                    .get("x-content-sha256")
+                    .and_then(|h| h.to_str().ok())
+                    == Some(segment.sha256.as_str()),
+            "Original film segment response changed"
+        );
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            anyhow::ensure!(
+                (bytes.len() as u64).saturating_add(chunk.len() as u64) <= segment.size,
+                "Film segment too large"
+            );
+            bytes.extend_from_slice(&chunk);
         }
-        anyhow::ensure!(bytes.len() as u64==segment.size && hex::encode(Sha256::digest(&bytes))==segment.sha256,"Film segment hash changed");
+        anyhow::ensure!(
+            bytes.len() as u64 == segment.size
+                && hex::encode(Sha256::digest(&bytes)) == segment.sha256,
+            "Film segment hash changed"
+        );
         Ok(bytes)
     }
     async fn post<B: Serialize + Sync, R: DeserializeOwned>(
@@ -182,14 +233,28 @@ impl FipsPurchaseTransport {
         route: &str,
         body: &B,
     ) -> Result<R> {
-        self.post_limited(route,body,65536).await
+        self.post_limited(route, body, 65536).await
     }
-    async fn post_limited<B: Serialize + Sync, R: DeserializeOwned>(&self,route:&str,body:&B,maximum:usize) -> Result<R> {
-        let request=crate::fips::dial::PeerRequest::new(Some(&self.fips_npub), &self.onion, route)
-            .require_fips().single_delivery().timeout(Duration::from_secs(45));
+    async fn post_limited<B: Serialize + Sync, R: DeserializeOwned>(
+        &self,
+        route: &str,
+        body: &B,
+        maximum: usize,
+    ) -> Result<R> {
+        let request =
+            crate::fips::dial::PeerRequest::new(Some(&self.fips_npub), &self.onion, route)
+                .require_fips()
+                .single_delivery()
+                .timeout(Duration::from_secs(45));
         let (mut response, _) = if crate::streaming::film_publication::is_route(route) {
-            request.send_metered_json(&self.data_dir,&self.seller_did,body).await?
-        } else {request.send_content_json(&self.data_dir,&self.seller_did,body).await?};
+            request
+                .send_metered_json(&self.data_dir, &self.seller_did, body)
+                .await?
+        } else {
+            request
+                .send_content_json(&self.data_dir, &self.seller_did, body)
+                .await?
+        };
         let status = response.status();
         anyhow::ensure!(
             status.is_success(),
