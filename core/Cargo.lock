@@ -95,7 +95,7 @@ dependencies = [
 
 [[package]]
 name = "archipelago"
-version = "2.1.21"
+version = "2.1.22"
 dependencies = [
  "anyhow",
  "archipelago-container",

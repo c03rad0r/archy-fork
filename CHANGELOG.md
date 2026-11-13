@@ -1,5 +1,15 @@
 # Changelog
 
+## v2.1.22 (2026-11-13)
+
+- Support signed application upgrades from historical ISO installations as well as nodes previously updated over the air.
+- Preserve the verified recovery layout when an older ISO omitted the bundled runtime directory; modified files and incomplete runtime bundles remain rejected.
+- Stop login startup checks when leaving the login screen, including requests that finish after navigation.
+- Restore missing release notes in Settings using the existing modal layout and styling.
+- Retain the approved dashboard and app UX and Companion Bump28, with identity, wallet, payment and app data preservation checks required before rollout.
+
+Production artifact, actual-node upgrade and preservation checks remain required before public feed promotion. ISO clean-install acceptance remains separate.
+
 ## v2.1.21 (2026-11-13)
 
 - Correct first-generation application upgrades with authenticated historical recovery files, bounded retry storage, and disk-space checks before archive expansion.
