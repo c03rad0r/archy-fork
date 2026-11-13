@@ -26,7 +26,7 @@ passing test or historical node receipt does not certify a newer build.
 | Installer and updates | [Image recipe](../image-recipe/README.md) | [OS updates](os-updates.md), [protected executor contract](OS-OTA-CONTRACT-20261103.md), [system-level OTA design](system-level-ota-design.md) |
 | Network and fleet | [Multi-node architecture](multi-node-architecture.md) | [Peering trust](peering-trust-model.md), [external access and websites](external-access-and-websites.md), [OpenWrt setup](openwrt-gateway-setup.md) |
 | Security | [Security policy](../SECURITY.md) | [2.1 beta audit matrix](security/2.1-beta-audit-acceptance-matrix.md), [Bitcoin RPC exposure](security/BITCOIN-RPC-PROXY-EXPOSURE.md), [PSBT signing](security/PSBT-SIGNING-ARCHITECTURE.md) |
-| Release operations | [Release & Testing](../Release%20%26%20Testing/README.md) | [Release from latest main](release-from-latest-main.md), [signing runbook](workstream-b-signing-runbook.md) |
+| Release operations | [Release & Testing](../Release%20%26%20Testing/README.md) | [Candidate catalog qualification](candidate-catalog-qualification.md), [target-specific OS manifests](target-specific-release-manifests.md) |
 
 The API overview is hand-maintained. Verify exact method behavior in
 `core/archipelago/src/api/rpc/` and its tests. App and OS changes require their
@@ -50,4 +50,6 @@ Other design documents in `docs/` describe proposed or historical behavior.
 Read their date and status before using them. The [`adr/`](adr/) directory
 records design decisions; [`archive/`](archive/README.md) and Git history retain
 superseded material. Dated release acceptance and incident records remain
-version-specific evidence, not instructions to rerun their old actions.
+version-specific evidence, not instructions to rerun their old actions. Old
+deployment runbooks and completed checklists removed from the active tree are
+available in Git history.
