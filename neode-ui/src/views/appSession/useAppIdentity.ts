@@ -98,7 +98,10 @@ export function useAppIdentity(
     if (isIdentityAwareApp(appId.value)) {
       const stored = getStoredIdentity()
       if (stored) sendIdentity(stored)
-      else showIdentityPicker.value = true
+      // IndeeHub owns a full-screen launch intro. Its app explicitly requests
+      // the chooser after that cover leaves; opening it on iframe load would
+      // display the node picker over the animation.
+      else if (appId.value !== 'indeedhub') showIdentityPicker.value = true
     }
   }
 

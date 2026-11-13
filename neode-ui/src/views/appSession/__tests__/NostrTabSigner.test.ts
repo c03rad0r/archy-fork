@@ -85,6 +85,25 @@ describe('NostrTabSigner visibility', () => {
     }
   })
 
+  it('waits for IndeeHub explicit post-intro selection, while other apps still open on INIT', async () => {
+    const wrapper = shallowMount(NostrTabSigner)
+    try {
+      parentMessage({ type: 'archipelago:signer-init', appId: 'indeedhub', appName: 'IndeeHub' })
+      await flushPromises()
+      expect(wrapper.findComponent(NostrIdentityPicker).props('show')).toBe(false)
+      parentMessage({ type: 'archipelago:signer-select-identity' })
+      await flushPromises()
+      expect(wrapper.findComponent(NostrIdentityPicker).props('show')).toBe(true)
+    } finally { wrapper.unmount() }
+
+    const other = shallowMount(NostrTabSigner)
+    try {
+      parentMessage({ type: 'archipelago:signer-init', appId: 'nostrudel', appName: 'Nostrudel' })
+      await flushPromises()
+      expect(other.findComponent(NostrIdentityPicker).props('show')).toBe(true)
+    } finally { other.unmount() }
+  })
+
   it('hands off a reactive picker identity as cloneable public fields and releases the overlay', async () => {
     vi.useFakeTimers()
     const sent: Array<Record<string, unknown>> = []

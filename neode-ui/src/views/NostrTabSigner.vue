@@ -239,7 +239,9 @@ function onMessage(event: MessageEvent) {
     if (stored) {
       sendIdentity(stored)
       hideSigner(400)
-    } else {
+    } else if (id !== 'indeedhub') {
+      // IndeeHub asks for a choice after its intro. INIT only binds this
+      // broker so the picker cannot obscure the launch cover.
       showIdentityPicker.value = true
       showSigner()
     }

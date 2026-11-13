@@ -19,6 +19,21 @@ describe('useAppIdentity explicit identity selection', () => {
     vi.mocked(rpcClient.call).mockResolvedValue({ app_id: 'archipelago-source', did: alice.did, challenge: `archipelago-identity:${Date.now()}`, signature: 'proof' })
   })
 
+  it('waits for IndeeHub to request a choice after its intro, while other apps keep their launch picker', () => {
+    const frame = ref({ src: 'https://app.example/', contentWindow: { postMessage: vi.fn() } } as unknown as HTMLIFrameElement)
+    const indeehubPicker = ref(false)
+    const indeehub = useAppIdentity(ref('indeedhub'), frame, indeehubPicker)
+    indeehub.onIframeLoadIdentity()
+    expect(indeehubPicker.value).toBe(false)
+    indeehub.handleIdentityRequest(true)
+    expect(indeehubPicker.value).toBe(true)
+
+    const otherPicker = ref(false)
+    useAppIdentity(ref('nostrudel'), frame, otherPicker).onIframeLoadIdentity()
+    expect(otherPicker.value).toBe(true)
+    expect(rpcClient.call).not.toHaveBeenCalled()
+  })
+
   it('reuses a stored identity normally but reopens the picker for login', async () => {
     localStorage.setItem('archipelago_app_identity_archipelago-source', JSON.stringify(alice))
     const postMessage = vi.fn()
