@@ -150,10 +150,10 @@ class FileBrowserClient {
     return res
   }
 
-  async listDirectory(path: string): Promise<FileBrowserItem[]> {
+  async listDirectory(path: string, signal?: AbortSignal): Promise<FileBrowserItem[]> {
     const safePath = sanitizePath(path)
-    const res = await this.authedFetch(`${this.baseUrl}/api/resources${encodeFilePath(safePath)}`)
-    if (!res.ok) throw new Error(`File Browser is not available (HTTP ${res.status})`)
+    const res = await this.authedFetch(`${this.baseUrl}/api/resources${encodeFilePath(safePath)}`, { signal })
+    if (!res.ok) throw Object.assign(new Error(`File Browser is not available (HTTP ${res.status})`), { status: res.status })
     // When File Browser isn't installed, nginx falls through to the SPA and
     // returns index.html (200, text/html); when it's down it returns 502.
     // Either way res.json() would throw the opaque "Unexpected token '<'"
@@ -307,17 +307,17 @@ class FileBrowserClient {
   async getUsage(): Promise<{ totalSize: number; folderCount: number; fileCount: number }> {
     let res: Response
     try {
-      res = await this.authedFetch(`${this.baseUrl}/api/resources/`)
+      res = await this.authedFetch(`${this.baseUrl}/api/resources/recursive/`)
     } catch {
-      // Not installed / login cooling down — the Files card shows zeros.
-      return { totalSize: 0, folderCount: 0, fileCount: 0 }
+      throw new Error('File storage usage is unavailable')
     }
-    if (!res.ok) return { totalSize: 0, folderCount: 0, fileCount: 0 }
-    const data: FileBrowserListResponse = await res.json()
-    const items = data.items || []
+    if (!res.ok) throw new Error(`File storage usage is unavailable (HTTP ${res.status})`)
+    const items: FileBrowserItem[] = await res.json()
+    if (!Array.isArray(items)) throw new Error('Invalid file storage usage response')
     const folderCount = items.filter(i => i.isDir).length
     const fileCount = items.filter(i => !i.isDir).length
-    const totalSize = items.reduce((sum, i) => sum + (i.size || 0), 0)
+    // Directory stat sizes are metadata, not the bytes stored underneath them.
+    const totalSize = items.reduce((sum, i) => sum + (i.isDir ? 0 : (i.size || 0)), 0)
     return { totalSize, folderCount, fileCount }
   }
 

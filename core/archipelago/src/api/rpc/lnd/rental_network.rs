@@ -392,3 +392,29 @@ mod tests {
         assert!(read_certificate(&file).is_err());
     }
 }
+
+/// Read-only availability for a publisher's receiving choices.
+impl crate::api::rpc::RpcHandler {
+    pub(in crate::api::rpc) async fn native_lightning_receiving_available(&self) -> bool {
+        let check = async {
+            let (client, macaroon) = installed_client().await?;
+            let info = get_info(
+                &client,
+                &format!("{}/v1/getinfo", super::LND_REST_BASE_URL),
+                &macaroon,
+            )
+            .await?;
+            crate::content_lightning::native_rental_network(&info)?;
+            crate::content_lightning::checkout::native_payee(&info)?;
+            anyhow::ensure!(
+                info["synced_to_chain"].as_bool() == Some(true),
+                "Wallet is syncing"
+            );
+            Ok::<_, anyhow::Error>(())
+        };
+        matches!(
+            tokio::time::timeout(std::time::Duration::from_secs(3), check).await,
+            Ok(Ok(()))
+        )
+    }
+}

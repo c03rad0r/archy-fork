@@ -2,8 +2,10 @@
  * NIP-07 Nostr Provider Shim — Archipelago
  *
  * In an Archipelago iframe, requests go directly to the parent dashboard.
- * In a browser tab or companion WebView, a dashboard-origin signer frame
- * supplies the same identity picker and consent UI. No opener is required,
+ * In a browser tab, a dashboard-origin signer frame supplies the same identity
+ * picker and consent UI. Companion uses a scoped native transport to a visible
+ * node-origin broker while retaining the existing app WebView presentation.
+ * No opener is required,
  * and private keys never leave the node backend.
  */
 (function () {
@@ -14,11 +16,15 @@
   var providerScript = document.currentScript;
   var autoNip98 = !(providerScript && providerScript.hasAttribute('data-no-nip98'));
   var embedded = window !== window.top;
+  var nativeTransport = !embedded && window.ArchipelagoSigner &&
+    typeof window.ArchipelagoSigner.postMessage === 'function'
+    ? window.ArchipelagoSigner : null;
   var pending = {}, rentalPending = {}, mediaPending = {}, nextId = 1, queuedMessages = [];
   var identitySelection = null;
   var selectedIdentity = null, identitySubscribers = [];
   var selectedPublicKey = null, selectedPublicKeyTimer = null;
-  var signerFrame = null, signerReady = embedded, signerInitialised = embedded;
+  var signerFrame = null, signerReady = embedded || !!nativeTransport,
+    signerInitialised = embedded || !!nativeTransport;
   var signerVisible = false, signerHideWaiters = [];
   var appReady = embedded || document.readyState === 'complete';
 
@@ -34,6 +40,8 @@
     if (configured) return configured;
     var route = window.location.pathname.match(/^\/app\/([a-z0-9._-]+)(?:\/|$)/i);
     if (route) return route[1].toLowerCase();
+    // Preserve existing browser-tab identity scopes. Companion binds all six
+    // known app IDs from its verified launch port, never from this hint.
     var ports = { '7778': 'indeedhub', '8337': 'archipelago-source' };
     return ports[window.location.port] || ('app-' + (window.location.port || 'dashboard'));
   }
@@ -45,13 +53,17 @@
   }
 
   function postToSigner(message) {
-    var origin = dashboardOrigin();
-    if (!origin) return;
     if (embedded) {
+      var origin = dashboardOrigin();
+      if (!origin) return;
       // Match the receive-side origin check and the standalone signer path.
       // A foreign/navigated parent must not receive signing inputs or native
       // rental/media capabilities merely because it embeds this app.
       window.parent.postMessage(message, origin);
+      return;
+    }
+    if (nativeTransport) {
+      nativeTransport.postMessage(JSON.stringify(message));
       return;
     }
     if (!signerFrame) createSignerFrame();
@@ -66,8 +78,8 @@
   }
 
   function setSignerVisible(visible) {
-    if (!signerFrame) return;
     signerVisible = visible;
+    if (!signerFrame) return;
     signerFrame.style.display = 'block';
     signerFrame.style.visibility = 'visible';
     signerFrame.style.pointerEvents = visible ? 'auto' : 'none';
@@ -105,7 +117,7 @@
 
   function createSignerFrame() {
     var origin = dashboardOrigin();
-    if (!origin || embedded || signerFrame) return;
+    if (!origin || embedded || nativeTransport || signerFrame) return;
     signerFrame = document.createElement('iframe');
     signerFrame.id = 'archipelago-nostr-signer';
     signerFrame.title = 'Archipelago Nostr signer';
@@ -336,9 +348,9 @@
     return selectedIdentity && Object.assign({}, selectedIdentity);
   }
 
-  window.addEventListener('message', function (e) {
+  function onSignerMessage(e, fromNative) {
     var trustedOrigin = dashboardOrigin();
-    var validSource = trustedOrigin && (embedded
+    var validSource = fromNative ? !!nativeTransport : trustedOrigin && (embedded
       ? e.source === window.parent && e.origin === trustedOrigin
       : signerFrame && e.source === signerFrame.contentWindow && e.origin === trustedOrigin);
     if (!validSource || !e.data) return;
@@ -401,7 +413,17 @@
     if (!handler) return;
     delete pending[e.data.id];
     e.data.error ? handler.reject(new Error(e.data.error)) : handler.resolve(e.data.result);
-  });
+  }
+  window.addEventListener('message', function (e) { onSignerMessage(e, false); });
+  if (nativeTransport) {
+    nativeTransport.onmessage = function (event) {
+      if (!event || typeof event.data !== 'string' || event.data.length > 131072) return;
+      var data;
+      try { data = JSON.parse(event.data); } catch (_) { return; }
+      if (!data || typeof data !== 'object' || Array.isArray(data)) return;
+      onSignerMessage({ data: data }, true);
+    };
+  }
 
   window.nostr = {
     getPublicKey: getPublicKey,
@@ -443,6 +465,7 @@
       function fail(message) {
         var pending = rentalPending[id]; if (!pending) return;
         delete rentalPending[id]; clearTimeout(pending.timer); cleanup();
+        if (action === 'film-request') postToSigner({type:'archipelago-rental-request',id:id,action:'film-cancel',playbackProtocol:2});
         if (action === 'request') postToSigner({type:'archipelago-rental-request',id:id,action:'cancel',playbackProtocol:2});
         reject(new Error(message));
       }
@@ -464,7 +487,19 @@
       } else send();
     });
   }
+  window.archipelagoFilm = {
+    request: function(publication, options) { return rentalRequest('film-request',{publication:publication},600000,options && options.signal); },
+    status: function(handle) { return rentalRequest('film-status',{handle:handle},35000); },
+    stop: function(handle) { return rentalRequest('film-stop',{handle:handle},35000); }
+  };
   window.archipelagoRental = {
+    history: function (options) {
+      options = options || {};
+      return rentalRequest('capabilities', {}, 5000, options.signal).then(function (capabilities) {
+        if (!capabilities || capabilities.historyProtocol !== 1) throw new Error('Update your node to load rental history.');
+        return rentalRequest('history', {offset:options.offset || 0,limit:options.limit || 30},35000,options.signal);
+      });
+    },
     inspect: function (offer, options) {
       return rentalRequest('capabilities', {}, 5000, options && options.signal).then(function (capabilities) {
         if (!capabilities || capabilities.inspectionProtocol !== 1) throw new Error('Update the node connection to inspect the original purchase.');
@@ -477,10 +512,12 @@
     request: function (offer, options) {
       if (!options || options.playbackProtocol !== 2) return Promise.reject(new Error('Playback protocol 2 is required before requesting a rental.'));
       if (options.renewExpired !== undefined && typeof options.renewExpired !== 'boolean') return Promise.reject(new Error('Invalid rental renewal request.'));
-      function send() { return rentalRequest('request', { offer: offer, renewExpired: options.renewExpired === true }, 600000, options.signal, typeof options.onProgress === 'function' ? options.onProgress : null); }
-      if (!options.renewExpired) return send();
+      function send() { return rentalRequest('request', { offer: offer, paymentMethod: options.paymentMethod, renewExpired: options.renewExpired === true }, 600000, options.signal, typeof options.onProgress === 'function' ? options.onProgress : null); }
+      if (options.paymentMethod !== undefined && ['cashu', 'lightning', 'external-lightning', 'external-cashu', 'onchain', 'external-onchain'].indexOf(options.paymentMethod) === -1) return Promise.reject(new Error('This rental payment method is not supported.'));
+      if (!options.renewExpired && options.paymentMethod === undefined) return send();
       return rentalRequest('capabilities', {}, 5000, options.signal).then(function (capabilities) {
         if (!capabilities || capabilities.inspectionProtocol !== 1) throw new Error('Update the node connection before renewing.');
+        if (options.paymentMethod !== undefined && (capabilities.paymentSelectionProtocol !== 1 || !Array.isArray(capabilities.paymentMethods) || capabilities.paymentMethods.indexOf(options.paymentMethod) === -1)) throw new Error('Update the node connection to use this payment method.');
         return send();
       });
     }
@@ -489,7 +526,7 @@
 
   window.archipelagoMediaRegistration = {
     request: function (action, payload) {
-      if (['select', 'resume', 'submit', 'complete', 'resolve', 'resolve-submit', 'master-capabilities', 'master-resolve', 'master-approve', 'master-submit', 'master-complete', 'master-recover', 'master-recover-submit'].indexOf(action) === -1 || !payload || typeof payload !== 'object') {
+      if (['select', 'resume', 'submit', 'complete', 'resolve', 'resolve-submit', 'master-capabilities', 'master-resolve', 'master-approve', 'master-submit', 'master-complete', 'master-recover', 'master-recover-submit', 'metered-prepare'].indexOf(action) === -1 || !payload || typeof payload !== 'object') {
         return Promise.reject(new Error('Invalid native media registration request'));
       }
       return new Promise(function (resolve, reject) {
@@ -576,6 +613,17 @@
             typeof window.ArchipelagoSurface.expectPageTransition === 'function') {
           window.ArchipelagoSurface.expectPageTransition();
         }
+        // IndeeHub plays its full intro on each app launch. This verified
+        // NIP-98 session reload is part of the same launch, so mark that one
+        // exact reload for the app to consume after navigation. A normal later
+        // launch still gets the full intro.
+        if (inferAppId() === 'indeedhub') {
+          try {
+            sessionStorage.setItem('archipelago:indeedhub:auth-reload:v1', JSON.stringify({
+              at: Date.now(), href: window.location.href,
+            }));
+          } catch (_) {}
+        }
         window.location.reload();
       });
     }).catch(function (error) {
@@ -589,7 +637,7 @@
   // Only identity-aware apps open the chooser eagerly. The provider is also
   // injected into several ordinary app proxies; those stay untouched unless
   // they actually invoke a NIP-07 method, which lazily creates the broker.
-  if (!embedded && ['indeedhub', 'nostrudel', 'archipelago-source'].indexOf(inferAppId()) !== -1) {
+  if (!embedded && !nativeTransport && ['indeedhub', 'nostrudel', 'archipelago-source'].indexOf(inferAppId()) !== -1) {
     createSignerFrame();
   }
 

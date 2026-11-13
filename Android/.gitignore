@@ -22,4 +22,6 @@ local.properties
 
 # Rust build outputs (archy-fips-core → jniLibs via buildRustArm64)
 /rust/archy-fips-core/target
+/rust/fips-stable
+/rust/.prepare-fips-*
 /app/src/main/jniLibs

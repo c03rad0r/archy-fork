@@ -89,8 +89,10 @@ against `core/container/src/manifest.rs` and `core/security/src/`:
 So the accurate summary is: capability and mount confinement are hard gates,
 the process-hardening flags are safe-by-default rather than enforced, and the
 kernel-level sandboxing (seccomp/AppArmor) named in the decision was never
-wired up. Closing the last two rows is tracked in
-[`1.8.0-RELEASE-HARDENING-PLAN.md`](../1.8.0-RELEASE-HARDENING-PLAN.md).
+wired up at the time of this review. The 1.8.0 checklist is historical; verify
+current implementation and acceptance against source and
+[Release & Testing](../../Release%20%26%20Testing/README.md) before treating
+these rows as current gaps.
 
 ## References
 

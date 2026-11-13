@@ -11,16 +11,23 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.archipelago.app.R
 import com.archipelago.app.ui.theme.BitcoinOrange
+import com.archipelago.app.ui.theme.ErrorRed
 import com.archipelago.app.ui.theme.SurfaceBlack
 import com.archipelago.app.ui.theme.TextMuted
 import com.archipelago.app.ui.theme.TextPrimary
@@ -51,15 +58,14 @@ fun MeshLoadingScreen(
             // The app's own badge — the same ringed mark as the launcher icon
             // and the system splash, so launch → splash → this screen is one
             // continuous identity.
-            Image(
-                painter = painterResource(id = R.drawable.ic_logo),
-                contentDescription = null,
-                modifier = Modifier.size(112.dp),
-            )
-            Spacer(Modifier.height(24.dp))
+            LoadingParticleSphere()
+            Spacer(Modifier.height(8.dp))
             Text(
-                text = if (mesh) "F*CK IPS MESH" else "CONNECTING",
-                color = BitcoinOrange,
+                text = if (mesh) buildAnnotatedString {
+                    withStyle(SpanStyle(color = ErrorRed)) { append("F*CK") }
+                    withStyle(SpanStyle(color = TextPrimary)) { append(" IPS MESH") }
+                } else AnnotatedString("CONNECTING"),
+                color = TextPrimary,
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = 4.sp,
@@ -81,6 +87,42 @@ fun MeshLoadingScreen(
                 modifier = Modifier.width(220.dp),
                 done = done,
             )
+        }
+    }
+}
+
+/** First frame while the saved node choice is being read. Keeps an Activity
+ * recreation recoverable even if that read stalls indefinitely. */
+@Composable
+fun LaunchLoadingScreen(slow: Boolean, onRetry: () -> Unit) {
+    Box(
+        Modifier.fillMaxSize().background(SurfaceBlack),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            ArchipelagoBadge(contentDescription = null, modifier = Modifier.size(112.dp))
+            Spacer(Modifier.height(24.dp))
+            Text(
+                text = if (slow) "Still loading saved nodes" else "Opening Companion",
+                color = TextPrimary,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(24.dp))
+            SlidingLoader(modifier = Modifier.width(220.dp))
+            if (slow) {
+                Spacer(Modifier.height(24.dp))
+                Button(
+                    onClick = onRetry,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = BitcoinOrange,
+                        contentColor = SurfaceBlack,
+                    ),
+                ) {
+                    Text("Try again")
+                }
+            }
         }
     }
 }

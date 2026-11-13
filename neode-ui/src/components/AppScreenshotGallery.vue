@@ -1,5 +1,5 @@
 <template>
-  <div class="screenshot-strip" tabindex="0" :aria-label="label">
+  <div class="screenshot-strip" data-no-parent-swipe tabindex="0" :aria-label="label">
     <button v-for="(screenshot, index) in screenshots" :key="screenshot.src"
       type="button" class="screenshot-thumbnail" :aria-label="screenshot.alt" @click="open(index, $event)">
       <img :src="screenshot.src" :alt="screenshot.alt" class="screenshot-image" loading="lazy" />

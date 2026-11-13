@@ -161,14 +161,13 @@ export function resolveAppUrl(
   const ext = EXTERNAL_URLS[id]
   if (ext) return ext
 
-  // GitWorkshop is deliberately mounted below the dashboard origin. This is
-  // the only launch shape that survives every supported ingress (LAN,
-  // Tailscale, FIPS, Tor and reverse proxies) without assuming that a second
-  // high port is reachable through the same address.
+  // Give GitWorkshop its app-gate origin, not dashboard DOM/cookie authority.
+  // Its compiled router still uses the /app/archipelago-source base path,
+  // which the container also serves directly on its authenticated app port.
   if (id === 'archipelago-source') {
-    const base = PROXY_APPS['archipelago-source']!
+    const base = `${appOrigin(8337, id)}/app/archipelago-source`
     const path = routeQueryPath || DEFAULT_GITWORKSHOP_REPO_PATH
-    return base.replace(/\/+$/, '') + (path.startsWith('/') ? path : `/${path}`)
+    return base + (path.startsWith('/') ? path : `/${path}`)
   }
 
   // Bitcoin UI is a host-network companion on :8334. Do not launch it via

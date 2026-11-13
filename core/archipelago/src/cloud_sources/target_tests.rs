@@ -21,6 +21,7 @@ fn shipped(kind: SourceKind) -> (AppManifest, ContainerStatus) {
             .image
             .clone()
             .expect("shipped source image"),
+        image_id: None,
         created: String::new(),
         ports: manifest
             .app

@@ -261,11 +261,35 @@ impl RpcHandler {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn cloud_source_routes_reach_their_handlers() {
+        let (handler, _directory) = crate::api::rpc::tests_support::test_rpc_handler().await;
+        handler
+            .auth_manager
+            .setup_user("fixture-password")
+            .await
+            .unwrap();
+        for (method, expected) in [
+            (
+                "cloud.sources.discover",
+                "Installed app services unavailable",
+            ),
+            ("cloud.sources.delete", "Missing source item"),
+            ("cloud.sources.publish", "Missing Cloud sharing request"),
+        ] {
+            let error = handler.dispatch(method, None, &None).await.unwrap_err();
+            assert_eq!(error.to_string(), expected, "{method}");
+        }
+    }
+
     #[test]
     fn private_sources_require_owner_session_csrf_and_dashboard_origin_and_never_use_shared_cache()
     {
         use crate::{api::rpc, auth::UserRole};
         for method in [
+            "cloud.sources.discover",
+            "cloud.sources.delete",
+            "cloud.sources.publish",
             "cloud.sources.list",
             "cloud.sources.connect",
             "cloud.sources.browse",

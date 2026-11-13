@@ -56,7 +56,13 @@ def main():
                     if ref + '^{}' in left or ref + '^{}' in right)
         failures = compare(left, right, refs)
         if args.local:
-            local = parse_refs(git('show-ref', '--dereference'))
+            # A scoped check must not enumerate unrelated historical tags:
+            # a dangling/promisor ref there can trigger an unrelated fetch or
+            # fail show-ref before we compare the requested publication refs.
+            # The full audit retains full enumeration and fails closed.
+            local = (parse_refs(git('show-ref', '--dereference')) if args.all else
+                     {ref: git('rev-parse', '--verify', '--end-of-options',
+                               ref + '^{object}').strip() for ref in sorted(refs)})
             failures += ['local: ' + error for error in compare(left, local, refs)]
         if failures:
             print('\n'.join(failures), file=sys.stderr)

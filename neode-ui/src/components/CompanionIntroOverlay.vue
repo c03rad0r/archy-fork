@@ -139,23 +139,18 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted, watch } from 'vue'
+import { ref, watch } from 'vue'
 import * as QRCode from 'qrcode'
 import { IS_DEMO, DEMO_PASSWORD } from '@/composables/useDemoIntro'
 import { companionIntroRequested } from '@/composables/useCompanionIntro'
 import {
   companionRelease,
-  companionReleaseMarker,
   loadCompanionRelease,
 } from '@/composables/useCompanionRelease'
 import { isCompanionApp } from '@/utils/openExternal'
-import { useLoginTransitionStore } from '@/stores/loginTransition'
 import { useServerStore } from '@/stores/server'
 import { rpcClient } from '@/api/rpc-client'
 
-const props = defineProps<{ deferAutomatic?: boolean }>()
-
-const STORAGE_KEY = 'neode_companion_intro_seen'
 // Absolute URL so the QR works when scanned by a phone (a relative path has no
 // host to resolve). Points at the companion APK on the release server's https
 // domain (bare-IP origins retired 2026-08-11; /packages/ is proxied to the
@@ -193,25 +188,7 @@ const pairingUrl = ref('')
 const pairLoading = ref(false)
 const companionDownloadUrl = import.meta.env.VITE_COMPANION_APK_URL || DEFAULT_DOWNLOAD_URL
 
-const loginTransition = useLoginTransitionStore()
 const serverStore = useServerStore()
-
-// Base delay before the popup may appear, and extra breathing room after the
-// dashboard entrance cinematic ends so the popup never cuts into the reveal.
-const BASE_DELAY_MS = 5000
-const POST_INTRO_GRACE_MS = 2000
-
-let calmTicker: ReturnType<typeof setInterval> | null = null
-let baseDelay: ReturnType<typeof setTimeout> | null = null
-let disposed = false
-let automaticDisplay = false
-
-function clearAutomaticTimers() {
-  if (baseDelay) clearTimeout(baseDelay)
-  if (calmTicker) clearInterval(calmTicker)
-  baseDelay = null
-  calmTicker = null
-}
 
 // Running inside the companion app's own WebView (it injects the JS bridge —
 // detected with the canonical helper, not a raw window check, so the gate
@@ -220,60 +197,7 @@ function clearAutomaticTimers() {
 // it. Server management for connected companions lives in the NESMenu instead.
 const IN_COMPANION_APP = isCompanionApp()
 
-onMounted(async () => {
-  if (IN_COMPANION_APP) return
-  // The prompt is remembered per APK build, not forever. A browser that saw
-  // 0.5.28 should be told once when this node begins serving 0.5.32.
-  await loadCompanionRelease()
-  if (disposed) return
-  try {
-    if (localStorage.getItem(STORAGE_KEY) !== companionReleaseMarker(companionVersion.value)) {
-      baseDelay = setTimeout(maybeShow, BASE_DELAY_MS)
-    }
-  } catch {
-    // localStorage unavailable
-  }
-})
-
-onUnmounted(() => {
-  disposed = true
-  clearAutomaticTimers()
-})
-
-function maybeShow() {
-  if (disposed) return
-  clearAutomaticTimers()
-  // Show only after the scene has been CONTINUOUSLY calm (no reveal
-  // cinematic) for the full grace window. The previous point-in-time check
-  // raced a slow-starting reveal — on a cold cache the entrance video can
-  // begin buffering after the 5s base delay, so the flag was still false
-  // when sampled and the popup cut straight into the cinematic.
-  let calmSince = loginTransition.introCinematicPlaying || props.deferAutomatic ? null : Date.now()
-  calmTicker = setInterval(() => {
-    if (loginTransition.introCinematicPlaying || props.deferAutomatic) {
-      calmSince = null
-      return
-    }
-    if (calmSince === null) calmSince = Date.now()
-    if (Date.now() - calmSince >= POST_INTRO_GRACE_MS) {
-      if (calmTicker) clearInterval(calmTicker)
-      calmTicker = null
-      automaticDisplay = true
-      visible.value = true
-    }
-  }, 250)
-}
-
-// A route change can open an app after the automatic offer was displayed.
-// Defer that offer until the app closes; never cover its identity/consent UI.
-watch(() => props.deferAutomatic, active => {
-  if (active && visible.value && automaticDisplay) {
-    visible.value = false
-    maybeShow()
-  }
-})
-
-// Manual open (App Store banner etc.) — ignores the once-per-browser gate.
+// Manual open (App Store banner etc.) never interrupts another flow by itself.
 // The trigger itself is already a no-op inside the companion (useCompanionIntro),
 // and this watcher refuses to open there too, so no caller can ever pop the
 // install pitch inside the app it installs (#61).
@@ -281,8 +205,6 @@ watch(companionIntroRequested, (requested) => {
   if (!requested) return
   companionIntroRequested.value = false
   if (IN_COMPANION_APP) return
-  clearAutomaticTimers()
-  automaticDisplay = false
   step.value = 'download'
   visible.value = true
 })
@@ -473,14 +395,8 @@ function showDownloadScreen() {
 }
 
 function dismiss() {
-  clearAutomaticTimers()
   visible.value = false
   step.value = 'download'
-  try {
-    localStorage.setItem(STORAGE_KEY, companionReleaseMarker(companionVersion.value))
-  } catch {
-    // ignore
-  }
 }
 </script>
 

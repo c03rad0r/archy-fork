@@ -118,6 +118,30 @@ def manifest_service_ports(app: dict[str, Any]) -> list[int]:
             and p.get("protocol", "tcp") == "tcp"]
 
 
+def manifest_secondary_https_ui_ports(app: dict[str, Any]) -> list[int]:
+    """Allow only manifest-declared HTTPS UI destinations of a launcher redirect.
+
+    The main launch port is included separately. A secondary port must also
+    be a non-local TCP host mapping, not an arbitrary service or local API.
+    """
+    interfaces = app.get("interfaces") or {}
+    if not isinstance(interfaces, dict):
+        return []
+    declared = {
+        int(interface["port"])
+        for name, interface in interfaces.items()
+        if name != "main" and isinstance(interface, dict)
+        and interface.get("type") == "ui" and interface.get("protocol") == "https"
+        and str(interface.get("port", "")).isdigit()
+    }
+    return [int(port["host"]) for port in app.get("ports", [])
+            if isinstance(port, dict) and str(port.get("host", "")).isdigit()
+            and int(port["host"]) in declared
+            and port.get("protocol", "tcp") == "tcp"
+            and port.get("auth") in ("open", "gated", "session", "none")
+            and port.get("bind") not in ("127.0.0.1", "::1", "localhost")]
+
+
 def manifest_opens_in_new_tab(app: dict[str, Any]) -> bool:
     """Return whether manifest launch metadata opts the app out of iframe launch."""
     launch = metadata(app).get("launch")
@@ -300,7 +324,8 @@ def main() -> int:
         }
         rust_path = Path(args.rust_app_ports)
         service_ports = [p for app in manifests.values() for p in manifest_service_ports(app)]
-        rust_content = render_rust_ports(ports, RUST_EXTRA_PORTS + service_ports)
+        secondary_ui_ports = [p for app in manifests.values() for p in manifest_secondary_https_ui_ports(app)]
+        rust_content = render_rust_ports(ports, RUST_EXTRA_PORTS + service_ports + secondary_ui_ports)
         rust_old = rust_path.read_text(encoding="utf-8") if rust_path.exists() else ""
         if rust_old != rust_content:
             rust_path.write_text(rust_content, encoding="utf-8")

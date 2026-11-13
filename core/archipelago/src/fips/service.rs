@@ -262,8 +262,13 @@ pub async fn mask(unit: &str) -> Result<()> {
         !crate::host_access::installed(),
         "FIPS unit policy belongs to deployment owner"
     );
-    let _ = sudo_systemctl("stop", unit).await;
-    let _ = sudo_systemctl("disable", unit).await;
+    if unit_exists(unit).await {
+        // Masking prevents future starts but does not stop a running unit.
+        // Fail closed if either operation fails, rather than installing an
+        // upgrade with a competing daemon still holding the mesh interface.
+        sudo_systemctl("stop", unit).await?;
+        sudo_systemctl("disable", unit).await?;
+    }
     sudo_systemctl("mask", unit).await
 }
 

@@ -42,7 +42,7 @@
             <input v-model="rememberChoice" type="checkbox" class="mt-0.5 h-4 w-4 rounded border-white/30 bg-white/10 text-orange-400 focus:ring-orange-400/50" />
             <span class="text-sm leading-snug text-white/65">Remember for this app, identity, and request type</span>
           </label>
-          <div class="flex gap-3">
+          <div class="nostr-consent-actions flex gap-3">
             <button type="button" class="glass-button flex-1 rounded-lg py-2.5 text-sm font-medium" @click="deny">{{ phase === 'error' ? 'Close' : 'Deny' }}</button>
             <button v-if="phase === 'review'" type="button" class="glass-button flex-1 rounded-lg border-orange-400/30 py-2.5 text-sm font-medium text-orange-300" @click="approve">Approve</button>
           </div>
@@ -111,6 +111,10 @@ function deny() { emit('deny') }
 
 <style scoped>
 .nostr-consent-card { max-height: min(90%, 680px); }
+@media (max-width: 360px) and (max-height: 650px) {
+  .nostr-consent-card { max-height: calc(100dvh - 176px); }
+  .nostr-consent-actions { position:sticky; bottom:0; z-index:1; padding:8px 0; background:rgba(0,0,0,.97); }
+}
 .consent-enter-active, .consent-leave-active { transition: opacity .22s ease; }
 .consent-enter-active .nostr-consent-card, .consent-leave-active .nostr-consent-card { transition: transform .24s ease, opacity .2s ease; }
 .consent-enter-from, .consent-leave-to { opacity: 0; }

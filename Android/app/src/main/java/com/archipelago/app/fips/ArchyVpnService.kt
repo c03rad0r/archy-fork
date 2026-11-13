@@ -11,43 +11,51 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
+import android.os.ParcelFileDescriptor
 import android.util.Log
 import com.archipelago.app.MainActivity
 import com.archipelago.app.R
 import com.archipelago.app.data.ServerPreferences
+import com.archipelago.app.network.probeTcpOrigin
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * VpnService hosting the embedded FIPS mesh node.
  *
  * Split tunnel: only fd00::/8 (the FIPS ULA space) routes into the TUN, so
  * normal phone traffic is untouched — this is mesh reachability, not a
- * default-route VPN. The established fd is detached and handed to the Rust
- * node (Node::start_with_tun_fd); the node owns it until stop.
+ * default-route VPN. The service retains the interface; Rust owns a duplicate
+ * descriptor for its packet pump so native links can restart without losing it.
  */
 class ArchyVpnService : VpnService() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val meshStartMutex = Mutex()
+    private val usbController by lazy { UsbMeshController(this) }
     private var warmerJob: Job? = null
     private var handoffKickJob: Job? = null
+    // Keep the Android interface alive while replacing stale native links.
+    // Rust receives an owned duplicate, never the service's retained handle.
+    private var tunnel: ParcelFileDescriptor? = null
+    private var activePeersJson: String? = null
+    private var selectedUplinkBefore = false
+    @Volatile private var shuttingDown = false
 
-    // Seamless transport handoff (Wi-Fi ⇄ 5G ⇄ future BLE). Without this the
-    // tunnel's underlying network stays pinned to the interface that was
-    // default when the VPN came up; when the phone leaves Wi-Fi for 5G the
-    // mesh sockets ride a dead network and sessions never recover until the
-    // app is restarted (user-reported 2026-07-27). The callback (a) re-pins
-    // the tunnel to the new default network via setUnderlyingNetworks and
-    // (b) forces an immediate mesh re-home so discovery + sessions rebuild
-    // on the new path within seconds instead of waiting out dead-link
-    // timeouts.
+    // Track the real uplink and bind FIPS's UDP socket to it. Updating VPN
+    // metadata alone does not move a native socket to the new network.
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     @Volatile
@@ -58,8 +66,9 @@ class ArchyVpnService : VpnService() {
             shutdown()
             return START_NOT_STICKY
         }
+        if (shuttingDown) return START_NOT_STICKY
         startForeground(NOTIFICATION_ID, buildNotification())
-        scope.launch { startMesh() }
+        scope.launch { meshStartMutex.withLock { startMesh() } }
         return START_STICKY
     }
 
@@ -88,10 +97,14 @@ class ArchyVpnService : VpnService() {
         if (FipsNative.isRunning() && !FipsManager.peersDirty) {
             Log.i(TAG, "mesh already running — keeping warm sessions")
             startSessionWarmer()
+            registerNetworkHandoff()
+            usbController.start(FipsNative.usbGeneration())
             return
         }
+        val transportPeersJson = resolveUdpPeerAddresses(peersJson)
         FipsManager.peersDirty = false
         // Re-establishing while running would strand the old fd; restart clean.
+        usbController.pause()
         if (FipsNative.isRunning()) FipsNative.stop()
 
         val pfd = try {
@@ -125,12 +138,22 @@ class ArchyVpnService : VpnService() {
             return
         }
 
-        val fd = pfd.detachFd()
-        val result = FipsNative.start(identity.secret, peersJson, fd, listenPort)
+        tunnel?.close()
+        tunnel = pfd
+        activePeersJson = transportPeersJson
+        val fd = ParcelFileDescriptor.dup(pfd.fileDescriptor).detachFd()
+        val result = FipsNative.start(identity.secret, transportPeersJson, fd, listenPort)
+        if (shuttingDown) {
+            FipsNative.stop()
+            return
+        }
         Log.i(TAG, "mesh start: $result (listen=$listenPort)")
         if (result.contains("\"error\"")) {
             shutdown()
         } else {
+            usbController.start(FipsNative.usbGeneration())
+            // A restart creates fresh sockets even if the Network is unchanged.
+            currentUnderlying?.let { bindTransportSockets(it) }
             startSessionWarmer()
             registerNetworkHandoff()
             // Phone-to-phone chat/beam + the phone's own mesh-served page.
@@ -179,20 +202,11 @@ class ArchyVpnService : VpnService() {
                 // every other target for the whole aggressive window.
                 targets.map { (ula, port) ->
                     launch {
-                        try {
-                            java.net.Socket().use { s ->
-                                s.connect(
-                                    java.net.InetSocketAddress(
-                                        java.net.InetAddress.getByName(ula),
-                                        port,
-                                    ),
-                                    5_000,
-                                )
-                            }
-                        } catch (_: Exception) {
-                            // Cold path / node away — the attempt still drove
-                            // session establishment; try again next round.
-                        }
+                        // A handoff cancels this warmer. Close the old socket
+                        // immediately instead of leaving its connect blocked
+                        // on the vanished path until the five-second timeout.
+                        // A failed probe still drives session discovery.
+                        probeTcpOrigin("http://[${ula.removeSurrounding("[", "]")}]:$port", 5_000)
                     }
                 }.forEach { it.join() }
                 round++
@@ -208,9 +222,9 @@ class ArchyVpnService : VpnService() {
      * phone roams (Wi-Fi ⇄ 5G). Two actions per change:
      *  1. setUnderlyingNetworks(new) — the tunnel's packets follow the live
      *     network instead of dying on the one it launched with.
-     *  2. re-home the mesh — kick the session warmer so discovery + sessions
-     *     rebuild on the new path; the node's own fast-reconnect (1s) redials
-     *     peers over the new route.
+     *  2. re-home the mesh — bind UDP to the selected uplink, then replace
+     *     stale links after a short debounce while keeping the TUN alive.
+     *     Warmers establish sessions on the new path.
      * onAvailable also fires for the FIRST network, which is how the initial
      * underlying network gets set.
      *
@@ -226,6 +240,7 @@ class ArchyVpnService : VpnService() {
         connectivityManager = cm
         val request = NetworkRequest.Builder()
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
             .build()
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
@@ -243,27 +258,86 @@ class ArchyVpnService : VpnService() {
             }
         }
         networkCallback = cb
-        runCatching { cm.requestNetwork(request, cb) }
+        runCatching { cm.requestNetwork(request, cb) }.onFailure {
+            networkCallback = null
+            Log.e(TAG, "Could not register mesh uplink monitoring", it)
+        }
     }
 
     private fun handoffTo(network: Network) {
         val changed = network != currentUnderlying
+        val replaceStaleLinks = changed && selectedUplinkBefore
+        selectedUplinkBefore = true
         currentUnderlying = network
         // Always re-assert; cheap and covers capability changes on the same
         // Network object.
         runCatching { setUnderlyingNetworks(arrayOf(network)) }
+        bindTransportSockets(network)
         if (changed && FipsNative.isRunning()) {
             Log.i(TAG, "network handoff → re-homing mesh on new default network")
-            // Coalesced, not immediate: marginal Wi-Fi flaps the default
-            // Wi-Fi ⇄ cell in bursts, and an aggressive warmer pass per flip
-            // meant near-constant session churn — the "reconnects a lot"
-            // report. The re-pin above still happens on every change; only
-            // the rediscovery kick waits for the network to hold still.
+            // Rebinding UDP alone leaves the old LAN parent selected until
+            // its 30-second dead-link timeout. On a confirmed uplink change,
+            // replace those links while retaining the TUN, identity and URL.
+            // Coalesce flaps, and never restart for the initial callback.
             handoffKickJob?.cancel()
             handoffKickJob = scope.launch {
-                delay(2_000)
-                if (FipsNative.isRunning()) startSessionWarmer()
+                delay(500)
+                meshStartMutex.withLock {
+                    if (shuttingDown || currentUnderlying != network) return@withLock
+                    if (replaceStaleLinks) {
+                        runCatching { restartLinksOnUplink(network) }.onFailure {
+                            if (it is CancellationException) throw it
+                            if (!shuttingDown) {
+                                Log.e(TAG, "Mesh uplink recovery failed", it)
+                                shutdown()
+                            }
+                        }
+                    }
+                    if (FipsNative.isRunning()) startSessionWarmer()
+                }
             }
+        }
+    }
+
+    private suspend fun restartLinksOnUplink(network: Network) {
+        val pfd = tunnel ?: return
+        val peers = activePeersJson ?: return
+        val prefs = FipsPreferences(this)
+        val identity = FipsManager.ensureIdentity(prefs) ?: return
+        val listenPort = if (prefs.partyListen()) PartyQr.PARTY_UDP_PORT else 0
+        warmerJob?.cancel()
+        currentCoroutineContext().ensureActive()
+        if (shuttingDown || currentUnderlying != network) return
+        val started = android.os.SystemClock.elapsedRealtime()
+        usbController.pause()
+        val fd = ParcelFileDescriptor.dup(pfd.fileDescriptor).detachFd()
+        val result = FipsNative.start(identity.secret, peers, fd, listenPort)
+        if (shuttingDown) {
+            FipsNative.stop()
+            return
+        }
+        if (result.contains("\"error\"")) {
+            Log.e(TAG, "Could not restart mesh links after uplink change: $result")
+            shutdown()
+            return
+        }
+        currentUnderlying?.let { bindTransportSockets(it) }
+        usbController.start(FipsNative.usbGeneration())
+        Log.i(TAG, "mesh links restarted in ${android.os.SystemClock.elapsedRealtime() - started}ms; uplink current=${currentUnderlying == network}")
+    }
+
+    private fun bindTransportSockets(network: Network) {
+        if (!FipsNative.available) return
+        // Native duplicates under its lifecycle lock; no borrowed descriptor
+        // can be closed/reused while this pass sets options. Closing the
+        // duplicate leaves the native socket (and its network binding) intact.
+        for (fd in FipsNative.duplicateUdpSockets()) {
+            runCatching {
+                ParcelFileDescriptor.adoptFd(fd).use { socket ->
+                    check(protect(socket.fd)) { "Could not protect FIPS UDP socket" }
+                    network.bindSocket(socket.fileDescriptor)
+                }
+            }.onFailure { Log.w(TAG, "Could not bind FIPS UDP to uplink", it) }
         }
     }
 
@@ -278,20 +352,31 @@ class ArchyVpnService : VpnService() {
         networkCallback = null
         connectivityManager = null
         currentUnderlying = null
+        selectedUplinkBefore = false
     }
 
     private fun shutdown() {
+        shuttingDown = true
+        usbController.close()
         warmerJob?.cancel()
         unregisterNetworkHandoff()
         FlareServer.stop()
         FipsNative.stop()
+        tunnel?.close()
+        tunnel = null
+        activePeersJson = null
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
     override fun onDestroy() {
+        shuttingDown = true
+        usbController.close()
         unregisterNetworkHandoff()
         FipsNative.stop()
+        tunnel?.close()
+        tunnel = null
+        activePeersJson = null
         scope.cancel()
         super.onDestroy()
     }

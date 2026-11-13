@@ -391,6 +391,13 @@ app:
       port: 10380
       protocol: http
       path: /
+    secure:
+      name: Pine HTTPS UI
+      description: Secure-context destination of the HTTP launcher redirect
+      type: ui
+      port: 10381
+      protocol: https
+      path: /
 
   metadata:
     author: Archipelago

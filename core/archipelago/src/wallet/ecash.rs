@@ -343,6 +343,35 @@ pub async fn load_wallet(data_dir: &Path) -> Result<WalletState> {
     Ok(wallet)
 }
 
+/// Caller holds the wallet mutation guard. External checkout must not bypass
+/// this node's proof reservations, including those on the inactive network.
+pub(crate) async fn check_external_funding(data_dir: &Path, encoded: &str) -> Result<()> {
+    let token = CashuToken::deserialize(encoded)?;
+    for network in [EcashNetwork::Mainnet, EcashNetwork::Testnet] {
+        let bytes = match fs::read(data_dir.join(network.wallet_file())).await {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        };
+        let wallet: WalletState =
+            serde_json::from_slice(&bytes).context("Node wallet could not be checked")?;
+        anyhow::ensure!(
+            !wallet.proofs.iter().any(|stored| !stored.spent
+                && token
+                    .token
+                    .iter()
+                    .any(|entry| entry.mint.trim_end_matches('/')
+                        == stored.mint_url.trim_end_matches('/')
+                        && entry
+                            .proofs
+                            .iter()
+                            .any(|proof| proof.secret == stored.proof.secret))),
+            "Use node-wallet checkout for proofs held by this node"
+        );
+    }
+    Ok(())
+}
+
 /// Write `content` to `path` without ever leaving a half-written file there.
 ///
 /// Writes a sibling temp file, flushes it to the platter, then renames over
@@ -832,6 +861,7 @@ pub async fn send_token_recoverable(
         None,
         || chrono::Utc::now().timestamp(),
         None,
+        None,
     )
     .await
 }
@@ -859,6 +889,7 @@ pub async fn send_token_recoverable_before(
         Some(expires_at),
         || chrono::Utc::now().timestamp(),
         None,
+        None,
     )
     .await
 }
@@ -869,6 +900,20 @@ fn ensure_fresh_payment_allowed(expires_at: Option<i64>, now: i64) -> Result<()>
     );
     Ok(())
 }
+/// Live permission is checked only before a new wallet dispatch. Recovery of an
+/// already returned mint result must remain possible after playback stops.
+pub(crate) type FreshPaymentAuthorization =
+    dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>> + Send + Sync;
+
+pub(crate) async fn require_fresh_payment_authorization(
+    authorization: Option<&FreshPaymentAuthorization>,
+) -> Result<()> {
+    if let Some(authorization) = authorization {
+        anyhow::ensure!(authorization().await, "Film playback stopped");
+    }
+    Ok(())
+}
+
 async fn send_token_recoverable_with_deadline(
     data_dir: &Path,
     operation_id: &str,
@@ -879,6 +924,7 @@ async fn send_token_recoverable_with_deadline(
     expires_at: Option<i64>,
     now: impl Fn() -> i64 + Send + Sync,
     plan: Option<&super::purchase_fee_plan::FeePlan>,
+    authorization: Option<&FreshPaymentAuthorization>,
 ) -> Result<String> {
     use super::send_journal::{Binding, Journal, Outcome, Phase, Request};
     let held = super::mutation::guard(data_dir).await?;
@@ -970,6 +1016,7 @@ async fn send_token_recoverable_with_deadline(
                 plan.verify_mint_keysets(&MintClient::new(mint_url)?.get_keysets().await?, false)?;
             }
             ensure_fresh_payment_allowed(expires_at, now())?;
+            require_fresh_payment_authorization(authorization).await?;
             (proofs.clone(), vec![])
         }
         Request::Swap(prepared) => {
@@ -1001,7 +1048,10 @@ async fn send_token_recoverable_with_deadline(
                     plan.verify_mint_keysets(&client.get_keysets().await?, true)?;
                 }
                 ensure_fresh_payment_allowed(expires_at, now())?;
+                require_fresh_payment_authorization(authorization).await?;
                 journal.mark_dispatched(&binding).await?;
+                // Stop may arrive while the dispatch marker is being synced.
+                require_fresh_payment_authorization(authorization).await?;
                 client.execute_prepared_swap(prepared).await.map_err(|_| anyhow::anyhow!(
                     "The mint did not confirm this payment; retry this same operation to recover it"))?
             };
@@ -1047,6 +1097,15 @@ pub(crate) async fn send_token_preplanned_before(
     contract: &crate::content_purchase::Contract,
     plan: &super::purchase_fee_plan::FeePlan,
 ) -> Result<String> {
+    send_token_preplanned_authorized(data_dir, contract, plan, None).await
+}
+
+pub(crate) async fn send_token_preplanned_authorized(
+    data_dir: &Path,
+    contract: &crate::content_purchase::Contract,
+    plan: &super::purchase_fee_plan::FeePlan,
+    authorization: Option<&FreshPaymentAuthorization>,
+) -> Result<String> {
     send_token_recoverable_with_deadline(
         data_dir,
         &contract.id,
@@ -1057,6 +1116,7 @@ pub(crate) async fn send_token_preplanned_before(
         Some(contract.expires_at),
         || chrono::Utc::now().timestamp(),
         Some(plan),
+        authorization,
     )
     .await
 }
@@ -1493,6 +1553,57 @@ fn target_liquidity_score(liq: &SwapLiquidity, to_mint: &str) -> i64 {
         .filter(|(k, _)| k.ends_with(&suffix))
         .map(|(_, s)| s.successes as i64 - s.failures as i64)
         .sum()
+}
+
+/// Read-only original receive evidence. Legacy records without retained time
+/// remain unknown; this neither redeems tokens nor infers income from balance.
+pub(crate) async fn original_receive_evidence(
+    data_dir: &Path,
+    operation_id: &str,
+    network: EcashNetwork,
+    mint_url: &str,
+    token_hash: &str,
+    context_hash: &str,
+    minimum_sats: u64,
+) -> Result<Option<(u64, String)>> {
+    use super::receive_journal::{Binding, Journal, Phase};
+    let held = super::mutation::guard(data_dir).await?;
+    let binding = Binding {
+        id: operation_id.into(),
+        network,
+        mint_url: mint_url.into(),
+        token_hash: token_hash.into(),
+        context_hash: context_hash.into(),
+        minimum_sats,
+    };
+    binding.validate()?;
+    let Some(record) = Journal::new(&held).load(operation_id).await? else {
+        return Ok(None);
+    };
+    anyhow::ensure!(
+        record.binding == binding,
+        "Original earnings settlement changed"
+    );
+    let Phase::Committed {
+        amount_sats,
+        commitment,
+    } = record.phase
+    else {
+        return Ok(None);
+    };
+    let Some(at) = record.settled_at else {
+        return Ok(None);
+    };
+    // The wallet-wide commit marker is durable even if visible history is pruned.
+    let wallet = load_wallet(data_dir).await?;
+    anyhow::ensure!(
+        wallet
+            .receive_commits
+            .get(&format!("received:{operation_id}"))
+            == Some(&commitment),
+        "Original earnings wallet commit missing"
+    );
+    Ok(Some((amount_sats, at)))
 }
 
 /// Settle one caller-owned incoming token without losing an ambiguous mint

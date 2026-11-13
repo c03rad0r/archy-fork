@@ -1,11 +1,11 @@
 <template>
-  <Teleport to="body">
+  <Teleport to="body" :disabled="contained">
     <Transition name="modal">
       <div
         v-if="show"
-        data-archy-inset="css"
-        class="safe-modal-overlay fixed inset-0 flex items-center justify-center p-4"
-        :class="zClass"
+        :data-archy-inset="contained ? undefined : 'css'"
+        class="inset-0 flex items-center justify-center p-4"
+        :class="[zClass, contained ? 'absolute' : 'safe-modal-overlay fixed']"
         @click.self="close"
       >
         <div class="absolute inset-0 bg-black/60 backdrop-blur-md"></div>
@@ -62,6 +62,8 @@ import { useBodyScrollLock } from '@/composables/useBodyScrollLock'
 import { useModalHistory } from '@/composables/useModalHistory'
 
 const props = withDefaults(defineProps<{
+  /** Stay within the owning app panel instead of covering the dashboard. */
+  contained?: boolean
   show: boolean
   title: string
   maxWidth?: string
@@ -107,7 +109,7 @@ const zClass = computed(() => props.zIndex)
 // Transactions modal's visual-viewport calc on mobile) keep authority —
 // adding a second max-h class would make the CSS winner order-dependent.
 const defaultMaxH = computed(() =>
-  props.contentClass.includes('max-h-') ? '' : 'max-h-[90vh]'
+  props.contentClass.includes('max-h-') ? '' : props.contained ? 'max-h-full' : 'max-h-[90vh]'
 )
 
 function close() {
@@ -115,7 +117,7 @@ function close() {
 }
 
 useModalKeyboard(modalRef, computed(() => props.show), close, { trapFocus: props.trapFocus })
-useBodyScrollLock(computed(() => props.show))
+useBodyScrollLock(computed(() => props.show && !props.contained))
 // Browser/mouse/gesture Back closes the modal instead of navigating the
 // router out from under it — the native-app behaviour kiosk and mobile
 // browsers expect (the companion webview already provides it natively).
@@ -148,5 +150,5 @@ useModalHistory(computed(() => props.show && props.manageHistory), close)
  padding-top: calc(16px + var(--safe-area-top, env(safe-area-inset-top, 0px)));
  padding-bottom: calc(16px + var(--safe-area-bottom, env(safe-area-inset-bottom, 0px)));
 }
-.safe-modal-overlay > [role="dialog"] { max-height: min(90dvh, calc(100dvh - 32px - var(--safe-area-top, env(safe-area-inset-top, 0px)) - var(--safe-area-bottom, env(safe-area-inset-bottom, 0px)))) !important; }
+.safe-modal-overlay > [role="dialog"] { max-height: min(var(--modal-max-height, 90dvh), calc(100dvh - 32px - var(--safe-area-top, env(safe-area-inset-top, 0px)) - var(--safe-area-bottom, env(safe-area-inset-bottom, 0px)))) !important; }
 </style>

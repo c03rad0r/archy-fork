@@ -290,7 +290,7 @@ fun ServerConnectScreen(
     ) {
         // Reddish synthwave backdrop
         Image(
-            painter = painterResource(id = R.drawable.bg_synthwave),
+            painter = painterResource(id = CompanionBackgrounds.current(context)),
             contentDescription = null,
             modifier = Modifier.fillMaxSize(),
             contentScale = ContentScale.Crop,
@@ -324,9 +324,9 @@ fun ServerConnectScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
         ) {
             // Circular badge logo
-            Image(
-                painter = painterResource(id = R.drawable.ic_logo),
+            com.archipelago.app.ui.components.ArchipelagoBadge(
                 contentDescription = "Archipelago",
+                rimWidthDp = 1.8f,
                 modifier = Modifier.size(96.dp),
             )
 

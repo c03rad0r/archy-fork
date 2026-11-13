@@ -196,6 +196,18 @@ pub async fn apply() -> Result<()> {
         );
     }
 
+    // Resolve the owner before dpkg's maintainer scripts can start another
+    // daemon. Upstream 0.5.3 starts fips.service on upgrade even when our
+    // managed unit owns the ports and TUN. Two daemons then collide, the
+    // second tears down fips0, and dpkg leaves the package half-configured.
+    // The upstream installer explicitly treats a masked unit as a valid skip.
+    let unit = service::active_unit().await;
+    if unit == super::SERVICE_UNIT {
+        service::mask(super::UPSTREAM_SERVICE_UNIT)
+            .await
+            .context("Prevent duplicate upstream FIPS service during managed upgrade")?;
+    }
+
     // Stage the verified .deb in /tmp (shared with the host — the
     // service runs with PrivateTmp=no) and install it.
     let dest = std::env::temp_dir().join(&deb.name);
@@ -263,7 +275,6 @@ pub async fn apply() -> Result<()> {
 
     // Restart whichever fips unit is supervising the daemon so the new
     // binary takes over.
-    let unit = service::active_unit().await;
     service::restart(unit)
         .await
         .with_context(|| format!("restart {} after install", unit))?;

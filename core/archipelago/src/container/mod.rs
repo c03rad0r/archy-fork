@@ -5,6 +5,7 @@ pub mod bitcoin_ui;
 pub mod boot_reconciler;
 pub mod companion;
 pub mod data_manager;
+mod deployed_release;
 pub mod dev_orchestrator;
 pub mod docker_packages;
 pub mod filebrowser;

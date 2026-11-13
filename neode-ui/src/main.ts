@@ -115,22 +115,36 @@ function recordError(source: string, err: unknown, info?: string) {
 app.config.errorHandler = (err, _instance, info) => recordError('Vue Error', err, info)
 
 // Keep --visual-viewport-height in sync with the REAL visible viewport.
-// Mobile browsers (notably Brave Android with its custom bottom toolbar)
-// misreport dvh, leaving 100dvh layouts taller than the visible area — the
-// bottom of every page then hides behind the browser chrome and can never be
-// scrolled into view. window.innerHeight shares the reference frame of
-// position:fixed elements (the mobile tab bar), so sizing the dashboard off
-// it keeps scroll containers and the fixed bars consistent on every browser.
+// Mobile browser chrome can make both 100dvh and innerHeight larger than the
+// part the user can actually see. The visual viewport excludes those controls.
+// Keep overlays and scroll containers in that same visible frame.
 // CSS uses var(--visual-viewport-height, 100dvh) so this is a progressive fix.
 function syncViewportHeightVar() {
   try {
-    document.documentElement.style.setProperty('--visual-viewport-height', `${window.innerHeight}px`)
+    const height = window.visualViewport?.height ?? window.innerHeight
+    const top = window.visualViewport?.offsetTop ?? 0
+    // CSS updates dvh during browser-toolbar layout even if the JS resize
+    // notification arrives late. Never let a stale measurement enlarge it.
+    document.documentElement.style.setProperty('--visual-viewport-height', `min(100dvh, ${height}px)`)
+    document.documentElement.style.setProperty('--visual-viewport-top', `${top}px`)
   } catch { /* non-browser environment */ }
 }
 syncViewportHeightVar()
 window.addEventListener('resize', syncViewportHeightVar)
 window.addEventListener('orientationchange', syncViewportHeightVar)
 window.visualViewport?.addEventListener('resize', syncViewportHeightVar)
+window.visualViewport?.addEventListener('scroll', syncViewportHeightVar)
+// Re-entry/BFCache and route-driven layout changes need a measurement too;
+// some mobile browsers finish updating their viewport on the next frame.
+function refreshVisibleViewport() {
+  syncViewportHeightVar()
+  requestAnimationFrame(syncViewportHeightVar)
+}
+window.addEventListener('pageshow', refreshVisibleViewport)
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') refreshVisibleViewport()
+})
+router.afterEach(refreshVisibleViewport)
 
 // After a frontend deploy the browser's cached index.html still points at the
 // OLD hashed chunks (e.g. AppSession-Cq93o4ao.js), which 404 — Vite then throws

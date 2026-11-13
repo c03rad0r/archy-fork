@@ -58,23 +58,34 @@ describe('Apps list credential launch policy', () => {
     return wrapper
   }
 
-  it.each([false, true, undefined])('honours launch policy %s without losing the card', async (prompt) => {
+  it.each([false, true, undefined])('uses the shared interstitial regardless of legacy prompt metadata %s', async (prompt) => {
     vi.mocked(fetchPackageCredentials).mockResolvedValue({
       title: 'External client credentials', prompt_before_launch: prompt,
       credentials: [{ label: 'API key', value: 'synthetic-key', sensitive: true }],
     })
     const wrapper = await launch()
-    expect(wrapper.text().includes('External client credentials')).toBe(prompt !== false)
-    expect(useAppLauncherStore(pinia).panelAppId).toBe(prompt === false ? 'filebrowser' : null)
+    expect(wrapper.text()).not.toContain('External client credentials')
+    expect(fetchPackageCredentials).not.toHaveBeenCalled()
+    const launcher = useAppLauncherStore(pinia)
+    expect(launcher.panelAppId).toBeNull()
+    expect(launcher.credentialPrompt).toMatchObject({ show: true, appId: 'filebrowser' })
+    launcher.continueCredentialLaunch()
+    expect(launcher.panelAppId).toBe('filebrowser')
+    expect(launcher.credentialPrompt.show).toBe(false)
     wrapper.unmount()
   })
 
-  it.each(['empty', 'error'])('does not invent credentials after %s', async (mode) => {
+  it.each(['empty', 'error'])('leaves credential loading to the interstitial for %s responses', async (mode) => {
     if (mode === 'empty') vi.mocked(fetchPackageCredentials).mockResolvedValue({ credentials: [] })
     else vi.mocked(fetchPackageCredentials).mockRejectedValue(new Error('Unavailable'))
     const wrapper = await launch()
     expect(wrapper.text()).not.toContain('synthetic-key')
-    expect(useAppLauncherStore(pinia).panelAppId).toBe('filebrowser')
+    const launcher = useAppLauncherStore(pinia)
+    expect(launcher.panelAppId).toBeNull()
+    expect(launcher.credentialPrompt).toMatchObject({ show: true, appId: 'filebrowser' })
+    launcher.continueCredentialLaunch()
+    expect(launcher.panelAppId).toBe('filebrowser')
+    expect(launcher.credentialPrompt.show).toBe(false)
     wrapper.unmount()
   })
 })

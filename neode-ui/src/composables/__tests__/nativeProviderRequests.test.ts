@@ -39,6 +39,29 @@ describe('native provider on ordinary HTTP node origins',()=>{
   await expect(window.archipelagoRental.request({title:'Already closed'},{playbackProtocol:2,signal:stop.signal})).rejects.toThrow('closed')
   expect(parent.postMessage).not.toHaveBeenCalled()
  })
+ it.each([false, true])('negotiates Lightning selection before dispatch (supported=%s)', async supported => {
+  const listeners:((event:unknown)=>void)[]=[]
+  const parent={postMessage:vi.fn()}
+  const window:any={top:{},parent,location:{href:'http://node.local:7778/browse',pathname:'/browse',port:'7778',origin:'http://node.local:7778'},addEventListener:(_name:string,handler:(event:unknown)=>void)=>listeners.push(handler)}
+  const timers=new Set<unknown>();let count=0
+  runInNewContext(source,{window,document:{currentScript:{hasAttribute:()=>true},readyState:'complete'},crypto:{getRandomValues:(bytes:Uint8Array)=>{bytes.fill(++count);return bytes}},Uint8Array,URL,console,
+    setTimeout:(fn:unknown)=>{timers.add(fn);return fn},clearTimeout:(fn:unknown)=>timers.delete(fn)})
+  const pending=window.archipelagoRental.request({title:'Film'},{playbackProtocol:2,paymentMethod:'lightning'})
+  const checked=supported ? expect(pending).resolves.toEqual({ok:true}) : expect(pending).rejects.toThrow('Update the node connection')
+  const capability=parent.postMessage.mock.calls[0]![0]
+  expect(capability.action).toBe('capabilities')
+  expect(parent.postMessage).toHaveBeenCalledOnce()
+  const respond=(id:string,result:unknown)=>listeners.forEach(receive=>receive({source:parent,origin:'http://node.local',data:{type:'archipelago-rental-response',id,result}}))
+  respond(capability.id,supported?{inspectionProtocol:1,paymentSelectionProtocol:1,paymentMethods:['cashu','lightning']}:{inspectionProtocol:1})
+  await Promise.resolve();await Promise.resolve()
+  if(supported){
+    const checkout=parent.postMessage.mock.lastCall![0]
+    expect(checkout).toMatchObject({action:'request',paymentMethod:'lightning',renewExpired:false})
+    respond(checkout.id,{ok:true})
+  }else expect(parent.postMessage).toHaveBeenCalledOnce()
+  await checked
+  expect(timers.size).toBe(0)
+ })
  it('validates and forwards the explicit rental renewal choice',async()=>{
   const listeners:((event:unknown)=>void)[]=[]
   const parent={postMessage:vi.fn()}

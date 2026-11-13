@@ -485,6 +485,37 @@ pub async fn cancel_outbound(data_dir: &Path, id: &str) -> Result<PendingPeerReq
     Ok(row)
 }
 
+/// Decline a legacy inbound request locally without activating the protected
+/// handshake protocol. Retain history and replay receipts; never send an invite.
+/// Protected records continue through their owner and migration policy.
+pub async fn reject_legacy_locally(data_dir: &Path, id: &str) -> Result<bool> {
+    #[cfg(target_os = "linux")]
+    if correlation::protected_owner::installed_for(data_dir) {
+        return Ok(false);
+    }
+    let _decision = outbound_decision_guard().await;
+    let _guard = PENDING_STORE_LOCK.lock().await;
+    let mut requests = load_pending(data_dir).await?;
+    let row = requests
+        .iter_mut()
+        .find(|row| row.id == id)
+        .context("Pending request not found")?;
+    if row.source_event_id.is_some() {
+        return Ok(false);
+    }
+    anyhow::ensure!(!row.outbound, "Only incoming requests can be rejected");
+    if row.state == PendingState::Rejected {
+        return Ok(true);
+    }
+    anyhow::ensure!(
+        row.state == PendingState::Pending,
+        "Request has already been decided"
+    );
+    row.state = PendingState::Rejected;
+    save_pending(data_dir, &requests).await?;
+    Ok(true)
+}
+
 /// Resolve a pending decision once; concurrent approval/rejection cannot
 /// overwrite each other after a slow network request.
 pub async fn decide(data_dir: &Path, id: &str, decision: PendingState) -> Result<()> {

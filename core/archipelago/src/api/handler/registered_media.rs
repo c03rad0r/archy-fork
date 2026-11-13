@@ -2,6 +2,7 @@
 use super::{build_response, ApiHandler};
 use crate::{content_server::ByteRange, identity::NodeIdentity, registered_media::OpenedMedia};
 use anyhow::{Context, Result};
+use base64::Engine;
 use hyper::{Body, HeaderMap, Response, StatusCode};
 use std::sync::Arc;
 
@@ -44,7 +45,145 @@ fn denied(message: &'static str) -> Response<Body> {
     build_response(StatusCode::FORBIDDEN, "text/plain", Body::from(message))
 }
 
+fn listing_matches_free_offer(listing: &serde_json::Value, project: &str, event_id: &str) -> bool {
+    listing.get("id").and_then(serde_json::Value::as_str) == Some(project)
+        && listing.get("status").and_then(serde_json::Value::as_str) == Some("published")
+        && listing
+            .get("offerEvent")
+            .and_then(|event| event.get("id"))
+            .and_then(serde_json::Value::as_str)
+            == Some(event_id)
+        && super::indeehub_listing_is_publicly_free(listing)
+}
+
+async fn current_free_offer(
+    publication: &crate::native_rental_checkout::Publication,
+) -> Result<bool> {
+    let source = publication.free_source()?;
+    let client = crate::indeehub_media_transport::local_client()?;
+    let lookup = async {
+        for offset in (0..=2000).step_by(100) {
+            let response = client
+                .get(format!(
+                    "http://127.0.0.1:7778/api/projects/public-catalog?offset={offset}"
+                ))
+                .timeout(std::time::Duration::from_secs(3))
+                .send()
+                .await?;
+            anyhow::ensure!(response.status().is_success(), "Free catalog unavailable");
+            let bytes = crate::indeehub_media_transport::bounded_body(
+                response,
+                crate::indeehub_media_transport::MAX_CATALOG_BYTES,
+            )
+            .await?;
+            let page: serde_json::Value = serde_json::from_slice(&bytes)?;
+            let items = page.as_array().context("Invalid free catalog")?;
+            anyhow::ensure!(items.len() <= 100, "Invalid free catalog page");
+            if let Some(listing) = items.iter().find(|item| {
+                item.get("id").and_then(serde_json::Value::as_str)
+                    == Some(source.project_id.as_str())
+            }) {
+                return Ok::<_, anyhow::Error>(listing_matches_free_offer(
+                    listing,
+                    &source.project_id,
+                    &publication.id,
+                ));
+            }
+            if items.len() < 100 {
+                break;
+            }
+        }
+        Ok(false)
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(12), lookup).await?
+}
+
 impl ApiHandler {
+    pub(super) async fn handle_registered_free(
+        &self,
+        path: &str,
+        headers: &HeaderMap,
+    ) -> Result<Response<Body>> {
+        let content = path
+            .strip_prefix("/content/")
+            .and_then(|value| value.strip_suffix("/free"))
+            .context("Invalid free media route")?;
+        let id = content
+            .strip_prefix("registered_")
+            .context("Invalid free media route")?;
+        let parsed = uuid::Uuid::parse_str(id)?;
+        anyhow::ensure!(
+            parsed.to_string() == id && parsed.get_version_num() == 4,
+            "Invalid free media route"
+        );
+        let audience = crate::identity::did_key_from_pubkey_hex(&self.self_pubkey_hex)?;
+        if crate::content_auth::incoming(headers, &audience, path, chrono::Utc::now().timestamp())?
+            .is_none()
+        {
+            return Ok(denied("Authenticated node proof is required"));
+        }
+        let encoded = headers
+            .get("x-free-publication")
+            .context("Missing signed free offer")?
+            .to_str()?;
+        anyhow::ensure!(encoded.len() <= 16 * 1024, "Free offer too large");
+        let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(encoded)?;
+        anyhow::ensure!(bytes.len() <= 12 * 1024, "Free offer too large");
+        let publication: crate::native_rental_checkout::Publication =
+            serde_json::from_slice(&bytes)?;
+        let identity =
+            Arc::new(NodeIdentity::load_existing(&self.config.data_dir.join("identity")).await?);
+        anyhow::ensure!(identity.did_key()? == audience, "Node identity changed");
+        let (receipt, _) = crate::registered_media::registered_metadata(
+            &self.config.data_dir,
+            &identity,
+            content,
+        )?;
+        publication.verify_free_registration(&receipt)?;
+        publication.verify_free_fresh(clock())?;
+        if !current_free_offer(&publication).await? {
+            return Ok(denied("Free offer is no longer published"));
+        }
+        let total = receipt.size_bytes.parse::<u64>()?;
+        let requested_range = match headers.get("range") {
+            None => None,
+            Some(value) => value
+                .to_str()
+                .ok()
+                .and_then(crate::content_server::parse_range_header),
+        };
+        if headers.contains_key("range") && requested_range.is_none() {
+            return Ok(Response::builder()
+                .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                .header("Content-Range", format!("bytes */{total}"))
+                .body(Body::empty())?);
+        }
+        let range = match bounds(requested_range, total) {
+            Ok(value) => value,
+            Err(_) => {
+                return Ok(Response::builder()
+                    .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                    .header("Content-Range", format!("bytes */{total}"))
+                    .body(Body::empty())?)
+            }
+        };
+        let opened = crate::registered_media::open_free(
+            self.config.data_dir.clone(),
+            identity,
+            content.to_owned(),
+            publication,
+        )
+        .await?;
+        let mut response = rental_response(opened, range, Arc::new(clock)).await?;
+        response
+            .headers_mut()
+            .insert("X-Free-Sha256", receipt.sha256.parse()?);
+        response
+            .headers_mut()
+            .insert("X-Free-Size", receipt.size_bytes.parse()?);
+        Ok(response)
+    }
+
     pub(super) async fn handle_rental_control(
         &self,
         mut request: hyper::Request<Body>,
@@ -361,6 +500,45 @@ mod tests {
     use super::*;
     use hyper::body::HttpBody;
     use std::sync::atomic::{AtomicU64, Ordering};
+    #[test]
+    fn free_stream_requires_current_published_zero_price_event() {
+        let listing = serde_json::json!({
+            "id":"film-1","status":"published","rentalPrice":0,
+            "offerEvent":{"id":"signed-free","tags":[["rental","{\"priceSats\":0}"]]}
+        });
+        assert!(listing_matches_free_offer(
+            &listing,
+            "film-1",
+            "signed-free"
+        ));
+        assert!(!listing_matches_free_offer(&listing, "film-1", "old-free"));
+        assert!(!listing_matches_free_offer(
+            &listing,
+            "another-film",
+            "signed-free"
+        ));
+        let mut changed = listing.clone();
+        changed["status"] = "draft".into();
+        assert!(!listing_matches_free_offer(
+            &changed,
+            "film-1",
+            "signed-free"
+        ));
+        changed = listing.clone();
+        changed["rentalPrice"] = 15.into();
+        assert!(!listing_matches_free_offer(
+            &changed,
+            "film-1",
+            "signed-free"
+        ));
+        changed = listing;
+        changed["offerEvent"]["tags"][0][1] = "{\"priceSats\":15}".into();
+        assert!(!listing_matches_free_offer(
+            &changed,
+            "film-1",
+            "signed-free"
+        ));
+    }
     #[test]
     fn invalid_routes_and_ranges_cannot_reach_rental_creation() {
         let id = uuid::Uuid::new_v4();

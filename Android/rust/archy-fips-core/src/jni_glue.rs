@@ -6,12 +6,53 @@
 use std::sync::Once;
 
 use jni::objects::{JClass, JString};
-use jni::sys::{jboolean, jint, jstring};
+use jni::sys::{jboolean, jint, jintArray, jlong, jstring};
 use jni::JNIEnv;
 
 use crate::mesh;
 
 static LOG_INIT: Once = Once::new();
+
+#[no_mangle]
+pub extern "system" fn Java_com_archipelago_app_fips_FipsNative_usbGeneration(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jlong {
+    mesh::usb_generation() as jlong
+}
+
+/// Every nonnegative fd is consumed even when the generation is obsolete.
+#[no_mangle]
+pub extern "system" fn Java_com_archipelago_app_fips_FipsNative_attachUsb(
+    _env: JNIEnv,
+    _class: JClass,
+    fd: jint,
+    host: jboolean,
+    generation: jlong,
+) -> jboolean {
+    mesh::attach_usb(fd, host != 0, generation as u64) as jboolean
+}
+
+/// Return owned socket duplicates. Kotlin must adopt and close every fd.
+#[no_mangle]
+pub extern "system" fn Java_com_archipelago_app_fips_FipsNative_duplicateUdpSockets(
+    env: JNIEnv,
+    _class: JClass,
+) -> jintArray {
+    use std::os::fd::{AsRawFd, IntoRawFd};
+    let sockets = mesh::duplicate_udp_sockets();
+    let Ok(array) = env.new_int_array(sockets.len() as i32) else {
+        return std::ptr::null_mut();
+    };
+    let numbers: Vec<i32> = sockets.iter().map(|fd| fd.as_raw_fd()).collect();
+    if env.set_int_array_region(&array, 0, &numbers).is_err() {
+        return std::ptr::null_mut();
+    }
+    for fd in sockets {
+        let _ = fd.into_raw_fd();
+    }
+    array.into_raw()
+}
 
 fn init_logging() {
     LOG_INIT.call_once(|| {
@@ -94,9 +135,7 @@ pub extern "system" fn Java_com_archipelago_app_fips_FipsNative_start(
     let peers = jstr(&mut env, &peers_json);
     let listen_port = u16::try_from(listen_port).unwrap_or(0);
     let json = match mesh::start(&secret, &peers, tun_fd, listen_port) {
-        Ok((npub, address)) => {
-            serde_json::json!({ "npub": npub, "address": address }).to_string()
-        }
+        Ok((npub, address)) => serde_json::json!({ "npub": npub, "address": address }).to_string(),
         Err(e) => err_json(e),
     };
     out(&env, json)
@@ -104,10 +143,7 @@ pub extern "system" fn Java_com_archipelago_app_fips_FipsNative_start(
 
 /// Kotlin: `external fun stop()`
 #[no_mangle]
-pub extern "system" fn Java_com_archipelago_app_fips_FipsNative_stop(
-    _env: JNIEnv,
-    _class: JClass,
-) {
+pub extern "system" fn Java_com_archipelago_app_fips_FipsNative_stop(_env: JNIEnv, _class: JClass) {
     mesh::stop();
 }
 

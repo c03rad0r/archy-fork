@@ -22,6 +22,7 @@ const MAX_ENTRIES: usize = 100_000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProfitSource {
+    ContentFileSale,
     FixedFilmSale,
     MeteredFilmStream,
     CreatorTip,
@@ -44,7 +45,10 @@ pub struct ProfitEntry {
     pub operation_id: String,
     pub source: ProfitSource,
     pub status: ReceiptStatus,
+    /// Contracted gross revenue; unclassified excess is never sale revenue.
     pub gross_sats: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unclassified_excess_sats: Option<u64>,
     pub fee_sats: Option<u64>,
     pub net_sats: Option<u64>,
     pub currency: String,
@@ -52,7 +56,18 @@ pub struct ProfitEntry {
     pub network: String,
     pub rail: String,
     pub timestamp: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification: Option<ReceiptVerification>,
     pub reverses_receipt_id: Option<String>,
+}
+
+/// Custodial verification is an observation time, never an invented paid time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReceiptVerification {
+    pub time_basis: String,
+    pub verified_at: String,
+    pub proof_basis: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -85,6 +100,7 @@ pub struct ProfitsSummary {
     pub total_sats: Option<u64>,
     pub fee_sats: Option<u64>,
     pub net_sats: Option<u64>,
+    pub content_file_sale_sats: Option<u64>,
     pub fixed_film_sale_sats: Option<u64>,
     pub metered_film_stream_sats: Option<u64>,
     pub creator_tip_sats: Option<u64>,
@@ -110,6 +126,7 @@ fn optional_add(a: Option<u64>, b: Option<u64>) -> Result<Option<u64>> {
 }
 fn category(source: ProfitSource) -> usize {
     match source {
+        ProfitSource::ContentFileSale => 4,
         ProfitSource::FixedFilmSale => 0,
         ProfitSource::MeteredFilmStream => 1,
         ProfitSource::CreatorTip => 2,
@@ -138,6 +155,30 @@ impl ProfitEntry {
         ensure!(self.timestamp.len() <= 64, "invalid effective timestamp");
         chrono::DateTime::parse_from_rfc3339(&self.timestamp)
             .context("invalid effective timestamp")?;
+        if let Some(verification) = &self.verification {
+            ensure!(
+                verification.time_basis == "first_verified"
+                    && verification.verified_at == self.timestamp
+                    && matches!(
+                        verification.proof_basis.as_str(),
+                        "provider_attestation" | "invoice_preimage"
+                    )
+                    && self.rail == "lightning"
+                    && self.fee_sats.is_none()
+                    && self.net_sats.is_none(),
+                "Invalid custodial receipt verification"
+            );
+        }
+        if let Some(excess) = self.unclassified_excess_sats {
+            ensure!(
+                self.rail == "onchain"
+                    && self
+                        .gross_sats
+                        .checked_add(excess)
+                        .is_some_and(|n| n <= 2_100_000_000_000_000),
+                "Invalid unclassified excess"
+            );
+        }
         if let Some(fee) = self.fee_sats {
             ensure!(fee <= self.gross_sats, "fee exceeds gross");
         }
@@ -202,7 +243,7 @@ impl ReceiptLedger {
                 );
             }
         }
-        let mut totals = [0_u64; 4];
+        let mut totals = [0_u64; 5];
         let (mut fees, mut net) = (Some(0), Some(0));
         let (mut pending, mut unknown) = (0, 0);
         let mut recent = Vec::new();
@@ -253,6 +294,7 @@ impl ReceiptLedger {
             total_sats: Some(total),
             fee_sats: fees,
             net_sats: net,
+            content_file_sale_sats: Some(totals[4]),
             fixed_film_sale_sats: Some(totals[0]),
             metered_film_stream_sats: Some(totals[1]),
             creator_tip_sats: Some(totals[2]),
@@ -385,26 +427,58 @@ fn legacy_history(dir: &Path) -> Result<(bool, Option<legacy::ProfitsSummary>)> 
 fn load_summary(dir: &Path) -> Result<ProfitsSummary> {
     let mut s = read_ledger(dir)?.summarize()?;
     let (needs_migration, old) = legacy_history(dir)?;
-    if needs_migration {
+    if read_optional(&dir.join(INITIALIZED_FILE))?.is_some() {
+        // Forward enrollment is not an assertion about the node's entire past,
+        // even if old wallet history is later pruned or the balance reaches zero.
+        s.availability = "forward_verified".into();
+        s.history_complete = false;
+        s.legacy_reported = old;
+    } else if needs_migration {
+        // Until a verified new receipt exists, unknown history is not zero.
         s.availability = "migration_required".into();
+        s.history_complete = false;
+        s.legacy_reported = old;
         s.total_sats = None;
         s.fee_sats = None;
         s.net_sats = None;
+        s.content_file_sale_sats = None;
         s.fixed_film_sale_sats = None;
         s.metered_film_stream_sats = None;
         s.creator_tip_sats = None;
         s.network_service_sats = None;
-        s.content_sales_sats = None;
-        s.streaming_revenue_sats = None;
-        s.routing_fees_sats = None;
         s.pending_sats = None;
         s.unknown_sats = None;
-        s.history_complete = false;
-        s.legacy_reported = old;
     }
+
     Ok(s)
 }
+pub(crate) fn recorded_receipt_ids(data_dir: &Path) -> Result<HashSet<String>> {
+    ensure!(
+        std::fs::symlink_metadata(data_dir.join(LOCK_FILE))
+            .map_or_else(|e| e.kind() == std::io::ErrorKind::NotFound, |_| false),
+        "receipt writer uncertain; unavailable"
+    );
+    ensure!(
+        read_optional(&data_dir.join(PENDING_FILE))?.is_none(),
+        "unfinished receipt write; reconciliation required"
+    );
+    Ok(read_ledger(data_dir)?
+        .entries
+        .into_iter()
+        .map(|entry| entry.receipt_id)
+        .collect())
+}
+
 pub async fn get_networking_profits(data_dir: &Path) -> Result<ProfitsSummary> {
+    let cashu_pending =
+        crate::content_purchase::profits_adapter::reconcile_forward_profits(data_dir).await?;
+    let pending_sats = add(
+        cashu_pending,
+        add(
+            crate::content_lightning::profits::reconcile(data_dir).await?,
+            crate::content_onchain_seller::profits::reconcile(data_dir).await?,
+        )?,
+    )?;
     let dir = data_dir.to_owned();
     tokio::task::spawn_blocking(move || {
         ensure!(
@@ -416,7 +490,12 @@ pub async fn get_networking_profits(data_dir: &Path) -> Result<ProfitsSummary> {
             read_optional(&dir.join(PENDING_FILE))?.is_none(),
             "unfinished receipt write; reconciliation required"
         );
-        load_summary(&dir)
+        let mut summary = load_summary(&dir)?;
+        if pending_sats > 0 {
+            summary.unknown_sats = Some(add(summary.unknown_sats.unwrap_or(0), pending_sats)?);
+            summary.history_complete = false;
+        }
+        Ok(summary)
     })
     .await
     .context("profits read task failed")?
@@ -452,9 +531,9 @@ pub async fn record_receipt(data_dir: &Path, entry: ProfitEntry) -> Result<bool>
             read_optional(&dir.join(PENDING_FILE))?.is_none(),
             "unfinished receipt write; reconciliation required"
         );
-        if legacy_history(&dir)?.0 {
-            bail!("legacy migration required before receipt writes");
-        }
+        // Validate retained legacy data, but never mix it into the new ledger.
+        // Nonempty existing wallets must be able to record verified future sales.
+        legacy_history(&dir)?;
         let mut ledger = read_ledger(&dir)?;
         if !ledger.insert(entry)? {
             return Ok(false);
@@ -504,6 +583,7 @@ mod receipt_tests {
             source: category,
             status: ReceiptStatus::Confirmed,
             gross_sats: 100,
+            unclassified_excess_sats: None,
             fee_sats: Some(3),
             net_sats: Some(97),
             currency: "BTC".into(),
@@ -511,14 +591,16 @@ mod receipt_tests {
             network: "mainnet".into(),
             rail: "cashu".into(),
             timestamp: "2026-10-24T00:00:00Z".into(),
+            verification: None,
             reverses_receipt_id: None,
         }
     }
 
     #[test]
-    fn four_categories_are_exclusive_and_duplicate_is_idempotent() {
+    fn five_categories_are_exclusive_and_duplicate_is_idempotent() {
         let mut ledger = ReceiptLedger::default();
         for (id, category) in [
+            ("c", ProfitSource::ContentFileSale),
             ("f", ProfitSource::FixedFilmSale),
             ("m", ProfitSource::MeteredFilmStream),
             ("t", ProfitSource::CreatorTip),
@@ -529,13 +611,14 @@ mod receipt_tests {
             assert!(!ledger.insert(r).unwrap());
         }
         let s = ledger.summarize().unwrap();
-        assert_eq!(s.total_sats, Some(400));
-        assert_eq!(s.net_sats, Some(388));
+        assert_eq!(s.total_sats, Some(500));
+        assert_eq!(s.net_sats, Some(485));
         assert_eq!(s.creator_tip_sats, Some(100));
         assert_eq!(s.content_sales_sats, None);
         assert_eq!(s.routing_fees_sats, None);
         assert_eq!(s.streaming_revenue_sats, None);
-        assert_eq!(s.recent.len(), 4);
+        assert_eq!(s.recent.len(), 5);
+        assert_eq!(s.content_file_sale_sats, Some(100));
     }
 
     #[test]
@@ -684,11 +767,16 @@ mod receipt_tests {
         assert_eq!(s.total_sats, None);
         assert_eq!(s.legacy_reported.unwrap().total_sats, 5000);
         assert_eq!(std::fs::read(tmp.path().join(PROFITS_FILE)).unwrap(), old);
-        assert!(
-            record_receipt(tmp.path(), receipt("a", ProfitSource::CreatorTip))
-                .await
-                .is_err()
-        );
+        let r = receipt("a", ProfitSource::ContentFileSale);
+        assert!(record_receipt(tmp.path(), r.clone()).await.unwrap());
+        assert!(!record_receipt(tmp.path(), r).await.unwrap());
+        let forward = get_networking_profits(tmp.path()).await.unwrap();
+        assert_eq!(forward.availability, "forward_verified");
+        assert_eq!(forward.total_sats, Some(100));
+        assert_eq!(forward.content_file_sale_sats, Some(100));
+        assert!(!forward.history_complete);
+        assert_eq!(forward.legacy_reported.unwrap().total_sats, 5000);
+        assert_eq!(std::fs::read(tmp.path().join(PROFITS_FILE)).unwrap(), old);
     }
 
     #[tokio::test]
@@ -716,7 +804,8 @@ mod receipt_tests {
         let s = get_networking_profits(tmp.path()).await.unwrap();
         assert_eq!(s.total_sats, Some(11000));
         assert_eq!(s.recent.len(), 110);
-        assert!(s.history_complete);
+        assert_eq!(s.availability, "forward_verified");
+        assert!(!s.history_complete);
     }
 
     #[test]

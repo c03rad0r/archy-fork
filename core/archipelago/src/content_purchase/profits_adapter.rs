@@ -1,8 +1,7 @@
-//! Source-only Cashu content-purchase adapter; deliberately not called by settlement.
-//! A generic file purchase is NOT proof of film income. The current producer lacks
-//! contract-bound revenue classification, original settlement time, and a recipient
-//! revenue gross amount distinct from fee-funded token face value. Refuse those
-//! exact omissions before the immutable profits writer can touch wallet history.
+//! Trusted forward Cashu accounting. New seller offers explicitly enroll their
+//! revenue category; only the original committed receive supplies settlement time.
+//! Historical records without either field remain unclassified, never backfilled.
+//! The legacy adapter below still refuses incomplete old producer evidence.
 use super::{Journal, SellerPhase, SellerRecord};
 use crate::wallet::{ecash::EcashNetwork, profits::ProfitEntry};
 use anyhow::{ensure, Context, Result};
@@ -134,6 +133,208 @@ impl Journal {
             .context("Purchase journal root missing")?;
         crate::wallet::profits::record_receipt(data_dir, entry).await
     }
+}
+
+/// Private seller-owned provenance, persisted before a newly issued offer.
+/// Not part of client JSON and never inferred from a content ID or filename.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ForwardProfitTerms {
+    offer: crate::content_purchase_protocol::Offer,
+    source: crate::wallet::profits::ProfitSource,
+}
+impl Journal {
+    pub(crate) async fn pin_forward_profit_offer(
+        &self,
+        offer: &crate::content_purchase_protocol::Offer,
+        source: crate::wallet::profits::ProfitSource,
+    ) -> Result<()> {
+        use crate::wallet::profits::ProfitSource;
+        ensure!(
+            matches!(
+                source,
+                ProfitSource::ContentFileSale
+                    | ProfitSource::FixedFilmSale
+                    | ProfitSource::MeteredFilmStream
+            ),
+            "Unsupported content revenue source"
+        );
+        offer.validate()?;
+        let terms = ForwardProfitTerms {
+            offer: offer.clone(),
+            source,
+        };
+        if let Some(old) = self
+            .read::<ForwardProfitTerms>("profit-terms", &offer.id)
+            .await?
+        {
+            ensure!(old == terms, "Original earnings offer changed");
+            return Ok(());
+        }
+        self.write("profit-terms", &offer.id, &terms).await
+    }
+}
+
+/// Retry only forward-enrolled, durably settled sales when earnings are read.
+/// This closes the crash window after payment completion without another debit.
+/// A bounded pass skips already-accounted receipts; old wallet history is never
+/// scanned or reclassified. Original journal errors remain visible, not zero.
+pub(crate) async fn reconcile_forward_profits(data_dir: &std::path::Path) -> Result<u64> {
+    let directory = data_dir.join("content-purchases");
+    let mut entries = match tokio::fs::read_dir(&directory).await {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(error) => return Err(error.into()),
+    };
+    let dir = data_dir.to_owned();
+    let known =
+        tokio::task::spawn_blocking(move || crate::wallet::profits::recorded_receipt_ids(&dir))
+            .await??;
+    let mut candidates = Vec::new();
+    let mut scanned = 0usize;
+    while let Some(entry) = entries.next_entry().await? {
+        scanned += 1;
+        ensure!(
+            scanned <= 100_000,
+            "Forward earnings scan requires reconciliation"
+        );
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let Some(id) = name
+            .strip_prefix("profit-terms-")
+            .and_then(|s| s.strip_suffix(".json"))
+        else {
+            continue;
+        };
+        candidates.push(id.to_owned());
+    }
+    candidates.sort();
+    let mut pending = Vec::new();
+    if !candidates.is_empty() {
+        let journal = Journal::open(data_dir).await?;
+        for id in candidates {
+            let Some(record) = journal.seller(&id).await? else {
+                continue;
+            };
+            if !matches!(
+                record.phase,
+                SellerPhase::Settled { .. } | SellerPhase::ReceiptSaved(_)
+            ) {
+                continue;
+            }
+            let digest = super::hash(&serde_json::to_vec(&(
+                "archipelago.profits.content-purchase.cashu.v1",
+                &record.contract.seller_did,
+                &record.contract.id,
+            ))?);
+            if !known.contains(&format!("content-purchase:cashu:v1:{digest}:settled")) {
+                pending.push(id)
+            }
+        }
+    }
+    let mut recorded = 0usize;
+    let mut unknown = 0u64;
+    for id in pending {
+        let Some(entry) = prepare_forward_receipt(data_dir, &id).await? else {
+            continue;
+        };
+        if recorded == 64 {
+            unknown = unknown
+                .checked_add(entry.gross_sats)
+                .context("Pending Cashu earnings overflow")?;
+        } else if crate::wallet::profits::record_receipt(data_dir, entry).await? {
+            recorded += 1;
+        }
+    }
+    Ok(unknown)
+}
+
+/// Best-effort accounting AFTER durable payment and delivery receipt. Failures
+/// never withdraw delivery or cause another debit. Replays use the same IDs.
+pub(crate) async fn record_forward_profit(data_dir: &std::path::Path, id: &str) -> Result<bool> {
+    let Some(entry) = prepare_forward_receipt(data_dir, id).await? else {
+        return Ok(false);
+    };
+    crate::wallet::profits::record_receipt(data_dir, entry).await
+}
+async fn prepare_forward_receipt(
+    data_dir: &std::path::Path,
+    id: &str,
+) -> Result<Option<ProfitEntry>> {
+    use crate::wallet::profits::{ProfitSource, ReceiptStatus};
+    let identity = crate::identity::NodeIdentity::load_existing(&data_dir.join("identity")).await?;
+    // Release purchase lock before acquiring wallet lock: wallet -> purchase is
+    // the established mutation order, never invert it during accounting reads.
+    let (record, terms, binding) = {
+        let journal = Journal::open(data_dir).await?;
+        let Some(terms) = journal
+            .read::<ForwardProfitTerms>("profit-terms", id)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let record = journal.seller(id).await?.context("Original sale missing")?;
+        let binding = settlement_binding(&record, &identity.did_key()?)?;
+        let envelope = journal
+            .protocol_envelope("seller", id)
+            .await?
+            .context("Original accepted offer missing")?;
+        ensure!(
+            envelope.offer == terms.offer && envelope.contract()? == record.contract,
+            "Original revenue terms changed"
+        );
+        ensure!(
+            matches!(
+                terms.source,
+                ProfitSource::ContentFileSale
+                    | ProfitSource::FixedFilmSale
+                    | ProfitSource::MeteredFilmStream
+            ),
+            "Invalid sale classification"
+        );
+        (record, terms, binding)
+    };
+    let contract = &record.contract;
+    let Some((received, at)) = crate::wallet::ecash::original_receive_evidence(
+        data_dir,
+        &contract.id,
+        contract.network,
+        &contract.mint_url,
+        record
+            .token_hash
+            .as_deref()
+            .context("Original sale token missing")?,
+        &contract.context_hash()?,
+        contract.minimum_net_sats,
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
+    ensure!(
+        received == binding.amount_received_sats && received >= terms.offer.seller_net_sats,
+        "Original revenue credit changed"
+    );
+    // The agreed seller price is revenue; fee-funded token face value and any
+    // denomination rounding excess are not additional sales or invented fees.
+    let entry = ProfitEntry {
+        receipt_id: binding.receipt_id,
+        operation_id: binding.operation_id,
+        source: terms.source,
+        status: ReceiptStatus::Confirmed,
+        gross_sats: terms.offer.seller_net_sats,
+        unclassified_excess_sats: None,
+        fee_sats: None,
+        net_sats: None,
+        currency: "BTC".into(),
+        denomination: "sat".into(),
+        network: "mainnet".into(),
+        rail: "cashu".into(),
+        timestamp: at,
+        verification: None,
+        reverses_receipt_id: None,
+    };
+    Ok(Some(entry))
 }
 
 // Actual child-module tests; native execution UNRUN pending admission.

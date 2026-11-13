@@ -106,15 +106,15 @@
     <HealthNotifications />
     <SignerLoginNotice :navigation-height="mobileTabPaddingTop ?? 0" />
 
-    <!-- First-use companion intro overlay -->
-    <CompanionIntroOverlay :defer-automatic="!!appLauncher.panelAppId || appLauncher.isOpen || route.name === 'app-session'" />
+    <!-- Companion pairing opens from explicit controls in the dashboard. -->
+    <CompanionIntroOverlay />
   </div>
 </template>
 
 <script setup lang="ts">
 import { useUIModeStore } from '@/stores/uiMode'
 const uiMode = useUIModeStore()
-import { SETTINGS_TABS, settingsTab } from './settings/settingsTabs'
+import { MOBILE_SETTINGS_TABS, settingsTab } from './settings/settingsTabs'
 import { computed, ref, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useAppStore } from '../stores/app'
@@ -132,6 +132,7 @@ import HealthNotifications from '@/views/dashboard/HealthNotifications.vue'
 import SignerLoginNotice from '@/views/dashboard/SignerLoginNotice.vue'
 import CompanionIntroOverlay from '@/components/CompanionIntroOverlay.vue'
 import { isDetailRoute, backgroundForRoute } from '@/views/dashboard/useRouteTransitions'
+import { shouldSuppressDashboardSwipe } from '@/views/dashboard/swipeOwnership'
 import { useIbdFinishWatcher } from '@/composables/useIbdFinishWatcher'
 import '@/views/dashboard/dashboard-styles.css'
 
@@ -146,6 +147,10 @@ const loginTransition = useLoginTransitionStore()
 
 const showZoomIn = ref(false)
 const pendingTimers: ReturnType<typeof setTimeout>[] = []
+let leftHomeDuringWelcome = false
+watch(() => route.name, (name, previous) => {
+  if (previous === 'home' && name !== 'home') leftHomeDuringWelcome = true
+})
 
 function scheduledTimeout(fn: () => void, ms: number) {
   const id = setTimeout(fn, ms)
@@ -245,13 +250,9 @@ let swipeSuppressed = false
 function onContentTouchStart(e: TouchEvent) {
   const t = e.touches[0]
   if (!t) return
-  // Don't begin a tab swipe when the gesture starts on an app icon (let the icon
-  // handle tap/long-press) or on a horizontally-scrollable category strip (let
-  // it scroll its own chips). Swiping anywhere else still changes tabs.
-  swipeSuppressed = !!(
-    e.target instanceof Element &&
-    e.target.closest('.app-icon-item, .mobile-category-strip')
-  )
+  // Let nested horizontal controls handle their own gestures. Swiping elsewhere
+  // still changes the dashboard's main tabs.
+  swipeSuppressed = shouldSuppressDashboardSwipe(e.target)
   touchStartX = t.clientX
   touchStartY = t.clientY
   touchStartTime = e.timeStamp
@@ -272,7 +273,7 @@ function onContentTouchEnd(e: TouchEvent) {
   let activeKey = ''
   if (nav.showAppsTabs) { tabs = uiMode.isEasy ? [...APPS_TABS.filter(tab => tab.key === 'goals'), ...APPS_TABS.filter(tab => tab.key !== 'goals')] : APPS_TABS; activeKey = activeAppsKey() }
   else if (nav.showNetworkTabs) { tabs = NET_TABS; activeKey = activeNetKey() }
-  else if (nav.showSettingsTabs) { tabs = SETTINGS_TABS.map(tab => ({ key: tab.id, to: { path: '/dashboard/settings', query: { tab: tab.id } } })); activeKey = settingsTab(route.query.tab) }
+  else if (nav.showSettingsTabs) { tabs = MOBILE_SETTINGS_TABS.map(tab => ({ key: tab.id, to: { path: '/dashboard/settings', query: { tab: tab.id } } })); activeKey = settingsTab(route.query.tab) === 'help' ? 'general' : settingsTab(route.query.tab) }
   if (!tabs) return
 
   const idx = tabs.findIndex(tb => tb.key === activeKey)
@@ -287,6 +288,7 @@ function onContentTouchEnd(e: TouchEvent) {
 
 onMounted(() => {
   document.body.classList.add('dashboard-active')
+  if (route.name !== 'home') leftHomeDuringWelcome = true
   if (loginTransition.justCompletedOnboarding) {
     // Full glitchy reveal — only on the very first dashboard entry
     // right after onboarding (one-time event, persists in feel).
@@ -310,17 +312,16 @@ onMounted(() => {
       loginTransition.setIntroCinematicPlaying(false)
     }, 8000)
     scheduledTimeout(() => {
-      loginTransition.setStartWelcomeTyping(true)
+      if (!leftHomeDuringWelcome && route.name === 'home') loginTransition.setStartWelcomeTyping(true)
       loginTransition.setPendingWelcomeTyping(false)
     }, 4000)
   } else if (loginTransition.justLoggedIn) {
-    // Regular re-login — no zoom, no glitch. Just land on the
-    // dashboard and kick off the welcome typing quickly.
-    playDashboardLoadOomph()
+    // Returning login has typing only, even if local onboarding cache was cleared.
+    // The boom belongs to the explicit first-onboarding branch above.
     loginTransition.setPendingWelcomeTyping(true)
     loginTransition.setJustLoggedIn(false)
     scheduledTimeout(() => {
-      loginTransition.setStartWelcomeTyping(true)
+      if (!leftHomeDuringWelcome && route.name === 'home') loginTransition.setStartWelcomeTyping(true)
       loginTransition.setPendingWelcomeTyping(false)
     }, 300)
   }
@@ -333,6 +334,8 @@ onBeforeUnmount(() => {
   // Timers are cleared below; make sure overlays waiting on the cinematic
   // aren't left blocked forever if we unmount mid-reveal.
   loginTransition.setIntroCinematicPlaying(false)
+  loginTransition.setPendingWelcomeTyping(false)
+  loginTransition.setStartWelcomeTyping(false)
   window.removeEventListener('keydown', handleKioskShortcuts)
   for (const id of pendingTimers) clearTimeout(id)
   pendingTimers.length = 0

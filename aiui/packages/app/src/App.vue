@@ -53,6 +53,9 @@ function onResize() { windowWidth.value = window.innerWidth }
 // respects the actual visible area (dvh doesn't reliably exclude
 // Safari's bottom toolbar when body is position:fixed)
 const rootStyle = computed(() => {
+  // The native dashboard already reserves its navigation and safe areas.
+  // A second viewport-sized root would push AIUI tabs below that allocation.
+  if (props.native) return { height: '100%', minHeight: '0', overflow: 'hidden' }
   if (isMobile.value && viewportHeight.value > 0) {
     return { height: `${viewportHeight.value}px`, overflow: 'hidden' }
   }

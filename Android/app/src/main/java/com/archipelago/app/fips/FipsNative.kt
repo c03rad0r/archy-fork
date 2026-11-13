@@ -33,6 +33,12 @@ object FipsNative {
     external fun stop()
     external fun isRunning(): Boolean
     external fun statusJson(): String
+    /** Owned duplicates: callers must close each after binding to an Android Network. */
+    external fun duplicateUdpSockets(): IntArray
+    /** Zero unless the explicit experimental USB native build is running. */
+    external fun usbGeneration(): Long
+    /** Consumes every nonnegative detached descriptor, including on false. */
+    external fun attachUsb(fd: Int, host: Boolean, generation: Long): Boolean
 
     data class Identity(val secret: String, val npub: String, val address: String)
 

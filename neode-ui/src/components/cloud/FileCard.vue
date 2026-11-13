@@ -1,5 +1,5 @@
 <template>
-  <div class="cloud-file-item group" data-controller-container>
+  <div ref="thumbnailHost" class="cloud-file-item group" data-controller-container>
     <div class="cloud-file-primary" role="button" tabindex="0" data-controller-primary
       :aria-label="item.name" @click="handleClick"
       @keydown.enter.self.prevent="handleClick" @keydown.space.self.prevent="handleClick">
@@ -37,6 +37,7 @@
       </p>
       <!-- Type badge -->
       <div class="flex items-center gap-1.5 mt-1.5">
+        <span v-if="priceSats" class="cloud-file-badge bg-orange-500/15 text-orange-300">Paid · {{ priceSats.toLocaleString() }} sats</span>
         <span class="cloud-file-badge" :class="badgeClass">
           {{ badgeLabel }}
         </span>
@@ -66,6 +67,7 @@ import { useFileType, formatSize, formatDate } from '@/composables/useFileType'
 
 const props = defineProps<{
   item: FileBrowserItem
+  priceSats?: number
 }>()
 
 const emit = defineEmits<{
@@ -83,7 +85,8 @@ const ext = computed(() => props.item.extension)
 const isDir = computed(() => props.item.isDir)
 const { isImage, isAudio, iconPaths, iconColor, badgeLabel, badgeClass } = useFileType(ext, isDir)
 
-const sourceThumbnail = useSourceThumbnail(toRef(props, 'item'))
+const thumbnailHost = ref<HTMLElement | null>(null)
+const sourceThumbnail = useSourceThumbnail(toRef(props, 'item'), thumbnailHost)
 const thumbnailUrl = computed(() => {
   if (props.item.source) return sourceThumbnail.value
   if (!isImage.value || imgFailed.value) return null

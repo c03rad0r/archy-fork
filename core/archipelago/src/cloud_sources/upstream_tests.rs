@@ -74,6 +74,7 @@ impl ContainerOrchestrator for ReadOnlyFixture {
             exit_code: None,
             started_at: None,
             image: manifest.app.container.image.clone().expect("source image"),
+            image_id: None,
             created: String::new(),
             ports: vec![format!("127.0.0.1:{port}->{port}/tcp")],
             lan_address: None,

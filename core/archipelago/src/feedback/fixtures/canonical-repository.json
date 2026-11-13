@@ -1,0 +1,50 @@
+{
+  "id": "8ab600c86fac491e15933da5ce90e41b6d0523a4f0c631f74658dd6e1ce8a428",
+  "pubkey": "746006d8779bd04e3219345594a4489a4246e74018f15e575e4fd14c9566bd5d",
+  "created_at": 1789397207,
+  "kind": 30617,
+  "tags": [
+    [
+      "d",
+      "archy"
+    ],
+    [
+      "r",
+      "b67e1527a224c031f228490ac7514b8c44608b50",
+      "euc"
+    ],
+    [
+      "name",
+      "Archipelago"
+    ],
+    [
+      "description",
+      "Archipelago node OS source: browse, build, and contribute through Nostr Git."
+    ],
+    [
+      "clone",
+      "https://source.archipelago-foundation.org/lfg2025/archy.git",
+      "https://relay.ngit.dev/npub1w3sqdkrhn0gyuvsex32effzgnfpyde6qrrc4u467flg5e9txh4wsfn5vjg/archy.git",
+      "https://gitnostr.com/npub1w3sqdkrhn0gyuvsex32effzgnfpyde6qrrc4u467flg5e9txh4wsfn5vjg/archy.git"
+    ],
+    [
+      "web",
+      "https://source.archipelago-foundation.org/lfg2025/archy"
+    ],
+    [
+      "relays",
+      "wss://relay.ngit.dev",
+      "wss://gitnostr.com"
+    ],
+    [
+      "maintainers",
+      "746006d8779bd04e3219345594a4489a4246e74018f15e575e4fd14c9566bd5d"
+    ],
+    [
+      "alt",
+      "git repository: Archipelago"
+    ]
+  ],
+  "content": "",
+  "sig": "b773307e5074ac2ce58e25835447e6dccd75cbe1ce224dfaac16848f94d285b39fafbbf9d864319fc2ae2ab7603251ad690d5a469fbdd44eede81a548a21c187"
+}

@@ -16,12 +16,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.unit.dp
-import com.archipelago.app.ui.theme.Neo
 import com.archipelago.app.ui.theme.neoInset
 
 private const val TAP_THRESHOLD = 12f
@@ -36,10 +36,10 @@ fun Trackpad(
     modifier: Modifier = Modifier,
 ) {
     var fingers by remember { mutableIntStateOf(0) }
-    val surface = Neo.surface()
-    val light = Neo.shadowLight()
-    val dark = Neo.shadowDark()
-    val muted = Neo.textMuted()
+    val surface = Color(0xFF111114)
+    val light = Color(0xFF2B2B31)
+    val dark = Color.Black
+    val muted = Color.White
 
     Box(
         modifier = modifier

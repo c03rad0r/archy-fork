@@ -2,6 +2,7 @@
 use super::{build_response, ApiHandler};
 use crate::{content_server::ByteRange, identity::NodeIdentity};
 use anyhow::{Context, Result};
+use base64::Engine;
 use hyper::{Body, HeaderMap, Method, Response, StatusCode};
 use std::{
     io,
@@ -126,6 +127,172 @@ fn stream_error(message: &'static str) -> io::Error {
 }
 
 impl ApiHandler {
+    async fn handle_local_free(
+        &self,
+        handle: &str,
+        headers: &HeaderMap,
+        token: String,
+        context: crate::container::registration_pin::InstalledAppContext,
+        identity: Arc<NodeIdentity>,
+        binding: crate::playback_handles::FreeBinding,
+    ) -> Result<Response<Body>> {
+        let peer = crate::federation::load_unique_payment_peer(
+            &self.config.data_dir,
+            &binding.seller_onion,
+        )
+        .await?;
+        anyhow::ensure!(
+            peer.did == binding.seller_did,
+            "Free seller identity changed"
+        );
+        let mesh = peer.fips_npub;
+        let path = format!("/content/{}/free", binding.content_id);
+        let publication = serde_json::to_vec(&binding.publication)?;
+        anyhow::ensure!(publication.len() <= 12 * 1024, "Free offer too large");
+        let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(publication);
+        let mut request =
+            crate::fips::dial::PeerRequest::new(mesh.as_deref(), &binding.seller_onion, &path)
+                .timeout(Duration::from_secs(24 * 60 * 60))
+                .header("X-Free-Publication", encoded);
+        anyhow::ensure!(
+            headers.get_all("range").iter().count() <= 1,
+            "Ambiguous playback ranges"
+        );
+        let range = headers
+            .get("range")
+            .map(|value| value.to_str())
+            .transpose()?;
+        if let Some(range) = range {
+            anyhow::ensure!(
+                crate::content_server::parse_range_header(range).is_some(),
+                "Invalid playback range"
+            );
+            request = request.header("Range", range.to_owned());
+        }
+        let (mut response, transport) = tokio::time::timeout(
+            Duration::from_secs(150),
+            request.send_content_get(&self.config.data_dir),
+        )
+        .await
+        .context("Free media did not begin")??;
+        anyhow::ensure!(response.status().is_success(), "Free media is unavailable");
+        let response_headers = response.headers();
+        anyhow::ensure!(
+            response_headers
+                .get("x-free-sha256")
+                .and_then(|v| v.to_str().ok())
+                == Some(binding.sha256.as_str()),
+            "Free media hash changed"
+        );
+        let total = response_headers
+            .get("x-free-size")
+            .context("Missing free media size")?
+            .to_str()?
+            .parse::<u64>()?;
+        anyhow::ensure!(
+            total > 0 && total <= 1_099_511_627_776,
+            "Invalid free media size"
+        );
+        let requested = requested_bounds(headers, total)?;
+        let (status, length, mime, expires) = validate_upstream(
+            response.status().as_u16(),
+            response_headers,
+            total,
+            requested,
+            unix_now()?,
+        )?;
+        let sessions = self.session_store.clone();
+        let state_manager = self.state_manager.clone();
+        let data_dir = self.config.data_dir.clone();
+        let handle = handle.to_owned();
+        let bindings = self.rpc_handler.clone();
+        let chunks = futures_util::stream::try_unfold(
+            (response, length, None::<Instant>),
+            move |(mut response, left, mut checked)| {
+                let sessions = sessions.clone();
+                let token = token.clone();
+                let context = context.clone();
+                let identity = identity.clone();
+                let data_dir = data_dir.clone();
+                let state_manager = state_manager.clone();
+                let bindings = bindings.clone();
+                let handle = handle.clone();
+                async move {
+                    if left == 0 {
+                        return Ok::<_, io::Error>(None);
+                    }
+                    let waiting = Instant::now();
+                    loop {
+                        if waiting.elapsed() >= Duration::from_secs(30) {
+                            return Err(io::Error::new(
+                                io::ErrorKind::TimedOut,
+                                "Free stream stalled",
+                            ));
+                        }
+                        if unix_now().map_err(|_| stream_error("Playback clock unavailable"))?
+                            >= expires
+                        {
+                            return Err(stream_error("Free playback expired"));
+                        }
+                        if checked.is_none_or(|at| at.elapsed() >= Duration::from_secs(1)) {
+                            if !sessions.validate(&token).await {
+                                return Err(stream_error("Playback session ended"));
+                            }
+                            let (state, _) = state_manager.get_snapshot().await;
+                            let root = data_dir.clone();
+                            let key = identity.clone();
+                            let actual = tokio::task::spawn_blocking(move || {
+                                crate::container::registration_pin::installed_context(
+                                    &root, &key, &state,
+                                )
+                            })
+                            .await
+                            .map_err(|_| stream_error("Playback app unavailable"))?
+                            .map_err(|_| stream_error("Playback app unavailable"))?;
+                            if actual != context
+                                || bindings
+                                    .playback_handles()
+                                    .lookup_free(&handle, &token, &context)
+                                    .is_err()
+                            {
+                                return Err(stream_error("Free playback context changed"));
+                            }
+                            checked = Some(Instant::now());
+                        }
+                        let chunk = tokio::select! {
+                            value = response.chunk() => value.map_err(|_|io::Error::new(io::ErrorKind::ConnectionAborted,"Free stream interrupted"))?,
+                            _ = tokio::time::sleep(Duration::from_secs(1)) => continue,
+                        };
+                        let bytes = chunk.ok_or_else(|| {
+                            io::Error::new(io::ErrorKind::UnexpectedEof, "Free media ended early")
+                        })?;
+                        if bytes.len() as u64 > left {
+                            return Err(io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "Free media exceeded declared length",
+                            ));
+                        }
+                        let remaining = left - bytes.len() as u64;
+                        return Ok(Some((bytes, (response, remaining, checked))));
+                    }
+                }
+            },
+        );
+        let mut result = Response::builder()
+            .status(status)
+            .header("Content-Type", mime)
+            .header("Content-Length", length)
+            .header("Accept-Ranges", "bytes")
+            .header("Cache-Control", "private, no-store")
+            .header("X-Content-Type-Options", "nosniff")
+            .header("X-Rental-Expires-At", expires)
+            .header("X-Archipelago-Transport", transport.to_string());
+        if let Some((start, end)) = requested {
+            result = result.header("Content-Range", format!("bytes {start}-{end}/{total}"));
+        }
+        Ok(result.body(Body::wrap_stream(chunks))?)
+    }
+
     pub(super) async fn handle_local_rental_request(
         &self,
         method: &Method,
@@ -178,7 +345,11 @@ impl ApiHandler {
                 .status(StatusCode::NO_CONTENT)
                 .body(Body::empty())?
         } else {
-            self.handle_local_rental(path, headers).await?
+            if path.starts_with("/api/film-playback/") {
+                self.handle_local_film(path, headers).await?
+            } else {
+                self.handle_local_rental(path, headers).await?
+            }
         };
         response
             .headers_mut()
@@ -228,6 +399,15 @@ impl ApiHandler {
             crate::container::registration_pin::installed_context(&root, &key, &state)
         })
         .await??;
+        if let Ok(binding) = self
+            .rpc_handler
+            .playback_handles()
+            .lookup_free(handle, &token, &context)
+        {
+            return self
+                .handle_local_free(handle, headers, token, context, identity, binding)
+                .await;
+        }
         let binding = self
             .rpc_handler
             .playback_handles()

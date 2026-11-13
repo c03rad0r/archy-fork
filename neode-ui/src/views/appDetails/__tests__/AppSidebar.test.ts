@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { createPinia } from 'pinia'
 import { mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 import AppSidebar from '../AppSidebar.vue'
@@ -60,12 +61,10 @@ function mountSidebar(manifestOverrides: Record<string, unknown>, propOverrides:
       lanUrl: '',
       torUrl: '',
       showTorAddress: false,
-      credentials: null,
-      credentialsLoading: false,
       ...propOverrides,
     },
     global: {
-      plugins: [i18n],
+      plugins: [i18n, createPinia()],
     },
   })
 }
@@ -101,11 +100,18 @@ describe('AppSidebar', () => {
     expect(wrapper.text()).not.toContain('Links')
   })
 
-  it('shows a credentials loading state before credentials arrive', () => {
-    const wrapper = mountSidebar({}, { credentialsLoading: true })
+  it('hides login details for apps without managed credentials', () => {
+    const wrapper = mountSidebar({})
 
-    expect(wrapper.text()).toContain('Credentials')
-    expect(wrapper.text()).toContain('Loading credentials...')
+    expect(wrapper.text()).not.toContain('Show login details')
+    expect(wrapper.text()).not.toContain('Waiting for authorization')
+  })
+
+  it('offers optional login details for a managed app', () => {
+    const wrapper = mountSidebar({ id: 'filebrowser' }, { packageKey: 'filebrowser' })
+    expect(wrapper.text()).toContain('Show login details')
+    expect(wrapper.find('input').exists()).toBe(false)
+    wrapper.unmount()
   })
 
   it('renders setup instructions when provided', () => {

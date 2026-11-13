@@ -36,6 +36,18 @@
 
 pub mod advertisement;
 pub mod gate;
+pub(crate) mod film;
+pub(crate) mod film_source;
+pub(crate) mod film_store;
+pub(crate) mod film_registration;
+pub(crate) mod film_seller;
+pub(crate) mod film_publication;
+pub(crate) mod film_buyer;
+pub(crate) mod film_pending;
 pub mod meter;
 pub mod pricing;
 pub mod session;
+
+pub(crate) mod film_sessions;
+
+pub(crate) mod film_render;

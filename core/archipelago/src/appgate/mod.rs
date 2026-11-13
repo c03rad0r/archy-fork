@@ -35,6 +35,7 @@
 
 pub mod identity;
 pub mod listener;
+mod signer_provider;
 pub mod tls;
 
 use crate::auth::AuthManager;
@@ -207,6 +208,14 @@ impl AppGate {
             req.extensions_mut().insert(SecureTransport(true));
         }
         let path = req.uri().path().to_string();
+        // Public static platform code only; never proxy this reserved script
+        // to GitWorkshop's HTML fallback or attach session credentials.
+        if signer_provider::is_provider_path(&app.app_id, &path) {
+            return signer_provider::serve(req.method(), std::path::Path::new(
+                "/opt/archipelago/web-ui/nostr-provider.js",
+            )).await;
+        }
+
         // A dashboard same-origin proxy strips `/app/<id>/` before this gate
         // sees the URI. Carry that trusted proxy mount into the challenge's
         // form/assets and its post-login redirect so the browser stays inside
@@ -633,6 +642,7 @@ async fn proxy_to_app(
 
     let (mut parts, body) = req.into_parts();
     parts.uri = uri;
+    set_trusted_forwarded_proto(&mut parts);
     strip_matching_cookies(&mut parts.headers, |name| {
         name.starts_with("archy_app_access_")
     });
@@ -711,6 +721,20 @@ async fn proxy_to_app(
         }
         Err(_) => app_down_page(app),
     }
+}
+
+/// The gate terminates the client transport. Never forward a caller supplied
+/// scheme: app NIP-98 signatures bind the exact HTTPS URL and a spoofed scheme
+/// would let an HTTP caller choose the URL the backend verifies.
+fn set_trusted_forwarded_proto(parts: &mut hyper::http::request::Parts) {
+    let secure = parts
+        .extensions
+        .get::<SecureTransport>()
+        .is_some_and(|v| v.0);
+    parts.headers.insert(
+        header::HeaderName::from_static("x-forwarded-proto"),
+        header::HeaderValue::from_static(if secure { "https" } else { "http" }),
+    );
 }
 
 /// Make gate-proxied app responses embeddable by the dashboard's My Apps
@@ -1993,6 +2017,34 @@ mod tests {
                 "{scheme} was treated as the gate's own credential"
             );
         }
+    }
+
+    /// A client supplied scheme cannot override the gate's transport proof.
+    #[test]
+    fn forwarded_proto_uses_transport_not_client_header() {
+        for (secure, spoofed, expected) in [
+            (false, "https", "http"),
+            (true, "http", "https"),
+            (true, "https, http", "https"),
+        ] {
+            let req = Request::builder()
+                .uri("/api/auth/nostr/session")
+                .header("x-forwarded-proto", spoofed)
+                .body(Body::empty())
+                .unwrap();
+            let (mut parts, _) = req.into_parts();
+            parts.extensions.insert(SecureTransport(secure));
+            set_trusted_forwarded_proto(&mut parts);
+            assert_eq!(parts.headers.get("x-forwarded-proto").unwrap(), expected);
+        }
+        let req = Request::builder()
+            .uri("/")
+            .header("x-forwarded-proto", "https")
+            .body(Body::empty())
+            .unwrap();
+        let (mut parts, _) = req.into_parts();
+        set_trusted_forwarded_proto(&mut parts);
+        assert_eq!(parts.headers.get("x-forwarded-proto").unwrap(), "http");
     }
 
     /// The end of that path: an authorised request must reach the app with the

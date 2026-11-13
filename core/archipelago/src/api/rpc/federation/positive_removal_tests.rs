@@ -96,3 +96,38 @@ async fn cancel_default_notify_true_publishes_signed_correlated_cancellation() {
     assert!(matches!(action, PeerDecision::Cancel { reason: None }));
     assert_eq!(row_state(dir.path(), &row.id).await, None);
 }
+
+#[tokio::test]
+async fn fresh_peer_list_bypasses_cached_membership_after_removal() {
+    let dir = tempfile::tempdir().unwrap();
+    let (handler, token) = handler(dir.path(), None).await;
+    let peer = serde_json::from_value(json!({"did":did(),"pubkey":remote_pubkey(),
+        "onion":format!("{}.onion","b".repeat(56)),"trust_level":"observer",
+        "added_at":chrono::Utc::now().to_rfc3339()}))
+    .unwrap();
+    crate::federation::save_nodes(dir.path(), &[peer])
+        .await
+        .unwrap();
+    let (_, cached) = http_rpc(
+        &handler,
+        Some(&token),
+        None,
+        "federation.list-nodes",
+        json!({}),
+    )
+    .await;
+    assert_eq!(cached["result"]["nodes"].as_array().unwrap().len(), 1);
+    crate::federation::save_nodes(dir.path(), &[])
+        .await
+        .unwrap();
+    let (_, fresh) = http_rpc(
+        &handler,
+        Some(&token),
+        None,
+        "federation.list-nodes",
+        json!({"fresh":true}),
+    )
+    .await;
+    assert!(fresh["error"].is_null());
+    assert!(fresh["result"]["nodes"].as_array().unwrap().is_empty());
+}

@@ -13,16 +13,19 @@ Podman containers managed by the Rust backend.
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-stable-orange)](https://www.rust-lang.org/)
 [![Vue.js](https://img.shields.io/badge/vue.js-3.5-brightgreen)](https://vuejs.org/)
-[![Version](https://img.shields.io/badge/version-1.9.0--alpha-blue)](https://source.archipelago-foundation.org/lfg2025/archy/releases)
+[![Releases](https://img.shields.io/badge/releases-pre--release-blue)](https://source.archipelago-foundation.org/lfg2025/archy/releases)
 
 ## Current release
 
-The latest published pre-release is **v1.9.0-alpha**. Download the
-[x86_64 server installer ISO](https://source.archipelago-foundation.org/lfg2025/archy/releases/download/v1.9.0-alpha/archipelago-installer-1.9.0-alpha-unbundled-x86_64.iso)
-or read the [release notes and known limitations](https://source.archipelago-foundation.org/lfg2025/archy/releases/tag/v1.9.0-alpha).
-Newer changes on `main` and private UAT deployments are not included in that
-published ISO. Check the [releases page](https://source.archipelago-foundation.org/lfg2025/archy/releases)
-for subsequent published installers and signed OTA artifacts.
+As checked on 2026-11-12, the latest published application update is
+[v2.1.0-beta.2](https://source.archipelago-foundation.org/lfg2025/archy/releases/tag/v2.1.0-beta.2).
+It has signed OTA assets but **no installer ISO**. The latest publicly
+qualified x86_64 installer remains
+[v1.9.0-alpha](https://source.archipelago-foundation.org/lfg2025/archy/releases/tag/v1.9.0-alpha).
+The later v1.9.1-alpha RC1 ISO is explicitly marked unqualified in its release
+notes. Check the [releases page](https://source.archipelago-foundation.org/lfg2025/archy/releases)
+for a newer qualified installer or update before using these versions. Source
+on `main`, published artifacts, and installed-node acceptance are separate.
 
 **ngit is the canonical source contribution and review platform.** Gitea mirrors
 accepted source and hosts release downloads. For Nostr-native cloning:
@@ -42,8 +45,9 @@ a generously sized SSD are recommended; an unpruned Bitcoin node needs room
 for the growing blockchain. Connect Ethernet and a monitor/keyboard, or use
 your server's remote console and virtual installation media.
 
-1. **Download the installer and checksum:**
-   - [Archipelago 1.9.0-alpha ISO](https://source.archipelago-foundation.org/lfg2025/archy/releases/download/v1.9.0-alpha/archipelago-installer-1.9.0-alpha-unbundled-x86_64.iso) (approximately 2.7 GB).
+1. **Choose a qualified installer from the releases page and download its
+   checksum alongside it.** At the 2026-11-12 check, that means:
+   - [Archipelago 1.9.0-alpha ISO](https://source.archipelago-foundation.org/lfg2025/archy/releases/download/v1.9.0-alpha/archipelago-installer-1.9.0-alpha-unbundled-x86_64.iso).
    - [SHA-256 checksum](https://source.archipelago-foundation.org/lfg2025/archy/releases/download/v1.9.0-alpha/archipelago-installer-1.9.0-alpha-unbundled-x86_64.iso.sha256).
    - [Signed checksum JSON](https://source.archipelago-foundation.org/lfg2025/archy/releases/download/v1.9.0-alpha/archipelago-installer-1.9.0-alpha-unbundled-x86_64.iso.sha256.json).
 2. **Verify the download.** Save the ISO and `.sha256` file together, then on
@@ -61,11 +65,10 @@ your server's remote console and virtual installation media.
    virtual installation media instead. This is a raw `.iso`; no decompression
    is needed.
 4. **Boot the server from that media** and follow the console installation
-   prompts. The next image recipe preserves Debian’s signed shim/GRUB/kernel
-   chain; Secure Boot compatibility must be verified for the selected image
-   and firmware. Previously published images retain their own boot requirements. **Installation erases the
-   selected target disk**, so back up its contents and check the disk selection
-   carefully.
+   prompts. Verify Secure Boot compatibility for the selected image and
+   firmware; later image-recipe work does not change previously published ISOs.
+   **Installation erases the selected target disk**, so back up its contents
+   and check the disk selection carefully.
 5. **Remove/eject the installation media and boot from the installed disk.**
    Find the server's address in your router's DHCP client list or local console,
    then open `http://<server-ip>` from another device on the same network.
@@ -120,7 +123,7 @@ Start with:
 
 ```bash
 cd neode-ui
-npm install
+npm ci
 npm start
 ```
 
@@ -130,9 +133,13 @@ The dev UI runs at `http://localhost:8100` with a mock backend on `:5959`.
 
 ```bash
 cd core
-cargo build
-cargo test --all-features
+cargo check --locked
 ```
+
+On a machine with installed apps, run backend tests only through
+`scripts/test-backend-isolated.sh` from the repository root. See the
+[developer guide](docs/developer-guide.md); `cargo test --no-run` compiles but
+does not execute tests.
 
 Linux is the supported backend runtime and release-build target. macOS is fine
 for frontend work and many Rust compile/test loops, but host integration tests
@@ -148,23 +155,32 @@ python3 scripts/check-app-catalog-drift.py --release --strict
 
 `scripts/generate-app-catalog.py` requires Python with PyYAML installed.
 
-## Documentation map
+## New Developer Reading List
 
-The full, grouped index lives at **[docs/README.md](docs/README.md)**. The most
-common entry points:
+Start here, in order:
 
-| Doc | Purpose |
-|-----|---------|
-| [Architecture](docs/architecture.md) | System layers, crates, data paths, security model |
-| [Developer Guide](docs/developer-guide.md) | Local setup, code workflow, testing |
-| [API Reference](docs/api-reference.md) | JSON-RPC API overview |
-| [App Developer Guide](docs/app-developer-guide.md) | How to package and test apps |
-| [App Manifest Spec](docs/app-manifest-spec.md) | Manifest schema and validation rules |
-| [Nostr Git Source Hosting Plan](docs/nostr-git-source-hosting.md) | ngit/NIP-34 contribution workflow and maintainer model |
-| [Apps README](apps/README.md) | Packaged app catalog overview |
-| [Image Recipe](image-recipe/README.md) | Bootable image build flow |
-| [Roadmap](docs/ROADMAP.md) | Shipped, in-progress, and planned work |
-| [Archive](docs/archive/) | Historical plans, audits, and handoffs |
+1. This README for the product, source tree and published release distinction.
+2. [Documentation index](docs/README.md) for a task-based map.
+3. [Working rules](AGENTS.md) and [contribution guide](CONTRIBUTING.md) for
+   safe checks and the canonical ngit workflow.
+4. [Developer guide](docs/developer-guide.md) for local setup and the source map.
+5. [OS architecture](docs/architecture.md) and its [visual HTML guide](docs/architecture.html)
+   for system layers, trust and update boundaries.
+6. [Release & Testing](Release%20%26%20Testing/README.md) for current scope and
+   the evidence required before calling a build accepted.
+
+Then read the documents for the area you are changing:
+
+| Area | Guides |
+| --- | --- |
+| Backend and API | [API reference](docs/api-reference.md) · [container lifecycle](docs/container-lifecycle.md) |
+| App packaging | [App developer guide](docs/app-developer-guide.md) · [manifest spec](docs/app-manifest-spec.md) · [Quadlet compilation](docs/quadlet-compilation.md) · [secrets](docs/secrets.md) · [catalog distribution](docs/registry-manifest-design.md) · [packaged apps](apps/README.md) |
+| Installer and OS updates | [Image recipe](image-recipe/README.md) · [OS updates](docs/os-updates.md) · [protected updater contract](docs/OS-OTA-CONTRACT-20261103.md) |
+| Network and security | [Nostr Git workflow](docs/nostr-git-source-hosting.md) · [multi-node architecture](docs/multi-node-architecture.md) · [external access and websites](docs/external-access-and-websites.md) · [security policy](SECURITY.md) |
+
+The [roadmap](docs/ROADMAP.md) describes direction. The
+[documentation index](docs/README.md) links to dated designs and historical
+evidence when you need them; those records do not replace current acceptance.
 
 ## Contributing
 

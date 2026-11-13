@@ -58,11 +58,13 @@ import kotlinx.coroutines.launch
 @Composable
 fun RemoteInputScreen(
     onBack: () -> Unit,
+    onLogoutHome: () -> Unit = {},
     onMeshParty: (() -> Unit)? = null,
     // Land on the keyboard instead of the gamepad (hub menu's Keyboard card).
     startInKeyboard: Boolean = false,
 ) {
     val context = LocalContext.current
+    val background = remember { CompanionBackgrounds.next(context) }
     val prefs = remember { ServerPreferences(context) }
     val scope = rememberCoroutineScope()
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -135,7 +137,7 @@ fun RemoteInputScreen(
     ) {
         // Reddish synthwave backdrop behind the controller
         Image(
-            painter = painterResource(id = R.drawable.bg_synthwave),
+            painter = painterResource(id = background),
             contentDescription = null,
             modifier = Modifier.fillMaxSize(),
             contentScale = ContentScale.Crop,
@@ -266,6 +268,8 @@ fun RemoteInputScreen(
             onRemote = { isGamepadMode = true; showModal = false },
             onKeyboard = { isGamepadMode = false; showModal = false },
             onBackToWebView = { showModal = false; onBack() },
+            onClearCache = { showModal = false; clearCompanionWebCache() },
+            onLogoutHome = { showModal = false; ws.disconnect(); onLogoutHome() },
             onMeshParty = onMeshParty?.let { open -> { showModal = false; open() } },
         )
 

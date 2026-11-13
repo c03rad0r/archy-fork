@@ -1,4 +1,5 @@
 mod handlers;
+mod app_http_auth;
 
 use anyhow::Result;
 

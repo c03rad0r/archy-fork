@@ -6,32 +6,37 @@
       <h2 class="web5-card-title">{{ t('web5.connectedNodes') }}</h2>
     </div>
 
-    <!-- Tabs: Trusted | Observers | Messages | Requests -->
-    <div class="flex gap-1 mb-4 border-b border-white/10 overflow-x-auto whitespace-nowrap shrink-0">
+    <!-- Tabs: Trusted | Observers | Requests -->
+    <div class="mode-switcher connected-node-tabs mb-4 shrink-0" data-no-parent-swipe aria-label="Connected nodes sections">
       <button
+        type="button"
         @click="nodesContainerTab = 'trusted'"
-        class="px-4 py-2 text-sm font-medium rounded-t-lg transition-colors"
-        :class="nodesContainerTab === 'trusted' ? 'bg-white/10 text-white' : 'text-white/60 hover:text-white/80 hover:bg-white/5'"
+        class="mode-switcher-btn connected-node-tab"
+        :class="{ 'mode-switcher-btn-active': nodesContainerTab === 'trusted' }"
+        :aria-pressed="nodesContainerTab === 'trusted'"
       >
         {{ t('web5.trusted') }}
-        <span v-if="peers.length > 0" class="ml-1.5 text-xs text-white/50">({{ peers.length }})</span>
+        <span v-if="peers.length > 0" class="connected-node-count">{{ peers.length }}</span>
       </button>
       <button
+        type="button"
         @click="nodesContainerTab = 'observers'"
-        class="px-4 py-2 text-sm font-medium rounded-t-lg transition-colors"
-        :class="nodesContainerTab === 'observers' ? 'bg-white/10 text-white' : 'text-white/60 hover:text-white/80 hover:bg-white/5'"
+        class="mode-switcher-btn connected-node-tab"
+        :class="{ 'mode-switcher-btn-active': nodesContainerTab === 'observers' }"
+        :aria-pressed="nodesContainerTab === 'observers'"
       >
         {{ t('web5.observers') }}
-        <span v-if="observers.length > 0" class="ml-1.5 text-xs text-white/50">({{ observers.length }})</span>
+        <span v-if="observers.length > 0" class="connected-node-count">{{ observers.length }}</span>
       </button>
       <button
+        type="button"
         @click="switchToRequestsTab"
-        class="px-4 py-2 text-sm font-medium rounded-t-lg transition-colors flex items-center gap-1.5"
-        :class="nodesContainerTab === 'requests' ? 'bg-white/10 text-white' : 'text-white/60 hover:text-white/80 hover:bg-white/5'"
+        class="mode-switcher-btn connected-node-tab"
+        :class="{ 'mode-switcher-btn-active': nodesContainerTab === 'requests' }"
+        :aria-pressed="nodesContainerTab === 'requests'"
       >
         {{ t('web5.requests') }}
-        <span v-if="requestCount > 0" class="ml-1.5 text-xs text-orange-400">({{ requestCount }})</span>
-        <span v-if="requestCount > 0" class="w-2 h-2 rounded-full bg-orange-500 animate-pulse"></span>
+        <span v-if="requestCount > 0" class="connected-node-count">{{ requestCount }}</span>
       </button>
     </div>
 
@@ -231,8 +236,8 @@
 <script setup lang="ts">
 import { vScrollFade } from '@/directives/scrollFade'
 import Web5CardIcon from './Web5CardIcon.vue'
-import { ref, computed, onMounted, onUnmounted } from 'vue'
-import { useRouter } from 'vue-router'
+import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue'
+import { useRouter, onBeforeRouteLeave } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { rpcClient } from '@/api/rpc-client'
 import { useMessageToast } from '@/composables/useMessageToast'
@@ -294,8 +299,26 @@ const peerReachableLocal = ref<Record<string, ReachabilitySample>>(cached.peerRe
 const now = ref(Date.now())
 let ageTimer: ReturnType<typeof setInterval> | undefined
 let peerGeneration = 0
-onMounted(() => { ageTimer = setInterval(() => { now.value = Date.now() }, 15_000) })
-onUnmounted(() => { clearInterval(ageTimer); peerGeneration++ })
+let peerProbes: AbortController | undefined
+function startAgeTimer() {
+  clearInterval(ageTimer)
+  now.value = Date.now()
+  ageTimer = setInterval(() => { now.value = Date.now() }, 15_000)
+}
+function stopPeerRefresh() {
+  peerGeneration++
+  peerProbes?.abort()
+  peerProbes = undefined
+  loadingPeers.value = false
+  clearInterval(ageTimer)
+}
+onMounted(startAgeTimer)
+onActivated(startAgeTimer)
+// Leave guards run before the next route's lazy import. Cancelling only on
+// deactivation would leave probes occupying HTTP connections while it loads.
+onBeforeRouteLeave(stopPeerRefresh)
+onDeactivated(stopPeerRefresh)
+onUnmounted(stopPeerRefresh)
 function availability(peer: Peer) { return nodeAvailability(peerReachableLocal.value[peer.onion], now.value) }
 function availabilityText(peer: Peer) {
   const status = availability(peer)
@@ -376,6 +399,9 @@ function persistCache() {
 }
 async function loadPeers() {
   if (loadingPeers.value) return
+  peerProbes?.abort()
+  const probes = new AbortController()
+  peerProbes = probes
   const generation = ++peerGeneration
   loadingPeers.value = true
   peersError.value = ''
@@ -411,7 +437,7 @@ async function loadPeers() {
     while (pending.length && generation === peerGeneration) {
       const peer = pending.shift()!
       let reachable: boolean | null = null
-      try { reachable = (await rpcClient.checkPeerReachable(peer.onion)).reachable } catch { /* unknown */ }
+      try { reachable = (await rpcClient.checkPeerReachable(peer.onion, probes.signal)).reachable } catch { /* unknown */ }
       if (generation !== peerGeneration) return
       now.value = Date.now()
       peerReachableLocal.value[peer.onion] = {
@@ -505,3 +531,38 @@ async function rejectRequest(requestId: string) {
 
 defineExpose({ loadPeers, loadReceivedMessages, loadConnectionRequests, peers, observers })
 </script>
+
+<style scoped>
+.connected-node-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  width: 100%;
+  overscroll-behavior-x: contain;
+}
+.connected-node-tab {
+  position: relative;
+  min-width: 0;
+  min-height: 2.5rem;
+  padding: 0.6rem 0.35rem;
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+.connected-node-count {
+  position: absolute;
+  top: -0.25rem;
+  right: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1rem;
+  height: 1rem;
+  padding: 0 0.2rem;
+  border-radius: 999px;
+  background: #292929;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  color: rgba(255, 255, 255, 0.9);
+  font-size: 0.625rem;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+</style>

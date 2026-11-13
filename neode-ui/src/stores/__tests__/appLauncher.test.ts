@@ -125,12 +125,6 @@ describe('legacy overlay native signer lifecycle', () => {
 describe('useAppLauncherStore', () => {
   const credentialCapability = 'fixture-one-use-capability'
 
-  function mockCredentialSuccess(response: Record<string, unknown>) {
-    mockRpcCall
-      .mockResolvedValueOnce({ capability: credentialCapability, expires_in_ms: 30_000 })
-      .mockResolvedValueOnce(response)
-  }
-
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.clearAllMocks()
@@ -159,12 +153,12 @@ describe('useAppLauncherStore', () => {
     } } } } })
     useAppStore().data = { 'package-data': { [id]: { state: 'running', 'ui-ready': true, manifest: { id, version: '1' } } } } as never
     const launcher = useAppLauncherStore()
-    launcher.openSession(id, { skipCredentialPrompt: true })
+    launcher.openSession(id, { })
     expect(launcher.mediaAppId).toBe(id)
     launcher.closePanel()
     expect(launcher.panelAppId).toBeNull()
     expect(launcher.mediaAppId).toBe(id)
-    launcher.openSession(id, { skipCredentialPrompt: true })
+    launcher.openSession(id, { })
     expect(launcher.panelAppId).toBe(id)
     expect(launcher.mediaAppId).toBe(id)
     expect(launcher.mediaIsVideo).toBe(true)
@@ -173,11 +167,11 @@ describe('useAppLauncherStore', () => {
     // Return/close UI remains identifiable even after capability revocation;
     // retaining the frame is not a new grant of native or capture permissions.
     expect(launcher.mediaIsVideo).toBe(true)
-    launcher.openSession(id, { skipCredentialPrompt: true })
+    launcher.openSession(id, { })
     expect(launcher.panelAppId).toBe(id)
     expect(launcher.mediaAppId).toBe(id)
     launcher.closePanel(); launcher.mediaAppId = null
-    launcher.openSession(id, { skipCredentialPrompt: true, basicFrameOnly: true })
+    launcher.openSession(id, { basicFrameOnly: true })
     expect(launcher.mediaAppId).toBeNull()
   })
 
@@ -187,14 +181,14 @@ describe('useAppLauncherStore', () => {
     const app = useAppStore()
     app.data = {'package-data':{}} as never
     const launcher = useAppLauncherStore()
-    launcher.openSession(id, {skipCredentialPrompt:true})
+    launcher.openSession(id, {})
     expect(launcher.panelAppId).toBe(id)
     const generation = launcher.mediaSessionGeneration(id)
     expect(launcher.mediaAppId).toBeNull()
     app.data = {'package-data':{[id]:{state:'running','ui-ready':true,manifest:{id,version:'1'}}}} as never
     if (state === 'closed' || state === 'reopened') launcher.closePanel()
-    if (state === 'superseded') launcher.openSession('mempool', {skipCredentialPrompt:true})
-    if (state === 'reopened') { launcher.openSession(id, {skipCredentialPrompt:true}); launcher.mediaAppId=null }
+    if (state === 'superseded') launcher.openSession('mempool', {})
+    if (state === 'reopened') { launcher.openSession(id, {}); launcher.mediaAppId=null }
     expect(launcher.retainMediaSession(id,'1',generation)).toBe(state === 'active')
     expect(launcher.mediaAppId).toBe(state === 'active' ? id : null)
     if (state === 'active') {
@@ -287,37 +281,14 @@ describe('useAppLauncherStore', () => {
       delete (window as any).ArchipelagoNative
     })
 
-    it('shows server-provided credentials before handing an app to the native WebView', async () => {
-      mockCredentialSuccess({
-        title: 'Managed credentials',
-        credentials: [{ label: 'Password', value: 'synthetic-managed-value', sensitive: true }],
-      })
+    it('opens File Browser in the native WebView without revealing credentials', () => {
       const store = useAppLauncherStore()
       store.openSession('filebrowser')
-      await vi.waitFor(() => expect(store.credentialPrompt.loading).toBe(false))
       expect(store.credentialPrompt.show).toBe(true)
       expect(openInApp).not.toHaveBeenCalled()
       store.continueCredentialLaunch()
       expect(openInApp).toHaveBeenCalledWith(expect.stringContaining(':8083'))
-      expect(store.panelAppId).toBeNull()
-      expect(store.isOpen).toBe(false)
-      expect(mockWindowOpen).not.toHaveBeenCalled()
-      expect(mockRpcCall).toHaveBeenNthCalledWith(1, {
-        method: 'package.credentials-authorize',
-        params: { app_id: 'filebrowser' },
-        timeout: 5000,
-        maxRetries: 1,
-        dedup: false,
-        signal: undefined,
-      })
-      expect(mockRpcCall).toHaveBeenNthCalledWith(2, {
-        method: 'package.credentials',
-        params: { app_id: 'filebrowser', capability: credentialCapability },
-        timeout: 5000,
-        maxRetries: 1,
-        dedup: false,
-        signal: undefined,
-      })
+      expect(mockRpcCall).not.toHaveBeenCalled()
     })
 
     it('openSession carries deep-link paths into the WebView URL', () => {
@@ -327,14 +298,11 @@ describe('useAppLauncherStore', () => {
       expect(store.panelAppId).toBeNull()
     })
 
-    it('opens GitWorkshop in the companion native WebView, never a dashboard iframe', () => {
+    it.each(['archipelago-source', 'blossom', 'gashboard', 'indeedhub', 'podsteadr'])('keeps %s in the existing native app overlay until signer UX parity is qualified', (appId) => {
       const store = useAppLauncherStore()
-      store.openSession('archipelago-source')
-      expect(openInApp).toHaveBeenCalledWith(
-        'http://192.0.2.10/app/archipelago-source/npub1w3sqdkrhn0gyuvsex32effzgnfpyde6qrrc4u467flg5e9txh4wsfn5vjg/relay.ngit.dev/archy',
-      )
+      store.openSession(appId)
+      expect(openInApp).toHaveBeenCalledTimes(1)
       expect(store.panelAppId).toBeNull()
-      expect(store.isOpen).toBe(false)
     })
 
     it('open() never falls through to the iframe overlay', () => {
@@ -350,98 +318,112 @@ describe('useAppLauncherStore', () => {
 
     // Port 8083 maps to /app/filebrowser/ — should route to session
     store.open({ url: 'http://192.0.2.10:8083', title: 'FileBrowser' })
-    await vi.waitFor(() => expect(store.credentialPrompt.loading).toBe(false))
-    expect(store.credentialPrompt.show).toBe(false)
-    expect(store.credentialPrompt.credentials).toEqual([])
 
     // Default panel mode: sets panelAppId, doesn't open overlay
     expect(store.isOpen).toBe(false)
+    expect(store.credentialPrompt.show).toBe(true)
+    expect(mockRpcCall).not.toHaveBeenCalled()
+    store.continueCredentialLaunch()
     expect(store.panelAppId).toBe('filebrowser')
     expect(mockWindowOpen).not.toHaveBeenCalled()
   })
 
-  it('shows DATUM generated credentials before opening its embedded UI', async () => {
-    mockCredentialSuccess({
-      title: 'DATUM Gateway login',
-      credentials: [{ label: 'Password', value: 'fixture-only-password', sensitive: true }],
-    })
+  it.each(['gitea', 'archipelago-source', 'indeedhub', 'mempool'])('opens %s without credential authorization', (id) => {
     const store = useAppLauncherStore()
-    store.openSession('datum')
-    await vi.waitFor(() => expect(store.credentialPrompt.loading).toBe(false))
-    expect(store.credentialPrompt.show).toBe(true)
-    expect(store.credentialPrompt.credentials[0]?.value).toBe('fixture-only-password')
+    store.openSession(id)
+    expect(mockRpcCall).not.toHaveBeenCalled()
+    expect(store.panelAppId === id || mockWindowOpen.mock.calls.length > 0).toBe(true)
+  })
+
+  it.each(['filebrowser', 'datum', 'photoprism', 'portainer'])('preserves the %s login interstitial without fetching credentials', id => {
+    const store = useAppLauncherStore()
+    store.openSession(id, { path: '/fixture-path' })
+    expect(store.credentialPrompt).toMatchObject({ show: true, appId: id })
     expect(store.panelAppId).toBeNull()
     expect(mockWindowOpen).not.toHaveBeenCalled()
+    expect(mockRpcCall).not.toHaveBeenCalled()
     store.continueCredentialLaunch()
-    expect(store.panelAppId).toBe('datum')
-    expect(mockRpcCall).toHaveBeenNthCalledWith(1, expect.objectContaining({
-      method: 'package.credentials-authorize', params: { app_id: 'datum' },
-    }))
-    expect(mockRpcCall).toHaveBeenNthCalledWith(2, expect.objectContaining({
-      method: 'package.credentials', params: { app_id: 'datum', capability: credentialCapability },
-    }))
+    expect(store.credentialPrompt.show).toBe(false)
+    expect(store.panelAppId === id || mockWindowOpen.mock.calls.length > 0).toBe(true)
+    expect(mockRpcCall).not.toHaveBeenCalled()
   })
 
-  it('gates a Home-style Portainer launch until its first-run token is shown', async () => {
-    mockCredentialSuccess({
-      title: 'Portainer first-run token',
-      description: 'Use this token to create the administrator account.',
-      credentials: [{ label: 'Token', value: 'test-token', sensitive: true }],
-    })
+  it('does not launch when app readiness is lost while the login interstitial is open', () => {
     const store = useAppLauncherStore()
-
-    store.openSession('portainer')
-    await vi.waitFor(() => expect(store.credentialPrompt.loading).toBe(false))
-
-    expect(store.credentialPrompt.show).toBe(true)
-    expect(store.credentialPrompt.credentials[0]?.value).toBe('test-token')
-    expect(mockWindowOpen).not.toHaveBeenCalled()
-
-    store.continueCredentialLaunch()
-    expect(mockWindowOpen).toHaveBeenCalledWith(
-      expect.stringContaining(':9000'),
-      '_blank',
-      'noopener,noreferrer',
-    )
-    expect(mockRpcCall).toHaveBeenNthCalledWith(1, expect.objectContaining({
-      method: 'package.credentials-authorize', params: { app_id: 'portainer' },
-    }))
-    expect(mockRpcCall).toHaveBeenNthCalledWith(2, expect.objectContaining({
-      method: 'package.credentials', params: { app_id: 'portainer', capability: credentialCapability },
-    }))
-  })
-
-  it('continues File Browser without a prompt when credential mint is refused', async () => {
-    mockRpcCall.mockRejectedValueOnce(new Error('Credential mint refused'))
-    const store = useAppLauncherStore()
-
+    const app = useAppStore()
+    app.data = { 'package-data': { filebrowser: { state: 'running', 'ui-ready': true, manifest: { id: 'filebrowser', title: 'File Browser' } } } } as never
     store.openSession('filebrowser')
-    await vi.waitFor(() => expect(store.credentialPrompt.loading).toBe(false))
-
+    expect(store.credentialPrompt.show).toBe(true)
+    app.data = { 'package-data': { filebrowser: { state: 'running', 'ui-ready': false, manifest: { id: 'filebrowser', title: 'File Browser' } } } } as never
+    store.continueCredentialLaunch()
     expect(store.credentialPrompt.show).toBe(false)
-    expect(store.credentialPrompt.credentials).toEqual([])
-    expect(store.panelAppId).toBe('filebrowser')
-    expect(mockRpcCall).toHaveBeenCalledTimes(1)
-    expect(mockRpcCall).toHaveBeenCalledWith(expect.objectContaining({
-      method: 'package.credentials-authorize', params: { app_id: 'filebrowser' },
-    }))
+    expect(store.panelAppId).toBeNull()
+    expect(mockWindowOpen).not.toHaveBeenCalled()
+    expect(mockRpcCall).not.toHaveBeenCalled()
   })
 
-  it('continues Portainer without a prompt when credential redemption is refused', async () => {
-    mockRpcCall
-      .mockResolvedValueOnce({ capability: credentialCapability, expires_in_ms: 30_000 })
-      .mockRejectedValueOnce(new Error('Credential redemption refused'))
+  it.each(['cancel', 'close-panel', 'close', 'another-app'])('discards a pending credential launch after %s', action => {
     const store = useAppLauncherStore()
-
-    store.openSession('portainer')
-    await vi.waitFor(() => expect(store.credentialPrompt.loading).toBe(false))
-
+    store.openSession('filebrowser')
+    if (action === 'cancel') store.cancelCredentialLaunch()
+    if (action === 'close-panel') store.closePanel()
+    if (action === 'close') store.close()
+    if (action === 'another-app') store.openSession('mempool')
     expect(store.credentialPrompt.show).toBe(false)
-    expect(store.credentialPrompt.credentials).toEqual([])
-    expect(mockWindowOpen).toHaveBeenCalledWith(expect.stringContaining(':9000'), '_blank', 'noopener,noreferrer')
-    expect(mockRpcCall).toHaveBeenNthCalledWith(2, expect.objectContaining({
-      method: 'package.credentials', params: { app_id: 'portainer', capability: credentialCapability },
-    }))
+    store.continueCredentialLaunch()
+    expect(store.panelAppId).toBe(action === 'another-app' ? 'mempool' : null)
+    expect(mockRpcCall).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { id: 'portainer', url: 'http://localhost:9000/#!/2/docker/containers?search=a%2Fb', expected: 'http://192.0.2.10:9000/#!/2/docker/containers?search=a%2Fb', explicit: true },
+    { id: 'photoprism', url: 'http://localhost:2342/library/browse?q=cat%20dog#album', expected: 'http://192.0.2.10:2342/library/browse?q=cat%20dog#album', explicit: false },
+    { id: 'filebrowser', url: 'http://192.0.2.10:8083/files/docs?sort=asc#selected', expected: 'http://192.0.2.10:8083/files/docs?sort=asc#selected', explicit: true },
+  ])('preserves the exact $id desktop tab URL through optional login details', ({ id, url, expected, explicit }) => {
+    const store = useAppLauncherStore()
+    store.open({ url, title: id, openInNewTab: explicit })
+    expect(store.credentialPrompt).toMatchObject({ show: true, appId: id })
+    expect(mockWindowOpen).not.toHaveBeenCalled()
+    expect(mockRpcCall).not.toHaveBeenCalled()
+    store.continueCredentialLaunch()
+    // No await: the Continue gesture must open the tab synchronously.
+    expect(mockWindowOpen).toHaveBeenCalledExactlyOnceWith(expected, '_blank', 'noopener,noreferrer')
+    expect(store.credentialPrompt.show).toBe(false)
+    expect(store.panelAppId).toBeNull()
+    expect(mockRpcCall).not.toHaveBeenCalled()
+  })
+
+  it.each(['cancel', 'readiness-lost'])('does not open an interstitial desktop tab after %s', action => {
+    const store = useAppLauncherStore()
+    store.open({ url: 'http://192.0.2.10:9000/#!/settings', title: 'Portainer', openInNewTab: true })
+    expect(store.credentialPrompt.show).toBe(true)
+    if (action === 'cancel') store.cancelCredentialLaunch()
+    else useAppStore().data = { 'package-data': { portainer: { state: 'running', 'ui-ready': false, manifest: { id: 'portainer', title: 'Portainer' } } } } as never
+    store.continueCredentialLaunch()
+    expect(mockWindowOpen).not.toHaveBeenCalled()
+    expect(mockRpcCall).not.toHaveBeenCalled()
+    expect(store.credentialPrompt.show).toBe(false)
+  })
+
+  it('does not add a login interstitial to an explicit Nostr app tab', () => {
+    const store = useAppLauncherStore()
+    const url = 'http://192.0.2.10/app/archipelago-source/project?ref=beta#changes'
+    store.open({ url, title: 'GitWorkshop', openInNewTab: true })
+    expect(store.credentialPrompt.show).toBe(false)
+    expect(mockWindowOpen).toHaveBeenCalledExactlyOnceWith(url, '_blank', 'noopener,noreferrer')
+    expect(mockRpcCall).not.toHaveBeenCalled()
+  })
+
+  it('retains a mobile iframe launch despite the desktop tab hint', () => {
+    Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true })
+    const store = useAppLauncherStore()
+    store.open({ url: 'http://192.0.2.10:8083/files/docs?sort=asc#selected', title: 'File Browser', openInNewTab: true })
+    expect(store.credentialPrompt.show).toBe(true)
+    store.continueCredentialLaunch()
+    expect(store.panelAppId).toBe('filebrowser')
+    expect(store.panelPath).toBe('/files/docs?sort=asc#selected')
+    expect(mockWindowOpen).not.toHaveBeenCalled()
+    expect(mockRpcCall).not.toHaveBeenCalled()
   })
 
   it('uses the store-driven panel on mobile (no route change, no background swap)', () => {
@@ -729,12 +711,12 @@ describe('useAppLauncherStore', () => {
     const store = useAppLauncherStore()
 
     store.open({ url: 'http://192.0.2.10:8083', title: 'FileBrowser' })
-    await vi.waitFor(() => expect(store.credentialPrompt.loading).toBe(false))
-    expect(store.credentialPrompt.show).toBe(false)
-    expect(store.credentialPrompt.credentials).toEqual([])
 
     // Known port — routes to session (panel mode by default)
     expect(store.isOpen).toBe(false)
+    expect(store.credentialPrompt.show).toBe(true)
+    expect(mockRpcCall).not.toHaveBeenCalled()
+    store.continueCredentialLaunch()
     expect(store.panelAppId).toBe('filebrowser')
   })
 

@@ -330,6 +330,7 @@ mod tests {
                 exit_code: None,
                 started_at: None,
                 image: "test".into(),
+                image_id: None,
                 created: "now".into(),
                 ports: vec![],
                 lan_address: None,

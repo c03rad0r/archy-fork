@@ -1,3 +1,4 @@
+import { verifyEvent, type Event } from 'nostr-tools'
 import type { Ref, ShallowRef } from 'vue'
 import { rpcClient } from '@/api/rpc-client'
 import { secureUuid } from '@/utils/secureUuid'
@@ -53,7 +54,7 @@ export function useMasterRegistrationBridge(context:{appId:()=>string;appUrl:()=
   }
   function cancel() {if(pending)reply(pending,undefined,'Preparation was not confirmed. Recover the same original request.');pending=null;epoch++;ui.request.value=null;ui.phase.value='select'}
   async function handle(event:MessageEvent):Promise<boolean> {
-    if(typeof event.data?.action!=='string'||!event.data.action.startsWith('master-'))return false
+    if(typeof event.data?.action!=='string'||!event.data.action.startsWith('master-')&&event.data.action!=='metered-prepare')return false
     if(event.source!==context.frameWindow()||context.appId()!=='indeedhub'||event.origin!==new URL(context.appUrl(),location.origin).origin)return true
     const data=event.data,p={source:event.source as Window,origin:event.origin,id:data.id,epoch} as Pending
     let acquired=false
@@ -61,17 +62,33 @@ export function useMasterRegistrationBridge(context:{appId:()=>string;appUrl:()=
       if(typeof data.id!=='string'||!/^[0-9a-f-]{36}$/.test(data.id)||JSON.stringify(data).length>32768)return true
       if(legacyBusy()||validating)throw new Error('Finish the current native confirmation first.')
       validating=true;acquired=true
+      if(data.action==='metered-prepare') {
+        if(pending)throw new Error('Finish the original master preparation first.')
+        const operation=structuredClone(data.operation) as {binding:MasterBinding;policy:Record<string,unknown>}
+        const binding=operation?.binding,policy=operation?.policy
+        const installation=await installed(p.origin)
+        if(!current(p))return true
+        if(!binding||![2,3].includes(binding.version)||binding.appAudience!==installation.appAudience||binding.nodeDid!==installation.nodeDid||
+          (binding.version===3&&!installation.masterProofVersions?.includes(3))||!policy||Object.keys(operation).sort().join(',')!=='binding,policy')throw new Error('Metered preparation does not match this installation.')
+        const signed=JSON.parse(JSON.stringify(data.producerEvent)) as Event
+        const now=Math.floor(Date.now()/1000)
+        if(!signed||signed.kind!==27241||signed.pubkey!==binding.producer||!verifyEvent(signed)||signed.created_at>now+30||signed.created_at+300<now||
+          !exact(signed.tags,[['d','archipelago.media-stream.approval.v1']])||
+          !exact(JSON.parse(signed.content),{domain:'archipelago.media-stream.approval.v1',action:'Prepare this exact film and metered rate',binding,policy}))throw new Error('Sign the exact original film and metered rate before preparing.')
+        const result=await rpcClient.call({method:'media.stream.prepare',params:{binding,policy,producer_event:signed},timeout:600000})
+        reply(p,result);return true
+      }
       if(data.action==='master-capabilities'){
         const context=await installed(p.origin);reply(p,{protocol:'app-master-admission-v2',proofVersions:context.masterProofVersions??[2]});return true
       }
       if(data.action==='master-resolve') {
         if(pending)throw new Error('Finish the original master preparation first.')
         await installed(p.origin)
-        const result=await rpcClient.call({method:'media.master.resolve',params:{ownerId:data.ownerId,producer:data.producer,asset:data.asset},timeout:600000})
+        const result=await rpcClient.call({method:'media.master.resolve',params:{ownerId:data.ownerId,producer:data.producer,asset:data.asset,...(data.fastReview===true?{fastReview:true}:{})},timeout:600000})
         reply(p,result);return true
       }
       const op=structuredClone(data.operation) as MasterOperation
-      if(!op?.intent||op.intent.version!==1||![2,3].includes(op.binding?.version)||op.binding.producer!==op.intent.producer||op.binding.asset.projectId!==op.intent.projectId||!exact(op.paymentMethods,['cashu']))throw new Error('Invalid exact master approval.')
+      if(!op?.intent||op.intent.version!==1||![2,3].includes(op.binding?.version)||op.binding.producer!==op.intent.producer||op.binding.asset.projectId!==op.intent.projectId||!Array.isArray(op.paymentMethods)||!op.paymentMethods.length||op.paymentMethods.length>3||op.paymentMethods.some((method,i)=>!['cashu','lightning','onchain'].includes(method)||(i>0&&op.paymentMethods[i-1]!>=method)))throw new Error('Invalid exact master approval.')
       p.operation=op;p.resolution=data.action==='master-recover'||data.action==='master-recover-submit'
       await installed(p.origin,op);if(!current(p))return true
       if(data.action==='master-complete') {
@@ -85,7 +102,7 @@ export function useMasterRegistrationBridge(context:{appId:()=>string;appUrl:()=
         if(!old&&!p.resolution) {
           if(op.intent.expiresAt<=Math.floor(Date.now()/1000))throw new Error('Original approval expired. Recover or retire it.')
           const result=await rpcClient.call<{binding:MasterBinding;paymentMethods:string[]}>({method:'media.master.resolve',params:{ownerId:op.binding.ownerId,producer:op.binding.producer,asset:op.binding.asset},timeout:600000})
-          if(!exact(result.binding,op.binding)||!exact(result.paymentMethods,op.paymentMethods))throw new Error('Master or receiving methods changed. Return to review.')
+          if(!exact(result.binding,op.binding)||!op.paymentMethods.every(method=>result.paymentMethods.includes(method)))throw new Error('Master or receiving methods changed. Return to review.')
         }
         if(!current(p))return true
         pending=p;p.saved=old??undefined;ui.request.value={intent:op.intent,masterOperation:op,resolution:p.resolution};ui.error.value=''

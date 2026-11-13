@@ -5,7 +5,7 @@ import SourceLibraries from '../SourceLibraries.vue'
 import { useCloudSourcesStore } from '@/stores/cloudSources'
 import { cloudSources, type SourceIdentity, type SourceItem } from '@/api/cloud-sources'
 import { sourceFile, sourceSharePath } from '@/api/source-files'
-vi.mock('@/api/cloud-sources', () => ({ cloudSources: { list: vi.fn(), browse: vi.fn(), connect: vi.fn(), disconnect: vi.fn(), stream: vi.fn(), release: vi.fn() } }))
+vi.mock('@/api/cloud-sources', () => ({ cloudSources: { list: vi.fn(), discover: vi.fn(), browse: vi.fn(), connect: vi.fn(), disconnect: vi.fn(), stream: vi.fn(), release: vi.fn() } }))
 const a: SourceIdentity = { connection_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', kind: 'nextcloud', installation: 'synthetic-install', account_id: 'alice' }
 const b: SourceIdentity = { ...a, kind: 'immich', connection_id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', account_id: 'bob' }
 const configured = (identity: SourceIdentity) => ({ connection_id: identity.connection_id, identity, error: null })
@@ -55,6 +55,23 @@ describe('connected apps and unified files', () => {
     const store = useCloudSourcesStore(); await store.refresh()
     expect(store.errors[a.connection_id]).toBe('App unavailable')
     expect(store.files.map(file => file.source.connection_id)).toEqual([b.connection_id])
+  })
+  it('shows a saved connection health issue and keeps reconnect open for advanced setup', async () => {
+    const issue = { kind: 'immich' as const, connection_id: b.connection_id, message: 'Could not verify the saved app connection. Try again; if this persists, use advanced setup to reconnect the same account. Your saved connection and files are preserved.' }
+    const other = { ...b, connection_id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' }
+    vi.mocked(cloudSources.list).mockResolvedValue({ sources: [configured(b), configured(other)], setup_issues: [issue] })
+    vi.mocked(cloudSources.discover).mockResolvedValue({ sources: [configured(b), configured(other)], setup_issues: [issue] })
+    const wrapper = render(); await flushPromises()
+    expect(wrapper.findAll('[data-connected-app]')[0]!.text()).toContain('Could not verify')
+    expect(wrapper.findAll('[data-connected-app]')[0]!.find('.text-red-400').text()).toContain('Could not verify')
+    expect(wrapper.findAll('[data-connected-app]')[1]!.text()).toContain('Connected')
+    await wrapper.findAll('button').find(button => button.text() === 'Connect an app')!.trigger('click')
+    await wrapper.get('[aria-label="App"]').setValue('immich')
+    await wrapper.get('form').trigger('submit'); await flushPromises()
+    expect(cloudSources.discover).toHaveBeenCalledWith('immich', expect.any(AbortSignal))
+    expect(wrapper.get('[role="dialog"]').text()).toContain('Could not verify')
+    expect(cloudSources.connect).not.toHaveBeenCalled()
+    wrapper.unmount()
   })
   it('discards late results after disconnect and reset', async () => {
     const late = deferred<{ items: SourceItem[]; next_page: null }>()

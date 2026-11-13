@@ -3,14 +3,14 @@
 Working backlog of forward-looking items not yet scoped into a dedicated plan
 doc. See [`ROADMAP.md`](ROADMAP.md) for the curated, public-facing direction.
 
-## NPM certificate release blocker — reported 2026-10-01
+## NPM certificate follow-up — reported 2026-10-01
 
 - [ ] **NPM first certificate and renewal must work without manual repair.**
   Shorty's HTTP-01 404 exposed inconsistent active data/ACME paths between the
   manifest, legacy creation paths and host nginx bridge. Independent reviewer
-  acknowledged the handoff; separate release owner must acknowledge receipt,
-  implement data-safe migration and complete fresh-install, legacy-upgrade,
-  issuance/renewal, restart/reboot and OTA/ISO acceptance. See
+  acknowledged the handoff. The 1.8.22 acceptance record reports migration and
+  release checks; verify the remaining real renewal and legacy-upgrade evidence
+  before treating this historical report as an open release blocker. See
   [repair evidence and required release tests](npm-certificate-handoff-20261001.md).
   Do not equate the live challenge-route repair with a tested release fix.
 
@@ -23,67 +23,27 @@ doc. See [`ROADMAP.md`](ROADMAP.md) for the curated, public-facing direction.
   See [incident evidence and closure criteria](incident-framework-lnd-startup.md)
   and the repository `AGENTS.md` session-start instructions.
 
-## Next release after 1.8.21 — reported 2026-09-30
+## 1.8.22 release and unresolved follow-ups
 
-Release status and acceptance gates: [execution checklist](next-release-20260930.md).
+The 1.8.22 OTA and ISO were published; use the
+[acceptance record](release-1.8.22-acceptance.md) for shipped scope and limits.
+The pre-release checklist is historical and remains in Git history. In
+particular, its Gitea/Portainer, GitWorkshop/Nginx, app visibility and paid-file
+release gates are not current blockers merely because old notes say "pending."
 
-- [ ] **Release blocker: Gitea → Portainer repository integration.** Diagnose
-  smart-HTTP reachability from Portainer's actual request namespace, then provide
-  one declarative topology and idempotent migration for fresh installs and
-  existing nodes. Preserve gate/auth boundaries, operator configuration,
-  repository/key/database mounts and Portainer stacks. Cover install order,
-  lifecycle/reboot/update convergence, clone/push and source-branch/Compose-file
-  acceptance with a disposable integration setup. Ship in both OTA and ISO;
-  a healthy Gitea root page is insufficient. Operator supplied a private handover;
-  deployment addresses and credentials must not be committed.
-
-- [ ] **New X250: GitWorkshop failed at 70%; slow Nginx installation.** Missing
-  ISO build contexts restored on-node; package staging/smoke checks added.
-  GitWorkshop dependency audit refreshed and build/HTTP recovery verified;
-  Nginx was a slow successful image pull. Aggregate progress label corrected.
-  Include the validated repair in the next OTA/ISO. See lifecycle evidence.
-
-- [ ] **Angor indexer service in the app store**, requested after the other
-  current repair/review work (2026-09-30). Follow the repository's app-development
-  and packaging documentation; treat it as a headless service unless upstream
-  documentation establishes a UI. Verify Bitcoin/Mempool requirements, decide
-  whether an existing first-class relay meets Angor's requirements or a relay
-  must be packaged with the indexer, and use the Angor logo from angor.io for its
-  service icon. Official current deployment documentation located and reviewed: stock Mempool
-  plus an optional strfry relay. Both headless services and the dependency guard
-  are implemented; API outage/recovery and five relay lifecycle cycles passed.
-  Final candidate install/lifecycle checks and signed delivery remain pending.
-  Install on the development box; Bitcoin must finish syncing for indexed queries.
-
-- [ ] **App lifecycle: keep installed apps visible through restart and hard
-  refresh; gate embedded/browser launches on actual web and listener readiness.**
-  Source repair and scoped live acceptance passed; full release gate pending.
-  Includes durable inventory reconstruction,
-  concurrent inventory writes, stale scan/lifecycle updates, delayed HTTP startup,
-  and the app gate's post-install listener delay. See
-  [app lifecycle repair evidence](app-lifecycle-repair-20260930.md).
-
-- [x] Review and repair open paid-download PRs #161 and #162, refresh both
-  branches from main, run independent and combined isolated suites, and verify
-  rootless file permissions in disposable scratch storage. Combined result:
-  1,585 passed, zero failed, four existing tests ignored. See the
-  [review evidence and remaining acceptance work](pr-review-20260930.md).
-- [x] Integrate the reviewed PR branches into the next release and run funded
-  candidate acceptance, including Tor-only transport and payments with change.
-  Operator authorized completing the normal merge/closure workflow on
-  2026-09-30. Both PRs are now merged and closed through Gitea; integrate
-  local repair commits and sync git/ngit before release. The combined candidate
-  is deployed on both test endpoints. Funded Tor-only purchase with change,
-  confirmed refund, exact Files bytes and zero-cost repeat delivery passed.
-  The updated source still needs inclusion in signed OTA/ISO artifacts.
+- [ ] **Angor full-chain indexing:** The app-store service shipped in 1.8.22,
+  but real indexing still awaited development-node Bitcoin synchronization in
+  the acceptance record. Recheck current sync and indexing before closing.
 - [ ] Design durable recovery for an accepted payment whose response is lost.
   Preserve the truthful unconfirmed-refund warning and prevent automatic
   duplicate payment while that recovery work is outstanding.
-- [x] **ThinkPad X250 kiosk: Bitcoin version choices readable above pruning.**
-  Replaced the native popup with inline radio choices. Actual Chromium 152 kiosk
-  assertions and screenshot verify white-on-dark choices, selection changes and
-  layout above pruning controls. Focused component tests pass. Included in the
-  next-release source; published 1.8.21 artifacts remain unchanged.
+- [ ] **SSH over mesh acceptance:** Reconcile the implemented
+  `core/archipelago/src/fips/ssh_mesh.rs` with current UI/RPC state. On a real
+  phone and node, verify LAN and away-from-LAN connection, toggle-off refusal,
+  source-scope restriction, restart persistence and UI state after reload. The
+  original August handoff and its failure details remain in Git history at
+  `00888bda:docs/HANDOFF-2026-08-31-ssh-over-mesh.md`; do not infer a pass from
+  the existence of source code.
 
 ## 1.8.21 repair and release tasks — completed 2026-09-30
 

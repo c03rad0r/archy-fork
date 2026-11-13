@@ -2,7 +2,7 @@ import { rpcClient } from './rpc-client'
 
 export type SourceKind = 'immich' | 'nextcloud'
 export interface SourceIdentity { connection_id: string; kind: SourceKind; installation: string; account_id: string }
-export interface SourceSetupIssue { kind: SourceKind; message: string }
+export interface SourceSetupIssue { kind: SourceKind; connection_id?: string; message: string }
 export interface ConfiguredSource { connection_id: string; identity: SourceIdentity | null; error: string | null }
 export interface SourceItem {
   source: SourceIdentity; upstream_id: string; locator: string[] | null; name: string

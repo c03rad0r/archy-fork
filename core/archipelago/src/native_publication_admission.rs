@@ -307,7 +307,7 @@ fn canonical_receipt(
             && receipt.payment_methods.iter().any(|m| m == "lightning")
             && receipt.payment_methods.iter().all(|m| matches!(
                 m.as_str(),
-                "cashu" | "fedimint" | "lightning" | "lightning-cashu"
+                "cashu" | "fedimint" | "lightning" | "lightning-cashu" | "onchain"
             ))
             && receipt
                 .payment_methods

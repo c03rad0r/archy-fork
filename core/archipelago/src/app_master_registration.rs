@@ -72,7 +72,7 @@ impl BoundReceipt {
         Ok(())
     }
 }
-fn checked(op: &Operation, pin: &InstallationPin) -> Result<()> {
+fn checked_binding(op: &Operation, pin: &InstallationPin) -> Result<()> {
     op.binding.validate(pin)?;
     let i = &op.intent;
     let b = &op.binding;
@@ -88,8 +88,22 @@ fn checked(op: &Operation, pin: &InstallationPin) -> Result<()> {
             && b.node_did == i.node_did
             && b.producer == i.producer
             && b.asset.project_id == i.project_id
-            && op.payment_methods == vec!["cashu".to_owned()],
+            && !op.payment_methods.is_empty()
+            && op.payment_methods.len() <= 3
+            && op
+                .payment_methods
+                .iter()
+                .all(|method| matches!(method.as_str(), "cashu" | "lightning" | "onchain"))
+            && op.payment_methods.windows(2).all(|pair| pair[0] < pair[1]),
         "Master approval binding changed"
+    );
+    Ok(())
+}
+fn checked(op: &Operation, pin: &InstallationPin) -> Result<()> {
+    checked_binding(op, pin)?;
+    anyhow::ensure!(
+        !op.payment_methods.iter().any(|m| m == "onchain") || op.intent.price_sats >= 546,
+        "On-chain receiving requires at least 546 sats"
     );
     Ok(())
 }
@@ -187,6 +201,7 @@ pub(crate) async fn prepare(
         &op.binding.producer,
         &op.binding.asset,
         now,
+        false,
     )
     .await?;
     anyhow::ensure!(
@@ -204,6 +219,7 @@ pub(crate) async fn prepare(
         &op.binding.producer,
         &op.binding.asset,
         current,
+        false,
     )
     .await?;
     anyhow::ensure!(
@@ -238,6 +254,25 @@ pub(crate) fn resolve(
     now: u64,
     limits: &Limits<'_>,
 ) -> Result<serde_json::Value> {
+    let invalid_onchain_dust =
+        op.intent.price_sats < 546 && op.payment_methods.iter().any(|method| method == "onchain");
+    if invalid_onchain_dust {
+        // A previously signed, unconsumed underpriced operation cannot be
+        // prepared, but must be retireable after its exact intent expires.
+        // This path never resolves a source, creates a receipt or publishes.
+        checked_binding(op, pin)?;
+        anyhow::ensure!(
+            now >= op.intent.expires_at,
+            "Original preparation is still active"
+        );
+        let dir = operation_dir(data, op, limits)?;
+        anyhow::ensure!(
+            io::read_record::<BoundReceipt>(&dir, "receipt.json")?.is_none(),
+            "Invalid payment methods cannot complete a master"
+        );
+        let retirement = io::retire_unconsumed(data, identity, pin, &op.intent, now, limits)?;
+        return signed_retirement(&dir, identity, op, retirement);
+    }
     checked(op, pin)?;
     let dir = operation_dir(data, op, limits)?;
     if let Some(receipt) = io::read_record::<BoundReceipt>(&dir, "receipt.json")? {
@@ -276,22 +311,31 @@ pub(crate) fn resolve(
     }
     if outcome["phase"] == "retired" {
         let retirement: Retirement = serde_json::from_value(outcome["retirement"].clone())?;
-        let preimage = serde_json::to_vec(&serde_json::json!([
-            "archipelago.indeehub.app-master.retirement.v2",
-            op.binding.canonical()?,
-            String::from_utf8(retirement.preimage()?)?,
-            retirement.signature
-        ]))?;
-        let signed = serde_json::json!({"version":2,"binding":op.binding,"retirement":retirement,
-            "signature":hex::encode(identity.signing_key().sign(&preimage).to_bytes())});
-        if let Some(saved) = io::read_record::<serde_json::Value>(&dir, "retirement.json")? {
-            anyhow::ensure!(saved == signed, "Original retirement changed");
-        } else {
-            io::save_record(&dir, "retirement.json", &signed)?;
-        }
-        return Ok(serde_json::json!({"phase":"retired","retirement":signed}));
+        return signed_retirement(&dir, identity, op, retirement);
     }
     Ok(outcome)
+}
+
+fn signed_retirement(
+    dir: &File,
+    identity: &NodeIdentity,
+    op: &Operation,
+    retirement: Retirement,
+) -> Result<serde_json::Value> {
+    let preimage = serde_json::to_vec(&serde_json::json!([
+        "archipelago.indeehub.app-master.retirement.v2",
+        op.binding.canonical()?,
+        String::from_utf8(retirement.preimage()?)?,
+        retirement.signature
+    ]))?;
+    let signed = serde_json::json!({"version":2,"binding":op.binding,"retirement":retirement,
+        "signature":hex::encode(identity.signing_key().sign(&preimage).to_bytes())});
+    if let Some(saved) = io::read_record::<serde_json::Value>(dir, "retirement.json")? {
+        anyhow::ensure!(saved == signed, "Original retirement changed");
+    } else {
+        io::save_record(dir, "retirement.json", &signed)?;
+    }
+    Ok(serde_json::json!({"phase":"retired","retirement":signed}))
 }
 
 #[cfg(test)]
@@ -456,6 +500,134 @@ mod tests {
             }
         });
         (root, identity, pin, op, task)
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn receiving_methods_are_canonical_and_pending_selection_is_immutable() {
+        let (root, _identity, pin, mut op, task) = fixture(false, false).await;
+        op.payment_methods = vec!["lightning".into()];
+        checked(&op, &pin).unwrap();
+        let cancelled = AtomicBool::new(false);
+        let limits = Limits {
+            max_bytes: 1024,
+            cancelled: &cancelled,
+        };
+        drop(operation_dir(root.path(), &op, &limits).unwrap());
+        op.payment_methods = vec!["cashu".into(), "lightning".into()];
+        checked(&op, &pin).unwrap();
+        assert!(operation_dir(root.path(), &op, &limits).is_err());
+        for methods in [
+            vec![],
+            vec!["onchain"],
+            vec!["cashu", "cashu"],
+            vec!["lightning", "cashu"],
+        ] {
+            op.payment_methods = methods.into_iter().map(str::to_owned).collect();
+            assert!(checked(&op, &pin).is_err());
+        }
+        task.abort();
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn expired_underpriced_onchain_master_can_only_retire_if_unconsumed() {
+        let (root, identity, pin, mut op, task) = fixture(false, false).await;
+        op.intent.price_sats = 2;
+        op.payment_methods = vec!["cashu".into(), "lightning".into(), "onchain".into()];
+        let cancelled = AtomicBool::new(false);
+        let limits = Limits {
+            max_bytes: 1024,
+            cancelled: &cancelled,
+        };
+        assert!(checked_binding(&op, &pin).is_ok());
+        assert!(checked(&op, &pin).is_err());
+        assert!(prepare(
+            root.path(),
+            &identity,
+            &pin,
+            &op,
+            op.intent.created_at,
+            &limits
+        )
+        .await
+        .is_err());
+        assert!(resolve(
+            root.path(),
+            &identity,
+            &pin,
+            &op,
+            op.intent.created_at,
+            &limits
+        )
+        .is_err());
+        let retired = resolve(
+            root.path(),
+            &identity,
+            &pin,
+            &op,
+            op.intent.expires_at + 1,
+            &limits,
+        )
+        .unwrap();
+        assert_eq!(retired["phase"], "retired");
+        assert_eq!(
+            retired["retirement"]["binding"],
+            serde_json::to_value(&op.binding).unwrap()
+        );
+        assert_eq!(
+            retired,
+            resolve(
+                root.path(),
+                &identity,
+                &pin,
+                &op,
+                op.intent.expires_at + 2,
+                &limits
+            )
+            .unwrap()
+        );
+        let dir = root
+            .path()
+            .join("app-master-registrations")
+            .join(&op.intent.request_id);
+        assert!(!dir.join("receipt.json").exists());
+        assert!(dir.join("retirement.json").is_file());
+        let media = root
+            .path()
+            .join("media-registration")
+            .join(&op.intent.request_id);
+        assert!(!media.join("operation.json").exists());
+        assert!(!media.join("media").exists());
+        let mut changed = op.clone();
+        changed.payment_methods = vec!["cashu".into(), "onchain".into()];
+        assert!(resolve(
+            root.path(),
+            &identity,
+            &pin,
+            &changed,
+            changed.intent.expires_at + 2,
+            &limits
+        )
+        .is_err());
+        task.abort();
+
+        let (root, identity, pin, mut op, task) = fixture(false, false).await;
+        op.intent.price_sats = 2;
+        op.payment_methods = vec!["cashu".into(), "lightning".into(), "onchain".into()];
+        let media = root
+            .path()
+            .join("media-registration")
+            .join(&op.intent.request_id);
+        std::fs::create_dir_all(&media).unwrap();
+        std::fs::write(media.join("media"), b"retained partial media").unwrap();
+        assert!(resolve(
+            root.path(),
+            &identity,
+            &pin,
+            &op,
+            op.intent.expires_at + 1,
+            &limits
+        )
+        .is_err());
+        assert!(!media.join("retirement.json").exists());
+        task.abort();
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn exact_source_prepares_durable_bound_receipt_reopens_and_rejects_substitution() {

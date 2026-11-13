@@ -5,7 +5,7 @@
         v-if="store.isOpen"
         ref="containerRef"
         class="fixed inset-0 z-[2500] flex flex-col bg-black"
-        :class="controlsVisible ? '' : 'cursor-none'"
+        :class="[{ 'video-native-lightbox': isNativeUI() }, controlsVisible ? '' : 'cursor-none']"
         @mousemove="showControls"
         @touchstart.passive="showControls"
         @keydown="onKeydown"
@@ -13,11 +13,13 @@
         tabindex="0"
       >
         <!-- Video area -->
-        <div class="flex-1 min-h-0 relative flex items-center justify-center">
+        <div class="video-stage flex-1 min-h-0 relative flex items-center justify-center">
           <div
             ref="playerRef"
             class="w-full h-full"
           />
+
+          <p v-if="playerError" role="alert" class="absolute inset-x-4 top-4 text-center text-sm text-white/80">{{ playerError }}</p>
 
           <!-- Big center play/pause indicator (flashes on toggle) -->
           <Transition name="center-icon">
@@ -47,11 +49,11 @@
 
         <!-- Controls overlay — bottom bar -->
         <div
-          class="absolute bottom-0 left-0 right-0 transition-all duration-300 z-20"
+          class="video-controls absolute bottom-0 left-0 right-0 transition-all duration-300 z-20"
           :class="controlsVisible ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-4'"
         >
           <!-- Gradient fade above controls -->
-          <div class="h-24 bg-gradient-to-t from-black/80 to-transparent pointer-events-none" />
+          <div class="video-controls-fade h-24 bg-gradient-to-t from-black/80 to-transparent pointer-events-none" />
 
           <div class="path-glass-card !rounded-none px-4 py-3 space-y-2">
             <!-- Scrubber -->
@@ -70,9 +72,9 @@
             </div>
 
             <!-- Controls row -->
-            <div class="flex items-center gap-3">
+            <div class="video-controls-row flex items-center gap-3">
               <!-- Title -->
-              <div class="min-w-0 flex-1 max-w-[280px]">
+              <div class="video-title min-w-0 flex-1 max-w-[280px]">
                 <p class="text-sm font-semibold truncate text-white/90">{{ store.title }}</p>
                 <p class="text-xs truncate text-white/40">Free Documentary</p>
               </div>
@@ -172,7 +174,7 @@
 </template>
 
 <script setup lang="ts">
-import { uiTeleportTarget } from '@aiui/app/runtime'
+import { isNativeUI, uiTeleportTarget } from '@aiui/app/runtime'
 
 import { ref, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { createYouTubeSandbox, type YouTubePlayer } from '@aiui/app/services/youtubeSandbox'
@@ -184,6 +186,7 @@ const containerRef = ref<HTMLElement | null>(null)
 const playerRef = ref<HTMLElement | null>(null)
 const scrubberRef = ref<HTMLElement | null>(null)
 
+const playerError = ref('')
 const isPlaying = ref(false)
 const isBuffering = ref(false)
 const currentTime = ref(0)
@@ -200,19 +203,59 @@ let centerIconTimer: ReturnType<typeof setTimeout> | null = null
 function extractYouTubeId(url: string): string | null {
   // Handle embed URLs: youtube.com/embed/VIDEO_ID
   const embedMatch = url.match(/\/embed\/([a-zA-Z0-9_-]{11})/)
-  if (embedMatch) return embedMatch[1]
+  if (embedMatch) return embedMatch[1] ?? null
   // Handle watch URLs: youtube.com/watch?v=VIDEO_ID
   const watchMatch = url.match(/[?&]v=([a-zA-Z0-9_-]{11})/)
-  if (watchMatch) return watchMatch[1]
+  if (watchMatch) return watchMatch[1] ?? null
   // Handle youtu.be/VIDEO_ID
   const shortMatch = url.match(/youtu\.be\/([a-zA-Z0-9_-]{11})/)
-  if (shortMatch) return shortMatch[1]
+  if (shortMatch) return shortMatch[1] ?? null
   return null
 }
 
-async function initPlayer(url: string) {
-  const videoId = extractYouTubeId(url)
-  if (!videoId || !playerRef.value) return
+function initPlayer(url: string) {
+  if (!playerRef.value) return
+  let source: URL
+  try { source = new URL(url, window.location.origin) } catch { playerError.value = 'This video source is not supported.'; return }
+  if (!['http:', 'https:'].includes(source.protocol) || source.username || source.password) {
+    playerError.value = 'This video source is not supported.'
+    return
+  }
+  if (source.origin === window.location.origin && (source.pathname.startsWith('/content/') || source.pathname.startsWith('/api/peer-content/'))) {
+    const video = document.createElement('video')
+    video.playsInline = true
+    video.preload = 'metadata'
+    video.className = 'w-full h-full object-contain'
+    video.style.cssText = 'width:100%;height:100%;object-fit:contain'
+    video.setAttribute('aria-label', store.title || 'Video')
+    let active = true
+    const listeners: [string, EventListener][] = []
+    const on = (name: string, handler: () => void) => { listeners.push([name, handler]); video.addEventListener(name, handler) }
+    const play = () => { void video.play().catch(() => { if (active) { isPlaying.value = false; isBuffering.value = false; controlsVisible.value = true } }) }
+    on('playing', () => { isPlaying.value = true; isBuffering.value = false; playerError.value = '' })
+    on('pause', () => { isPlaying.value = false })
+    on('waiting', () => { isBuffering.value = true })
+    on('canplay', () => { isBuffering.value = false })
+    on('ended', () => { isPlaying.value = false; isBuffering.value = false; controlsVisible.value = true })
+    on('error', () => { isPlaying.value = false; isBuffering.value = false; playerError.value = 'This video could not be loaded.'; controlsVisible.value = true })
+    ytPlayer = {
+      playVideo: play,
+      pauseVideo: () => video.pause(),
+      seekTo: seconds => { if (Number.isFinite(seconds)) video.currentTime = Math.max(0, Math.min(seconds, Number.isFinite(video.duration) ? video.duration : seconds)) },
+      getCurrentTime: () => Number.isFinite(video.currentTime) ? video.currentTime : 0,
+      getDuration: () => Number.isFinite(video.duration) ? video.duration : 0,
+      destroy: () => { active = false; for (const [name, listener] of listeners) video.removeEventListener(name, listener); video.pause(); video.removeAttribute('src'); video.load(); video.remove() },
+    }
+    video.src = source.href
+    playerRef.value.replaceChildren(video)
+    isBuffering.value = true
+    startPolling()
+    play()
+    return
+  }
+  const youtubeHost = ['youtube.com', 'www.youtube.com', 'm.youtube.com', 'youtube-nocookie.com', 'www.youtube-nocookie.com', 'youtu.be'].includes(source.hostname)
+  const videoId = youtubeHost ? extractYouTubeId(source.href) : null
+  if (!videoId) { playerError.value = 'This video source is not supported.'; return }
 
   isBuffering.value = true
   ytPlayer = createYouTubeSandbox(playerRef.value, videoId, {
@@ -252,6 +295,7 @@ function stopPolling() {
 
 function destroyPlayer() {
   stopPolling()
+  playerError.value = ''
   if (ytPlayer?.destroy) {
     try { ytPlayer.destroy() } catch {}
   }
@@ -403,22 +447,24 @@ function onGlobalKeydown(e: KeyboardEvent) {
 }
 
 // Watch store open/close
-watch(() => store.isOpen, async (open) => {
-  if (open) {
-    await nextTick()
-    containerRef.value?.focus()
-    initPlayer(store.videoUrl)
-    showControls()
-  } else {
-    destroyPlayer()
-  }
-})
+let playerGeneration = 0
+watch(() => [store.isOpen, store.videoUrl] as const, async ([open, url]) => {
+  const generation = ++playerGeneration
+  destroyPlayer()
+  if (!open) return
+  await nextTick()
+  if (generation !== playerGeneration || !store.isOpen || store.videoUrl !== url) return
+  containerRef.value?.focus()
+  initPlayer(url)
+  showControls()
+}, { immediate: true })
 
 onMounted(() => {
   window.addEventListener('keydown', onGlobalKeydown, true)
 })
 
 onBeforeUnmount(() => {
+  playerGeneration += 1
   destroyPlayer()
   window.removeEventListener('keydown', onGlobalKeydown, true)
   if (hideTimer) clearTimeout(hideTimer)
@@ -427,6 +473,38 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+/* Keep the native viewer within AIUI's allocated dashboard area. */
+.video-native-lightbox:not(:fullscreen) {
+  position: absolute;
+  inset: 50% auto auto 50%;
+  transform: translate(-50%, -50%);
+  width: calc(100% - 24px);
+  max-width: 960px;
+  max-height: calc(100% - 24px);
+  height: auto;
+  overflow: hidden;
+  border: 1px solid rgb(255 255 255 / 18%);
+  border-radius: 16px;
+  box-shadow: 0 24px 80px rgb(0 0 0 / 45%);
+}
+.video-native-lightbox:not(:fullscreen) .video-stage {
+  flex: 1 1 auto;
+  aspect-ratio: 16 / 9;
+}
+.video-native-lightbox:not(:fullscreen) .video-controls {
+  position: relative;
+  flex-shrink: 0;
+  opacity: 1;
+  transform: none;
+}
+.video-native-lightbox:not(:fullscreen) .video-controls-fade { display: none; }
+@media (max-width: 600px) {
+  .video-native-lightbox .video-controls-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px; }
+  .video-native-lightbox .video-title { grid-column: 1 / -1; max-width: none; }
+  .video-native-lightbox .video-controls-row > div:nth-child(2) { flex-wrap: wrap; gap: 0; }
+  .video-native-lightbox .video-controls-row span { flex-basis: 100%; white-space: nowrap; text-align: center; }
+}
+
 .video-player-enter-active,
 .video-player-leave-active {
   transition: opacity 0.25s ease;

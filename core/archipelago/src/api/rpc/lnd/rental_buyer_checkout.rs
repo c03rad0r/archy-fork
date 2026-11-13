@@ -34,10 +34,17 @@ impl RpcHandler {
     pub(crate) async fn handle_native_lightning_checkout(
         &self,
         publication: Publication,
+        renew_expired: bool,
+        external: bool,
         fee_limit_sats: u64,
         max_wallet_debit: u64,
         consent: Option<PurchaseConsent>,
+        renewal_from_operation_id: Option<String>,
     ) -> Result<serde_json::Value> {
+        anyhow::ensure!(
+            !external || (fee_limit_sats == 0 && consent.is_none()),
+            "External checkout cannot authorize a native debit"
+        );
         let expected = publication.selection("lightning")?;
         let data = &self.config.data_dir;
         let identity = crate::identity::NodeIdentity::load_existing(&data.join("identity")).await?;
@@ -47,10 +54,7 @@ impl RpcHandler {
             .price_sats
             .checked_add(fee_limit_sats)
             .context("Debit overflow")?;
-        anyhow::ensure!(
-            debit <= 9_007_199_254_740_991 && max_wallet_debit >= debit,
-            "Explicit maximum wallet debit required"
-        );
+        anyhow::ensure!(debit <= 9_007_199_254_740_991, "Debit overflow");
         let (state, _) = self.state_manager.get_snapshot().await;
         crate::container::registration_pin::installed_context(data, &identity, &state)?;
         let _lock = crate::content_payment_admission::lock(
@@ -60,18 +64,141 @@ impl RpcHandler {
             &expected.content_id,
         )
         .await?;
-        self.ensure_onchain_allows_other_rail(&buyer, &expected.seller_did, &expected.content_id)
+        // A settled rental may be reopened with a zero debit allowance. Check
+        // its exact saved selection under the admission lock before admitting
+        // that read-only lookup. Every new checkout and every consent still
+        // needs the original explicit debit cap.
+        let settled_original_lookup = if zero_debit_lookup_allowed(
+            max_wallet_debit,
+            consent.is_some(),
+            renew_expired,
+            external,
+            true,
+        ) {
+            let journal = Journal::open(data).await?;
+            if let Some(record) =
+                journal.buyer_for(&buyer, &expected.seller_did, &expected.content_id)?
+            {
+                let exact_settled_original = record
+                    .last
+                    .as_ref()
+                    .is_some_and(|status| status.state == Phase::Settled)
+                    && journal
+                        .checkout_buyer(&record.binding.id)?
+                        .is_some_and(|saved| {
+                            !saved.external
+                                && saved.publication == publication
+                                && saved.fee_limit_sats == fee_limit_sats
+                                && saved.binding == record.binding
+                        });
+                zero_debit_lookup_allowed(
+                    max_wallet_debit,
+                    consent.is_some(),
+                    renew_expired,
+                    external,
+                    exact_settled_original,
+                )
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        anyhow::ensure!(
+            max_wallet_debit >= debit || settled_original_lookup,
+            "Explicit maximum wallet debit required"
+        );
+        let renewal = self
+            .verify_cross_rail_renewal(
+                &publication,
+                &buyer,
+                &expected.seller_did,
+                &expected.content_id,
+                "lightning",
+                renew_expired,
+                renewal_from_operation_id.as_deref(),
+            )
             .await?;
-        {
-            let cashu = crate::content_purchase::Journal::open(data).await?;
-            anyhow::ensure!(
-                cashu
-                    .find_buyers(&buyer, &expected.seller_did, &expected.content_id)
-                    .await?
-                    .iter()
-                    .all(|r| r.phase == crate::content_purchase::BuyerPhase::Cancelled),
-                "Recover the original Cashu purchase; no rail switch"
-            );
+        // A different-rail renewal requires the exact settled operation and
+        // seller-confirmed expiry. Unresolved operations still block payment.
+        self.ensure_onchain_allows_rental_switch(
+            &buyer,
+            &expected.seller_did,
+            &expected.content_id,
+            &publication,
+            renewal.as_ref(),
+        )?;
+        self.ensure_cashu_allows_rental_switch(
+            &buyer,
+            &expected.seller_did,
+            &expected.content_id,
+            &publication,
+            renewal.as_ref(),
+        )
+        .await?;
+        if renew_expired {
+            let candidate = {
+                let journal = Journal::open(data).await?;
+                match journal.buyer_for(&buyer, &expected.seller_did, &expected.content_id)? {
+                    Some(record)
+                        if record
+                            .last
+                            .as_ref()
+                            .is_some_and(|status| status.state == Phase::Settled) =>
+                    {
+                        anyhow::ensure!(
+                            consent.is_none(),
+                            "A new viewing period needs a fresh quote"
+                        );
+                        let selected = journal
+                            .checkout_buyer(&record.binding.id)?
+                            .context("Original rental selection missing")?;
+                        anyhow::ensure!(
+                            selected.publication == publication && selected.external == external,
+                            "Original rental selection changed"
+                        );
+                        let authority = journal
+                            .buyer_rental_authority(&record.binding)?
+                            .context("Original settlement missing")?;
+                        Some((record, authority))
+                    }
+                    _ => None,
+                }
+            };
+            if let Some((record, authority)) = candidate {
+                let transport = crate::content_purchase_transport::FipsPurchaseTransport::load(
+                    data.clone(),
+                    record.seller_onion,
+                )
+                .await?;
+                use crate::content_purchase_caller::PurchaseTransport;
+                anyhow::ensure!(
+                    transport.seller_did() == expected.seller_did,
+                    "Original seller changed"
+                );
+                let window = transport
+                    .inspect_rental_selection(
+                        &expected.content_id,
+                        &record.binding.id,
+                        &authority.capability,
+                        expected.viewing_seconds,
+                    )
+                    .await?;
+                anyhow::ensure!(
+                    window["state"] == "expired",
+                    "Original viewing period is still available"
+                );
+                Journal::open(data).await?.record_rental_expiry(
+                    &record.binding,
+                    window["started_at"]
+                        .as_u64()
+                        .context("Missing original start")?,
+                    window["expires_at"]
+                        .as_u64()
+                        .context("Missing original expiry")?,
+                    u64::try_from(chrono::Utc::now().timestamp())?,
+                )?;
+            }
         }
         let original = Journal::open(data).await?.buyer_for(
             &buyer,
@@ -84,7 +211,8 @@ impl RpcHandler {
                 .checkout_buyer(&original.binding.id)?
                 .context("Use original-only recovery for this legacy rental")?;
             anyhow::ensure!(
-                saved.publication == publication
+                saved.external == external
+                    && saved.publication == publication
                     && saved.fee_limit_sats == fee_limit_sats
                     && saved.binding == original.binding,
                 "Original checkout terms changed"
@@ -121,40 +249,52 @@ impl RpcHandler {
                 MetadataReply::Unavailable => anyhow::bail!("Not offered"),
             };
             metadata.verify(&publication)?;
-            let (client, macaroon) = rental_network::installed_client().await?;
-            let info = rental_network::get_info(
-                &client,
-                &format!("{LND_REST_BASE_URL}/v1/getinfo"),
-                &macaroon,
-            )
-            .await?;
-            anyhow::ensure!(
-                crate::content_lightning::native_rental_network(&info)? == metadata.network,
-                "Your wallet uses another network"
-            );
+            let info = if external {
+                None
+            } else {
+                let (client, macaroon) = rental_network::installed_client().await?;
+                let info = rental_network::get_info(
+                    &client,
+                    &format!("{LND_REST_BASE_URL}/v1/getinfo"),
+                    &macaroon,
+                )
+                .await?;
+                anyhow::ensure!(
+                    crate::content_lightning::native_rental_network(&info)? == metadata.network,
+                    "Your wallet uses another network"
+                );
+                Some(info)
+            };
             let binding = metadata.binding(uuid::Uuid::new_v4().to_string(), buyer.clone())?;
             let selection = BuyerSelection {
+                external,
                 publication,
                 metadata,
                 binding: binding.clone(),
                 fee_limit_sats,
-                payer: crate::content_lightning::checkout::native_payee(&info)?,
+                payer: info
+                    .as_ref()
+                    .map(crate::content_lightning::checkout::native_payee)
+                    .transpose()?
+                    .unwrap_or_default(),
             };
             let journal = Journal::open(data).await?;
             journal.retain_checkout_buyer(&selection)?;
-            journal.prepare_buyer_rental_native_network(
-                &BuyerRecord {
-                    binding,
-                    seller_onion: onion.clone(),
-                    external_exposure: false,
-                    native_retired: false,
-                    native_replacement: None,
-                    native_dispatched: false,
-                    native_result: None,
-                    last: None,
-                },
-                &info,
-            )?;
+            let prepared = BuyerRecord {
+                binding,
+                seller_onion: onion.clone(),
+                external_exposure: false,
+                native_retired: false,
+                native_replacement: None,
+                native_dispatched: false,
+                native_result: None,
+                last: None,
+            };
+            if let Some(info) = info {
+                journal.prepare_buyer_rental_native_network(&prepared, &info)?;
+            } else {
+                journal.prepare_buyer_rental_external_network(&prepared, &selection)?;
+            }
             (selection, onion)
         };
         let binding = &selection.binding;
@@ -239,9 +379,35 @@ impl RpcHandler {
                 .context("Original settlement grant unavailable")?;
             return Ok(serde_json::json!({"state":"entitled","operation_id":binding.id}));
         }
+        // The zero-cap exception is only a lookup of an already settled
+        // operation. If recovery cannot reconfirm it, stop before the payer.
+        anyhow::ensure!(
+            !settled_original_lookup,
+            "Original settled rental could not be verified"
+        );
         if !matches!(status.state, Phase::Issued) {
             return Ok(
                 serde_json::json!({"state":"unknown","operation_id":binding.id,"recovery_required":true}),
+            );
+        }
+        if external {
+            anyhow::ensure!(
+                !current.native_dispatched,
+                "Original node payment is still recoverable"
+            );
+            crate::content_lightning::checkout::validate_invoice(
+                &selection,
+                &current,
+                Some(u64::try_from(chrono::Utc::now().timestamp())?),
+            )?;
+            let bolt11 = status.bolt11.clone().context("Original invoice missing")?;
+            let mut exposed = current.clone();
+            exposed.external_exposure = true;
+            journal.save_buyer(&exposed)?;
+            return Ok(
+                serde_json::json!({"state":"external_payment_required", "rail":"lightning","payment_origin":"external",
+                "operation_id":binding.id,"invoice":bolt11,"price_sats":binding.price_sats,
+                "network":selection.metadata.network,"payee":selection.metadata.payee}),
             );
         }
         let hash = crate::content_lightning::checkout::consent_hash(&selection, &current)?;
@@ -282,6 +448,37 @@ impl RpcHandler {
             Ok(
                 serde_json::json!({"state":"unknown","operation_id":binding.id,"recovery_required":true}),
             )
+        }
+    }
+}
+
+fn zero_debit_lookup_allowed(
+    max_wallet_debit: u64,
+    has_consent: bool,
+    renew_expired: bool,
+    external: bool,
+    exact_settled_original: bool,
+) -> bool {
+    max_wallet_debit == 0 && !has_consent && !renew_expired && !external && exact_settled_original
+}
+
+#[cfg(test)]
+mod zero_debit_lookup_tests {
+    use super::zero_debit_lookup_allowed;
+
+    #[test]
+    fn only_exact_settled_original_can_reopen_without_debit_allowance() {
+        assert!(zero_debit_lookup_allowed(0, false, false, false, true));
+        for (cap, consent, renewal, external, settled) in [
+            (0, false, false, false, false), // New or unverified operation.
+            (0, true, false, false, true),   // A consent must retain a debit cap.
+            (0, false, true, false, true),   // Renewal is a new purchase.
+            (0, false, false, true, true),   // External requests use their own path.
+            (1, false, false, false, true),  // Partial caps cannot masquerade as lookup.
+        ] {
+            assert!(!zero_debit_lookup_allowed(
+                cap, consent, renewal, external, settled
+            ));
         }
     }
 }

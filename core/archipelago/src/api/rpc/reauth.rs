@@ -23,14 +23,13 @@ pub(super) struct FreshAuthorization {
     attempts: Vec<Instant>,
 }
 
-/// Key export/signing and security-policy changes always require fresh proof.
-/// The funds preference controls only spending, never export or signing.
+/// Key export, general message signing and security changes require fresh proof.
+/// Nostr app signing retains its original dashboard session and app-consent flow;
+/// it must not add a password challenge to each application login.
 pub(super) fn protected(method: &str, funds: bool) -> bool {
     matches!(
         method,
         "identity.sign"
-            | "identity.nostr-sign"
-            | "node.nostr-sign"
             | "identity.issue-credential"
             | "identity.create-presentation"
             | "identity.publish-profile"
@@ -66,6 +65,7 @@ pub(super) fn protected(method: &str, funds: bool) -> bool {
                 | "wallet.ark-send"
                 | "wallet.ark-board"
                 | "wallet.ark-offboard"
+                | "film.approve"
                 | "streaming.pay"
                 | "streaming.prepare-payment"
                 | "content.download-peer-paid"
@@ -200,7 +200,32 @@ impl RpcHandler {
         session: &Option<String>,
     ) -> Result<()> {
         let policy = crate::settings::session_policy::load(&self.config.data_dir).await;
-        if !protected(method, policy.reauth_for_funds) {
+        // Quotes and recovery reuse the purchase journal; only explicit consent
+        // can move a new intent into payment. Do not demand payment authority
+        // merely to inspect a quote or recover an already authorized attempt.
+        let purchase_without_consent = matches!(
+            method,
+            "content.purchase" | "content.native-rental-checkout" | "content.rental-purchase"
+        ) && params
+            .as_ref()
+            .and_then(|p| p.get("consent"))
+            .map_or(true, Value::is_null);
+        // Managed app UI logins are part of ordinary authenticated app launch.
+        // The HTTP boundary still requires owner session, CSRF, dashboard origin
+        // and a one-use app/session-bound capability. Other exports (including
+        // Qortal's API key) retain fresh proof.
+        let managed_app_login = method == "package.credentials-authorize"
+            && matches!(
+                params
+                    .as_ref()
+                    .and_then(|p| p.get("app_id"))
+                    .and_then(Value::as_str),
+                Some("filebrowser" | "datum" | "photoprism" | "grafana" | "portainer")
+            );
+        if !protected(method, policy.reauth_for_funds)
+            || purchase_without_consent
+            || managed_app_login
+        {
             return Ok(());
         }
         let session = session.as_deref().context(REQUIRED)?;
@@ -239,14 +264,134 @@ mod tests {
     use super::super::tests_support::test_rpc_handler;
     use super::*;
 
+    #[tokio::test]
+    async fn managed_app_logins_skip_fresh_proof_but_other_credentials_do_not() {
+        let (handler, _directory) = test_rpc_handler().await;
+        for app in ["filebrowser", "datum", "photoprism", "grafana", "portainer"] {
+            handler
+                .enforce_fresh_authorization(
+                    "package.credentials-authorize",
+                    &mut Some(serde_json::json!({"app_id": app})),
+                    &None,
+                )
+                .await
+                .unwrap();
+        }
+        for params in [
+            None,
+            Some(serde_json::json!({})),
+            Some(serde_json::json!({"app_id":"qortal"})),
+            Some(serde_json::json!({"app_id":"unknown"})),
+        ] {
+            assert!(handler
+                .enforce_fresh_authorization(
+                    "package.credentials-authorize",
+                    &mut params.clone(),
+                    &None
+                )
+                .await
+                .is_err());
+        }
+        for method in [
+            "identity.export-keys",
+            "security.rotate-app-admin",
+            "wallet.ecash-send",
+        ] {
+            assert!(protected(method, true));
+        }
+    }
+
+    #[tokio::test]
+    async fn purchase_quote_and_recovery_do_not_request_fresh_payment_authority() {
+        let (handler, _directory) = test_rpc_handler().await;
+        for method in [
+            "content.purchase",
+            "content.native-rental-checkout",
+            "content.rental-purchase",
+        ] {
+            for params in [
+                None,
+                Some(serde_json::json!({})),
+                Some(serde_json::json!({"consent":null})),
+            ] {
+                handler
+                    .enforce_fresh_authorization(method, &mut params.clone(), &None)
+                    .await
+                    .unwrap();
+            }
+            for consent in [
+                serde_json::json!({"operation_id":"fixture"}),
+                serde_json::json!(false),
+                serde_json::json!(0),
+                serde_json::json!({}),
+                serde_json::json!(""),
+            ] {
+                let error = handler
+                    .enforce_fresh_authorization(
+                        method,
+                        &mut Some(serde_json::json!({"consent":consent})),
+                        &None,
+                    )
+                    .await
+                    .unwrap_err();
+                assert!(error.to_string().contains(REQUIRED));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn native_rental_payment_keeps_exact_single_use_funds_authorization() {
+        let (handler, _directory) = test_rpc_handler().await;
+        handler
+            .auth_manager
+            .setup_user("fixture-password")
+            .await
+            .unwrap();
+        let session = Some(handler.session_store.create().await);
+        let method = "content.native-rental-checkout";
+        let selection = serde_json::json!({"payment_method":"cashu","max_wallet_debit":2,
+            "renew_expired":false,"consent":{"operation_id":"original-rental",
+                "envelope_sha256":"original-terms","wallet_debit_sats":2}});
+        assert!(handler
+            .enforce_fresh_authorization(method, &mut Some(selection.clone()), &session)
+            .await
+            .is_err());
+        let grant = handler.handle_reauthenticate(Some(serde_json::json!({"method":method,"params":selection,"password":"fixture-password"})),&session).await.unwrap();
+        let mut authorized = selection.clone();
+        authorized["reauth_token"] = grant["reauth_token"].clone();
+        let mut request = Some(authorized.clone());
+        handler
+            .enforce_fresh_authorization(method, &mut request, &session)
+            .await
+            .unwrap();
+        assert_eq!(request, Some(selection.clone()));
+        assert!(handler
+            .enforce_fresh_authorization(method, &mut Some(authorized), &session)
+            .await
+            .is_err());
+        let grant = handler.handle_reauthenticate(Some(serde_json::json!({"method":method,"params":selection,"password":"fixture-password"})),&session).await.unwrap();
+        let mut changed = selection.clone();
+        changed["consent"]["wallet_debit_sats"] = serde_json::json!(3);
+        changed["reauth_token"] = grant["reauth_token"].clone();
+        assert!(handler
+            .enforce_fresh_authorization(method, &mut Some(changed), &session)
+            .await
+            .is_err());
+    }
+
     #[test]
     fn funds_preference_cannot_disable_signing_exports_or_policy_protection() {
+        for method in ["identity.nostr-sign", "node.nostr-sign"] {
+            assert!(!protected(method, false));
+            assert!(!protected(method, true));
+        }
         for method in [
             "lnd.sendcoins",
             "lnd.payinvoice",
             "lnd.openchannel",
             "lnd.create-psbt",
             "content.invoice-pay",
+            "film.approve",
         ] {
             assert!(protected(method, true));
             assert!(!protected(method, false));
@@ -263,6 +408,50 @@ mod tests {
         // Recovery never pays again and must not be coupled to a new grant.
         assert!(!protected("content.invoice-recover", true));
         assert!(!protected("content.onchain-download", true));
+    }
+
+    #[tokio::test]
+    async fn film_allowance_approval_requires_bound_one_time_funds_authority() {
+        let (handler, _dir) = test_rpc_handler().await;
+        handler
+            .auth_manager
+            .setup_user("fixture-password")
+            .await
+            .unwrap();
+        let session = Some(handler.session_store.create().await);
+        let selection = serde_json::json!({"handle":"original-film-handle"});
+        for method in ["film.quote", "film.status", "film.stop"] {
+            assert!(!protected(method, true));
+            handler
+                .enforce_fresh_authorization(method, &mut Some(selection.clone()), &session)
+                .await
+                .unwrap();
+        }
+        assert!(handler
+            .enforce_fresh_authorization("film.approve", &mut Some(selection.clone()), &session)
+            .await
+            .is_err());
+        let grant = handler.handle_reauthenticate(Some(serde_json::json!({"method":"film.approve","params":selection,"password":"fixture-password"})), &session).await.unwrap();
+        let mut authorized = selection.clone();
+        authorized["reauth_token"] = grant["reauth_token"].clone();
+        let mut request = Some(authorized.clone());
+        handler
+            .enforce_fresh_authorization("film.approve", &mut request, &session)
+            .await
+            .unwrap();
+        assert_eq!(request, Some(selection.clone()));
+        assert!(handler
+            .enforce_fresh_authorization("film.approve", &mut Some(authorized), &session)
+            .await
+            .is_err());
+        let grant = handler.handle_reauthenticate(Some(serde_json::json!({"method":"film.approve","params":selection,"password":"fixture-password"})), &session).await.unwrap();
+        let mut changed = Some(
+            serde_json::json!({"handle":"different-film-handle","reauth_token":grant["reauth_token"]}),
+        );
+        assert!(handler
+            .enforce_fresh_authorization("film.approve", &mut changed, &session)
+            .await
+            .is_err());
     }
 
     #[tokio::test]

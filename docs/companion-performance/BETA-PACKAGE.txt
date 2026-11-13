@@ -1,0 +1,18 @@
+Companion beta package: Bump28
+
+Android source tree: f0ec008992839ab3f672b0cedd72c80332af09f3
+Integrated changes: 792526add and 2a37184e0 (equivalent to 555a1833 and ee3322f8).
+Android unit evidence: 95 tests passed in the original Bump28 qualification.
+Build override: defaultConfig.versionName = "0.5.40-bump28"; assembleDebug, experimentalUsb=false.
+Package: com.archipelago.app.debug; versionCode 60; versionName 0.5.40-bump28-debug.
+APK SHA256: e1e91aead9749b111966606524492c19f2d58e14cd149e1c2a8c64adbdfb8d51
+Certificate SHA256: d622e07e7f474246e8e2bcee828ca9bf6c6cdf9434c065c58fe89bb4eec2664d
+
+The qualified Bump28 APK was zipaligned and signed with the existing package key
+using v1, v2 and v3, as required by scripts/publish-companion-apk.sh. All 502
+non-signature ZIP entries retain the original sizes and CRC values. The original
+APK and build evidence are retained privately. APK bytes and version metadata
+are verified together by scripts/release_payload.py companion.
+
+This retains the existing beta debug package identity for in-place updates.
+It is not a new release-package identity or experimental USB release.

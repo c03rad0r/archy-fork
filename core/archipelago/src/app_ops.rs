@@ -162,3 +162,8 @@ mod tests {
         assert!(!lifecycle_op_in_flight("jellyfin"));
     }
 }
+
+/// Tests using the fixed LND lifecycle keys share this lease so unrelated
+/// fixtures cannot masquerade as an operator lifecycle operation.
+#[cfg(test)]
+pub(crate) static LND_TEST_LEASE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());

@@ -58,6 +58,10 @@ jobs:
   frontend:
     name: Frontend
     runs-on: ubuntu-latest
+    env:
+      VITE_DEMO: '0'
+      DOCKER_BUILD: 'false'
+      ARCHY_SOURCE_REVISION: ${{ github.sha }}
     defaults:
       run:
         working-directory: neode-ui
@@ -84,6 +88,9 @@ jobs:
 
       - name: Build
         run: npm run build
+
+      - name: Verify production dashboard boundary
+        run: python3 ../scripts/check_production_dashboard_boundary.py --repo-root .. --dist ../web/dist/neode-ui --builder native-vite-production --source-commit "$ARCHY_SOURCE_REVISION"
 
   manifests:
     name: App Manifests

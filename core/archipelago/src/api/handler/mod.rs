@@ -6,7 +6,9 @@ mod cloud_purchase;
 mod cloud_sources;
 mod content;
 mod dwn;
+mod film_playback;
 pub(crate) mod lightning_purchase;
+mod metered_film;
 mod model_proxy;
 mod node_message;
 pub(crate) mod onchain_purchase;
@@ -296,6 +298,102 @@ impl ApiHandler {
         ))
     }
 
+    /// Serve only the current catalog poster for a published project. The
+    /// caller supplies an identity, never a storage key or remote URL.
+    async fn handle_indeehub_public_poster(&self, path: &str) -> Result<Response<hyper::Body>> {
+        let id = path
+            .strip_prefix("/api/public-indeehub-poster/")
+            .unwrap_or("");
+        if crate::indeehub_media_transport::poster_id(id).is_err() {
+            return Ok(build_response(
+                StatusCode::BAD_REQUEST,
+                "text/plain",
+                hyper::Body::from("invalid poster identity"),
+            ));
+        }
+        let client = crate::indeehub_media_transport::local_client()?;
+        let lookup = async {
+            // The app exposes a bounded 100-row public catalog. Search every
+            // permitted page so older published films retain their posters.
+            for offset in (0..=2000).step_by(100) {
+                let catalog = client
+                    .get(format!(
+                        "http://127.0.0.1:7778/api/projects/public-catalog?offset={offset}"
+                    ))
+                    .timeout(std::time::Duration::from_secs(3))
+                    .send()
+                    .await?;
+                anyhow::ensure!(catalog.status().is_success(), "catalog unavailable");
+                let bytes = crate::indeehub_media_transport::bounded_body(
+                    catalog,
+                    crate::indeehub_media_transport::MAX_CATALOG_BYTES,
+                )
+                .await?;
+                let listings: serde_json::Value = serde_json::from_slice(&bytes)?;
+                let items = listings.as_array().context("invalid public catalog")?;
+                anyhow::ensure!(items.len() <= 100, "public catalog page too large");
+                if let Some(path) = items
+                    .iter()
+                    .find_map(|item| crate::indeehub_media_transport::poster_listing(item, id).ok())
+                {
+                    return Ok::<_, anyhow::Error>(Some(path));
+                }
+                if items.len() < 100 {
+                    break;
+                }
+            }
+            Ok::<_, anyhow::Error>(None)
+        };
+        let poster_path =
+            match tokio::time::timeout(std::time::Duration::from_secs(12), lookup).await {
+                Ok(Ok(path)) => path,
+                _ => {
+                    return Ok(build_response(
+                        StatusCode::BAD_GATEWAY,
+                        "text/plain",
+                        hyper::Body::from("catalog unavailable"),
+                    ))
+                }
+            };
+        let Some(poster_path) = poster_path else {
+            return Ok(build_response(
+                StatusCode::NOT_FOUND,
+                "text/plain",
+                hyper::Body::from("poster unavailable"),
+            ));
+        };
+        let upstream = client
+            .get(format!("http://127.0.0.1:7778{poster_path}"))
+            .timeout(std::time::Duration::from_secs(10))
+            .send()
+            .await?;
+        if !upstream.status().is_success() {
+            return Ok(build_response(
+                StatusCode::NOT_FOUND,
+                "text/plain",
+                hyper::Body::from("poster unavailable"),
+            ));
+        }
+        let mime = crate::indeehub_media_transport::poster_type(
+            upstream
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or(""),
+        )?;
+        let bytes = crate::indeehub_media_transport::bounded_body(
+            upstream,
+            crate::indeehub_media_transport::MAX_POSTER_BYTES,
+        )
+        .await?;
+        Ok(Response::builder()
+            .status(StatusCode::OK)
+            .header("Content-Type", mime)
+            .header("X-Content-Type-Options", "nosniff")
+            .header("Cache-Control", "public, max-age=300")
+            .body(hyper::Body::from(bytes))?)
+    }
+
     /// Resolve a free IndeeHub title to its local HLS manifest. IndeeHub's
     /// optional-auth guard remains the authority: paid content returns 403.
     async fn handle_indeehub_public_stream(&self, path: &str) -> Result<Response<hyper::Body>> {
@@ -541,6 +639,66 @@ impl ApiHandler {
             .header("Content-Type", "application/json")
             .header("Cache-Control", "no-store")
             .body(hyper::Body::from(serde_json::to_vec(&value)?))?)
+    }
+
+    async fn handle_indeehub_peer_poster(&self, path: &str) -> Result<Response<hyper::Body>> {
+        let tail = path
+            .strip_prefix("/api/peer-indeehub-poster/")
+            .unwrap_or("");
+        let Some((onion, id)) = tail.split_once('/') else {
+            return Ok(build_response(
+                StatusCode::BAD_REQUEST,
+                "text/plain",
+                hyper::Body::from("invalid peer poster"),
+            ));
+        };
+        if crate::indeehub_media_transport::poster_id(id).is_err() {
+            return Ok(build_response(
+                StatusCode::BAD_REQUEST,
+                "text/plain",
+                hyper::Body::from("invalid poster identity"),
+            ));
+        }
+        let node =
+            crate::federation::load_unique_payment_peer(&self.config.data_dir, onion).await?;
+        let poster_route = format!("/api/public-indeehub-poster/{id}");
+        // Posters are public catalog metadata. Use the same FIPS-first safe
+        // fallback as discovery; protected rental media remains FIPS-only.
+        let (upstream, _) = crate::fips::dial::PeerRequest::new(
+            node.fips_npub.as_deref(),
+            &node.onion,
+            &poster_route,
+        )
+        .service(crate::settings::transport::PeerService::PeerFiles)
+        .timeout(std::time::Duration::from_secs(12))
+        .fips_timeout(std::time::Duration::from_secs(6))
+        .send_get()
+        .await?;
+        if !upstream.status().is_success() {
+            return Ok(build_response(
+                StatusCode::NOT_FOUND,
+                "text/plain",
+                hyper::Body::from("poster unavailable"),
+            ));
+        }
+        let mime = crate::indeehub_media_transport::poster_type(
+            upstream
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or(""),
+        )?;
+        let bytes = crate::indeehub_media_transport::bounded_body(
+            upstream,
+            crate::indeehub_media_transport::MAX_POSTER_BYTES,
+        )
+        .await?;
+        Ok(Response::builder()
+            .status(StatusCode::OK)
+            .header("Content-Type", mime)
+            .header("X-Content-Type-Options", "nosniff")
+            .header("Cache-Control", "private, max-age=300")
+            .body(hyper::Body::from(bytes))?)
     }
 
     async fn handle_indeehub_peer_media(&self, path: &str) -> Result<Response<hyper::Body>> {
@@ -858,7 +1016,7 @@ impl ApiHandler {
             return self.handle_routstr_gateway(operation, req).await;
         }
 
-        if path.starts_with("/api/rental-playback/") {
+        if path.starts_with("/api/rental-playback/") || path.starts_with("/api/film-playback/") {
             return self
                 .handle_local_rental_request(&method, &path, req.headers())
                 .await;
@@ -967,8 +1125,21 @@ impl ApiHandler {
             };
         }
 
+        if method == Method::POST && path == onchain_purchase::ROUTE {
+            return self.handle_onchain_purchase(req).await;
+        }
         if method == Method::POST && path == lightning_purchase::ROUTE {
             return self.handle_lightning_purchase(req).await;
+        }
+        if metered_film::is_path(&path) {
+            return match self.handle_metered_film(req).await {
+                Ok(response) => Ok(response),
+                Err(_) => Ok(build_response(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "application/json",
+                    hyper::Body::from("{\"error\":\"Film delivery unavailable.\"}"),
+                )),
+            };
         }
         // Purchase routes bound the original body before the generic buffer.
         if method == Method::POST
@@ -1196,6 +1367,9 @@ impl ApiHandler {
             (Method::GET, p) if p.starts_with("/content/registered_") && p.contains("/rental/") => {
                 self.handle_registered_rental(p, &headers).await
             }
+            (Method::GET, p) if p.starts_with("/content/registered_") && p.ends_with("/free") => {
+                self.handle_registered_free(p, &headers).await
+            }
 
             // Content preview — degraded previews for paid content (no auth, no payment)
             (Method::GET, p) if p.starts_with("/content/") && p.ends_with("/preview") => {
@@ -1269,6 +1443,9 @@ impl ApiHandler {
             (Method::GET, "/api/public-catalog/indeedhub") => {
                 self.handle_indeehub_public_catalog().await
             }
+            (Method::GET, p) if p.starts_with("/api/public-indeehub-poster/") => {
+                self.handle_indeehub_public_poster(p).await
+            }
             (Method::GET, p) if p.starts_with("/api/public-indeehub-stream/") => {
                 self.handle_indeehub_public_stream(p).await
             }
@@ -1283,6 +1460,12 @@ impl ApiHandler {
                     return Ok(Self::unauthorized());
                 }
                 self.handle_indeehub_peer_stream(p).await
+            }
+            (Method::GET, p) if p.starts_with("/api/peer-indeehub-poster/") => {
+                if !self.is_authenticated(&headers).await {
+                    return Ok(Self::unauthorized());
+                }
+                self.handle_indeehub_peer_poster(p).await
             }
             (Method::GET, p) if p.starts_with("/api/peer-indeehub-media/") => {
                 if !self.is_authenticated(&headers).await {

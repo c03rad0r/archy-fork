@@ -370,6 +370,45 @@ pub async fn add_node(data_dir: &Path, node: FederatedNode) -> Result<Vec<Federa
     Ok(nodes)
 }
 
+/// Explicit invite refresh retains observations only for the exact same peer.
+/// Keep replacement under one store lock so a refresh never deletes the peer
+/// between separate writes or overwrites a concurrent sync update.
+pub(super) async fn add_invited_node(
+    data_dir: &Path,
+    mut node: FederatedNode,
+) -> Result<FederatedNode> {
+    let _guard = FEDERATION_STORE_LOCK.lock().await;
+    let mut nodes = load_nodes_inner(data_dir).await?;
+    let onion = node.onion.trim_end_matches(".onion");
+    if let Some(previous) = nodes.iter().find(|previous| {
+        previous.did == node.did
+            && previous.pubkey == node.pubkey
+            && previous.onion.trim_end_matches(".onion") == onion
+    }) {
+        node.name = previous.name.clone();
+        node.added_at = previous.added_at.clone();
+        node.last_seen = previous.last_seen.clone();
+        node.last_state = previous.last_state.clone();
+        node.fips_npub = node.fips_npub.or_else(|| previous.fips_npub.clone());
+        node.last_transport = previous.last_transport.clone();
+        node.last_transport_at = previous.last_transport_at.clone();
+        node.last_sync_error = previous.last_sync_error.clone();
+        node.last_sync_error_at = previous.last_sync_error_at.clone();
+        // Trust and its provenance still come from this explicit invite.
+    }
+    nodes.retain(|previous| {
+        previous.did != node.did
+            && previous.pubkey != node.pubkey
+            && previous.onion.trim_end_matches(".onion") != onion
+    });
+    untombstone_did_inner(data_dir, &node.did)
+        .await
+        .context("clear removal tombstone")?;
+    nodes.push(node.clone());
+    save_nodes_inner(data_dir, &nodes).await?;
+    Ok(node)
+}
+
 /// C01's local membership commit. All parsing, reads, serialization and staging
 /// fsync happen before the protected owner's final clock/fence observation.
 /// The closure performs the actual visibility-changing rename, not an async
@@ -1026,6 +1065,42 @@ mod tests {
         let loaded = load_nodes(dir.path()).await.unwrap();
         assert_eq!(loaded.len(), 2);
         assert_eq!(loaded[0].did, "did:key:z1");
+    }
+
+    #[tokio::test]
+    async fn invite_refresh_preserves_exact_peer_metadata_and_new_invite_trust() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut original = make_node("did:key:z1", "peer.onion");
+        original.name = Some("My peer".into());
+        original.added_at = "original timestamp".into();
+        original.last_seen = Some("seen timestamp".into());
+        original.fips_npub = Some("old-fips".into());
+        original.last_transport = Some("tor".into());
+        original.last_sync_error = Some("prior error".into());
+        add_node(dir.path(), original.clone()).await.unwrap();
+        let mut invite = make_node("did:key:z1", "peer");
+        invite.fips_npub = Some("fresh-fips".into());
+        invite.trust_level = TrustLevel::Observer;
+        invite.trust_source = Some(TrustSource::Invite);
+        let refreshed = add_invited_node(dir.path(), invite.clone()).await.unwrap();
+        assert_eq!(refreshed.name, original.name);
+        assert_eq!(refreshed.added_at, original.added_at);
+        assert_eq!(refreshed.last_seen, original.last_seen);
+        assert_eq!(refreshed.last_transport, original.last_transport);
+        assert_eq!(refreshed.last_sync_error, original.last_sync_error);
+        assert_eq!(refreshed.fips_npub.as_deref(), Some("fresh-fips"));
+        assert_eq!(refreshed.trust_level, TrustLevel::Observer);
+        assert_eq!(refreshed.trust_source, Some(TrustSource::Invite));
+        invite.fips_npub = None;
+        let legacy = add_invited_node(dir.path(), invite).await.unwrap();
+        assert_eq!(legacy.fips_npub.as_deref(), Some("fresh-fips"));
+        assert_eq!(load_nodes(dir.path()).await.unwrap().len(), 1);
+        let rotated = make_node("did:key:z2", "peer.onion");
+        let replaced = add_invited_node(dir.path(), rotated).await.unwrap();
+        assert!(replaced.name.is_none());
+        assert!(replaced.fips_npub.is_none());
+        assert!(replaced.last_seen.is_none());
+        assert_eq!(load_nodes(dir.path()).await.unwrap().len(), 1);
     }
 
     #[tokio::test]

@@ -44,6 +44,7 @@ fn assert_lnd_dependency_read_only(rt: &MockRuntime) {
 
 #[tokio::test]
 async fn lnd_dependency_absent_stopped_paused_parent_never_acquires() {
+    let _test_lease = crate::app_ops::LND_TEST_LEASE.lock().await;
     for state in [
         None,
         Some(ContainerState::Stopped),
@@ -69,6 +70,7 @@ async fn lnd_dependency_absent_stopped_paused_parent_never_acquires() {
 
 #[tokio::test]
 async fn lnd_dependency_sidecar_observation_never_resurrects_or_repairs() {
+    let _test_lease = crate::app_ops::LND_TEST_LEASE.lock().await;
     for state in [
         None,
         Some(ContainerState::Stopped),
@@ -94,6 +96,7 @@ async fn lnd_dependency_sidecar_observation_never_resurrects_or_repairs() {
 
 #[tokio::test]
 async fn lnd_dependency_running_parent_preserves_sidecar_stop_and_pause() {
+    let _test_lease = crate::app_ops::LND_TEST_LEASE.lock().await;
     for state in [
         ContainerState::Stopped,
         ContainerState::Paused,
@@ -115,6 +118,7 @@ async fn lnd_dependency_running_parent_preserves_sidecar_stop_and_pause() {
 
 #[tokio::test]
 async fn lnd_dependency_unqualified_tag_never_pulls_or_records_install() {
+    let _test_lease = crate::app_ops::LND_TEST_LEASE.lock().await;
     let units = tempfile::tempdir().unwrap();
     quadlet::TEST_UNIT_DIR
         .scope(units.path().to_owned(), async {
@@ -145,6 +149,7 @@ async fn lnd_dependency_unqualified_tag_never_pulls_or_records_install() {
 
 #[tokio::test]
 async fn lnd_dependency_strict_intent_preserves_markers_and_wallet() {
+    let _test_lease = crate::app_ops::LND_TEST_LEASE.lock().await;
     for id in ["lnd", "lnd-tor"] {
         for marker in ["user-stopped.json", "user-uninstalled.json"] {
             for bytes in [format!("[\"{id}\"]"), "not-json".into()] {
@@ -169,6 +174,7 @@ async fn lnd_dependency_strict_intent_preserves_markers_and_wallet() {
 
 #[tokio::test]
 async fn lnd_dependency_existing_unit_and_disabled_dependency_are_preserved() {
+    let _test_lease = crate::app_ops::LND_TEST_LEASE.lock().await;
     let units = tempfile::tempdir().unwrap();
     quadlet::TEST_UNIT_DIR
         .scope(units.path().to_owned(), async {
@@ -203,6 +209,7 @@ async fn lnd_dependency_existing_unit_and_disabled_dependency_are_preserved() {
 
 #[tokio::test]
 async fn lnd_dependency_rootless_invalid_ownership_and_path_preserve_data() {
+    let _test_lease = crate::app_ops::LND_TEST_LEASE.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let wallet = dir.path().join("wallet.db");
     tokio::fs::write(&wallet, b"existing-wallet").await.unwrap();
@@ -225,6 +232,7 @@ async fn lnd_dependency_rootless_invalid_ownership_and_path_preserve_data() {
 
 #[tokio::test]
 async fn lnd_dependency_inventory_failure_is_not_absence() {
+    let _test_lease = crate::app_ops::LND_TEST_LEASE.lock().await;
     let (rt, orch) = lnd_dependency_fixture().await;
     *rt.fail_list.lock().unwrap() = Some("runtime unavailable".into());
     for id in ["lnd", "lnd-tor"] {
@@ -241,6 +249,7 @@ async fn lnd_dependency_inventory_failure_is_not_absence() {
 
 #[tokio::test]
 async fn lnd_dependency_failed_install_does_not_publish_desired_installation() {
+    let _test_lease = crate::app_ops::LND_TEST_LEASE.lock().await;
     let rt = Arc::new(MockRuntime::default());
     let orch = orch_with(rt.clone()).await;
     orch.insert_manifest_for_test(
@@ -261,6 +270,7 @@ async fn lnd_dependency_failed_install_does_not_publish_desired_installation() {
 
 #[tokio::test]
 async fn lnd_dependency_inflight_parent_and_dependency_are_preserved() {
+    let _test_lease = crate::app_ops::LND_TEST_LEASE.lock().await;
     for id in ["lnd", "lnd-tor"] {
         let (rt, orch) = lnd_dependency_fixture().await;
         rt.set_state("lnd", ContainerState::Running);
@@ -278,6 +288,7 @@ async fn lnd_dependency_inflight_parent_and_dependency_are_preserved() {
 
 #[tokio::test]
 async fn lnd_dependency_reviewed_recipes_refuse_catalog_migration() {
+    let _test_lease = crate::app_ops::LND_TEST_LEASE.lock().await;
     for id in ["lnd", "lnd-tor"] {
         let (rt, orch) = lnd_dependency_fixture().await;
         rt.set_state("lnd", ContainerState::Running);
@@ -304,6 +315,7 @@ async fn lnd_dependency_reviewed_recipes_refuse_catalog_migration() {
 
 #[tokio::test]
 async fn lnd_dependency_waiting_parent_lock_rechecks_stop_decision() {
+    let _test_lease = crate::app_ops::LND_TEST_LEASE.lock().await;
     let (rt, orch) = lnd_dependency_fixture().await;
     let orch = Arc::new(orch);
     rt.set_state("lnd", ContainerState::Running);
@@ -329,6 +341,7 @@ async fn lnd_dependency_waiting_parent_lock_rechecks_stop_decision() {
 
 #[tokio::test]
 async fn lnd_dependency_global_lifecycle_lease_excludes_reconcile_during_uninstall() {
+    let _test_lease = crate::app_ops::LND_TEST_LEASE.lock().await;
     let (rt, orch) = lnd_dependency_fixture().await;
     rt.set_state("lnd", ContainerState::Running);
     let guard = crate::container::update_transaction::Guard::acquire(&orch.data_dir).unwrap();
@@ -346,6 +359,7 @@ async fn lnd_dependency_global_lifecycle_lease_excludes_reconcile_during_uninsta
 
 #[tokio::test]
 async fn lnd_dependency_staged_dependency_is_not_started_or_replaced() {
+    let _test_lease = crate::app_ops::LND_TEST_LEASE.lock().await;
     let (rt, orch) = lnd_dependency_fixture().await;
     rt.set_state("lnd", ContainerState::Running);
     let image = format!("docker.io/library/alpine@sha256:{}", "a".repeat(64));
@@ -376,6 +390,7 @@ async fn lnd_dependency_staged_dependency_is_not_started_or_replaced() {
 
 #[tokio::test]
 async fn lnd_dependency_restart_prepares_proxy_before_config_or_wallet_stop() {
+    let _test_lease = crate::app_ops::LND_TEST_LEASE.lock().await;
     for failure in ["pull", "paused", "unverified-image"] {
         let units = tempfile::tempdir().unwrap();
         let image = format!("docker.io/library/alpine@sha256:{}", "c".repeat(64));
@@ -422,6 +437,7 @@ async fn lnd_dependency_restart_prepares_proxy_before_config_or_wallet_stop() {
 
 #[tokio::test]
 async fn lnd_dependency_synthetic_admission_pull_failure_and_repeat_preserve_parent() {
+    let _test_lease = crate::app_ops::LND_TEST_LEASE.lock().await;
     // This is a fake runtime and task-local synthetic admission, NOT image
     // qualification. Exercise real install ordering and failure propagation.
     for fail in [true, false] {
@@ -442,10 +458,15 @@ async fn lnd_dependency_synthetic_admission_pull_failure_and_repeat_preserve_par
                         *rt.fail_pull.lock().unwrap() = Some("synthetic pull failure".into());
                     }
                     let parent = orch.loaded("lnd").await.unwrap();
-                    let error = orch
-                        .ensure_running_with_mode(&parent, ReconcileMode::ExistingOnly)
-                        .await
-                        .unwrap_err();
+                    for _ in 0..2 {
+                        assert!(matches!(orch.ensure_running_with_mode(&parent, ReconcileMode::ExistingOnly).await.unwrap(),
+                            ReconcileAction::Left(reason) if reason == "dependency-missing-explicit-install"));
+                    }
+                    assert_lnd_dependency_read_only(&rt);
+                    assert!(!orch.data_dir.join("installed-apps.json").exists());
+                    // Explicit dependency acquisition still enforces qualified
+                    // pull, immutable identity and no parent-wallet replacement.
+                    let error = orch.ensure_lnd_tor(&parent).await.unwrap_err();
                     if fail {
                         assert!(format!("{error:#}").contains("synthetic pull failure"));
                         assert!(!orch.data_dir.join("installed-apps.json").exists());
@@ -461,7 +482,7 @@ async fn lnd_dependency_synthetic_admission_pull_failure_and_repeat_preserve_par
                             .await
                             .contains("lnd-tor"));
                         assert!(orch
-                            .ensure_running_with_mode(&parent, ReconcileMode::ExistingOnly)
+                            .ensure_lnd_tor(&parent)
                             .await
                             .is_err());
                         assert_eq!(

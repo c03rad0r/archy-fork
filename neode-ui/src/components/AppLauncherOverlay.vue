@@ -28,6 +28,7 @@
               </svg>
             </div>
             <span class="flex-1 truncate text-sm font-medium text-white/90">{{ store.title || 'App' }}</span>
+            <AppLoginDetails v-if="toolbarAppId" :key="toolbarAppId" :app-id="toolbarAppId" toolbar />
             <button
               type="button"
               class="flex items-center justify-center w-9 h-9 rounded-lg hover:bg-white/15 text-white/70 hover:text-white transition-colors disabled:opacity-70"
@@ -182,7 +183,8 @@
               </div>
             </Transition>
 
-            <RentalPurchaseConsent v-if="!store.showConsent && !showIdentityPicker && !store.registrationRequest" :request="store.rentalRequest" :quote="store.rentalQuote" :phase="store.rentalPhase" :progress="store.rentalProgress" :error="store.rentalError" @cancel-unpaid="store.cancelUnpaidRental" @review="store.reviewRental" @approve="store.approveRental" @cancel="store.cancelRental" />
+            <FreshAuthorizationModal :scope="store.rentalAuthorizationScope" />
+      <RentalPurchaseConsent v-if="!store.showConsent && !showIdentityPicker && !store.registrationRequest" :request="store.rentalRequest" :quote="store.rentalQuote" :phase="store.rentalPhase" :payment-method="store.rentalPaymentMethod" :fee-limit="store.rentalFeeLimit" :selection-locked="store.rentalSelectionLocked" :external-check-requested="store.rentalExternalCheckRequested" :external-check-in-flight="store.rentalExternalCheckInFlight" @select-method="store.selectRentalMethod" @change-method="store.changeExternalRentalMethod" @check-payment="store.checkExternalRentalPayment" @set-fee-limit="store.setRentalFeeLimit" :progress="store.rentalProgress" :error="store.rentalError" @cancel-unpaid="store.cancelUnpaidRental" @review="store.reviewRental" @approve="store.approveRental" @cancel="store.cancelRental" />
             <MediaRegistrationConsent v-if="!store.showConsent"
               :request="store.registrationRequest" :phase="store.registrationPhase" :error="store.registrationError"
               @approve="store.approveRegistration" @resolve="store.approveRegistrationResolution" @cancel="store.cancelRegistration" />
@@ -215,11 +217,15 @@
 </template>
 
 <script setup lang="ts">
+import { sameOriginFrameDocument } from '@/utils/frameDocument'
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useAppLauncherStore } from '@/stores/appLauncher'
 import NostrSignConsent from '@/components/NostrSignConsent.vue'
 import MediaRegistrationConsent from '@/components/MediaRegistrationConsent.vue'
+import { appIdentityTargetOrigin, freshAppLoginChallenge } from '@/api/appLoginProof'
+import AppLoginDetails from '@/components/AppLoginDetails.vue'
 import RentalPurchaseConsent from '@/components/RentalPurchaseConsent.vue'
+import FreshAuthorizationModal from '@/components/FreshAuthorizationModal.vue'
 import NostrIdentityPicker from '@/components/NostrIdentityPicker.vue'
 import AppLoadingScreen from '@/components/AppLoadingScreen.vue'
 import AppSlowLoadNotice from '@/components/AppSlowLoadNotice.vue'
@@ -333,21 +339,37 @@ function onIdentitySelected(identity: SelectedIdentity) {
 }
 
 function cancelIdentitySelection() {
+  identityEpoch++
   showIdentityPicker.value = false
   iframeRef.value?.contentWindow?.postMessage({ type: 'archipelago:identity-cancelled' }, '*')
 }
 
+const toolbarAppId = computed(() => {
+  if (!store.url) return null
+  try {
+    const url = new URL(store.url, window.location.href)
+    const match = url.pathname.match(/^\/app\/([a-z0-9][a-z0-9._-]*)\//)
+    return match?.[1] || (isIdentityAwareApp(store.url) ? 'indeedhub' : null)
+  } catch { return null }
+})
+let identityEpoch = 0
+watch([() => store.isOpen, () => store.url, iframeRef], () => { identityEpoch++ }, { flush: 'sync' })
+
 /** Send a specific identity to the iframe */
 async function sendSelectedIdentity(identity: SelectedIdentity) {
   try {
-    const challenge = `archipelago-identity:${Date.now()}`
-    const sigRes = await rpcClient.call<{ signature: string }>({
-      method: 'identity.sign',
-      params: { id: identity.id, message: challenge }
+    if (!store.url || !isIdentityAwareApp(store.url)) return
+    const app = 'indeedhub', url = store.url, generation = ++identityEpoch
+    const iframe = iframeRef.value, target = iframe?.contentWindow
+    if (!target || !iframe) return
+    const source = iframe.src, targetOrigin = appIdentityTargetOrigin(iframe)
+    if (!targetOrigin) return
+    const proof = await rpcClient.call<{ app_id: string; did: string; challenge: string; signature: string }>({
+      method: 'identity.app-login', params: { id: identity.id, app_id: app }
     })
-    const iframe = iframeRef.value
-    if (!iframe?.contentWindow) return
-    iframe.contentWindow.postMessage({
+    if (!store.isOpen || store.url !== url || identityEpoch !== generation || iframeRef.value !== iframe || iframe?.contentWindow !== target || iframe.src !== source || proof.app_id !== app || proof.did !== identity.did || typeof proof.signature !== 'string' || !proof.signature || !freshAppLoginChallenge(proof.challenge)) return
+    const { challenge, signature } = proof
+    target.postMessage({
       type: 'archipelago:identity',
       did: identity.did,
       name: identity.name,
@@ -355,8 +377,8 @@ async function sendSelectedIdentity(identity: SelectedIdentity) {
       nostr_pubkey: identity.nostr_pubkey || null,
       nostr_npub: identity.nostr_npub || null,
       challenge,
-      signature: sigRes.signature
-    }, '*')
+      signature
+    }, targetOrigin)
   } catch {
     /* identity signing not available */
   }
@@ -424,6 +446,7 @@ function openInNewTabAndClose() {
 }
 
 function onIframeLoad(event: Event) {
+  identityEpoch++
   if (!store.isOpen || event.currentTarget !== iframeRef.value) return
   slowLoad.value = false
   iframeBlocked.value = false
@@ -462,7 +485,7 @@ function onIframeError(event: Event) {
 /** Check if the iframe loaded meaningful content (same-origin only) */
 function checkIframeContent(iframe: HTMLIFrameElement) {
   try {
-    const doc = iframe.contentDocument
+    const doc = sameOriginFrameDocument(iframe)
     if (!doc) return // Cross-origin — can't check, assume OK
     const body = doc.body
     if (!body || (body.children.length === 0 && body.innerText.trim() === '')) {
@@ -500,7 +523,7 @@ async function sendIdentityIfSupported() {
 
 function injectScrollbarHideIfSameOrigin() {
   try {
-    const doc = iframeRef.value?.contentDocument
+    const doc = sameOriginFrameDocument(iframeRef.value)
     if (!doc) return
     const style = doc.createElement('style')
     style.textContent = `
@@ -593,6 +616,7 @@ async function approvePayment() {
   paymentProcessing.value = true
   paymentError.value = ''
 
+  const authorization = store.rentalAuthorizationOptions()
   const pay = pendingPayment.value
   const method = resolvePaymentMethod(pay)
 
@@ -601,7 +625,7 @@ async function approvePayment() {
 
     if (method === 'ecash') {
       const res = await rpcClient.call<{ token: string; amount_sats: number }>({
-        method: 'wallet.ecash-send',
+        ...authorization, method: 'wallet.ecash-send',
         params: { amount_sats: pay.amount_sats },
       })
       receipt = { method: 'ecash', token: res.token, amount_sats: res.amount_sats }
@@ -611,7 +635,7 @@ async function approvePayment() {
       if (!(await lightning.requireLightningReady('send'))) return
       if (pay.invoice) {
         // Tracked to a real terminal state — slow routing is not a failure.
-        const res = await rpcClient.payLightningInvoice({ payment_request: pay.invoice })
+        const res = await rpcClient.payLightningInvoice({ payment_request: pay.invoice }, undefined, authorization)
         if (res.status === 'failed') throw new Error(res.failure_reason || 'Payment failed')
         if (res.status === 'pending') throw new Error('Payment is still settling — check your wallet transactions before retrying.')
         receipt = { method: 'lightning', payment_hash: res.payment_hash, amount_sats: res.amount_sats }
@@ -629,7 +653,7 @@ async function approvePayment() {
         return
       }
       const res = await rpcClient.call<{ txid: string }>({
-        method: 'lnd.sendcoins',
+        ...authorization, method: 'lnd.sendcoins',
         params: { addr: pay.address, amount: pay.amount_sats },
       })
       receipt = { method: 'onchain', txid: res.txid, amount_sats: pay.amount_sats }
@@ -729,6 +753,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  identityEpoch++
   store.setNostrFrame(null)
   clearTimers()
   stopProgress()

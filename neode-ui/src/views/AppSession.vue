@@ -18,6 +18,7 @@
     >
       <AppSessionHeader
         :app-title="appTitle"
+        :app-id="!auth.sessionClosed && !props.suspended ? appId : undefined"
         :is-refreshing="isRefreshing"
         :display-mode="displayMode"
         @go-back="iframeGoBack"
@@ -46,6 +47,7 @@
         :blocked-reason="blockedReason"
         :blocked-title="blockedTitle"
         :warming-up="warmingUp"
+        :transitioning="packageEntry?.state === PackageState.Starting || packageEntry?.state === PackageState.Restarting || packageEntry?.health === 'starting'"
         :electrs-sync="electrsSync"
         @iframe-load="onLoad"
         @iframe-error="onError"
@@ -64,6 +66,7 @@
         @close="closeSession"
       />
       <div v-else class="md:hidden app-session-mobile-bar">
+        <AppLoginDetails v-if="!auth.sessionClosed && !props.suspended && appId" :key="appId" :app-id="appId" toolbar />
         <button class="app-session-bar-btn" aria-label="Back" @click="iframeGoBack">
           <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7" />
@@ -93,7 +96,8 @@
 
       <!-- Host-owned signer stays inside the active app surface. This keeps
            the context visible and works unchanged in the companion WebView. -->
-      <RentalPurchaseConsent v-if="!nostrBridge.showConsent.value && !showIdentityPicker && !registrationBridge.request.value" :request="rentalBridge.request.value" :quote="rentalBridge.quote.value" :phase="rentalBridge.phase.value" :progress="rentalBridge.progress.value" :error="rentalBridge.error.value" :payment-method="rentalBridge.paymentMethod.value" :fee-limit="rentalBridge.feeLimit.value" :selection-locked="rentalBridge.selectionLocked.value" @select-method="rentalBridge.selectMethod" @set-fee-limit="rentalBridge.setFeeLimit" @cancel-unpaid="rentalBridge.cancelUnpaid" @review="rentalBridge.review" @approve="rentalBridge.approve" @cancel="rentalBridge.cancel" />
+      <FreshAuthorizationModal :scope="rentalBridge.authorizationScope" />
+      <RentalPurchaseConsent v-if="!nostrBridge.showConsent.value && !showIdentityPicker && !registrationBridge.request.value" :request="rentalBridge.request.value" :quote="rentalBridge.quote.value" :phase="rentalBridge.phase.value" :progress="rentalBridge.progress.value" :error="rentalBridge.error.value" :payment-method="rentalBridge.paymentMethod.value" :fee-limit="rentalBridge.feeLimit.value" :selection-locked="rentalBridge.selectionLocked.value" :external-check-requested="rentalBridge.externalCheckRequested.value" :external-check-in-flight="rentalBridge.externalCheckInFlight.value" @select-method="rentalBridge.selectMethod" @change-method="rentalBridge.changeExternalMethod" @check-payment="rentalBridge.checkExternalPayment" @set-fee-limit="rentalBridge.setFeeLimit" @cancel-unpaid="rentalBridge.cancelUnpaid" @review="rentalBridge.review" @approve="rentalBridge.approve" @cancel="rentalBridge.cancel" />
       <MediaRegistrationConsent v-if="!nostrBridge.showConsent.value"
         :request="registrationBridge.request.value" :phase="registrationBridge.phase.value"
         :error="registrationBridge.error.value" @approve="registrationBridge.approve" @resolve="registrationBridge.approveResolution" @cancel="registrationBridge.cancel" />
@@ -124,6 +128,7 @@
 </template>
 
 <script setup lang="ts">
+import { sameOriginFrameDocument } from '@/utils/frameDocument'
 import { ref, computed, nextTick, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAppLauncherStore } from '@/stores/appLauncher'
@@ -135,10 +140,12 @@ import NostrIdentityPicker from '@/components/NostrIdentityPicker.vue'
 import NostrSignConsent from '@/components/NostrSignConsent.vue'
 import MediaRegistrationConsent from '@/components/MediaRegistrationConsent.vue'
 import RentalPurchaseConsent from '@/components/RentalPurchaseConsent.vue'
+import FreshAuthorizationModal from '@/components/FreshAuthorizationModal.vue'
 import { useMediaRegistrationBridge } from '@/composables/useMediaRegistrationBridge'
 import { useRentalPurchaseBridge } from '@/composables/useRentalPurchaseBridge'
 import { isAutoTabApp, rememberAutoTabApp, forgetAutoTabApp } from '@/utils/autoTabApps'
 import AppSessionHeader from './appSession/AppSessionHeader.vue'
+import AppLoginDetails from '@/components/AppLoginDetails.vue'
 import AppSessionFrame from './appSession/AppSessionFrame.vue'
 import MobileGamepad from './appSession/MobileGamepad.vue'
 import {
@@ -442,7 +449,7 @@ const backdropClasses = computed(() => {
 })
 
 const panelClasses = computed(() => {
-  const base = 'app-session-panel glass-card relative overflow-hidden'
+  const base = 'app-session-panel glass-card relative overflow-hidden' + (appId.value === 'botfights' ? '' : ' app-session-browser')
   if (inlinePanelMode.value) return `${base} app-session-inline`
   if (displayMode.value === 'fullscreen' && !isMobile.value) return `${base} app-session-fullscreen`
   return `${base} app-session-overlay`
@@ -486,7 +493,7 @@ function onLoad() {
   iframeCheckId = setTimeout(() => {
     try {
       const iframe = frameRef.value?.iframeRef
-      const doc = iframe?.contentDocument
+      const doc = sameOriginFrameDocument(iframe)
       if (doc) {
         const body = doc.body
         if (!body || (body.children.length === 0 && body.innerText.trim() === '')) {
@@ -823,6 +830,12 @@ onBeforeUnmount(() => {
 
 /* Mobile: full-bleed app sessions — no border, no radius, no shadow */
 @media (max-width: 767px) {
+  .app-session-backdrop-overlay {
+    /* The browser's bottom chrome can shorten the visible viewport without
+       moving fixed descendants. Anchor the whole session to that viewport. */
+    inset: var(--visual-viewport-top, 0px) 0 auto;
+    height: var(--visual-viewport-height, 100dvh);
+  }
   .app-session-root {
     height: 100%;
   }
@@ -854,6 +867,19 @@ onBeforeUnmount(() => {
     height: calc(var(--visual-viewport-height, 100dvh) - var(--app-session-mobile-bar-height, 84px) - var(--safe-area-top, env(safe-area-inset-top, 0px)));
     padding-bottom: 0;
   }
+  /* Let the actual toolbar (including safe-area padding) reserve its space.
+     A fixed 84px estimate clips content when the toolbar grows on phones. */
+  .app-session-browser .app-session-frame-safe {
+    flex: 1 1 0% !important;
+    height: auto;
+    min-height: 0;
+  }
+  .app-session-browser .app-session-mobile-bar {
+    position: relative;
+    left: auto;
+    right: auto;
+    bottom: auto;
+  }
 }
 
 /* Mobile bottom browser bar — sized like the main tab bar.
@@ -863,7 +889,7 @@ onBeforeUnmount(() => {
 }
 .app-session-mobile-bar {
   display: flex;
-  position: fixed;
+  position: absolute;
   left: 0;
   right: 0;
   bottom: 0;
@@ -882,7 +908,6 @@ onBeforeUnmount(() => {
 }
 
 .app-session-inline .app-session-mobile-bar {
-  position: absolute;
   z-index: 20;
 }
 

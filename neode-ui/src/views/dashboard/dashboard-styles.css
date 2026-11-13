@@ -691,6 +691,10 @@ aside:not(.sidebar-animate) .sidebar-logout-btn {
   transform: translateY(30vh);
 }
 
+/* Keep the negative background layer above the page canvas, including while
+   opening a dropdown temporarily fixes the body for modal scroll containment. */
+.dashboard-view { isolation: isolate; }
+
 /* Background 3D container - full width, black fill during zoom */
 .dashboard-view .bg-perspective-container {
   position: fixed;

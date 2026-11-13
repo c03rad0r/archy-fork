@@ -154,11 +154,6 @@
       </template>
     </div>
 
-    <p v-if="submitted" role="status" class="mt-2 text-xs text-white/50">
-      Draft kept. Check the conversation before sending again; a failed response
-      does not mean the request was not processed.
-    </p>
-
     <!-- Hidden file input -->
     <input
       ref="fileInputRef"
@@ -216,7 +211,6 @@ const textareaRef = ref<HTMLTextAreaElement | null>(null)
 const fileInputRef = ref<HTMLInputElement | null>(null)
 const images = ref<ImageAttachment[]>([])
 const submitting = ref(false)
-const submitted = ref(false)
 
 const paletteRef = ref<InstanceType<typeof PromptPalette> | null>(null)
 
@@ -328,7 +322,6 @@ const canSend = computed(() => (text.value.trim().length > 0 || images.value.len
 async function send() {
   if (!canSend.value) return
   submitting.value = true
-  submitted.value = true
   // sendMessage resolves on both responses and handled errors. Until its
   // outcome contract is explicit, do not discard or restore the user's draft.
   try {

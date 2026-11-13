@@ -47,7 +47,7 @@
           <!-- Update state is the bottom-left button only: a second pill up
                here duplicated the signal and crowded the title. -->
         </div>
-        <p class="text-sm text-white/50">{{ version ? $ver(version) : '' }}</p>
+        <p class="text-sm text-white/50">{{ isIndeeHub ? (deployedRevision ? `Installed ${deployedRevision}` : 'Installed revision unavailable') : (version ? $ver(version) : '') }}</p>
         <p v-if="author" class="text-xs text-white/40 mt-0.5">{{ author }}</p>
       </div>
     </div>
@@ -74,7 +74,7 @@
         <span v-if="pkg.state === 'running' && pkg.health === 'unhealthy'" class="w-1.5 h-1.5 rounded-full bg-orange-400 animate-pulse"></span>
         {{ getStatusLabel(pkg.state, pkg.health, pkg['exit-code']) }}
       </span>
-      <p v-if="blockedReason" :title="blockedReason" class="min-w-0 truncate text-xs leading-snug text-yellow-200/80">
+      <p v-if="blockedReason && !uiLoading" :title="blockedReason" class="min-w-0 truncate text-xs leading-snug text-yellow-200/80">
         {{ blockedReason }}
       </p>
     </div>
@@ -153,6 +153,19 @@
       >
         {{ t('common.launch') }}
         <svg v-if="opensInTab(id)" class="hidden md:block w-3.5 h-3.5 opacity-60" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" /></svg>
+      </button>
+      <button
+        v-else-if="uiLoading"
+        disabled
+        aria-busy="true"
+        data-ui-loading-button
+        class="flex-1 px-4 py-2 glass-button glass-button-sm rounded-lg text-sm font-medium flex items-center justify-center gap-1.5"
+      >
+        <svg aria-hidden="true" class="animate-spin h-4 w-4 motion-reduce:animate-none" fill="none" viewBox="0 0 24 24">
+          <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
+          <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
+        </svg>
+        UI Loading
       </button>
       <!-- Start (play icon) -->
       <button
@@ -274,6 +287,10 @@ const version = computed(() => {
   const v = props.pkg.manifest?.version
   return v || curated.value?.version || ''
 })
+const isIndeeHub = computed(() => props.id === 'indeedhub' || props.id === 'indeehub')
+const deployedRevision = computed(() => isIndeeHub.value
+  ? props.pkg['deployed-revision'] || ''
+  : '')
 const author = computed(() => props.pkg.manifest?.author || curated.value?.author || '')
 const tier = computed(() => {
   const t = props.pkg.manifest?.tier
@@ -321,6 +338,7 @@ const isTransitioning = computed(() => {
   return s === 'starting' || s === 'installing' || s === 'stopping' || s === 'restarting' || s === 'updating' || (s === 'running' && h === 'starting')
 })
 const blockedReason = computed(() => launchBlockedReason(props.id, props.pkg))
+const uiLoading = computed(() => blockedReason.value.startsWith('Web UI not ready:'))
 </script>
 
 <style scoped>

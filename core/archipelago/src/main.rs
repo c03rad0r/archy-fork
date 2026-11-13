@@ -49,6 +49,7 @@ mod content_indeehub;
 mod content_invoice;
 mod content_lightning;
 mod content_onchain;
+mod content_onchain_rental;
 mod content_onchain_plan;
 mod content_onchain_seller;
 mod content_owned;
@@ -95,6 +96,7 @@ mod lightning_rental_protocol;
 mod native_publication_admission;
 mod native_rental_admission_client;
 mod native_rental_checkout;
+mod native_onchain_admission;
 mod native_rental_peer;
 mod nostr_handshake;
 mod nostr_relays;
@@ -104,11 +106,13 @@ mod peers;
 mod port_allocator;
 mod prepared_media;
 mod publishing;
+mod feedback;
 mod rate_limit;
 mod registered_media;
 mod registered_rental_terms;
 mod remote_signer;
 mod rental_buyer;
+mod rental_history;
 mod rental_chunk_index;
 mod rental_readiness;
 mod routstr_listing;
@@ -779,6 +783,7 @@ async fn run(c01_application: Option<c01_launcher::ApplicationLaunch>) -> Result
 mod content_purchase_protocol;
 
 mod content_purchase_caller;
+mod content_purchase_external;
 
 mod content_purchase_transport;
 

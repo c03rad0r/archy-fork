@@ -281,37 +281,6 @@
       @confirm="onConfirmUninstall"
     />
 
-    <!-- House modal (BaseModal glass-card), not a hand-rolled panel: the old
-         one painted its own rgba(8,10,18,.98) navy card, which read as blue
-         against every other modal in the app. BaseModal also brings the
-         standard scroll contract, Esc/focus handling and body scroll lock. -->
-    <BaseModal
-      :show="credentialModal.show"
-      :title="credentialModal.title"
-      max-width="max-w-lg"
-      z-index="z-[2700]"
-      @close="closeCredentialModal"
-    >
-      <p v-if="credentialModal.description" class="text-sm text-white/55 -mt-1 mb-4">
-        {{ credentialModal.description }}
-      </p>
-      <div class="space-y-3">
-        <div v-for="cred in credentialModal.credentials" :key="cred.label" class="rounded-lg border border-white/10 bg-white/[0.04] p-3">
-          <div class="flex items-center justify-between gap-3 mb-1">
-            <span class="text-white/60 text-xs uppercase tracking-wide">{{ cred.label }}</span>
-            <button type="button" class="text-xs text-orange-300 hover:text-orange-200" @click="copyModalCredential(cred.label, cred.value)">{{ credentialModal.copied === cred.label ? 'Copied' : 'Copy' }}</button>
-          </div>
-          <p class="font-mono text-sm text-white break-all">{{ cred.value }}</p>
-        </div>
-      </div>
-      <template #footer>
-        <div class="flex flex-col sm:flex-row gap-3">
-          <button type="button" class="w-full sm:flex-1 glass-button px-4 py-3 rounded-lg" @click="closeCredentialModal">Cancel</button>
-          <button type="button" class="w-full sm:flex-1 glass-button px-4 py-3 rounded-lg font-semibold" @click="continueCredentialLaunch">Continue to app</button>
-        </div>
-      </template>
-    </BaseModal>
-
     <BaseModal :show="showSideload" title="Sideload app" max-width="max-w-xl" :trap-focus="true" @close="closeSideload">
       <form id="sideload-app-form" @submit.prevent="submitSideload">
         <p class="text-sm text-white/55 mb-5">Install a trusted Docker image with a simple web UI.</p>
@@ -387,13 +356,11 @@ import { useAppStore } from '@/stores/app'
 import { useServerStore } from '@/stores/server'
 import { useAppLauncherStore } from '@/stores/appLauncher'
 import { rpcClient } from '@/api/rpc-client'
-import { fetchPackageCredentials } from '@/api/packageCredentials'
-import { type AppCredential, type AppCredentialsResponse, type PackageDataEntry, type PackageState } from '@/types/api'
+import { type PackageDataEntry, type PackageState } from '@/types/api'
 import BaseModal from '@/components/BaseModal.vue'
 import AppCard from './apps/AppCard.vue'
 import AppIconGrid from './apps/AppIconGrid.vue'
 import AppsUninstallModal from './apps/AppsUninstallModal.vue'
-import { resolveAppCredentials, shouldPromptBeforeLaunch } from './apps/appCredentials'
 import { useLastKnownPackages } from './apps/appPackageCache'
 import { useAppsActions } from './apps/useAppsActions'
 import { validateSideloadRequest } from './apps/sideloadValidation'
@@ -430,15 +397,6 @@ const sideloadForm = ref({
   port: '',
   description: '',
 })
-const credentialModal = ref({
-  show: false,
-  appId: '',
-  title: '',
-  description: '',
-  credentials: [] as AppCredential[],
-  copied: '',
-})
-
 // Only stagger-animate on first mount
 const showStagger = !appsAnimationDone
 
@@ -657,13 +615,11 @@ function goToApp(id: string) {
   router.push(`/dashboard/apps/${id}`).catch(() => {})
 }
 
-async function launchApp(id: string) {
-  const shown = await maybeShowCredentialsBeforeLaunch(id)
-  if (shown) return
-  launchAppNow(id, true)
+function launchApp(id: string) {
+  launchAppNow(id)
 }
 
-function launchAppNow(id: string, credentialsChecked = false) {
+function launchAppNow(id: string) {
   const pkg = packages.value[id]
   const isMobile = typeof window !== 'undefined' && window.innerWidth < 768
   const webOnlyUrl = WEB_ONLY_APP_URLS[id]
@@ -687,73 +643,7 @@ function launchAppNow(id: string, credentialsChecked = false) {
       return
     }
   }
-  useAppLauncherStore().openSession(id, { skipCredentialPrompt: credentialsChecked })
-}
-
-// Per-app credentials memo: the pre-launch RPC could hold an Apps-tab launch
-// hostage for its full 5s timeout over the mesh (home-card launches skip this
-// gate entirely, which is why they always felt instant). First launch waits at
-// most LAUNCH_CRED_BUDGET_MS; the RPC keeps running in the background and its
-// answer is memoized, so every later launch of that app resolves instantly.
-const LAUNCH_CRED_BUDGET_MS = 1200
-const credentialsCache = new Map<string, AppCredentialsResponse | null>()
-
-function fetchCredentials(id: string): Promise<AppCredentialsResponse | null> {
-  return fetchPackageCredentials(id, { timeout: 5000 })
-    .then((r) => {
-      credentialsCache.set(id, r)
-      return r
-    })
-    .catch(() => {
-      credentialsCache.set(id, null)
-      return null
-    })
-}
-
-async function maybeShowCredentialsBeforeLaunch(id: string): Promise<boolean> {
-  const result = credentialsCache.has(id)
-    ? credentialsCache.get(id) ?? null
-    : await Promise.race([
-        fetchCredentials(id),
-        // Budget exceeded → launch without inventing credentials; the
-        // in-flight RPC still lands in the cache for next time.
-        new Promise<null>((resolve) => setTimeout(() => resolve(null), LAUNCH_CRED_BUDGET_MS)),
-      ])
-  const credentials = resolveAppCredentials(id, result)
-  if (!credentials || !shouldPromptBeforeLaunch(credentials)) return false
-  credentialModal.value = {
-    show: true,
-    appId: id,
-    title: credentials.title || `${packages.value[id]?.manifest.title || id} credentials`,
-    description: credentials.description || 'Use these credentials when the app asks you to sign in.',
-    credentials: credentials.credentials,
-    copied: '',
-  }
-  return true
-}
-
-function closeCredentialModal() {
-  credentialModal.value.show = false
-}
-
-function continueCredentialLaunch() {
-  const id = credentialModal.value.appId
-  closeCredentialModal()
-  if (id) launchAppNow(id, true)
-}
-
-async function copyModalCredential(label: string, value: string) {
-  try {
-    await navigator.clipboard.writeText(value)
-  } catch {
-    const textarea = document.createElement('textarea')
-    textarea.value = value
-    document.body.appendChild(textarea)
-    textarea.select()
-    document.execCommand('copy')
-    document.body.removeChild(textarea)
-  }
-  credentialModal.value.copied = label
+  useAppLauncherStore().openSession(id)
 }
 
 async function updateApp(id: string) {

@@ -44,6 +44,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
@@ -58,10 +59,10 @@ import kotlinx.coroutines.delay
 @Composable
 fun IntroScreen(
     onContinue: () -> Unit,
-    // Mesh Party works with no node at all (phone↔phone) — offered right on
-    // the first screen so a friend who just got the app can join a party.
-    onMeshParty: () -> Unit = {},
+    onMeshParty: (() -> Unit)? = null,
 ) {
+    val context = LocalContext.current
+    val background = remember { CompanionBackgrounds.next(context) }
     val logoAlpha = remember { Animatable(0f) }
     var showContent by remember { mutableStateOf(false) }
 
@@ -79,7 +80,7 @@ fun IntroScreen(
     ) {
         // Reddish synthwave backdrop
         Image(
-            painter = painterResource(id = R.drawable.bg_synthwave),
+            painter = painterResource(id = background),
             contentDescription = null,
             modifier = Modifier.fillMaxSize(),
             contentScale = ContentScale.Crop,
@@ -108,9 +109,9 @@ fun IntroScreen(
             verticalArrangement = Arrangement.Center,
         ) {
             // Circular badge logo
-            Image(
-                painter = painterResource(id = R.drawable.ic_logo),
+            com.archipelago.app.ui.components.ArchipelagoBadge(
                 contentDescription = "Archipelago",
+                rimWidthDp = 1.8f,
                 modifier = Modifier
                     .size(160.dp)
                     // graphicsLayer defers the alpha read to the draw phase —
@@ -153,13 +154,14 @@ fun IntroScreen(
                         modifier = Modifier.fillMaxWidth().height(56.dp),
                     )
 
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    GlassButton(
-                        text = stringResource(R.string.mesh_party),
-                        onClick = onMeshParty,
-                        modifier = Modifier.fillMaxWidth().height(48.dp),
-                    )
+                    if (onMeshParty != null) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        GlassButton(
+                            text = stringResource(R.string.mesh_party),
+                            onClick = onMeshParty,
+                            modifier = Modifier.fillMaxWidth().height(48.dp),
+                        )
+                    }
                 }
             }
         }

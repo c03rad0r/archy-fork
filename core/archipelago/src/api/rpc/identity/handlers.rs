@@ -367,6 +367,50 @@ impl RpcHandler {
         }))
     }
 
+    /// Dashboard app sign-in uses a server-generated, domain-separated proof.
+    /// This never accepts arbitrary messages, transactions or Nostr events.
+    pub(in crate::api::rpc) async fn handle_identity_app_login(
+        &self,
+        params: Option<serde_json::Value>,
+    ) -> Result<serde_json::Value> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct AppLogin {
+            id: String,
+            app_id: String,
+        }
+        let request: AppLogin =
+            serde_json::from_value(params.context("Missing app login parameters")?)?;
+        validate_identity_id(&request.id)?;
+        anyhow::ensure!(
+            matches!(
+                request.app_id.as_str(),
+                "indeedhub" | "nostrudel" | "archipelago-source"
+            ),
+            "This app does not use identity sign-in"
+        );
+        let manager = IdentityManager::new(&self.config.data_dir).await?;
+        let record = manager.get(&request.id).await?;
+        let (state, _) = self.state_manager.get_snapshot().await;
+        anyhow::ensure!(
+            !crate::identity_manager::is_hidden_from_app_signer(&record, &state.server_info.pubkey),
+            "Choose a profile identity for app sign-in"
+        );
+        // Preserve the existing app bridge wire format. The timestamp and
+        // message domain are generated here, never supplied by an app.
+        let challenge = format!(
+            "archipelago-identity:{}",
+            chrono::Utc::now().timestamp_millis()
+        );
+        let signature = manager.sign(&request.id, challenge.as_bytes()).await?;
+        Ok(serde_json::json!({
+            "app_id": request.app_id,
+            "did": record.did,
+            "challenge": challenge,
+            "signature": signature,
+        }))
+    }
+
     /// Verify a signature against a DID.
     pub(in crate::api::rpc) async fn handle_identity_verify(
         &self,

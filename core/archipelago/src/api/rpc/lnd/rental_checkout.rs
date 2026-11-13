@@ -57,9 +57,12 @@ impl RpcHandler {
         )?;
         anyhow::ensure!(buyer != seller, "Owner preview required");
         let data = &self.config.data_dir;
-        let value = if path == crate::native_rental_peer::METADATA {
+        let value = if path == crate::native_rental_peer::METADATA
+            || path == crate::native_rental_peer::ONCHAIN_METADATA
+        {
             let publication: Publication = serde_json::from_slice(&bytes)?;
-            let selected = publication.selection("lightning")?;
+            let onchain = path == crate::native_rental_peer::ONCHAIN_METADATA;
+            let selected = publication.selection(if onchain { "onchain" } else { "lightning" })?;
             anyhow::ensure!(selected.seller_did == seller, "Not offered");
             publication.verify_fresh(now()?)?;
             let (state, _) = self.state_manager.get_snapshot().await;
@@ -87,6 +90,15 @@ impl RpcHandler {
                     })
                     .await??;
                     publication.verify_registration(&receipt)?;
+                    if onchain {
+                        let network = self.onchain_purchase_wallet().await?.network().await?;
+                        let value = serde_json::json!({"state":"ready","metadata":crate::content_onchain_rental::Metadata {receipt,network}});
+                        return Ok(Response::builder()
+                            .status(200)
+                            .header("Content-Type", "application/json")
+                            .header("Cache-Control", "private, no-store")
+                            .body(Body::from(serde_json::to_vec(&value)?))?);
+                    }
                     let (client, macaroon) = rental_network::installed_client().await?;
                     let info = rental_network::get_info(
                         &client,
@@ -96,7 +108,8 @@ impl RpcHandler {
                     .await?;
                     serde_json::json!({"state":"ready", "metadata": crate::content_lightning::checkout::Metadata {
                         receipt, network: crate::content_lightning::native_rental_network(&info)?.into(),
-                        payee: crate::content_lightning::checkout::native_payee(&info)? }})
+                        payee: crate::content_lightning::checkout::native_payee(&info)?,
+                        cashu_receive: super::cashu_receive::rental_receiver(data, &info).await? }})
                 }
                 other => serde_json::to_value(other)?,
             }
@@ -149,9 +162,14 @@ impl RpcHandler {
                     == original.request().network(),
                 "Not offered"
             );
+            let receive_pin = if super::cashu_receive::rental_receiver(data, &info).await? {
+                Some(super::cashu_receive::prepare_pin(data, binding).await?)
+            } else {
+                None
+            };
             let mut journal = Journal::open(data).await?;
             journal.pin_checkout_seller(binding, &info, &config.service_public_key)?;
-            journal.prepare_published_seller(&original, &info)?;
+            journal.prepare_published_seller_receiver(&original, &info, receive_pin)?;
             serde_json::to_value(crate::lightning_rental_protocol::producer_response(
                 &journal, binding, &buyer, &seller,
             )?)?

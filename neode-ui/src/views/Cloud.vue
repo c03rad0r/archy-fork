@@ -95,6 +95,7 @@
             <FileCard
               v-if="r.item"
               :item="r.item"
+              :price-sats="priceFor(r.item)"
               @delete="handleDelete"
               @share="handleShare"
               @play="handlePlay"
@@ -144,6 +145,7 @@
           v-for="item in filteredMyFiles"
           :key="item.path"
           :item="item"
+          :price-sats="priceFor(item)"
           @delete="handleDelete"
           @share="handleShare"
           @play="handlePlay"
@@ -164,15 +166,20 @@
       <div v-else-if="paidItems.length === 0" class="glass-card p-8 text-center text-white/40 text-sm">
         Nothing purchased yet — files you buy from peers appear here and are saved into your folders automatically.
       </div>
+      <div v-else-if="filteredPaidItems.length === 0" class="glass-card p-8 text-center text-white/40 text-sm">No purchased files in this category.</div>
       <div v-else class="space-y-2">
         <div
-          v-for="it in paidItems"
+          v-for="it in filteredPaidItems"
           :key="it.onion + it.content_id"
           class="glass-card p-3 flex items-center gap-3 transition-colors"
           :class="paidItemViewer.opening.value === paidItemKey(it) ? 'cursor-default' : 'cursor-pointer hover:bg-white/5'"
           @click="paidItemViewer.opening.value === paidItemKey(it) ? null : viewPaidItem(it)"
         >
-          <span class="text-xl shrink-0">{{ it.mime_type.startsWith('image/') ? '🖼️' : it.mime_type.startsWith('video/') ? '🎬' : it.mime_type.startsWith('audio/') ? '🎵' : '📄' }}</span>
+          <span class="w-9 h-9 rounded-lg flex items-center justify-center shrink-0" :class="categoryMeta(categoryOf(it.mime_type || it.filename)).iconBg">
+            <svg class="w-5 h-5" :class="categoryMeta(categoryOf(it.mime_type || it.filename)).iconColor" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+              <path v-for="(path, index) in categoryMeta(categoryOf(it.mime_type || it.filename)).iconPaths" :key="index" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" :d="path" />
+            </svg>
+          </span>
           <div class="min-w-0 flex-1">
             <p class="text-sm text-white/90 truncate">{{ it.filename.split('/').pop() }}</p>
             <p class="text-[11px] text-white/40">
@@ -470,7 +477,7 @@
       :filepath="shareTarget.path"
       :is-dir="shareTarget.isDir"
       @close="shareTarget = null"
-      @saved="shareTarget = null"
+      @saved="shareTarget = null; refreshSharePrices()"
     />
 
     <!-- Media viewer for own files -->
@@ -507,8 +514,9 @@
 import { rememberRecentFile } from '@/composables/useRecentFiles'
 import { useCloudScrollMemory } from '@/composables/useCloudScrollMemory'
 import { useStickyAppsHeader } from '@/composables/useStickyAppsHeader'
-import { computed, ref, watch, onActivated, onMounted, onUnmounted } from 'vue'
-import { useRouter, useRoute, RouterLink } from 'vue-router'
+import { computed, ref, watch, onActivated, onDeactivated, onMounted, onUnmounted } from 'vue'
+import { useOwnedSharePrices } from '@/composables/useOwnedSharePrices'
+import { useRouter, useRoute, RouterLink, onBeforeRouteLeave } from 'vue-router'
 import { cloudSelection } from './federation/connectionNavigation'
 import { useAppStore } from '../stores/app'
 import { useCloudStore } from '../stores/cloud'
@@ -536,6 +544,8 @@ const router = useRouter()
 const route = useRoute()
 const store = useAppStore()
 const cloudStore = useCloudStore()
+const { priceFor, refresh: refreshSharePrices } = useOwnedSharePrices()
+void refreshSharePrices()
 const resources = useResourcesStore()
 const audioPlayer = useAudioPlayer()
 
@@ -598,6 +608,9 @@ async function viewPaidItem(it: PaidItem) {
 watch(activeTab, (t) => { if (t === 'paid') void loadPaidItems() })
 
 const selectedCategory = ref<CategoryId>(cloudSelection(route.query).category as CategoryId)
+const filteredPaidItems = computed(() => paidItems.value.filter(item =>
+  selectedCategory.value === 'all' || categoryOf(item.mime_type || item.filename) === selectedCategory.value,
+))
 watch([() => route.query.tab, () => route.query.category], () => {
   if (route.name !== 'cloud') return
   const selection = cloudSelection(route.query)
@@ -753,10 +766,15 @@ const myFilesResource = useCachedResource<FileBrowserItem[]>({
 })
 const myFiles = computed(() => [...(myFilesResource.entry.data ?? []), ...connected.files.map(sourceFile)])
 const myFilesLoading = computed(() => myFilesResource.entry.loadState === 'loading')
+let myFilesSkippedWhileBrowserUnavailable = false
 
 /** Depth-limited walk of the section folders; flat file list, capped. */
 async function fetchMyFiles(): Promise<FileBrowserItem[]> {
-  if (!fileBrowserRunning.value) return []
+  if (!fileBrowserRunning.value) {
+    myFilesSkippedWhileBrowserUnavailable = true
+    return []
+  }
+  myFilesSkippedWhileBrowserUnavailable = false
   const ok = await cloudStore.init()
   if (!ok) return []
   const out: FileBrowserItem[] = []
@@ -899,21 +917,25 @@ const peerBrowseKey = (onion: string) => `cloud.peer-browse:${onion}`
 // PREVIEW_CONCURRENCY pattern PeerFiles.vue already uses for the identical
 // class of problem (content.preview-peer fan-out).
 const BROWSE_PEER_TIMEOUT_MS = 10_000
-const browsePeerAborter = new AbortController()
-onUnmounted(() => browsePeerAborter.abort())
+let browsePeerAborter = new AbortController()
+const stopPeerScan = () => browsePeerAborter.abort()
+onBeforeRouteLeave(stopPeerScan)
+onDeactivated(stopPeerScan)
+onUnmounted(stopPeerScan)
 
-function browsePeer(peer: PeerNode): Promise<void> {
+function browsePeer(peer: PeerNode, signal: AbortSignal): Promise<void> {
   return resources.refresh<PeerBrowse>(peerBrowseKey(peer.onion), async () => {
     const t0 = Date.now()
     const res = await rpcClient.call<{ items?: CatalogItem[]; transport?: string }>({
       method: 'content.browse-peer',
       params: { onion: peer.onion },
       timeout: BROWSE_PEER_TIMEOUT_MS,
+      priority: 'background',
       // One slow/unreachable peer must cost its timeout ONCE, not ×3 —
       // the retry loop is why one dead peer meant a 90s spinner.
       maxRetries: 1,
       dedup: true,
-      signal: browsePeerAborter.signal,
+      signal,
     })
     return { items: res?.items ?? [], transport: res?.transport ?? null, latencyMs: Date.now() - t0 }
   }, { persist: true }) // matches peerBrowseEntry()'s explicit persist:true for this same key
@@ -928,12 +950,12 @@ function browsePeer(peer: PeerNode): Promise<void> {
  * these can be simultaneously in flight (see BROWSE_PEER_TIMEOUT_MS note
  * above). Matches PeerFiles.vue's PREVIEW_CONCURRENCY convention. */
 const BROWSE_PEER_CONCURRENCY = 3
-async function runBrowsePeerPool(targets: PeerNode[]): Promise<void> {
+async function runBrowsePeerPool(targets: PeerNode[], signal: AbortSignal): Promise<void> {
   let cursor = 0
   async function worker(): Promise<void> {
-    while (cursor < targets.length) {
+    while (!signal.aborted && cursor < targets.length) {
       const peer = targets[cursor++]!
-      await browsePeer(peer).catch(() => {}) // errors already land in the resource's own error state
+      await browsePeer(peer, signal).catch(() => {}) // errors already land in the resource's own error state
     }
   }
   const workerCount = Math.min(BROWSE_PEER_CONCURRENCY, targets.length)
@@ -997,14 +1019,20 @@ const peerFilesLoading = computed(() =>
  * each peer renders as it resolves regardless of the cap (the aggregation
  * above is reactive per-entry, not gated on the whole batch finishing). */
 async function loadPeerFiles(force = false) {
+  const { signal } = browsePeerAborter
+  if (signal.aborted) return
   if (peerNodes.value.length === 0) await loadPeers()
+  if (signal.aborted) return
   const targets = peerNodes.value.filter(p => {
     if (force) return true
     const e = peerBrowseEntry(p.onion)
+    // A dead peer should not restart its timeout on every Cloud revisit.
+    // Explicit Refresh and opening that peer's folder still retry immediately.
+    if (e.failedAt != null && Date.now() - e.failedAt < 30_000) return false
     const stale = e.fetchedAt === null || Date.now() - e.fetchedAt > 30_000
     return e.loadState === 'idle' || e.loadState === 'error' ? true : stale
   })
-  await runBrowsePeerPool(targets)
+  await runBrowsePeerPool(targets, signal)
 }
 
 const filteredPeerFiles = computed(() =>
@@ -1153,9 +1181,11 @@ function loadCounts() {
 // KeepAlive round-trip, exactly as before.
 let cloudFreshMount = true
 async function syncOnEntry() {
+  const { signal } = browsePeerAborter
   void connected.refresh()
   loadCounts()
   await loadPeers()
+  if (signal.aborted) return
   // Warm the per-peer browse cache in the background: peer cards get their
   // FIPS/Tor badge and the Peer Files tab is instant. Staleness-gated, so
   // quick revisits don't refetch.
@@ -1168,13 +1198,22 @@ onMounted(() => {
 })
 onActivated(() => {
   if (cloudFreshMount) { cloudFreshMount = false; return }
+  browsePeerAborter = new AbortController()
   void syncOnEntry()
 })
 
 // File Browser can finish its startup scan after we mount — pick counts up
 // the moment it becomes available instead of showing a permanent blank.
-watch(fileBrowserRunning, (running) => {
-  if (running) loadCounts()
+watch(fileBrowserRunning, async (running) => {
+  if (!running) return
+  loadCounts()
+  if (activeTab.value !== 'mine') return
+  // An early My Files visit may have cached [] while package status was still
+  // loading. A refresh that joins that in-flight fetch can also inherit [].
+  await loadMyFiles(true)
+  if (myFilesSkippedWhileBrowserUnavailable && fileBrowserRunning.value && activeTab.value === 'mine') {
+    await loadMyFiles(true)
+  }
 })
 
 async function loadPeers() {

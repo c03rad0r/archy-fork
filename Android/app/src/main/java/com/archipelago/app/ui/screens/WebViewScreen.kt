@@ -1,11 +1,14 @@
 package com.archipelago.app.ui.screens
 
+import com.archipelago.app.network.probeTcpOrigin
+
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.view.ViewGroup
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import android.webkit.CookieManager
 import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
@@ -71,6 +74,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -118,6 +122,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.archipelago.app.fips.FipsNative
+import com.archipelago.app.fips.FipsPreferences
 import org.json.JSONObject
 
 /** Open a URL in the phone's default browser (genuinely external links). */
@@ -144,6 +150,21 @@ private fun openExternalUrl(context: android.content.Context, url: String) {
  *  clean, i.e. "closing the app" stopped restarting it. MainActivity calls
  *  this when the task is genuinely finishing. */
 fun releaseKioskWebView() = KioskWebView.drop()
+
+/** Android shares its HTTP cache across WebViews, including embedded pages and
+ * app overlays. Clear it from the live kiosk and refresh the current node. */
+fun clearCompanionWebCache(view: WebView? = KioskWebView.instance) {
+    view ?: return
+    view.clearCache(true)
+    iconCache.evictAll()
+    // CacheStorage is separate from WebView's HTTP cache. Clear the current
+    // document's service-worker caches too, then reload even if JS fails.
+    view.evaluateJavascript(
+        "(async()=>{try{if(window.caches){for(const k of await caches.keys())await caches.delete(k)}" +
+            "if(navigator.serviceWorker){for(const r of await navigator.serviceWorker.getRegistrations())await r.unregister()}}catch(e){}location.reload()})()",
+        null,
+    )
+}
 
 /** A playing session is owned by the foreground media service after task close. */
 fun finishKioskActivity() {
@@ -505,7 +526,10 @@ private fun injectTopInset(view: WebView, deliveredInsets: android.view.WindowIn
             function push(el) {
                 if (el.dataset.archyInset) return;
                 var cs = getComputedStyle(el);
-                if (cs.position !== 'fixed' && cs.position !== 'sticky') return;
+                // SearXNG anchors its top-right navigation absolutely to the
+                // page, so body padding does not move those controls.
+                var pageNav = el.id === 'links_on_top' && cs.position === 'absolute';
+                if (cs.position !== 'fixed' && cs.position !== 'sticky' && !pageNav) return;
                 var top = parseFloat(cs.top); // 'auto' -> NaN skips bottom bars
                 if (isNaN(top) || top >= SAT) return;
                 // offsetHeight ignores enter-animation transforms.
@@ -564,18 +588,6 @@ private fun injectTopInset(view: WebView, deliveredInsets: android.view.WindowIn
     )
 }
 
-/** True when a TCP listener answers at [base]'s host:port within [timeoutMs]. */
-private fun tcpAnswers(base: String, timeoutMs: Int): Boolean = try {
-    val u = android.net.Uri.parse(base)
-    val port = if (u.port != -1) u.port else if (u.scheme == "https") 443 else 80
-    java.net.Socket().use {
-        it.connect(java.net.InetSocketAddress(u.host, port), timeoutMs)
-        true
-    }
-} catch (_: Exception) {
-    false
-}
-
 /** Last origin that actually answered, per LAN|mesh pair — so a relaunch
  *  starts loading in milliseconds instead of re-running discovery probes.
  *  Persisted: the in-memory map alone only survived the process, which made
@@ -601,7 +613,8 @@ private object StartUrlCache {
     fun key(lanUrl: String, meshUrl: String?) = "$lanUrl|${meshUrl ?: ""}"
 }
 
-/** Fastest answering origin. THREE probes race in parallel — the persisted
+/** Keep a running mesh on its stable origin across physical network changes.
+ * Without a running mesh, THREE probes race in parallel — the persisted
  *  last-good origin (short timeout: it usually answers in ~10-50 ms on LAN or
  *  a warm mesh session), the LAN URL, and the mesh ULA (patient — a cold
  *  session may still be establishing). Racing the cached probe instead of
@@ -619,12 +632,22 @@ private suspend fun pickStartUrl(
 ): String =
     withContext(Dispatchers.IO) {
         val key = StartUrlCache.key(lanUrl, meshUrl)
+        // Consent and saved peers also cover the cold-start interval before
+        // native reports running. Otherwise a fast LAN probe wins that race
+        // and strands the WebView on a local-only origin when Wi-Fi disappears.
+        val meshReady = meshUrl != null && FipsNative.available &&
+            (FipsNative.isRunning() || (android.net.VpnService.prepare(context) == null &&
+                FipsPreferences(context).hasPeers()))
+        if (meshReady && meshUrl != null) {
+            StartUrlCache.put(context, key, meshUrl)
+            return@withContext meshUrl
+        }
         val cached = StartUrlCache.get(context, key)
         val winner = kotlinx.coroutines.coroutineScope {
             val racers = buildList {
-                cached?.let { c -> add(async { if (tcpAnswers(c, 1200)) c else null }) }
-                add(async { if (tcpAnswers(lanUrl, 2500)) lanUrl else null })
-                meshUrl?.let { m -> add(async { if (tcpAnswers(m, 8_000)) m else null }) }
+                cached?.let { c -> add(async { if (probeTcpOrigin(c, 1200)) c else null }) }
+                add(async { if (probeTcpOrigin(lanUrl, 2500)) lanUrl else null })
+                meshUrl?.let { m -> add(async { if (probeTcpOrigin(m, 8_000)) m else null }) }
             }
             var pending = racers.toMutableList()
             var result: String? = null
@@ -646,6 +669,8 @@ private suspend fun pickStartUrl(
  *  none of them alter how a page renders visually. */
 @SuppressLint("SetJavaScriptEnabled")
 private fun WebView.applyArchipelagoSettings() {
+    // Never expose Android WebView's default white surface before CSS paints.
+    setBackgroundColor(android.graphics.Color.BLACK)
     // Pre-rasterize just outside the viewport so flinging the kiosk/app doesn't
     // show blank checkerboarding — the single biggest scroll-smoothness win and
     // a major part of the "feels slower than the browser" gap. (API 23+)
@@ -678,6 +703,7 @@ private fun WebView.applyArchipelagoSettings() {
 fun WebViewScreen(
     serverUrl: String,
     onDisconnect: () -> Unit,
+    onLogoutHome: () -> Unit = {},
     onRemoteInput: () -> Unit = {},
     // Like onRemoteInput but landing on the keyboard (the hub menu's Keyboard card).
     onRemoteKeyboard: () -> Unit = {},
@@ -772,6 +798,7 @@ fun WebViewScreen(
     val savedServers by prefs.savedServers.collectAsState(initial = emptyList())
     val activeServer by prefs.activeServer.collectAsState(initial = null)
     var showHubMenu by remember { mutableStateOf(false) }
+    var showBump by remember { mutableStateOf(false) }
     var showPairScanner by remember { mutableStateOf(false) }
 
     val gestureHintSeen by prefs.gestureHintSeen.collectAsState(initial = true)
@@ -786,6 +813,12 @@ fun WebViewScreen(
         gestureHintReady = true
     }
     val scope = rememberCoroutineScope()
+    val loadRecovery = remember(serverUrl) { WebLoadRecovery() }
+    var recoveryJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var recoveringLoad by remember { mutableStateOf(false) }
+    DisposableEffect(serverUrl) {
+        onDispose { recoveryJob?.cancel() }
+    }
 
     // <input type="file"> support — without a chooser implementation the
     // WebView silently ignores file inputs (broke the wallet's upload path).
@@ -846,14 +879,18 @@ fun WebViewScreen(
                 val mesh = meshFallbackUrl ?: return@launch
                 val current = webView?.url ?: startUrl ?: return@launch
                 val onMesh = current.startsWith(mesh)
+                // FIPS rebinds the underlying sockets. Hopping a healthy mesh
+                // session to a LAN origin during that brief recovery discards
+                // browser-origin state and can require another login.
+                if (onMesh && FipsNative.available && FipsNative.isRunning()) return@launch
                 val currentOrigin = if (onMesh) mesh else serverUrl
-                val alive = withContext(Dispatchers.IO) { tcpAnswers(currentOrigin, 2_000) }
+                val alive = withContext(Dispatchers.IO) { probeTcpOrigin(currentOrigin, 2_000) }
                 if (alive) return@launch
                 // Mesh probes get patience: the tunnel is re-homing onto
                 // this same new network and a session rebuild takes seconds.
                 val other = if (onMesh) serverUrl else mesh
                 val otherAlive = withContext(Dispatchers.IO) {
-                    tcpAnswers(other, if (onMesh) 2_500 else 10_000)
+                    probeTcpOrigin(other, if (onMesh) 2_500 else 10_000)
                 }
                 if (!otherAlive) return@launch
                 StartUrlCache.put(
@@ -1174,6 +1211,8 @@ fun WebViewScreen(
                             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                                 CompanionAudioBridge.release(view ?: return)
                                 cloudPip.reset()
+                                recoveryJob?.cancel()
+                                loadRecovery.started(url)
                                 isLoading = true
                                 hasError = false
                                 // New document — the injected safe-area style is
@@ -1189,6 +1228,10 @@ fun WebViewScreen(
                             }
 
                             override fun onPageFinished(view: WebView?, url: String?) {
+                                if (!loadRecovery.finished(url)) return
+                                recoveryJob?.cancel()
+                                recoveringLoad = false
+                                hasError = false
                                 isLoading = false
                                 kioskCanGoBack = view?.canGoBack() == true
                                 if (view == null) return
@@ -1230,8 +1273,26 @@ fun WebViewScreen(
                                         view?.loadUrl(mesh)
                                         return
                                     }
-                                    hasError = true
-                                    isLoading = false
+                                    val action = loadRecovery.failed(
+                                        request.url?.toString(), request.method,
+                                        error?.errorCode in setOf(ERROR_HOST_LOOKUP, ERROR_CONNECT, ERROR_IO, ERROR_TIMEOUT),
+                                    )
+                                    if (action == WebLoadRecovery.Action.IGNORE) return
+                                    recoveryJob?.cancel()
+                                    recoveringLoad = true
+                                    isLoading = true
+                                    recoveryJob = scope.launch {
+                                        // Keep the loader while the mesh settles. Retry a
+                                        // failed GET once; never replay POST or loop forever.
+                                        delay(if (action == WebLoadRecovery.Action.RETRY) 3_000 else 2_000)
+                                        if (action == WebLoadRecovery.Action.RETRY && view != null) {
+                                            view.loadUrl(request.url.toString())
+                                        } else {
+                                            recoveringLoad = false
+                                            hasError = true
+                                            isLoading = false
+                                        }
+                                    }
                                 }
                             }
 
@@ -1444,14 +1505,14 @@ fun WebViewScreen(
                 LinearProgressIndicator(
                     progress = { loadProgress / 100f },
                     modifier = Modifier.fillMaxWidth(),
-                    color = BitcoinOrange,
+                    color = Color(0xFFFAFAFA),
                     trackColor = SurfaceBlack,
                 )
             }
 
             // Branded first-load screen while the mesh session comes up.
             AnimatedVisibility(
-                visible = isLoading && !firstLoadDone,
+                visible = isLoading && (!firstLoadDone || recoveringLoad),
                 enter = fadeIn(),
                 exit = fadeOut(),
             ) {
@@ -1474,8 +1535,7 @@ fun WebViewScreen(
                             textAlign = TextAlign.Center,
                         )
                     } else {
-                        Image(
-                            painter = painterResource(id = R.drawable.ic_logo),
+                        com.archipelago.app.ui.components.ArchipelagoBadge(
                             contentDescription = null,
                             modifier = Modifier.size(96.dp),
                         )
@@ -1604,10 +1664,43 @@ fun WebViewScreen(
             onRemote = { showHubMenu = false; onRemoteInput() },
             onKeyboard = { showHubMenu = false; onRemoteKeyboard() },
             onBackToWebView = { showHubMenu = false },
+            onClearCache = {
+                showHubMenu = false
+                inAppLaunch = null
+                clearCompanionWebCache(webView)
+            },
+            onLogoutHome = {
+                showHubMenu = false
+                inAppLaunch = null
+                KioskWebView.drop()
+                onLogoutHome()
+            },
             onMeshParty = onMeshParty?.let { open -> { showHubMenu = false; open() } },
+            onBump = { showHubMenu = false; showBump = true },
             signerPairRequest = signerPairRequest,
             onSignerPairHandled = { signerPairRequest = null },
         )
+
+        if (showBump) {
+            // Keep credentials scoped to a configured node, including scheme/port.
+            val current = webView?.url?.let { runCatching { it.toHttpUrlOrNull() }.getOrNull() }
+            val allowed = listOfNotNull(serverUrl, meshFallbackUrl).mapNotNull {
+                runCatching { it.toHttpUrlOrNull() }.getOrNull()
+            }
+            val origin = current?.takeIf { value -> allowed.any { it.scheme == value.scheme && it.host == value.host && it.port == value.port } }
+                ?.newBuilder()?.encodedPath("/")?.query(null)?.fragment(null)?.build()?.toString()?.trimEnd('/')
+            androidx.compose.ui.window.Dialog(
+                onDismissRequest = { showBump = false },
+                properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+            ) {
+            com.archipelago.app.bump.BumpScreen(
+                origin = origin,
+                cookie = origin?.let { CookieManager.getInstance().getCookie(it) }.orEmpty(),
+                nodeName = activeServer?.displayName().orEmpty(),
+                onClose = { showBump = false },
+            )
+            }
+        }
 
         // Pairing-QR scan launched from the menu's Nodes page; the menu stays
         // open behind it so the new entry appears as soon as it closes.
@@ -1674,17 +1767,19 @@ private fun InAppBrowser(
     fun isSameNode(u: String): Boolean =
         isSameHost(u, serverUrl) || (meshUrl != null && isSameHost(u, meshUrl))
     var browser by remember { mutableStateOf<WebView?>(null) }
-    // Loader title: never show a raw IP host — a mesh ULA like
-    // [fd79:1aa:…] is technically the host but reads as garbage on the
-    // loading screen. Show a neutral name until the page reports its
-    // real <title> (onReceivedTitle upgrades it).
-    var title by remember {
-        mutableStateOf(
-            appName
-                ?: android.net.Uri.parse(url).host
-                    ?.takeUnless { it.contains(':') || it.matches(Regex("^\\d+(\\.\\d+){3}$")) }
-                ?: "Archipelago",
-        )
+    val nativeSigner = remember(url, serverUrl, meshUrl) {
+        nativeSignerBinding(url, serverUrl, meshUrl)?.let(::NativeSignerBridge)
+    }
+    DisposableEffect(nativeSigner) { onDispose { nativeSigner?.dispose() } }
+    // WebView can report the raw mesh URL as its first title. A catalogued
+    // app keeps its name through that provisional title and later navigation.
+    val fallbackTitle = remember(url) {
+        android.net.Uri.parse(url).host
+            ?.takeUnless { it.contains(':') || it.matches(Regex("^\\d+(\\.\\d+){3}$")) }
+            ?: "Archipelago"
+    }
+    var title by remember(url, appName) {
+        mutableStateOf(appLoaderTitle(appName, null, fallbackTitle))
     }
     // Loader icon: the app's CATALOG icon passed by the web UI — never the
     // site favicon (generic favicons made the loader look broken). Falls back
@@ -1697,6 +1792,7 @@ private fun InAppBrowser(
     // Compose loader caused GitWorkshop to flash, and an IndeeHub auth reload
     // could remain covered when WebView omitted the final callback.
     var hasCommittedPage by remember { mutableStateOf(false) }
+    var paintGeneration by remember { mutableLongStateOf(0L) }
     var canGoBack by remember { mutableStateOf(false) }
     var canGoForward by remember { mutableStateOf(false) }
     // Main-frame load failure — the branded offline screen renders instead of
@@ -1726,7 +1822,8 @@ private fun InAppBrowser(
     // Back: walk the in-app history first, then close the overlay.
     BackHandler {
         val b = browser
-        if (b != null && b.canGoBack()) b.goBack() else onClose()
+        if (nativeSigner?.visible == true) nativeSigner.cancel()
+        else if (b != null && b.canGoBack()) b.goBack() else onClose()
     }
 
     Column(
@@ -1770,6 +1867,7 @@ private fun InAppBrowser(
                         // served over plain HTTP too — same dead-clipboard trap.
                         addClipboardBridge()
                         val appBrowserView = this
+                        nativeSigner?.attachApp(this)
                         // The page may finish before attachment. Refresh when
                         // real insets arrive, including rotation/fullscreen zero.
                         var lastAppTopInset: Pair<Int, Float>? = null
@@ -1787,8 +1885,23 @@ private fun InAppBrowser(
                         addJavascriptInterface(
                             object {
                                 @android.webkit.JavascriptInterface
+                                fun pageReady(generation: String) {
+                                    appBrowserView.post {
+                                        val expected = generation.toLongOrNull() ?: return@post
+                                        if (expected != paintGeneration || loadError) return@post
+                                        appBrowserView.postVisualStateCallback(expected, object : WebView.VisualStateCallback() {
+                                            override fun onComplete(requestId: Long) {
+                                                if (requestId != paintGeneration || loadError) return
+                                                hasCommittedPage = true
+                                                loading = false
+                                            }
+                                        })
+                                    }
+                                }
+                                @android.webkit.JavascriptInterface
                                 fun expectPageTransition() {
                                     appBrowserView.post {
+                                        paintGeneration++
                                         hasCommittedPage = false
                                         loading = true
                                         appBrowserView.invalidate()
@@ -1810,7 +1923,7 @@ private fun InAppBrowser(
                             }
 
                             override fun onReceivedTitle(view: WebView?, t: String?) {
-                                if (!t.isNullOrBlank()) title = t
+                                title = appLoaderTitle(appName, t, fallbackTitle)
                             }
 
                             override fun onPermissionRequest(request: PermissionRequest) {
@@ -1832,6 +1945,8 @@ private fun InAppBrowser(
 
                         webViewClient = object : WebViewClient() {
                             override fun onPageStarted(view: WebView?, u: String?, favicon: Bitmap?) {
+                                nativeSigner?.documentStarted()
+                                paintGeneration++
                                 loading = !hasCommittedPage
                                 loadError = false
                                 view?.let {
@@ -1841,8 +1956,7 @@ private fun InAppBrowser(
                             }
 
                             override fun onPageFinished(view: WebView?, u: String?) {
-                                hasCommittedPage = true
-                                loading = false
+                                view?.evaluateJavascript(appFirstPaintScript(paintGeneration), null)
                                 canGoBack = view?.canGoBack() == true
                                 canGoForward = view?.canGoForward() == true
                                 view?.let {
@@ -1852,11 +1966,9 @@ private fun InAppBrowser(
                             }
 
                             override fun onPageCommitVisible(view: WebView?, url: String?) {
-                                // Fires when the new main-frame pixels are ready,
-                                // earlier and more reliably than onPageFinished
-                                // for service-worker-controlled SPAs.
-                                hasCommittedPage = true
-                                loading = false
+                                // Commit can still be an empty SPA shell. Reveal only
+                                // after content exists and its visual state is ready.
+                                view?.evaluateJavascript(appFirstPaintScript(paintGeneration), null)
                             }
 
                             override fun onReceivedError(
@@ -2026,9 +2138,16 @@ private fun InAppBrowser(
                     LinearProgressIndicator(
                         progress = { progress / 100f },
                         modifier = Modifier.width(220.dp),
-                        color = BitcoinOrange,
+                        color = Color(0xFFFAFAFA),
                         trackColor = TextMuted.copy(alpha = 0.2f),
                     )
+                }
+            }
+            nativeSigner?.let { signer ->
+                if (signer.active) {
+                    androidx.compose.runtime.key(signer.session) {
+                        NativeSignerSurface(signer)
+                    }
                 }
             }
         }
@@ -2043,14 +2162,16 @@ private fun InAppBrowser(
             horizontalArrangement = Arrangement.SpaceAround,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = { browser?.goBack() }, enabled = canGoBack) {
+            IconButton(onClick = {
+                if (nativeSigner?.visible == true) nativeSigner.cancel() else browser?.goBack()
+            }, enabled = canGoBack || nativeSigner?.visible == true) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                     contentDescription = "Back",
-                    tint = if (canGoBack) TextPrimary else TextMuted.copy(alpha = 0.4f),
+                    tint = if (canGoBack || nativeSigner?.visible == true) TextPrimary else TextMuted.copy(alpha = 0.4f),
                 )
             }
-            IconButton(onClick = { browser?.goForward() }, enabled = canGoForward) {
+            IconButton(onClick = { browser?.goForward() }, enabled = canGoForward && nativeSigner?.visible != true) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowForward,
                     contentDescription = "Forward",
@@ -2095,6 +2216,98 @@ private fun InAppBrowser(
                 ),
         )
     }
+}
+
+/** Node-owned consent is composited above app content only. It never replaces
+ * the app WebView, its edge-to-edge background or its native browser controls. */
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun NativeSignerSurface(signer: NativeSignerBridge) {
+    AndroidView(
+        // Keep a full measured viewport even while the broker is inert.
+        // Chromium can otherwise cache 100vh as zero when the page starts
+        // inside an unmeasured or 1dp WebView, hiding the consent card.
+        modifier = Modifier.fillMaxSize(),
+        factory = { context ->
+            WebView(context).apply {
+                applyArchipelagoSettings()
+                setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                isVerticalScrollBarEnabled = false
+                isHorizontalScrollBarEnabled = false
+                signer.attachBroker(this)
+                webChromeClient = WebChromeClient()
+                webViewClient = object : WebViewClient() {
+                    private var started = false
+                    override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                        if (started || !signer.binding.allowsBroker(url, signer.binding.brokerOrigin, true)) {
+                            signer.cancel("The signing page navigated. Please try again.")
+                        }
+                        started = true
+                    }
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        view?.let { brokerView ->
+                            injectSafeAreaVars(brokerView, force = true)
+                            // Some Android WebView builds report a healthy
+                            // visualViewport but resolve CSS 100vh to 0 while
+                            // this transparent broker is composited. Give the
+                            // consent route an explicit measured height so its
+                            // picker cannot collapse above the visible area.
+                            brokerView.evaluateJavascript(
+                                """(function(){
+                                  if (window.__archipelagoNativeSignerSized) return;
+                                  window.__archipelagoNativeSignerSized = true;
+                                  var style = document.createElement('style');
+                                  style.textContent = 'html.nostr-signer-route, html.nostr-signer-route body, html.nostr-signer-route #app { min-height: var(--native-signer-height) !important; } html.nostr-signer-route main[aria-label="Archipelago Nostr signer"] { height: var(--native-signer-height) !important; }';
+                                  document.head.appendChild(style);
+                                  function size() {
+                                    var height = Math.max(window.visualViewport && window.visualViewport.height || 0, window.innerHeight || 0);
+                                    if (height > 0) document.documentElement.style.setProperty('--native-signer-height', height + 'px');
+                                  }
+                                  window.addEventListener('resize', size);
+                                  if (window.visualViewport) window.visualViewport.addEventListener('resize', size);
+                                  size();
+                                })();""".trimIndent(), null,
+                            )
+                        }
+                    }
+                    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                        if (request?.isForMainFrame == true) {
+                            signer.cancel("The signing page navigated. Please sign in to your node again.")
+                            return true
+                        }
+                        return false
+                    }
+                    override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                        if (request?.isForMainFrame == true) signer.cancel("Node signer unavailable. Please try again.")
+                    }
+                    override fun onReceivedHttpError(view: WebView?, request: WebResourceRequest?, response: WebResourceResponse?) {
+                        if (request?.isForMainFrame == true) signer.cancel("Node signer unavailable. Please try again.")
+                    }
+                    override fun onReceivedSslError(view: WebView?, handler: android.webkit.SslErrorHandler?, error: android.net.http.SslError?) {
+                        // Same node certificate policy as the existing app view;
+                        // the broker can never navigate to a different authority.
+                        if (signer.binding.allowsBroker(error?.url, signer.binding.brokerOrigin, true)) handler?.proceed()
+                        else { handler?.cancel(); signer.cancel("The node signing connection failed.") }
+                    }
+                }
+                val brokerUrl = "${signer.binding.brokerOrigin}/nostr-signer?native=1"
+                addOnLayoutChangeListener(object : android.view.View.OnLayoutChangeListener {
+                    override fun onLayoutChange(v: android.view.View, left: Int, top: Int,
+                                                right: Int, bottom: Int, oldLeft: Int, oldTop: Int,
+                                                oldRight: Int, oldBottom: Int) {
+                        if (right <= left || bottom <= top) return
+                        removeOnLayoutChangeListener(this)
+                        loadUrl(brokerUrl)
+                    }
+                })
+            }
+        },
+        update = { it.visibility = if (signer.visible) android.view.View.VISIBLE else android.view.View.INVISIBLE },
+        onRelease = { view ->
+            view.stopLoading()
+            view.destroy()
+        },
+    )
 }
 
 /**

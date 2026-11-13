@@ -44,7 +44,7 @@ function senderMatches(expectedUrl: string, senderOrigin: string): boolean {
     // accepting `null` here does not broaden authority to another window.
     if (senderOrigin === 'null') return expected.origin === window.location.origin
     const sender = new URL(senderOrigin)
-    return expected.hostname === sender.hostname && expected.port === sender.port
+    return expected.origin === sender.origin
   } catch {
     return false
   }
@@ -54,6 +54,26 @@ function replyOrigin(origin: string): string {
   // postMessage cannot target an opaque origin by spelling "null"; the exact
   // frame-window equality above is the security boundary for this reply.
   return origin === 'null' ? '*' : origin
+}
+
+/** Only the installed app's bodyless session login uses the typed signer. */
+export function isAppHttpLogin(appId: string, appUrl: string, pubkey: string | undefined, event: unknown): boolean {
+  if (appId !== 'indeedhub' || !pubkey || !event || typeof event !== 'object') return false
+  const value = event as Record<string, unknown>
+  if (value.kind !== 27235 || value.content !== '' || !Number.isSafeInteger(value.created_at)
+    || Math.abs(Date.now() / 1000 - Number(value.created_at)) > 60
+    || (value.pubkey !== undefined && value.pubkey !== pubkey)
+    || !Array.isArray(value.tags) || value.tags.length !== 2) return false
+  const tags = value.tags
+  if (!tags.every(tag => Array.isArray(tag) && tag.length === 2 && tag.every(item => typeof item === 'string'))) return false
+  const urls = tags.filter(tag => tag[0] === 'u'), methods = tags.filter(tag => tag[0] === 'method')
+  if (urls.length !== 1 || methods.length !== 1 || methods[0][1] !== 'POST') return false
+  try {
+    const app = new URL(appUrl, window.location.origin), target = new URL(urls[0][1])
+    return ['http:', 'https:'].includes(app.protocol) && target.origin === app.origin
+      && target.pathname === '/api/auth/nostr/session' && !target.search && !target.hash
+      && !target.username && !target.password
+  } catch { return false }
 }
 
 export function useNostrBridge(
@@ -199,7 +219,9 @@ export function useNostrBridge(
         }
       } else if (method === 'signEvent') {
         result = identityId
-          ? await rpcClient.call<unknown>({ method: 'identity.nostr-sign', params: { id: identityId, event: params.event } })
+          ? await rpcClient.call<unknown>(isAppHttpLogin(requestedApp, options.appUrl(), storedIdentity?.nostr_pubkey, params.event)
+            ? { method: 'identity.app-http-auth', params: { id: identityId, app_id: requestedApp, event: params.event } }
+            : { method: 'identity.nostr-sign', params: { id: identityId, event: params.event } })
           : await rpcClient.call<unknown>({ method: 'node.nostr-sign', params: { event: params.event } })
       } else if (method === 'getRelays') {
         result = {}

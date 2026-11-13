@@ -12,6 +12,26 @@ struct Node {
 fn number(v: &serde_json::Value) -> Option<u64> {
     v.as_u64().or_else(|| v.as_str()?.parse().ok())
 }
+impl Node {
+    async fn can_receive(&self) -> Result<bool> {
+        let info: serde_json::Value = self
+            .client
+            .get(format!("{LND_REST_BASE_URL}/v1/getinfo"))
+            .header("Grpc-Metadata-macaroon", &self.macaroon)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        anyhow::ensure!(
+            info["identity_pubkey"]
+                .as_str()
+                .is_some_and(|key| !key.is_empty()),
+            "LND invoice service unavailable"
+        );
+        Ok(number(&info["num_active_channels"]).context("LND channel readiness unavailable")? > 0)
+    }
+}
 impl InvoiceNode for Node {
     async fn prepare_creation(&self) -> Result<()> {
         let info: serde_json::Value = self
@@ -57,6 +77,7 @@ impl InvoiceNode for Node {
                 .into(),
             paid_sats: number(&body["amt_paid_sat"]),
             paid_msats: number(&body["amt_paid_msat"]),
+            settle_date: number(&body["settle_date"]),
         }))
     }
     async fn add(&self, binding: &Binding, preimage_hex: &str) -> Result<()> {
@@ -78,9 +99,41 @@ impl RpcHandler {
         binding: &Binding,
         cancel: bool,
     ) -> Result<Status> {
-        // Configuration/auth preflight before the engine persists dispatch.
-        let (client, macaroon) = self.lnd_client().await?;
-        crate::content_lightning::drive(journal, binding, &Node { client, macaroon }, cancel).await
+        use crate::content_lightning::Phase;
+        let mut record = journal
+            .seller(binding)?
+            .context("Original invoice preparation missing")?;
+        if record.cashu_receive.is_some() {
+            return super::cashu_receive::recover(&self.config.data_dir, journal, binding, cancel)
+                .await;
+        }
+        if matches!(record.phase, Phase::Settled | Phase::CanceledUnpaid) {
+            return Ok(record.status());
+        }
+        if cancel && record.phase == Phase::Prepared {
+            record.phase = Phase::CanceledUnpaid;
+            journal.save_seller(&record)?;
+            return Ok(record.status());
+        }
+        // Provider choice is made only before native dispatch. Once an LND hash
+        // was dispatched, errors can only recover that hash, never a fallback.
+        let native = self
+            .lnd_client()
+            .await
+            .map(|(client, macaroon)| Node { client, macaroon });
+        if record.phase == Phase::Prepared
+            && binding.rental.is_none()
+            && !journal.has_published_preparation(binding)?
+        {
+            let receivable = match &native {
+                Ok(node) => node.can_receive().await.unwrap_or(false),
+                Err(_) => false,
+            };
+            if !receivable && super::cashu_receive::configured(&self.config.data_dir).await {
+                return super::cashu_receive::create(&self.config.data_dir, journal, binding).await;
+            }
+        }
+        crate::content_lightning::drive(journal, binding, &native?, cancel).await
     }
 }
 

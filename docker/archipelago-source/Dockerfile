@@ -18,6 +18,9 @@ RUN git apply --check /tmp/gitworkshop-archipelago.patch \
 COPY gitworkshop-dependencies.patch /tmp/gitworkshop-dependencies.patch
 RUN git apply --check /tmp/gitworkshop-dependencies.patch \
     && git apply /tmp/gitworkshop-dependencies.patch
+COPY gitworkshop-security-20261112.patch /tmp/gitworkshop-security-20261112.patch
+RUN git apply --check /tmp/gitworkshop-security-20261112.patch \
+    && git apply /tmp/gitworkshop-security-20261112.patch
 RUN npm ci \
     && npm audit --audit-level=moderate
 RUN APP_BASE_PATH=/app/archipelago-source/ \

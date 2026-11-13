@@ -7,6 +7,7 @@ use std::path::Path;
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Original {
     Cashu(Contract),
+    Onchain(crate::content_lightning::Binding, String),
     Lightning(crate::content_lightning::Binding, String),
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -82,9 +83,38 @@ pub(crate) async fn load(data_dir: &Path, id: &str) -> Result<Resolved> {
         }
     }
     let journal = crate::content_lightning::Journal::open(data_dir).await?;
-    let buyer = journal
-        .buyer(id)?
-        .context("Original rental purchase missing")?;
+    let Some(buyer) = journal.buyer(id)? else {
+        let record = crate::content_onchain::Journal::read_existing(data_dir, id)?
+            .context("Original rental purchase missing")?;
+        anyhow::ensure!(record.settled, "Original on-chain rental is not settled");
+        let authority = record
+            .rental_authority
+            .context("Original rental grant missing")?;
+        authority.validate(
+            &record.binding,
+            record
+                .quote
+                .as_ref()
+                .context("Original rental quote missing")?,
+        )?;
+        let terms = authority
+            .binding
+            .rental
+            .as_ref()
+            .context("Original timed terms missing")?;
+        return Ok(Resolved {
+            purchase: Purchase {
+                id: authority.binding.id.clone(),
+                buyer_did: authority.binding.buyer_did.clone(),
+                seller_did: authority.binding.seller_did.clone(),
+                content_id: authority.binding.content_id.clone(),
+                content_size: terms.content_size,
+                viewing_seconds: terms.viewing_seconds,
+                original: Original::Onchain(authority.binding, authority.address_sha256),
+            },
+            capability: authority.capability,
+        });
+    };
     let authority = journal
         .buyer_rental_authority(&buyer.binding)?
         .context("Original rental authority missing; recover without paying again")?;

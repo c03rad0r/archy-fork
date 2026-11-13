@@ -37,6 +37,16 @@ struct Params {
     producer_event: Event,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MasterResolveParams {
+    owner_id: String,
+    producer: String,
+    asset: crate::app_master_admission::Asset,
+    #[serde(default)]
+    fast_review: bool,
+}
+
 const RESOLUTION_DOMAIN: &str = "archipelago.media-registration.resolution.v1";
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -138,6 +148,62 @@ fn registration_limit(_data_dir: &Path) -> u64 {
     16 * 1024 * 1024 * 1024
 }
 impl RpcHandler {
+    async fn rental_receiving_methods(&self) -> Vec<String> {
+        let mut methods = Vec::new();
+        if crate::wallet::ecash::load_accepted_mints(&self.config.data_dir)
+            .await
+            .is_ok_and(|mints| !mints.mints.is_empty())
+        {
+            methods.push("cashu".to_owned());
+        }
+        if self.native_lightning_receiving_available().await {
+            methods.push("lightning".to_owned());
+            methods.push("onchain".to_owned());
+        }
+        methods
+    }
+
+    pub(super) async fn handle_metered_master_prepare(
+        &self,
+        input: serde_json::Value,
+    ) -> Result<serde_json::Value> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Input {
+            binding: crate::app_master_admission::Binding,
+            policy: crate::streaming::film::Policy,
+            producer_event: Event,
+        }
+        anyhow::ensure!(
+            serde_json::to_vec(&input)?.len() <= MAX_APPROVAL,
+            "Metered approval too large"
+        );
+        let params: Input = serde_json::from_value(input)?;
+        let (state, _) = self.state_manager.get_snapshot().await;
+        let identity =
+            crate::identity::NodeIdentity::load_existing(&self.config.data_dir.join("identity"))
+                .await?;
+        let installed = crate::container::registration_pin::installed_context(
+            &self.config.data_dir,
+            &identity,
+            &state,
+        )?;
+        let pin = crate::media_registration::InstallationPin {
+            node_did: installed.node_did,
+            app_audience: installed.app_audience,
+        };
+        let (_cancellation, cancelled) = request_cancellation();
+        let data = self.config.data_dir.clone();
+        let runtime = tokio::runtime::Handle::current();
+        tokio::task::spawn_blocking(move||runtime.block_on(async {
+            let limits=Limits{max_bytes:registration_limit(&data),cancelled:&cancelled};
+            Ok(match crate::streaming::film_registration::prepare(&data,&identity,&pin,&params.binding,params.policy,&params.producer_event,&limits).await? {
+                crate::streaming::film_registration::ResultState::Preparing{completed_segments,total_segments}=>serde_json::json!({"state":"preparing","completed_segments":completed_segments,"total_segments":total_segments}),
+                crate::streaming::film_registration::ResultState::Ready(receipt)=>serde_json::json!({"state":"ready","receipt":receipt}),
+            })
+        })).await?
+    }
+
     pub(super) async fn handle_app_master_registration(
         &self,
         input: serde_json::Value,
@@ -233,18 +299,11 @@ impl RpcHandler {
         &self,
         input: serde_json::Value,
     ) -> Result<serde_json::Value> {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase", deny_unknown_fields)]
-        struct MasterParams {
-            owner_id: String,
-            producer: String,
-            asset: crate::app_master_admission::Asset,
-        }
         anyhow::ensure!(
             serde_json::to_vec(&input)?.len() <= 16 * 1024,
             "Master request too large"
         );
-        let params: MasterParams = serde_json::from_value(input)?;
+        let params: MasterResolveParams = serde_json::from_value(input)?;
         let (state, _) = self.state_manager.get_snapshot().await;
         let identity =
             crate::identity::NodeIdentity::load_existing(&self.config.data_dir.join("identity"))
@@ -267,10 +326,11 @@ impl RpcHandler {
             &params.producer,
             &params.asset,
             now,
+            params.fast_review,
         )
         .await?;
         Ok(
-            serde_json::json!({"protocol":"app-master-admission-v2","binding":binding,"paymentMethods":["cashu"]}),
+            serde_json::json!({"protocol":"app-master-admission-v2","binding":binding,"paymentMethods":self.rental_receiving_methods().await}),
         )
     }
     /// Read-only public installation bindings for the native consent bridge.
@@ -290,7 +350,7 @@ impl RpcHandler {
         })
         .await??;
         let mut result = serde_json::to_value(&context)?;
-        result["paymentMethods"] = serde_json::json!(["cashu"]);
+        result["paymentMethods"] = serde_json::json!(self.rental_receiving_methods().await);
         let pin = crate::media_registration::InstallationPin {
             node_did: context.node_did.clone(),
             app_audience: context.app_audience.clone(),
@@ -465,6 +525,25 @@ mod tests {
         encoded["producerEvent"]["content"] = serde_json::json!("approve everything");
         assert!(parse(encoded, 1300).is_err());
         assert!(parse(serde_json::json!({"producer":"cd".repeat(32)}), 1300).is_err());
+    }
+    #[test]
+    fn master_resolve_hint_defaults_to_full_first_film_timeout_and_rejects_other_claims() {
+        let mut input = serde_json::json!({
+            "ownerId":"owner", "producer":"aa", "asset":{
+                "projectId":"project", "backendScopeId":"scope", "contentId":"content",
+                "file":"film.mp4", "revision":{"configuration":"config","authority":"owner"}
+            }
+        });
+        let first: MasterResolveParams = serde_json::from_value(input.clone()).unwrap();
+        assert!(!first.fast_review);
+        input["fastReview"] = serde_json::json!(true);
+        let revision: MasterResolveParams = serde_json::from_value(input.clone()).unwrap();
+        assert!(revision.fast_review);
+        input["fastReview"] = serde_json::json!("yes");
+        assert!(serde_json::from_value::<MasterResolveParams>(input.clone()).is_err());
+        input["fastReview"] = serde_json::json!(true);
+        input["paymentAuthority"] = serde_json::json!(true);
+        assert!(serde_json::from_value::<MasterResolveParams>(input).is_err());
     }
     #[test]
     fn dropped_request_signals_blocking_copy_cancellation() {

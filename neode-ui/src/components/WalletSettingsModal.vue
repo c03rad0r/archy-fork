@@ -309,6 +309,7 @@
       </div>
     </template>
   </BaseModal>
+  <BetaFundsWarningModal :show="showFundsNotice" @continue="continueFundsAction" @leave="leaveFundsNotice" />
 </template>
 
 <script setup lang="ts">
@@ -320,11 +321,29 @@ import BaseModal from '@/components/BaseModal.vue'
 import LightningChannelsPanel from '@/components/LightningChannelsPanel.vue'
 import BalanceAmount from '@/components/BalanceAmount.vue'
 import { useTxExplorer, EXPLORER_PLACEHOLDER } from '@/composables/useTxExplorer'
+import BetaFundsWarningModal from '@/components/BetaFundsWarningModal.vue'
+import { useBetaFundsNotice } from '@/composables/useBetaFundsNotice'
 
 const { t } = useI18n()
 
 const props = defineProps<{ show: boolean }>()
 const emit = defineEmits<{ close: []; changed: [] }>()
+const fundsNotice = useBetaFundsNotice()
+const showFundsNotice = ref(false)
+const pendingFundsAction = ref<'ark-address-onchain' | 'ark-address-offchain' | 'ark-board' | 'ark-offboard' | null>(null)
+function leaveFundsNotice() {
+  showFundsNotice.value = false
+  pendingFundsAction.value = null
+}
+function continueFundsAction() {
+  const action = pendingFundsAction.value
+  fundsNotice.acknowledge()
+  leaveFundsNotice()
+  if (action === 'ark-address-onchain') void fetchArkAddress(true)
+  if (action === 'ark-address-offchain') void fetchArkAddress(false)
+  if (action === 'ark-board') void boardArk()
+  if (action === 'ark-offboard') void offboardArk()
+}
 
 // Short labels on purpose — five tabs share one row ("Fedi", not
 // "Fedimint Federations") so On-chain fits.
@@ -569,6 +588,11 @@ async function loadArk() {
 }
 
 async function fetchArkAddress(onchain: boolean) {
+  if (!fundsNotice.acknowledged.value) {
+    pendingFundsAction.value = onchain ? 'ark-address-onchain' : 'ark-address-offchain'
+    showFundsNotice.value = true
+    return
+  }
   arkError.value = ''
   arkOk.value = ''
   try {
@@ -583,6 +607,11 @@ async function fetchArkAddress(onchain: boolean) {
 }
 
 async function boardArk() {
+  if (!fundsNotice.acknowledged.value) {
+    pendingFundsAction.value = 'ark-board'
+    showFundsNotice.value = true
+    return
+  }
   arkBoarding.value = true
   arkError.value = ''
   arkOk.value = ''
@@ -600,6 +629,11 @@ async function boardArk() {
 }
 
 async function offboardArk() {
+  if (!fundsNotice.acknowledged.value) {
+    pendingFundsAction.value = 'ark-offboard'
+    showFundsNotice.value = true
+    return
+  }
   arkOffboarding.value = true
   arkError.value = ''
   arkOk.value = ''

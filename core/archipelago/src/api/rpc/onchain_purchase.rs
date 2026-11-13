@@ -20,6 +20,54 @@ struct Params {
     template_sha256: Option<String>,
     plan_sha256: Option<String>,
 }
+// Only display of an external receive request may coexist with another rail.
+// A node-funded operation, approval, or payment still uses cross-rail admission.
+fn parallel_receive_request(action: &str, registered_external: Option<bool>) -> bool {
+    action == "expose" && registered_external != Some(false)
+}
+fn may_resume_signed(record: &Record) -> bool {
+    !record.externally_exposed
+        && !record.settled
+        && record.retirement.is_none()
+        && record.signed.is_some()
+        && matches!(
+            record.phase,
+            Phase::Signed | Phase::BroadcastDispatched | Phase::Published
+        )
+}
+fn unpaid_external_address_allows_cashu(record: &Record) -> bool {
+    record.binding.rental.is_none()
+        && record.rental_selection.is_none()
+        && record.rental_authority.is_none()
+        && record.externally_exposed
+        && record.phase == Phase::Quoted
+        && record.quote.is_some()
+        && record.plan.is_none()
+        && record.observed_leases.is_empty()
+        && record.change_address.is_none()
+        && record.template.is_none()
+        && record.funded.is_none()
+        && record.signed.is_none()
+        && record.signature_correction.is_none()
+        && !record.settled
+        && record.retirement.is_none()
+}
+
+// Recovery may finish an already-authorized signed transaction, but cannot
+// select inputs, lease, fund, sign or create an operation.
+pub(super) async fn resume_signed_transaction(
+    journal: &Journal,
+    wallet: &impl engine::Wallet,
+) -> Result<Record> {
+    let record = journal
+        .load()?
+        .context("Original on-chain operation missing")?;
+    if !may_resume_signed(&record) {
+        return Ok(record);
+    }
+    engine::drive(journal, wallet, engine::Action::Publish, None).await
+}
+
 fn public(record: &Record) -> Result<Value> {
     let fee = record
         .template
@@ -51,6 +99,11 @@ impl RpcHandler {
         let operation = crate::api::handler::onchain_purchase::Operation {
             binding: record.binding.clone(),
             action: "allocate".into(),
+            publication: record
+                .rental_selection
+                .as_ref()
+                .map(|s| s.publication.clone()),
+            network: record.rental_selection.as_ref().map(|s| s.metadata.network),
         };
         let (mut response, _) = crate::fips::dial::PeerRequest::new(
             Some(fips),
@@ -80,6 +133,7 @@ impl RpcHandler {
             bytes.extend_from_slice(&chunk);
         }
         let saved: crate::content_onchain_seller::Record = serde_json::from_slice(&bytes)?;
+        saved.validate()?;
         anyhow::ensure!(
             saved.binding == record.binding,
             "Seller changed original purchase"
@@ -89,6 +143,24 @@ impl RpcHandler {
         }
         Ok(saved)
     }
+    /// Caller holds content_payment_admission. A quoted external address has
+    /// not leased an input or dispatched a node-wallet payment. Retain its
+    /// journal while an explicit Cashu choice proceeds.
+    pub(super) fn ensure_onchain_allows_cashu_rail(
+        &self,
+        buyer: &str,
+        seller: &str,
+        content: &str,
+    ) -> Result<()> {
+        if let Some(record) = Journal::find_for(&self.config.data_dir, buyer, seller, content)? {
+            anyhow::ensure!(
+                unpaid_external_address_allows_cashu(&record),
+                "An original on-chain purchase remains recoverable; do not pay again or switch methods"
+            );
+        }
+        Ok(())
+    }
+
     pub(super) async fn ensure_onchain_allows_other_rail(
         &self,
         buyer: &str,
@@ -101,14 +173,130 @@ impl RpcHandler {
         );
         Ok(())
     }
+
+    /// A previously displayed rental address remains payable. Explicitly
+    /// choosing a different signed rail may create a distinct operation, but
+    /// only while the original contains no node funding or settlement. The
+    /// address and its journal remain intact for later recovery.
+    pub(super) fn ensure_onchain_allows_rental_switch(
+        &self,
+        buyer: &str,
+        seller: &str,
+        content: &str,
+        publication: &crate::native_rental_checkout::Publication,
+        renewal: Option<&super::rental_renewal::VerifiedExpiredRental>,
+    ) -> Result<()> {
+        let Some(record) = Journal::find_for(&self.config.data_dir, buyer, seller, content)? else {
+            return Ok(());
+        };
+        if renewal.is_some_and(|proof| {
+            proof.matches(
+                "onchain",
+                &record.binding.id,
+                buyer,
+                seller,
+                content,
+                publication,
+            ) && record.settled
+                && record.rental_authority.is_some()
+        }) {
+            return Ok(());
+        }
+        let receive_only =
+            record.rental_selection.as_ref().is_some_and(|selection| {
+                selection.external && selection.publication == *publication
+            }) && record.binding.rental.is_some()
+                && record.externally_exposed
+                && record.phase == Phase::Quoted
+                && record.quote.is_some()
+                && record.plan.is_none()
+                && record.change_address.is_none()
+                && record.template.is_none()
+                && record.funded.is_none()
+                && record.signed.is_none()
+                && record.signature_correction.is_none()
+                && record.observed_leases.is_empty()
+                && !record.settled
+                && record.retirement.is_none()
+                && record.rental_authority.is_none();
+        anyhow::ensure!(
+            receive_only,
+            "Original on-chain rental must be recovered before choosing another method"
+        );
+        Ok(())
+    }
     pub(super) async fn handle_onchain_operation(
         &self,
         params: Option<Value>,
         action: &str,
     ) -> Result<Value> {
-        let params: Params = serde_json::from_value(params.context("Missing on-chain operation")?)?;
+        self.handle_onchain_operation_bound(params, action, None, None)
+            .await
+    }
+    async fn ensure_invoice_for_onchain_choice(
+        &self,
+        buyer: &str,
+        seller: &str,
+        content: &str,
+        selection: Option<&crate::content_onchain_rental::Selection>,
+        renewal: Option<&super::rental_renewal::VerifiedExpiredRental>,
+    ) -> Result<()> {
+        if let Some(selection) = selection {
+            self.ensure_invoice_allows_rental_switch(
+                buyer,
+                seller,
+                content,
+                &selection.publication,
+                renewal,
+            )
+            .await
+        } else {
+            self.ensure_invoice_allows_other_rail(buyer, seller, content)
+                .await
+        }
+    }
+    async fn ensure_cashu_for_onchain_choice(
+        &self,
+        buyer: &str,
+        seller: &str,
+        content: &str,
+        selection: Option<&crate::content_onchain_rental::Selection>,
+        renewal: Option<&super::rental_renewal::VerifiedExpiredRental>,
+    ) -> Result<()> {
+        if let Some(selection) = selection {
+            return self
+                .ensure_cashu_allows_rental_switch(
+                    buyer,
+                    seller,
+                    content,
+                    &selection.publication,
+                    renewal,
+                )
+                .await;
+        }
+        let cashu = crate::content_purchase::Journal::open(&self.config.data_dir).await?;
         anyhow::ensure!(
-            !params.content_id.starts_with("registered_"),
+            cashu
+                .find_buyers(buyer, seller, content)
+                .await?
+                .iter()
+                .all(|record| record.phase == crate::content_purchase::BuyerPhase::Cancelled),
+            "Recover or cancel original Cashu purchase first"
+        );
+        Ok(())
+    }
+    pub(super) async fn handle_onchain_operation_bound(
+        &self,
+        params: Option<Value>,
+        action: &str,
+        selection: Option<crate::content_onchain_rental::Selection>,
+        renewal_from_operation_id: Option<String>,
+    ) -> Result<Value> {
+        let params: Params = serde_json::from_value(params.context("Missing on-chain operation")?)?;
+        let external_receive_quote =
+            parallel_receive_request(action, selection.as_ref().map(|selected| selected.external));
+        anyhow::ensure!(
+            params.content_id.starts_with("registered_") == selection.is_some(),
             "Registered rentals require their native purchase contract"
         );
         let peer =
@@ -126,6 +314,24 @@ impl RpcHandler {
             &params.content_id,
         )
         .await?;
+        anyhow::ensure!(
+            renewal_from_operation_id.is_none() || selection.is_some(),
+            "Signed rental renewal required"
+        );
+        let renewal = if let Some(selected) = selection.as_ref() {
+            self.verify_cross_rail_renewal(
+                &selected.publication,
+                &buyer,
+                &peer.did,
+                &params.content_id,
+                "onchain",
+                renewal_from_operation_id.is_some(),
+                renewal_from_operation_id.as_deref(),
+            )
+            .await?
+        } else {
+            None
+        };
         let original = if let Some(id) = &params.operation_id {
             let journal = Journal::open(&self.config.data_dir, id).await?;
             let original = journal.load()?;
@@ -157,29 +363,55 @@ impl RpcHandler {
                 matches!(action, "create" | "expose") && params.operation_id.is_none(),
                 "Recover original on-chain operation first"
             );
-            self.ensure_invoice_allows_other_rail(&buyer, &peer.did, &params.content_id)
+            // A signed rental's new external address is still a distinct
+            // payable operation. Check old native-dispatch and seller-liability
+            // blockers before exposing it; only Cloud keeps its existing
+            // receive-only exemption.
+            if selection.is_some() || !external_receive_quote {
+                self.ensure_invoice_for_onchain_choice(
+                    &buyer,
+                    &peer.did,
+                    &params.content_id,
+                    selection.as_ref(),
+                    renewal.as_ref(),
+                )
                 .await?;
-            let cashu = crate::content_purchase::Journal::open(&self.config.data_dir).await?;
-            anyhow::ensure!(
-                cashu
-                    .find_buyers(&buyer, &peer.did, &params.content_id)
-                    .await?
-                    .iter()
-                    .all(|r| r.phase == crate::content_purchase::BuyerPhase::Cancelled),
-                "Recover or cancel original Cashu purchase first"
-            );
-            Record::new(
+                self.ensure_cashu_for_onchain_choice(
+                    &buyer,
+                    &peer.did,
+                    &params.content_id,
+                    selection.as_ref(),
+                    renewal.as_ref(),
+                )
+                .await?;
+            }
+            let binding = if let Some(selected) = &selection {
+                selected.binding(uuid::Uuid::new_v4().to_string(), buyer.clone())?
+            } else {
                 Binding {
                     id: uuid::Uuid::new_v4().to_string(),
-                    buyer_did: buyer,
+                    buyer_did: buyer.clone(),
                     seller_did: peer.did.clone(),
                     content_id: params.content_id.clone(),
                     price_sats: params.price_sats.context("Expected price required")?,
                     rental: None,
-                },
-                params.onion.clone(),
-            )?
+                }
+            };
+            let mut prepared = Record::new(binding, params.onion.clone())?;
+            prepared.rental_selection = selection.clone();
+            prepared
         };
+        anyhow::ensure!(
+            record.rental_selection == selection
+                && record.binding.buyer_did == buyer
+                && record.binding.seller_did == peer.did
+                && record.binding.content_id == params.content_id,
+            "Original native rental selection changed"
+        );
+        anyhow::ensure!(
+            selection.is_none() || action != "download",
+            "Use timed rental playback"
+        );
         anyhow::ensure!(
             record.seller_onion == params.onion
                 && params
@@ -197,24 +429,33 @@ impl RpcHandler {
         if action == "cancel" {
             anyhow::ensure!(params.operation_id.is_some() && record.can_retire_unallocated(),"An allocated or mutated on-chain purchase cannot be canceled; recover its original payment");
         }
-        if matches!(action, "create" | "expose" | "prepare" | "pay") && !record.settled {
+        if !external_receive_quote
+            && (matches!(action, "create" | "expose" | "prepare" | "pay")
+                || action == "recover" && may_resume_signed(&record))
+            && !record.settled
+        {
             // Recheck while the same admission guard is held, including resumes
             // from another window and records predating this owner flow.
-            self.ensure_invoice_allows_other_rail(
+            self.ensure_invoice_for_onchain_choice(
                 &record.binding.buyer_did,
                 &peer.did,
                 &params.content_id,
+                selection.as_ref(),
+                renewal.as_ref(),
             )
             .await?;
-            let cashu = crate::content_purchase::Journal::open(&self.config.data_dir).await?;
-            anyhow::ensure!(
-                cashu
-                    .find_buyers(&record.binding.buyer_did, &peer.did, &params.content_id)
-                    .await?
-                    .iter()
-                    .all(|r| r.phase == crate::content_purchase::BuyerPhase::Cancelled),
-                "Another saved Cashu liability must be recovered before on-chain dispatch"
-            );
+            self.ensure_cashu_for_onchain_choice(
+                &record.binding.buyer_did,
+                &peer.did,
+                &params.content_id,
+                selection.as_ref(),
+                renewal.as_ref(),
+            )
+            .await?;
+        }
+        if action == "recover" && may_resume_signed(&record) {
+            let wallet = self.onchain_purchase_wallet().await?;
+            record = resume_signed_transaction(&journal, &wallet).await?;
         }
         if action == "prepare" {
             anyhow::ensure!(
@@ -313,7 +554,7 @@ impl RpcHandler {
         anyhow::ensure!(
             matches!(
                 action,
-                "create" | "status" | "expose" | "download" | "cancel"
+                "create" | "status" | "recover" | "expose" | "download" | "cancel"
             ),
             "Unsupported on-chain action"
         );
@@ -332,7 +573,7 @@ impl RpcHandler {
         }
         let remote_action = if action == "create" || action == "expose" && record.offer.is_none() {
             "offer"
-        } else if action == "expose" {
+        } else if matches!(action, "expose" | "recover") {
             "status"
         } else {
             action
@@ -340,6 +581,11 @@ impl RpcHandler {
         let operation = crate::api::handler::onchain_purchase::Operation {
             binding: record.binding.clone(),
             action: remote_action.into(),
+            publication: record
+                .rental_selection
+                .as_ref()
+                .map(|s| s.publication.clone()),
+            network: record.rental_selection.as_ref().map(|s| s.metadata.network),
         };
         let route = crate::api::handler::onchain_purchase::ROUTE;
         let remote = crate::fips::dial::PeerRequest::new(Some(&fips), &params.onion, route)
@@ -423,6 +669,7 @@ impl RpcHandler {
             "Seller did not acknowledge unallocated retirement; preserve original operation"
         );
         let status: crate::content_onchain_seller::Record = serde_json::from_value(body)?;
+        status.validate()?;
         anyhow::ensure!(
             status.binding == record.binding,
             "Seller changed original purchase"
@@ -438,6 +685,22 @@ impl RpcHandler {
             "Paid purchase lacks original address"
         );
         record.settled |= status.paid;
+        if record.binding.rental.is_some() && status.paid {
+            let grant = status
+                .rental_authority
+                .context("Original on-chain grant missing")?;
+            grant.validate(
+                &record.binding,
+                record.quote.as_ref().context("Original address missing")?,
+            )?;
+            if let Some(old) = &record.rental_authority {
+                anyhow::ensure!(old == &grant, "Original rental grant changed");
+            }
+            record.rental_authority = Some(grant);
+            if record.rental_settled_at.is_none() {
+                record.rental_settled_at = Some(u64::try_from(chrono::Utc::now().timestamp())?);
+            }
+        }
         journal.save(&record)?;
         if action == "expose" && !record.settled {
             if record.quote.is_none() {
@@ -460,6 +723,49 @@ impl RpcHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn external_address_allows_cashu_only_before_node_funding_or_settlement() {
+        let binding = binding();
+        let mut record = Record::new(binding.clone(), format!("{}.onion", "a".repeat(56))).unwrap();
+        record.quote = Some(crate::content_onchain::Quote {
+            binding,
+            address: "bc1qexampleaddress".into(),
+            network: crate::content_onchain::ChainNetwork::Mainnet,
+            source: crate::content_lightning::RetainedFile {
+                sha256: "a".repeat(64),
+                size: 10,
+                filename: "file.txt".into(),
+                mime_type: "text/plain".into(),
+            },
+        });
+        record.phase = Phase::Quoted;
+        record.externally_exposed = true;
+        assert!(unpaid_external_address_allows_cashu(&record));
+        let mut prepared = record.clone();
+        prepared.phase = Phase::TemplatePrepared;
+        assert!(!unpaid_external_address_allows_cashu(&prepared));
+        let mut allocating = record.clone();
+        allocating.change_address = Some(crate::content_onchain::ChangeAddress::Dispatched);
+        assert!(!unpaid_external_address_allows_cashu(&allocating));
+        let mut settled = record.clone();
+        settled.settled = true;
+        assert!(!unpaid_external_address_allows_cashu(&settled));
+        let mut undisclosed = record;
+        undisclosed.externally_exposed = false;
+        assert!(!unpaid_external_address_allows_cashu(&undisclosed));
+    }
+    #[test]
+    fn external_receive_display_skips_crossrail_guard_only() {
+        assert!(parallel_receive_request("expose", None)); // Cloud external QR
+        assert!(parallel_receive_request("expose", Some(true))); // Signed rental external QR
+        for action in ["create", "prepare", "pay", "recover", "cancel"] {
+            assert!(
+                !parallel_receive_request(action, Some(true)),
+                "{action} must retain the guard"
+            );
+        }
+        assert!(!parallel_receive_request("expose", Some(false))); // Native wallet
+    }
     fn binding() -> Binding {
         Binding {
             id: uuid::Uuid::new_v4().to_string(),
@@ -767,13 +1073,7 @@ mod tests {
                 "{error:#}"
             );
         }
-        for (action, exposure) in [
-            ("create", false),
-            ("pay", false),
-            ("retry", false),
-            ("create", true),
-            ("status", true),
-        ] {
+        for (action, exposure) in [("create", false), ("pay", false), ("retry", false)] {
             let error = handler
                 .handle_lightning_operation(
                     Some(json!({
@@ -789,6 +1089,24 @@ mod tests {
                 "{action}: {error:#}"
             );
         }
+        // Merely inspecting an external receive request may proceed through
+        // this cross-rail gate. It still cannot create a native wallet send.
+        let quote_lookup = handler
+            .handle_lightning_operation(
+                Some(json!({
+                    "onion": onion, "content_id": binding.content_id,
+                    "price_sats": 546, "external_exposure": true
+                })),
+                "status",
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            quote_lookup
+                .to_string()
+                .contains("Original invoice operation is unavailable"),
+            "{quote_lookup:#}"
+        );
         // Read-only recovery lookup remains available despite the blocked rail.
         let lookup = handler
             .handle_lightning_operation(

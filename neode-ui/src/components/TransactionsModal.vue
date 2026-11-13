@@ -1,7 +1,7 @@
 <template>
-  <!-- Mobile: cap at ~60% of the LIVE visible viewport (not dvh — see
+  <!-- Mobile: cap at 72% of the LIVE visible viewport (not dvh — see
        syncViewportHeightVar in main.ts) so the tx list doesn't fill the screen. -->
-  <BaseModal :show="show" :title="selectedTx ? `${kindLabel(selectedTx)} transaction` : direction === 'outgoing' ? 'Outgoing transactions' : t('transactions.title')" max-width="max-w-2xl" content-class="max-h-[calc(var(--visual-viewport-height,100dvh)*0.6)] md:max-h-[90vh] flex flex-col" @close="close">
+  <BaseModal :show="show" :title="selectedTx ? `${kindLabel(selectedTx)} transaction` : direction === 'outgoing' ? 'Outgoing transactions' : t('transactions.title')" max-width="max-w-2xl" content-class="transaction-modal max-h-[calc(var(--visual-viewport-height,100dvh)*0.72)] md:max-h-[90vh] flex flex-col" @close="close">
     <template #title-leading>
       <button v-if="selectedTx" type="button" class="transaction-back-button glass-button rounded-lg shrink-0 flex items-center justify-center" aria-label="Back to transactions" @click="selectedTx = null">
         <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m14 6-6 6 6 6" /></svg>
@@ -16,7 +16,7 @@
       </dl>
       <p v-if="copyError" role="alert" class="text-sm text-red-300 mt-4">{{ copyError }}</p>
     </section>
-    <template v-else>
+    <div v-else data-no-parent-swipe class="transaction-list-panel" @touchstart.passive="startFilterSwipe" @touchend.passive="endFilterSwipe" @touchcancel="filterSwipe = null">
         <!-- Rail filter: instant ecash micro-payments pile up fast and bury
              on-chain/Lightning rows; chips keep the standard txs reachable.
              Sticky inside the modal's scroll region so the tabs stay pinned
@@ -105,7 +105,7 @@
                 <div class="flex flex-wrap items-center gap-x-2 gap-y-1 mt-1 min-w-0">
                   <p class="text-[11px] text-white/40 font-mono truncate w-full">{{ tx.tx_hash }}</p>
                   <span v-if="feeFor(tx)" class="text-[10px] text-white/35 shrink-0">fee {{ feeFor(tx).toLocaleString() }} sats</span>
-                  <span v-if="tx.label" class="text-[11px] text-white/50 min-w-0 break-words [overflow-wrap:anywhere]">{{ tx.label }}</span>
+                  <span v-if="tx.label && tx.kind !== 'lightning'" class="text-[11px] text-white/50 min-w-0 break-words [overflow-wrap:anywhere]">{{ tx.label }}</span>
                 </div>
                 <details v-if="tx.fee_bump_history?.length" class="mt-1 text-[11px] text-white/50" @click.stop>
                   <summary class="cursor-pointer">Fee history</summary>
@@ -129,7 +129,7 @@
             </div>
           </div>
         </div>
-    </template>
+    </div>
   </BaseModal>
   <BumpFeeModal :show="show && !!bumpTxid" :txid="bumpTxid" @close="bumpTxid = ''" @updated="emit('updated')" />
 </template>
@@ -235,6 +235,26 @@ const filters = computed<Array<{ key: FilterKey; label: string }>>(() => [
   ...(props.transactions.some(tx => tx.kind === 'ark') ? [{ key: 'ark' as const, label: 'Ark' }] : []),
 ])
 const activeFilter = ref<FilterKey>('all')
+let filterSwipe: { x: number; y: number; time: number } | null = null
+function startFilterSwipe(event: TouchEvent) {
+  filterSwipe = null
+  // The horizontally scrolling filter rail keeps ownership of its gestures.
+  if (event.touches.length !== 1 || (event.target instanceof Element && event.target.closest('.transaction-filter-pills'))) return
+  const touch = event.touches[0]!
+  filterSwipe = { x: touch.clientX, y: touch.clientY, time: event.timeStamp }
+}
+function endFilterSwipe(event: TouchEvent) {
+  const start = filterSwipe
+  filterSwipe = null
+  const touch = event.changedTouches[0]
+  if (!start || !touch || event.touches.length || event.timeStamp - start.time > 700) return
+  const dx = touch.clientX - start.x
+  const dy = touch.clientY - start.y
+  if (Math.abs(dx) < 50 || Math.abs(dx) < Math.abs(dy) * 1.5) return
+  const index = filters.value.findIndex(filter => filter.key === activeFilter.value)
+  const next = filters.value[index + (dx < 0 ? 1 : -1)]
+  if (next) activeFilter.value = next.key
+}
 
 function matchesFilter(tx: WalletTransaction, f: FilterKey): boolean {
   if (props.direction && tx.direction !== props.direction) return false
@@ -304,6 +324,13 @@ function formatTxTime(timestamp: number): string {
   return date.toLocaleDateString()
 }
 </script>
+
+<style>
+/* Cooperate with BaseModal's safe-area cap instead of competing with it. */
+@media (max-width: 767px) {
+  .transaction-modal { --modal-max-height: calc(var(--visual-viewport-height, 100dvh) * 0.72); }
+}
+</style>
 
 <style scoped>
 .transaction-filter-pills button { transition: background-color 180ms ease, color 180ms ease; }

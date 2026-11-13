@@ -26,12 +26,12 @@ export function checkedRentalOffer(input: unknown): RentalOffer {
     if (found.length !== 1 || found[0]!.length !== 2) throw new Error('Ambiguous rental terms.')
     return found[0]![1]!
   }
-  if (tag('protocol') !== 'archipelago-rental-v1' || tag('title') !== offer.title
-    || !event.tags.some(t => t.length === 2 && t[0] === 't' && t[1] === 'archipelago-rental-v1')) throw new Error('Rental publication changed.')
+  if (!['archipelago-rental-v1','archipelago-film-v2'].includes(tag('protocol')) || tag('title') !== offer.title
+    || !event.tags.some(t => t.length === 2 && t[0] === 't' && t[1] === tag('protocol'))) throw new Error('Rental publication changed.')
   const terms = JSON.parse(tag('rental')) as RentalOffer['terms']
   const fields = ['nodeDid', 'contentId', 'sha256', 'priceSats', 'viewingSeconds', 'paymentMethods'] as const
   if (Object.keys(terms).length !== fields.length || fields.some(k => JSON.stringify(terms[k]) !== JSON.stringify(offer.terms?.[k]))
-    || !Array.isArray(terms.paymentMethods) || !terms.paymentMethods.some(m => m === 'cashu' || m === 'lightning')
-    || !Number.isSafeInteger(terms.priceSats) || terms.priceSats <= 0) throw new Error('Native rental: Not offered.')
+    || !Array.isArray(terms.paymentMethods) || !terms.paymentMethods.some(m => m === 'cashu' || m === 'lightning' || m === 'onchain')
+    || !Number.isSafeInteger(terms.priceSats) || terms.priceSats < 0) throw new Error('Native rental: Not offered.')
   return { ...structuredClone(offer), signedEvent: event, terms }
 }

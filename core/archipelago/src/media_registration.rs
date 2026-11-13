@@ -245,7 +245,7 @@ fn validate(
             && methods.len() <= 4
             && methods.iter().all(|m| matches!(
                 m.as_str(),
-                "cashu" | "fedimint" | "lightning" | "lightning-cashu"
+                "cashu" | "fedimint" | "lightning" | "lightning-cashu" | "onchain"
             ))
             && methods.windows(2).all(|m| m[0] < m[1]),
         "Invalid receiving methods"
@@ -711,6 +711,60 @@ pub fn resolve(
         )?;
     }
     Ok(Resolution::Retired(retirement))
+}
+
+/// Retire an expired signed intent that never began media preparation. This is
+/// intentionally narrower than `resolve`: it cannot complete a snapshot or
+/// return a serving receipt for an operation with invalid payment methods.
+pub fn retire_unconsumed(
+    data_dir: &Path,
+    identity: &crate::identity::NodeIdentity,
+    pin: &InstallationPin,
+    intent: &Intent,
+    now: u64,
+    limits: &Limits<'_>,
+) -> Result<Retirement> {
+    validate_intent(intent, pin, identity, now)?;
+    anyhow::ensure!(
+        now >= intent.expires_at,
+        "Original preparation is still active"
+    );
+    let data = open_directory(&data_dir.canonicalize()?)?;
+    let root = private_directory(&data, PRIVATE_DIRECTORY)?;
+    let dir = private_directory(&root, &intent.request_id)?;
+    lock_operation(&dir, limits, Instant::now() + Duration::from_secs(30))?;
+    anyhow::ensure!(
+        read_record::<Operation>(&dir, "operation.json")?.is_none()
+            && read_record::<Receipt>(&dir, "receipt.json")?.is_none()
+            && read_record::<SnapshotRecord>(&dir, "snapshot.json")?.is_none(),
+        "Original master has preparation state; preserve it for recovery"
+    );
+    match open_at(&dir, "media", libc::O_RDONLY | libc::O_NONBLOCK, 0) {
+        Ok(_) => anyhow::bail!("Original master has media; preserve it for recovery"),
+        Err(error)
+            if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) => {}
+        Err(error) => return Err(error),
+    }
+    if let Some(retired) = read_record::<Retirement>(&dir, "retirement.json")? {
+        retired.verify(intent, identity)?;
+        return Ok(retired);
+    }
+    let mut retirement = Retirement {
+        version: 1,
+        intent: intent.clone(),
+        retired_at: now,
+        signature: String::new(),
+    };
+    retirement.signature = hex::encode(
+        identity
+            .signing_key()
+            .sign(&retirement.preimage()?)
+            .to_bytes(),
+    );
+    save_record(&dir, "retirement.json", &retirement)?;
+    Ok(retirement)
 }
 
 /// Performs disk I/O and cross-process locking; run on a blocking worker.

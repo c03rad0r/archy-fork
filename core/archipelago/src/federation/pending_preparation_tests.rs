@@ -3,6 +3,7 @@
 use super::tests::{command, fixture};
 use super::*;
 use nostr_sdk::prelude::*;
+use anyhow::Result;
 use protected_owner::fixture as service_fixture;
 use storage_bridge::PreparationFault;
 
@@ -95,7 +96,7 @@ fn mint_input() -> MintInput {
         fips_npub: None,
     }
 }
-async fn mint(dir: &Path, row_id: String, input: MintInput) -> Result<String> {
+async fn mint(dir: &Path, row_id: String, input: MintInput) -> anyhow::Result<String> {
     let decision = std::sync::Arc::new(outbound_decision_guard().await);
     protected_owner::mint_invitation(dir, row_id, input, decision).await
 }

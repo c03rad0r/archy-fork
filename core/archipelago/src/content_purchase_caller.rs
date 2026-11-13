@@ -27,6 +27,11 @@ pub(crate) trait PurchaseTransport: Send + Sync {
 }
 #[derive(Clone)]
 pub(crate) enum ReadyPurchase {
+    ExternalTokenRequired {
+        network: crate::wallet::ecash::EcashNetwork,
+        mint_url: String,
+        seller_net_sats: u64,
+    },
     Preparing {
         completed_bytes: u64,
         total_bytes: u64,
@@ -37,6 +42,7 @@ pub(crate) enum ReadyPurchase {
         gross_token_sats: u64,
         seller_net_sats: u64,
         wallet_debit_sats: u64,
+        redemption_fee_sats: u64,
         expires_at: i64,
         network: crate::wallet::ecash::EcashNetwork,
         mint_url: String,
@@ -60,6 +66,48 @@ pub(crate) struct PurchaseConsent {
     pub operation_id: String,
     pub envelope_sha256: String,
     pub wallet_debit_sats: u64,
+}
+
+fn require_current_unaccepted_quote(contract: &Contract, now: i64) -> Result<()> {
+    anyhow::ensure!(
+        now >= contract.offered_at && now < contract.expires_at,
+        "Saved Cashu quote expired before payment; no seller acceptance or wallet send was attempted"
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod quote_expiry_tests {
+    use super::require_current_unaccepted_quote;
+    use crate::content_purchase::Contract;
+    use crate::wallet::ecash::EcashNetwork;
+
+    #[test]
+    fn unaccepted_quote_rejects_expiry_boundary_before_dispatch() {
+        let contract = Contract {
+            version: 1,
+            id: uuid::Uuid::new_v4().to_string(),
+            buyer_did: String::new(),
+            seller_did: String::new(),
+            content_id: String::new(),
+            content_sha256: String::new(),
+            content_size: 0,
+            terms_sha256: String::new(),
+            network: EcashNetwork::Mainnet,
+            mint_url: String::new(),
+            gross_token_sats: 0,
+            minimum_net_sats: 0,
+            offered_at: 100,
+            expires_at: 220,
+        };
+        assert!(require_current_unaccepted_quote(&contract, 100).is_ok());
+        assert!(require_current_unaccepted_quote(&contract, 219).is_ok());
+        assert!(require_current_unaccepted_quote(&contract, 220)
+            .unwrap_err()
+            .to_string()
+            .contains("no seller acceptance or wallet send"));
+        assert!(require_current_unaccepted_quote(&contract, 99).is_err());
+    }
 }
 
 /// Called after owner consent to content and maximum total wallet debit. Existing
@@ -240,6 +288,10 @@ pub(crate) async fn purchase_bound(
         unresolved.into_iter().next()
     };
     let envelope = if let Some(previous) = previous {
+        anyhow::ensure!(
+            previous.external_token().is_none(),
+            "Recover the original external payment; node wallet funding is not allowed"
+        );
         let journal = Journal::open(data_dir).await?;
         let envelope = journal
             .protocol_envelope("buyer", &previous.contract.id)
@@ -320,6 +372,150 @@ pub(crate) async fn purchase_bound(
         purchase_plan::persist_intent(data_dir, &envelope, &plan).await?;
         envelope
     };
+    execute_envelope(data_dir, envelope, consent, transport).await
+}
+
+/// A metered credit is already quoted under the seller's durable credit UUID.
+/// The caller must verify the film/rate/credit chain and hold its allowance lock.
+/// This deliberately avoids permanent-content caching and per-content lookup.
+pub(crate) async fn purchase_film_credit(
+    data_dir: &Path,
+    buyer: &str,
+    offer: &Offer,
+    max_wallet_debit: u64,
+    consent: Option<&PurchaseConsent>,
+    transport: &impl PurchaseTransport,
+    authorization: &crate::wallet::ecash::FreshPaymentAuthorization,
+) -> Result<ReadyPurchase> {
+    offer.validate()?;
+    anyhow::ensure!(
+        offer.content_id.starts_with("metered_")
+            && offer.viewing_seconds.is_none()
+            && offer.buyer_did == buyer
+            && offer.seller_did == transport.seller_did()
+            && buyer != transport.seller_did(),
+        "Original metered credit identity changed"
+    );
+    let original = {
+        let journal = Journal::open(data_dir).await?;
+        let record = journal.buyer(&offer.id).await?;
+        let envelope = journal.protocol_envelope("buyer", &offer.id).await?;
+        if let Some(record) = record {
+            let envelope = envelope.context("Original credit payment shape missing")?;
+            anyhow::ensure!(
+                envelope.offer == *offer
+                    && envelope.contract()? == record.contract
+                    && record.external_token().is_none(),
+                "Original credit payment changed"
+            );
+            if record.phase == BuyerPhase::Cancelled {
+                return Ok(ReadyPurchase::Cancelled {
+                    operation_id: offer.id.clone(),
+                });
+            }
+            let plan = journal
+                .buyer_plan(&offer.id)
+                .await?
+                .context("Original credit wallet plan missing")?;
+            anyhow::ensure!(
+                plan.wallet_debit_sats <= max_wallet_debit && plan.fee_plan == envelope.fee_plan,
+                "Original credit exceeds allowance"
+            );
+            let commitment = envelope.commitment()?;
+            if let Some(consent) = consent {
+                anyhow::ensure!(
+                    consent.operation_id == offer.id
+                        && consent.envelope_sha256 == commitment
+                        && consent.wallet_debit_sats == plan.wallet_debit_sats,
+                    "Original credit allowance changed"
+                );
+            } else {
+                // Even accepted/settled recovery first exposes the retained fee
+                // plan so the film ledger durably reserves it before dispatch.
+                return Ok(ReadyPurchase::AwaitingConfirmation {
+                    operation_id: offer.id.clone(),
+                    envelope_sha256: commitment,
+                    gross_token_sats: record.contract.gross_token_sats,
+                    seller_net_sats: record.contract.minimum_net_sats,
+                    wallet_debit_sats: plan.wallet_debit_sats,
+                    redemption_fee_sats: plan.fee_plan.fee_sats,
+                    expires_at: record.contract.expires_at,
+                    network: offer.network,
+                    mint_url: offer.mint_url.clone(),
+                });
+            }
+            if let Some(receipt) = record.receipt() {
+                return Ok(ReadyPurchase::Entitlement {
+                    contract: record.contract.clone(),
+                    receipt: receipt.clone(),
+                });
+            }
+            Some(envelope)
+        } else {
+            anyhow::ensure!(
+                consent.is_none(),
+                "Recover original credit intent before confirmation"
+            );
+            let plan = journal.buyer_plan(&offer.id).await?;
+            if let Some(plan) = plan {
+                // persist_intent writes plan, envelope, then buyer record. A
+                // crash between those writes resumes this same UUID/plan.
+                let original = envelope.unwrap_or_else(|| Envelope {
+                    offer: offer.clone(),
+                    fee_plan: plan.fee_plan.clone(),
+                });
+                anyhow::ensure!(
+                    original.offer == *offer
+                        && original.fee_plan == plan.fee_plan
+                        && plan.wallet_debit_sats <= max_wallet_debit,
+                    "Original credit preparation changed"
+                );
+                drop(journal);
+                purchase_plan::persist_metered_intent(data_dir, &original, &plan).await?;
+                Some(original)
+            } else {
+                anyhow::ensure!(envelope.is_none(), "Original credit wallet plan missing");
+                None
+            }
+        }
+    };
+    let envelope = if let Some(envelope) = original {
+        envelope
+    } else {
+        let plan = purchase_plan::prepare(
+            data_dir,
+            &offer.mint_url,
+            offer.network,
+            offer.seller_net_sats,
+            max_wallet_debit,
+        )
+        .await?;
+        let envelope = Envelope {
+            offer: offer.clone(),
+            fee_plan: plan.fee_plan.clone(),
+        };
+        purchase_plan::persist_metered_intent(data_dir, &envelope, &plan).await?;
+        envelope
+    };
+    execute_envelope_authorized(data_dir, envelope, consent, transport, Some(authorization)).await
+}
+
+async fn execute_envelope(
+    data_dir: &Path,
+    envelope: Envelope,
+    consent: Option<&PurchaseConsent>,
+    transport: &impl PurchaseTransport,
+) -> Result<ReadyPurchase> {
+    execute_envelope_authorized(data_dir, envelope, consent, transport, None).await
+}
+
+async fn execute_envelope_authorized(
+    data_dir: &Path,
+    envelope: Envelope,
+    consent: Option<&PurchaseConsent>,
+    transport: &impl PurchaseTransport,
+    authorization: Option<&crate::wallet::ecash::FreshPaymentAuthorization>,
+) -> Result<ReadyPurchase> {
     let contract = envelope.contract()?;
     let (phase, plan) = {
         let journal = Journal::open(data_dir).await?;
@@ -352,6 +548,10 @@ pub(crate) async fn purchase_bound(
                     && consent.wallet_debit_sats == plan.wallet_debit_sats,
                 "Payment confirmation does not match the saved quote"
             );
+            // A seller refuses acceptance once this quote expires. Stop before
+            // the single-delivery request and before any wallet authorization;
+            // the saved unspent intent can still be explicitly cancelled.
+            require_current_unaccepted_quote(&contract, chrono::Utc::now().timestamp())?;
         } else {
             return Ok(ReadyPurchase::AwaitingConfirmation {
                 operation_id: contract.id,
@@ -359,6 +559,7 @@ pub(crate) async fn purchase_bound(
                 gross_token_sats: contract.gross_token_sats,
                 seller_net_sats: contract.minimum_net_sats,
                 wallet_debit_sats: plan.wallet_debit_sats,
+                redemption_fee_sats: plan.fee_plan.fee_sats,
                 expires_at: contract.expires_at,
                 network: envelope.offer.network,
                 mint_url: envelope.offer.mint_url.clone(),
@@ -368,6 +569,7 @@ pub(crate) async fn purchase_bound(
     // Replaying a prepared send journal never selects fresh wallet proofs.
     purchase_plan::persist(data_dir, &contract, &plan).await?;
     if phase == BuyerPhase::Intent {
+        crate::wallet::ecash::require_fresh_payment_authorization(authorization).await?;
         let accepted = transport.accept(&envelope).await?;
         anyhow::ensure!(
             accepted.envelope_sha256 == envelope.commitment()?,
@@ -394,10 +596,11 @@ pub(crate) async fn purchase_bound(
     };
     // Planned executor performs fresh-post keyset/fee validation at the wallet
     // mutation boundary; original committed/restore results recover before expiry.
-    let token = crate::content_purchase_executor::prepare_buyer_token_planned(
+    let token = crate::content_purchase_executor::prepare_buyer_token_planned_authorized(
         data_dir,
         &contract,
         &envelope.fee_plan,
+        authorization,
     )
     .await?;
     envelope.fee_plan.validate_token(&token)?;

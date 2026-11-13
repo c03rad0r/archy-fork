@@ -45,9 +45,12 @@ describe('appSessionConfig', () => {
     expect(GENERATED_NEW_TAB_APPS.has('tailscale')).toBe(false)
   })
 
-  it('does not force GitWorkshop into a dashboard iframe in Companion', () => {
-    expect(GENERATED_HOST_FRAME_APPS.has('archipelago-source')).toBe(false)
-    expect(HOST_FRAME_APPS.has('archipelago-source')).toBe(false)
+  it('preserves native Companion launch for signer apps until overlay consent is qualified', () => {
+    for (const app of ['archipelago-source', 'blossom', 'gashboard', 'indeedhub', 'podsteadr']) {
+      expect(GENERATED_HOST_FRAME_APPS.has(app)).toBe(false)
+      expect(HOST_FRAME_APPS.has(app)).toBe(false)
+    }
+    expect(HOST_FRAME_APPS.has('kithmoot')).toBe(true)
   })
 
   it('resolves direct app ports against the current browser host', () => {
@@ -169,16 +172,18 @@ describe('appSessionConfig', () => {
     expect(resolveAppUrl('cuprate', undefined, 'http://localhost:18090')).toBe('/app/cuprate-ui/')
   })
 
-  it('keeps the pre-catalog Source app on the dashboard origin', () => {
+  it('isolates GitWorkshop from the dashboard while retaining its compiled base path', () => {
     stubLocation({ hostname: '192.0.2.10', protocol: 'https:' })
 
-    // Source is intentionally absent from SIGNED until owner UAT passes. It
-    // must follow the already-working dashboard ingress instead of assuming
-    // that the same address also exposes a dedicated high port.
-    expect(resolveAppUrl('archipelago-source')).toBe(`/app/archipelago-source${DEFAULT_GITWORKSHOP_REPO_PATH}`)
+    expect(resolveAppUrl('archipelago-source')).toBe(`https://192.0.2.10:8337/app/archipelago-source${DEFAULT_GITWORKSHOP_REPO_PATH}`)
     expect(resolveAppUrl('archipelago-source', undefined, 'http://localhost:8337'))
-      .toBe(`/app/archipelago-source${DEFAULT_GITWORKSHOP_REPO_PATH}`)
+      .toBe(`https://192.0.2.10:8337/app/archipelago-source${DEFAULT_GITWORKSHOP_REPO_PATH}`)
     expect(resolveAppUrl('archipelago-source', '/search'))
-      .toBe('/app/archipelago-source/search')
+      .toBe('https://192.0.2.10:8337/app/archipelago-source/search')
   })
+  it('keeps isolated GitWorkshop and its signer parent on the mesh host', () => {
+    stubLocation({ hostname: '[fd79:1aa::1]', protocol: 'http:' })
+    expect(resolveAppUrl('archipelago-source', '/search')).toBe('http://[fd79:1aa::1]:8337/app/archipelago-source/search')
+  })
+
 })

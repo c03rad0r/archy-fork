@@ -104,49 +104,48 @@ describe('useCloudStore', () => {
     expect(store.loading).toBe(false)
   })
 
-  it('navigate falls back to creating directory on list failure', async () => {
+  it('does not create folders or fall back to root after a failed read', async () => {
     const store = useCloudStore()
     store.authenticated = true
+    mockedClient.listDirectory.mockRejectedValueOnce(new Error('Connection interrupted'))
 
-    // First listDirectory fails, then createFolder succeeds, then retry succeeds
-    mockedClient.listDirectory
-      .mockRejectedValueOnce(new Error('Not found'))
-      .mockResolvedValueOnce([])
-    mockedClient.createFolder.mockResolvedValue(undefined)
+    await store.navigate('/photos')
 
-    await store.navigate('/new-folder')
-
-    expect(mockedClient.createFolder).toHaveBeenCalledWith('/', 'new-folder')
-    expect(store.currentPath).toBe('/new-folder')
+    expect(mockedClient.createFolder).not.toHaveBeenCalled()
+    expect(mockedClient.listDirectory).toHaveBeenCalledExactlyOnceWith('/photos', expect.any(AbortSignal))
+    expect(store.error).toBe('Connection interrupted')
+    expect(store.loading).toBe(false)
   })
 
-  it('navigate falls back to root when directory creation also fails', async () => {
+  it('keeps the cached folder visible when its refresh fails', async () => {
     const store = useCloudStore()
     store.authenticated = true
-
-    // Call 1: listDirectory('/deep/nested') rejects
-    // Call 2: listDirectory('/') in the fallback catch resolves
-    mockedClient.listDirectory
-      .mockRejectedValueOnce(new Error('Not found'))
-      .mockResolvedValueOnce(mockItems)
-
-    mockedClient.createFolder.mockRejectedValueOnce(new Error('Create failed'))
-
-    await store.navigate('/deep/nested')
-
-    expect(store.currentPath).toBe('/')
+    mockedClient.listDirectory.mockResolvedValueOnce(mockItems)
+    await store.navigate('/photos')
+    mockedClient.listDirectory.mockRejectedValueOnce(new Error('offline'))
+    await store.refresh()
+    expect(store.currentPath).toBe('/photos')
     expect(store.items).toEqual(mockItems)
+    expect(mockedClient.createFolder).not.toHaveBeenCalled()
   })
 
-  it('navigate sets error when root listing fails', async () => {
+  it('creates a built-in category only when the server confirms it is missing', async () => {
     const store = useCloudStore()
     store.authenticated = true
+    mockedClient.listDirectory.mockRejectedValueOnce(Object.assign(new Error('missing'), { status: 404 })).mockResolvedValueOnce([])
+    mockedClient.createFolder.mockResolvedValueOnce(undefined)
+    await store.navigate('/Photos')
+    expect(mockedClient.createFolder).toHaveBeenCalledExactlyOnceWith('/', 'Photos')
+    expect(store.currentPath).toBe('/Photos')
+    expect(store.error).toBeNull()
+  })
 
+  it('preserves the actual root listing error', async () => {
+    const store = useCloudStore()
+    store.authenticated = true
     mockedClient.listDirectory.mockRejectedValueOnce(new Error('Server error'))
-
     await store.navigate('/')
-
-    expect(store.error).toBe('Failed to list root directory')
+    expect(store.error).toBe('Server error')
   })
 
   it('breadcrumbs computes from path', () => {

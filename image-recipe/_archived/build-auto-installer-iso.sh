@@ -329,6 +329,7 @@ DOCKERFILE_HEAD
     polkitd \
     openssh-server \
     nginx \
+    ffmpeg \
     avahi-daemon \
     avahi-utils \
     libnss-mdns \

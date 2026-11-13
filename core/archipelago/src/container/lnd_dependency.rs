@@ -80,6 +80,58 @@ impl ProdContainerOrchestrator {
         )
     }
 
+    /// Ordinary manager startup validates intent but never acquires or repairs
+    /// a dependency. Explicit install/start owns the qualified acquisition path.
+    pub(super) async fn observe_lnd_parent(
+        &self,
+        parent: &LoadedManifest,
+    ) -> Result<ReconcileAction> {
+        if crate::app_ops::lifecycle_op_in_flight("lnd") {
+            return Ok(ReconcileAction::Left("lifecycle-op-in-flight".into()));
+        }
+        if let Some(reason) = self.lnd_dependency_intent(parent).await? {
+            return Ok(ReconcileAction::Left(reason));
+        }
+        let inventory = self.runtime.list_containers().await?;
+        let name = compute_container_name(&parent.manifest);
+        if !inventory.iter().any(|c| {
+            c.name.trim_start_matches('/') == name && matches!(c.state, ContainerState::Running)
+        }) {
+            return Ok(ReconcileAction::Left("lnd-parent-not-running".into()));
+        }
+        let mut dependency = self.loaded("lnd-tor").await?;
+        resolve_catalog_image(&mut dependency.manifest);
+        let lock = self.app_lock("lnd-tor").await;
+        let _guard = lock.lock().await;
+        anyhow::ensure!(
+            !crate::app_ops::lifecycle_op_in_flight("lnd-tor"),
+            "LND Tor lifecycle operation in flight"
+        );
+        anyhow::ensure!(
+            self.lnd_dependency_intent(&dependency).await?.is_none(),
+            "LND Tor lifecycle intent must be resolved explicitly"
+        );
+        let dependency_name = compute_container_name(&dependency.manifest);
+        if let Some(existing) = inventory
+            .iter()
+            .find(|c| c.name.trim_start_matches('/') == dependency_name)
+        {
+            anyhow::ensure!(
+                matches!(existing.state, ContainerState::Running),
+                "LND Tor is stopped or paused; preserving dependency state"
+            );
+            return Ok(ReconcileAction::NoOp);
+        }
+        anyhow::ensure!(
+            !self.quadlet_unit_exists(&dependency_name).await?,
+            "LND Tor saved unit requires explicit owner recovery"
+        );
+        qualified_image(&dependency.manifest)?;
+        Ok(ReconcileAction::Left(
+            "dependency-missing-explicit-install".into(),
+        ))
+    }
+
     /// Caller owns parent app lock plus the package/reconcile lifecycle lease.
     /// Never invokes public install (which clears decisions and repairs paused
     /// containers). Only a confirmed absent dependency can be created here.

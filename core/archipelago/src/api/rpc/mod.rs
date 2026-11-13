@@ -15,6 +15,8 @@ mod dispatcher;
 mod dwn;
 mod federation;
 mod fedimint;
+mod feedback;
+mod film;
 mod fips;
 mod handshake;
 mod identity;
@@ -24,9 +26,11 @@ pub(crate) mod lnd;
 mod marketplace;
 mod media_registration;
 mod onchain_purchase;
+mod onchain_rental;
 mod playback;
 mod purchase;
 mod reauth;
+mod rental_renewal;
 // pub(crate): 13-10's `assistant::backends::select_backend` reuses
 // `mesh::assistant::detect_ollama()` (D-04) rather than re-probing —
 // matches the existing `pub(crate) mod bitcoin_relay;`/`pub(crate) mod
@@ -159,10 +163,16 @@ fn credential_dashboard_origin_allowed(headers: &hyper::HeaderMap, dev_mode: boo
 }
 
 fn native_consent_origin_allowed(method: &str, headers: &hyper::HeaderMap, dev_mode: bool) -> bool {
-    if method == "package.credentials-authorize" {
+    if matches!(
+        method,
+        "package.credentials-authorize" | "identity.app-login" | "identity.app-http-auth"
+    ) {
         return credential_dashboard_origin_allowed(headers, dev_mode);
     }
-    if method == "lnd.connectpeer" {
+    if matches!(
+        method,
+        "lnd.connectpeer" | "identity.nostr-sign" | "node.nostr-sign"
+    ) {
         return privileged_admin_origin_allowed(headers, dev_mode);
     }
     !matches!(
@@ -173,11 +183,18 @@ fn native_consent_origin_allowed(method: &str, headers: &hyper::HeaderMap, dev_m
             | "media.registration.context"
             | "media.registration.resolve"
             | "media.master.resolve"
+            | "film.quote"
+            | "film.approve"
+            | "film.stop"
+            | "film.status"
+            | "media.stream.prepare"
             | "media.master.prepare"
             | "media.master.recover"
             | "content.rental-purchase"
             | "content.native-rental-checkout"
             | "content.native-rental-inspect"
+            | "content.native-rental-saved-payment"
+            | "content.native-rental-history"
             | "content.onchain-cancel"
             | "content.onchain-attempt"
             | "content.onchain-create"
@@ -196,6 +213,7 @@ fn native_consent_origin_allowed(method: &str, headers: &hyper::HeaderMap, dev_m
             | "content.purchase"
             | "content.cancel-purchase"
             | "content.playback-handle"
+            | "content.free-playback-handle"
             | "content.playback-status"
             | "content.playback-prepare"
             | "content.playback-start"
@@ -726,16 +744,18 @@ impl RpcHandler {
         // a still-valid session outlives a missing/unreadable user record.
         if !is_unauthenticated {
             let user = self.auth_manager.get_user().await;
-            if matches!(
-                rpc_req.method.as_str(),
-                "identity.create"
-                    | "package.credentials"
-                    | "package.credentials-authorize"
-                    | "lnd.connectpeer"
-                    | "handshake.discover"
-                    | "handshake.connect"
-                    | "handshake.poll"
-            ) && !matches!(&user, Ok(Some(user)) if user.role == crate::auth::UserRole::Admin)
+            if (rpc_req.method.starts_with("feedback.")
+                || matches!(
+                    rpc_req.method.as_str(),
+                    "identity.create"
+                        | "package.credentials"
+                        | "package.credentials-authorize"
+                        | "lnd.connectpeer"
+                        | "handshake.discover"
+                        | "handshake.connect"
+                        | "handshake.poll"
+                ))
+                && !matches!(&user, Ok(Some(user)) if user.role == crate::auth::UserRole::Admin)
             {
                 return Ok(self.error_response(
                     403,
@@ -880,7 +900,9 @@ impl RpcHandler {
         };
 
         // Check cache for cacheable methods
-        let is_cacheable = CACHEABLE_METHODS.contains(&rpc_req.method.as_str());
+        let fresh_peer_list = rpc_req.method == "federation.list-nodes"
+            && params.as_ref().and_then(|p| p.get("fresh")).and_then(|v| v.as_bool()) == Some(true);
+        let is_cacheable = CACHEABLE_METHODS.contains(&rpc_req.method.as_str()) && !fresh_peer_list;
         if is_cacheable {
             if let Some(cached) = self.response_cache.get(&rpc_req.method).await {
                 let rpc_resp = RpcResponse {
@@ -902,6 +924,10 @@ impl RpcHandler {
         let fresh_authorization_refused = fresh_authorization.is_err();
         let result = if let Err(error) = fresh_authorization {
             Err(error)
+        } else if rpc_req.method == "identity.app-http-auth" {
+            // HTTP-only: the origin and installed app endpoint are not caller params.
+            self.handle_identity_app_http_auth(params, &parts.headers)
+                .await
         } else if rpc_req.method == "package.credentials-authorize" {
             self.mint_credential_capability(&session_token, &params)
                 .await
@@ -1380,11 +1406,18 @@ mod nostr_signing_origin_tests {
             "media.registration.context",
             "media.registration.resolve",
             "media.master.resolve",
+            "film.quote",
+            "film.approve",
+            "film.stop",
+            "film.status",
+            "media.stream.prepare",
             "media.master.prepare",
             "media.master.recover",
             "content.rental-purchase",
             "content.native-rental-checkout",
             "content.native-rental-inspect",
+            "content.native-rental-saved-payment",
+            "content.native-rental-history",
             "content.onchain-cancel",
             "content.onchain-attempt",
             "content.onchain-create",

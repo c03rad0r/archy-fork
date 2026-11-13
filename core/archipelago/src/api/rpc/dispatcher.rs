@@ -85,6 +85,10 @@ impl RpcHandler {
             "publishing.gateway-disconnect" => {
                 crate::publishing::gateway::disconnect(&self.config.data_dir).await
             },
+            "feedback.collect" => self.handle_feedback_collect(params).await,
+            "feedback.manage" => self.handle_feedback_manage(params).await,
+            "feedback.get" => self.handle_feedback_get(params).await,
+            "feedback.retain-reviewed" => self.handle_feedback_retain(params).await,
             "publishing.status" => self.handle_publishing_status().await,
             "publishing.verify-https" => self.handle_publishing_verify_https(params).await,
             "publishing.update" => self.handle_publishing_update(params).await,
@@ -154,7 +158,10 @@ impl RpcHandler {
             "package.set-config" => self.clone().handle_package_set_config(params).await,
             "package.credentials" => self.handle_package_credentials(params).await,
             "app.filebrowser-token" => self.handle_filebrowser_token().await,
-            "cloud.sources.list"
+            "cloud.sources.discover"
+            | "cloud.sources.delete"
+            | "cloud.sources.publish"
+            | "cloud.sources.list"
             | "cloud.sources.connect"
             | "cloud.sources.browse"
             | "cloud.sources.disconnect"
@@ -266,6 +273,7 @@ impl RpcHandler {
             "identity.delete" => self.handle_identity_delete(params).await,
             "identity.set-default" => self.handle_identity_set_default(params).await,
             "identity.sign" => self.handle_identity_sign(params).await,
+            "identity.app-login" => self.handle_identity_app_login(params).await,
             "identity.verify" => self.handle_identity_verify(params).await,
             "identity.resolve-did" => self.handle_identity_resolve_did(params).await,
             "identity.resolve-remote-did" => self.handle_identity_resolve_remote_did(params).await,
@@ -442,15 +450,24 @@ impl RpcHandler {
             "content.indeehub-projects" => self.handle_content_indeehub_projects().await,
             "content.browse-all-peers" => self.handle_content_browse_all_peers().await,
             "content.browse-indeehub-peers" => self.handle_content_browse_indeehub_peers().await,
+            "film.quote" => self.handle_film("quote",params,session_token).await,
+            "film.approve" => self.handle_film("approve",params,session_token).await,
+            "film.stop" => self.handle_film("stop",params,session_token).await,
+            "film.status" => self.handle_film("status",params,session_token).await,
             "content.playback-handle" => self.handle_playback_handle(params, session_token).await,
+            "content.free-playback-handle" => self.handle_free_playback_handle(params, session_token).await,
             "content.playback-prepare" => self.handle_playback_prepare(params, session_token).await,
             "content.playback-start" => self.handle_playback_start(params, session_token).await,
             "content.playback-status" => self.handle_playback_status(params, session_token).await,
             "content.rental-purchase" => self.handle_content_rental_purchase(params).await,
             "content.native-rental-checkout" => self.handle_native_rental_checkout(params).await,
+            "content.native-rental-history" => self.handle_native_rental_history(params, session_token).await,
             "content.native-rental-inspect" => {
                 self.handle_native_rental_inspect(params, session_token)
                     .await
+            },
+            "content.native-rental-saved-payment" => {
+                self.handle_native_rental_saved_payment(params, session_token).await
             },
             "content.onchain-cancel" => self.handle_onchain_operation(params, "cancel").await,
             "content.onchain-attempt" => self.handle_onchain_operation(params, "lookup").await,
@@ -458,7 +475,7 @@ impl RpcHandler {
             "content.onchain-expose" => self.handle_onchain_operation(params, "expose").await,
             "content.onchain-prepare" => self.handle_onchain_operation(params, "prepare").await,
             "content.onchain-pay" => self.handle_onchain_operation(params, "pay").await,
-            "content.onchain-recover" => self.handle_onchain_operation(params, "status").await,
+            "content.onchain-recover" => self.handle_onchain_operation(params, "recover").await,
             "content.onchain-download" => self.handle_onchain_operation(params, "download").await,
             "content.invoice-pay" => self.handle_lightning_operation(params, "pay").await,
             "content.invoice-download" => self.handle_lightning_operation(params, "download").await,
@@ -480,6 +497,7 @@ impl RpcHandler {
                 self.handle_app_master_resolve(params.unwrap_or_default())
                     .await
             },
+            "media.stream.prepare" => self.handle_metered_master_prepare(params.unwrap_or_default()).await,
             "media.master.prepare" => {
                 self.handle_app_master_registration(params.unwrap_or_default(), false)
                     .await
@@ -544,7 +562,7 @@ impl RpcHandler {
             "federation.list-nodes" => self.handle_federation_list_nodes().await,
             "federation.remove-node" => self.handle_federation_remove_node(params).await,
             "federation.set-trust" => self.handle_federation_set_trust(params).await,
-            "federation.sync-state" => self.handle_federation_sync_state().await,
+            "federation.sync-state" => self.handle_federation_sync_state(params).await,
             "federation.get-state" => self.handle_federation_get_state().await,
             "federation.peer-joined" => self.handle_federation_peer_joined(params).await,
             "federation.deploy-app" => self.handle_federation_deploy_app(params).await,

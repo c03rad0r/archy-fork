@@ -679,6 +679,31 @@ impl SettledRental {
             context_hash: contract.context_hash()?, // Preserve existing leases exactly.
         })
     }
+    fn from_onchain(authority: &crate::content_onchain_rental::Authority) -> Result<Self> {
+        let binding = &authority.binding;
+        binding.validate()?;
+        let terms = binding
+            .rental
+            .as_ref()
+            .context("Original timed terms missing")?;
+        Ok(Self {
+            id: binding.id.clone(),
+            buyer_did: binding.buyer_did.clone(),
+            content_id: binding.content_id.clone(),
+            content_sha256: terms.content_sha256.clone(),
+            content_size: terms.content_size,
+            terms_sha256: terms.terms_sha256.clone(),
+            price_sats: binding.price_sats,
+            viewing_seconds: Some(terms.viewing_seconds),
+            payment_method: "onchain",
+            context_hash: hash(&serde_json::to_vec(&(
+                "archipelago-onchain-rental-v1",
+                binding,
+                authority.network,
+                &authority.address_sha256,
+            ))?),
+        })
+    }
     fn from_lightning(
         authority: &crate::content_lightning::SettledRentalAuthority,
     ) -> Result<Self> {
@@ -928,6 +953,25 @@ pub(crate) fn validate_lightning_invoice_registration(
     authenticated_buyer: &str,
     binding: &crate::content_lightning::Binding,
 ) -> Result<()> {
+    validate_invoice_registration(
+        data_dir,
+        identity,
+        authenticated_buyer,
+        binding,
+        "lightning",
+    )
+}
+pub(crate) fn validate_invoice_registration(
+    data_dir: &Path,
+    identity: &NodeIdentity,
+    authenticated_buyer: &str,
+    binding: &crate::content_lightning::Binding,
+    rail: &str,
+) -> Result<()> {
+    anyhow::ensure!(
+        matches!(rail, "lightning" | "onchain"),
+        "Unsupported rental rail"
+    );
     binding.validate()?;
     // Match the existing delivery identifier grammar before any instrument can
     // be prepared; the shared legacy Binding intentionally accepts other UUIDs.
@@ -945,10 +989,7 @@ pub(crate) fn validate_lightning_invoice_registration(
     anyhow::ensure!(
         receipt.content_id == binding.content_id
             && receipt.node_did == binding.seller_did
-            && receipt
-                .payment_methods
-                .iter()
-                .any(|method| method == "lightning")
+            && receipt.payment_methods.iter().any(|method| method == rail)
             && receipt.price_sats > 0
             && receipt.price_sats == binding.price_sats
             && receipt.sha256 == expected.content_sha256
@@ -978,8 +1019,10 @@ async fn paid_contract(
         "Invalid delivery capability"
     );
     let cashu = {
-        let journal = Journal::open(data_dir).await?;
-        journal.seller(&purchase_id).await?
+        match Journal::inspect(data_dir).await? {
+            Some(journal) => journal.seller(&purchase_id).await?,
+            None => None,
+        }
     };
     // A present Cashu record is authoritative for its UUID. Never fall through
     // to another rail on failed settlement/ownership/capability validation.
@@ -1000,17 +1043,28 @@ async fn paid_contract(
         );
         return SettledRental::from_cashu(&record.contract);
     }
-    let authority = {
-        let journal = crate::content_lightning::Journal::open(data_dir).await?;
-        journal
-            .retained_rental_authority(
-                purchase_id,
-                authenticated_buyer,
-                &identity.did_key()?,
-                content_id,
-            )?
-            .context("Seller settlement is not durable")?
+    let lightning = match crate::content_lightning::Journal::inspect(data_dir).await? {
+        Some(journal) => journal.retained_rental_authority(
+            purchase_id,
+            authenticated_buyer,
+            &identity.did_key()?,
+            content_id,
+        )?,
+        None => None,
     };
+    if let Some(authority) = lightning {
+        anyhow::ensure!(
+            constant_equal(capability, &authority.capability),
+            "Delivery capability does not match this purchase"
+        );
+        return SettledRental::from_lightning(&authority);
+    }
+    let journal = crate::content_onchain_seller::Journal::inspect(data_dir)
+        .await?
+        .context("Original rental missing")?;
+    let authority = journal
+        .retained_rental_authority(purchase_id)?
+        .context("Original on-chain rental missing")?;
     anyhow::ensure!(
         authority.binding.buyer_did == authenticated_buyer
             && authority.binding.seller_did == identity.did_key()?
@@ -1018,7 +1072,7 @@ async fn paid_contract(
             && constant_equal(capability, &authority.capability),
         "Paid content does not belong to this authenticated purchase"
     );
-    SettledRental::from_lightning(&authority)
+    SettledRental::from_onchain(&authority)
 }
 pub(crate) async fn prepare_paid(
     data_dir: PathBuf,
@@ -1045,7 +1099,7 @@ pub(crate) async fn prepare_paid(
     })
     .await?
 }
-/// Cashu inspection reads the atomic retained lease without creating a lock,
+/// Inspection reads the atomic retained lease without creating journal files,
 /// preparing media, or changing either payment journal.
 pub(crate) async fn inspect_paid_window(
     data_dir: &Path,
@@ -1057,29 +1111,15 @@ pub(crate) async fn inspect_paid_window(
 ) -> Result<Option<RentalWindow>> {
     uuid(purchase_id)?;
     registration_id(content_id)?;
-    let contract = {
-        let journal = Journal::inspect(data_dir)
-            .await?
-            .context("Original seller journal missing")?;
-        let record = journal
-            .seller(purchase_id)
-            .await?
-            .context("Original seller receipt missing")?;
-        anyhow::ensure!(
-            record.contract.buyer_did == buyer
-                && record.contract.seller_did == identity.did_key()?
-                && record.contract.content_id == content_id,
-            "Original rental owner changed"
-        );
-        let SellerPhase::ReceiptSaved(receipt) = &record.phase else {
-            anyhow::bail!("Original rental unsettled")
-        };
-        anyhow::ensure!(
-            constant_equal(capability, &receipt.capability),
-            "Original capability changed"
-        );
-        SettledRental::from_cashu(&record.contract)?
-    };
+    let contract = paid_contract(
+        data_dir,
+        identity,
+        content_id,
+        purchase_id,
+        buyer,
+        capability,
+    )
+    .await?;
     let record = metadata_record(data_dir, identity, content_id)?;
     verify_settled_terms(&record, &contract)?;
     let held = store(data_dir, false)?;
@@ -1224,6 +1264,54 @@ pub(crate) async fn open_paid(
         })
     })
     .await?
+}
+/// Free signed media uses the same immutable registration and verified chunk
+/// index as a paid rental, without constructing a purchase or lease.
+pub(crate) async fn open_free(
+    data_dir: PathBuf,
+    identity: Arc<NodeIdentity>,
+    content_id: String,
+    publication: crate::native_rental_checkout::Publication,
+) -> Result<OpenedMedia> {
+    let record = metadata_record(&data_dir, &identity, &content_id)?;
+    publication.verify_free_registration(&record.receipt)?;
+    let now = u64::try_from(chrono::Utc::now().timestamp())?;
+    publication.verify_free_fresh(now)?;
+    let started = std::time::Instant::now();
+    loop {
+        match prepare_registered(data_dir.clone(), identity.clone(), &content_id, false)? {
+            crate::rental_readiness::Status::Ready { .. } => break,
+            crate::rental_readiness::Status::Unavailable => {
+                anyhow::bail!("Free media verification failed")
+            }
+            crate::rental_readiness::Status::Preparing { .. } => {
+                anyhow::ensure!(
+                    started.elapsed() < std::time::Duration::from_secs(120),
+                    "Free media is still preparing"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            }
+        }
+    }
+    let record = metadata_record(&data_dir, &identity, &content_id)?;
+    publication.verify_free_registration(&record.receipt)?;
+    let verification = crate::rental_readiness::shared().ready(
+        &readiness_key(&data_dir, &record)?,
+        &chunk_binding(&record)?,
+        None,
+    )?;
+    let file = open_snapshot_with_stamp(&data_dir, &record, false)?;
+    let now = u64::try_from(chrono::Utc::now().timestamp())?;
+    Ok(OpenedMedia {
+        file,
+        verification,
+        size_bytes: record.stamp.size,
+        mime_type: record.mime_type,
+        started_at: now,
+        expires_at: now
+            .checked_add(24 * 60 * 60)
+            .context("Free playback clock overflow")?,
+    })
 }
 fn open_started(
     data_dir: &Path,
@@ -1845,7 +1933,7 @@ mod tests {
         let ready_id = f.ready(&receipt).await;
         let binding = f.lightning_binding(&receipt);
         let capability = f.settle_lightning_fixture(&binding).await;
-        assert!(paid_window(
+        assert!(inspect_paid_window(
             f.root.path(),
             &f.identity,
             &receipt.content_id,
@@ -1877,7 +1965,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(paid_window(
+        assert!(inspect_paid_window(
             f.root.path(),
             &f.identity,
             &receipt.content_id,
@@ -1981,7 +2069,7 @@ mod tests {
             ))
             .is_err()
         );
-        let retained = paid_window(
+        let retained = inspect_paid_window(
             f.root.path(),
             &f.identity,
             &receipt.content_id,

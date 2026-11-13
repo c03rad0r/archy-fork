@@ -357,21 +357,38 @@ const showCaretLine2 = ref(false)
 const showWelcomeBlock = ref(false)
 const hasTypedWelcome = ref(false)
 const animateCards = ref(false)
+const homeActive = ref(true)
 let typingInterval: ReturnType<typeof setInterval> | null = null
 
 const line1Text = computed(() => showWelcomeBlock.value ? displayLine1.value : LINE1)
 const line2Text = computed(() => showWelcomeBlock.value ? displayLine2.value : LINE2)
 
+function stopWelcomeTyping() {
+  if (typingInterval) { clearInterval(typingInterval); typingInterval = null }
+  showCaretLine1.value = false
+  showCaretLine2.value = false
+  showWelcomeBlock.value = false
+  loginTransition.setStartWelcomeTyping(false)
+  loginTransition.setPendingWelcomeTyping(false)
+}
 onBeforeUnmount(() => {
-  if (typingInterval) clearInterval(typingInterval)
+  stopWelcomeTyping()
   disarmLiveDataPolling()
 })
 
 watch(() => loginTransition.pendingWelcomeTyping, (pending) => { if (pending) showWelcomeBlock.value = true })
 
 watch(() => loginTransition.startWelcomeTyping, (shouldStart) => {
-  if (!shouldStart || hasTypedWelcome.value) return
+  if (!shouldStart) return
+  if (!homeActive.value) {
+    loginTransition.setStartWelcomeTyping(false)
+    loginTransition.setPendingWelcomeTyping(false)
+    return
+  }
+  if (hasTypedWelcome.value) { loginTransition.setStartWelcomeTyping(false); return }
   hasTypedWelcome.value = true; showWelcomeBlock.value = true
+  // Consume this login event before Home can be cached or revisited.
+  loginTransition.setStartWelcomeTyping(false)
   displayLine1.value = ''; displayLine2.value = ''
   showCaretLine1.value = true; showCaretLine2.value = false
   animateCards.value = true
@@ -645,10 +662,11 @@ function disarmLiveDataPolling() {
 // activation's arm; onActivated only re-arms on a genuine later reactivation.
 let homeFreshMount = true
 onActivated(() => {
+  homeActive.value = true
   if (homeFreshMount) { homeFreshMount = false; return }
   armLiveDataPolling()
 })
-onDeactivated(() => { disarmLiveDataPolling() })
+onDeactivated(() => { homeActive.value = false; stopWelcomeTyping(); disarmLiveDataPolling() })
 
 onMounted(() => {
   // Once-per-session: paint last-known wallet figures BEFORE any network

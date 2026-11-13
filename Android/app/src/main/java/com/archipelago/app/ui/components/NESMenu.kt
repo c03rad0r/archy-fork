@@ -31,6 +31,8 @@ import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.SettingsBackupRestore
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.SportsEsports
@@ -109,6 +111,9 @@ fun NESMenu(
     onKeyboard: () -> Unit,
     onBackToWebView: (() -> Unit)? = null,
     onMeshParty: (() -> Unit)? = null,
+    onBump: (() -> Unit)? = null,
+    onClearCache: (() -> Unit)? = null,
+    onLogoutHome: (() -> Unit)? = null,
     // Remote-signer pairing request (nostrconnect://… deep link, or a scan):
     // non-null opens the hub on the signer sub-page and pairs. Consumed once
     // the signer section hands it back via [onSignerPairHandled].
@@ -136,7 +141,8 @@ fun NESMenu(
             AnimatedVisibility(visible = visible, enter = fadeIn() + scaleIn(initialScale = 0.95f), exit = fadeOut() + scaleOut(targetScale = 0.95f)) {
                 MenuPanel(
                     servers, activeServer, onDismiss, onSelectServer, onAddServer, onScanQr,
-                    onEditServer, onRemoveServer, onRemote, onKeyboard, onBackToWebView, onMeshParty,
+                    onEditServer, onRemoveServer, onRemote, onKeyboard, onBackToWebView, onMeshParty, onBump,
+                    onClearCache, onLogoutHome,
                     signerPairUri = pendingSignerPair,
                     onSignerScan = { signerScan = true },
                     onSignerPairHandled = {
@@ -181,6 +187,9 @@ private fun MenuPanel(
     onKeyboard: () -> Unit,
     onBackToWebView: (() -> Unit)?,
     onMeshParty: (() -> Unit)?,
+    onBump: (() -> Unit)?,
+    onClearCache: (() -> Unit)?,
+    onLogoutHome: (() -> Unit)?,
     signerPairUri: String?,
     onSignerScan: () -> Unit,
     onSignerPairHandled: () -> Unit,
@@ -284,6 +293,9 @@ private fun MenuPanel(
                 if (FipsNative.available && activeServer?.isFipsNode() == true) {
                     HubCard(Icons.Default.Bolt, "FIPS Mesh", "Mesh identity & status") { page = HubPage.FIPS }
                 }
+                if (onBump != null) {
+                    HubCard(Icons.Default.Groups, "Bump to peer", "Bring phones together · observer access") { onBump() }
+                }
                 if (onMeshParty != null) {
                     HubCard(Icons.Default.Groups, "Mesh Party", "Phone-to-phone chat & beam") { onMeshParty() }
                 }
@@ -309,7 +321,13 @@ private fun MenuPanel(
                     onDismiss()
                     restartCompanionApp(hubContext)
                 }
+                if (onClearCache != null) {
+                    HubCard(Icons.Default.DeleteSweep, "Clear cache", "Refresh this node and embedded web pages") { onClearCache() }
+                }
                 HubCard(Icons.Default.Dashboard, "Playback diagnostics", "Local background audio status") { page = HubPage.AUDIO }
+                if (onLogoutHome != null) {
+                    HubCard(Icons.Default.Logout, "Logout to home", "Leave this node and show the welcome screen") { onLogoutHome() }
+                }
                 val versionLabel = remember {
                     runCatching {
                         hubContext.packageManager
@@ -333,11 +351,6 @@ private fun MenuPanel(
                     val active = server.serialize() == activeServer?.serialize()
                     MenuItem(
                         label = server.displayName(),
-                        // FIPS nodes carry their mesh ULA — the address Termux
-                        // (or any other app) can reach over the split-tunnel,
-                        // from anywhere. Tap to copy; the node's npub stays
-                        // visible in the FIPS Mesh page.
-                        subtitle = server.meshIp.takeIf { it.isNotBlank() },
                         selected = active,
                         onClick = { onSelectServer(server) },
                         onEdit = { startEdit(server) },
@@ -506,10 +519,12 @@ private fun HubCard(
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Box(
-            Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(BitcoinOrange.copy(alpha = 0.14f)),
+            Modifier.size(40.dp).clip(RoundedCornerShape(12.dp))
+                .background(Color.Black.copy(alpha = 0.72f))
+                .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(12.dp)),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(icon, contentDescription = title, tint = BitcoinOrange, modifier = Modifier.size(22.dp))
+            Icon(icon, contentDescription = title, tint = Color.White, modifier = Modifier.size(22.dp))
         }
         Column(Modifier.weight(1f)) {
             Text(title, color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
@@ -671,21 +686,16 @@ private fun MenuItem(
     onClick: () -> Unit,
     onEdit: (() -> Unit)? = null,
     onRemove: (() -> Unit)? = null,
-    /** Optional second line (the node's mesh ULA); tapping it copies. */
-    subtitle: String? = null,
 ) {
-    val clipboard = LocalClipboardManager.current
     Row(
         Modifier
             .fillMaxWidth()
-            // Rows with a second line grow to fit it.
-            .then(if (subtitle == null) Modifier.height(ROW_H) else Modifier.heightIn(min = ROW_H))
+            .height(ROW_H)
             .clip(RoundedCornerShape(ROW_R))
             .background(if (selected) BitcoinOrange.copy(alpha = 0.12f) else RowBg)
             .border(1.dp, if (selected) BitcoinOrange.copy(alpha = 0.4f) else RowBorder, RoundedCornerShape(ROW_R))
             .clickable { onClick() }
-            .padding(horizontal = 16.dp)
-            .then(if (subtitle == null) Modifier else Modifier.padding(vertical = 8.dp)),
+            .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
@@ -696,26 +706,6 @@ private fun MenuItem(
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Medium,
             )
-            if (subtitle != null) {
-                Row(
-                    Modifier
-                        .padding(top = 2.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .clickable { clipboard.setText(AnnotatedString(subtitle)) }
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        subtitle,
-                        color = TextMuted,
-                        fontSize = 10.sp,
-                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-                        maxLines = 1,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                    )
-                    Text("⧉", color = TextMuted.copy(alpha = 0.7f), fontSize = 11.sp, modifier = Modifier.padding(start = 6.dp))
-                }
-            }
         }
         if (onEdit != null) {
             Text(

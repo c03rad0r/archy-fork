@@ -185,28 +185,7 @@
       </p>
     </div>
 
-    <div v-if="credentialsLoading || credentials?.credentials?.length" class="glass-card p-6">
-      <h3 class="text-lg font-bold text-white mb-2">Credentials</h3>
-      <p v-if="credentials?.description" class="text-sm text-white/60 mb-4">{{ credentials.description }}</p>
-      <div v-if="credentialsLoading" class="space-y-3" aria-live="polite">
-        <div class="rounded-lg border border-white/10 bg-white/[0.04] p-3">
-          <div class="h-3 w-28 rounded bg-white/10 mb-3"></div>
-          <div class="h-4 w-full rounded bg-white/10"></div>
-        </div>
-        <p class="text-xs text-white/50">Loading credentials...</p>
-      </div>
-      <div v-else-if="credentials" class="space-y-3">
-        <div v-for="cred in credentials.credentials" :key="cred.label" class="rounded-lg border border-white/10 bg-white/[0.04] p-3">
-          <div class="flex items-center justify-between gap-3 mb-1">
-            <span class="text-white/60 text-xs uppercase tracking-wide">{{ cred.label }}</span>
-            <button type="button" class="text-xs text-orange-300 hover:text-orange-200" @click="copyCredential(cred.label, cred.value)">
-              {{ copiedCredential === cred.label ? 'Copied' : 'Copy' }}
-            </button>
-          </div>
-          <p class="font-mono text-sm text-white break-all">{{ cred.value }}</p>
-        </div>
-      </div>
-    </div>
+    <AppLoginDetails v-if="!isWebOnly" :app-id="packageKey" :key="`${packageKey}:${pkg.state}:${pkg.manifest?.version}`" />
 
     <!-- Requirements Card (hidden for web-only apps) -->
     <div v-if="!isWebOnly" class="glass-card p-6">
@@ -281,30 +260,11 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { AppCredentialsResponse } from '@/types/api'
+import AppLoginDetails from '@/components/AppLoginDetails.vue'
 import { rpcClient, type PackageVersionsResponse, type CatalogVersionInfo, type AppGatePortStatus } from '../../api/rpc-client'
 import { displayVersion } from '@/utils/version'
 
 const { t } = useI18n()
-const copiedCredential = ref('')
-
-async function copyCredential(label: string, value: string) {
-  try {
-    await navigator.clipboard.writeText(value)
-  } catch {
-    const textarea = document.createElement('textarea')
-    textarea.value = value
-    document.body.appendChild(textarea)
-    textarea.select()
-    document.execCommand('copy')
-    document.body.removeChild(textarea)
-  }
-  copiedCredential.value = label
-  setTimeout(() => {
-    if (copiedCredential.value === label) copiedCredential.value = ''
-  }, 1800)
-}
-
 const props = defineProps<{
   pkg: Record<string, any>
   packageKey: string
@@ -314,8 +274,6 @@ const props = defineProps<{
   lanUrl: string
   torUrl: string
   showTorAddress: boolean
-  credentials: AppCredentialsResponse | null
-  credentialsLoading: boolean
 }>()
 
 type LinkKind = 'website' | 'source' | 'documentation'

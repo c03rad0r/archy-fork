@@ -360,7 +360,7 @@ pub fn is_truncated_v2_keyset_id(id: &str) -> bool {
 
 /// Match a compact token's ID against the full ID already bound to a specific
 /// proof/operation. This is not discovery of an unknown mint keyset.
-pub(super) fn matches_stored_keyset_id(wire: &str, stored: &str) -> bool {
+pub(crate) fn matches_stored_keyset_id(wire: &str, stored: &str) -> bool {
     wire.eq_ignore_ascii_case(stored)
         || (is_truncated_v2_keyset_id(wire)
             && stored.len() == 66

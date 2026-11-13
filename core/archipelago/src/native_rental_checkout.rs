@@ -167,6 +167,70 @@ mod tests {
         changed.price_sats += 1;
         assert!(publication.verify_registration(&changed).is_err());
     }
+
+    #[test]
+    fn signed_zero_price_registration_opens_only_the_free_authority() {
+        let node_did = crate::identity::did_key_from_pubkey_hex(&"02".repeat(32)).unwrap();
+        let content_id = format!("registered_{}", uuid::Uuid::new_v4());
+        let sha256 = "ab".repeat(32);
+        let terms = serde_json::json!({"nodeDid":node_did,"contentId":content_id,
+            "sha256":sha256,"priceSats":0,"viewingSeconds":3600,"paymentMethods":["cashu"]});
+        let tags = [
+            ("d", "free-project".into()),
+            ("title", "Free Film".into()),
+            ("protocol", "archipelago-rental-v1".into()),
+            ("t", "archipelago-rental-v1".into()),
+            ("rental", terms.to_string()),
+        ]
+        .into_iter()
+        .map(|(key, value)| Tag::parse(vec![key.into(), value]).unwrap());
+        let event = EventBuilder::new(Kind::Custom(34235), "free")
+            .tags(tags)
+            .custom_created_at(Timestamp::from(1000u64))
+            .sign_with_keys(&Keys::generate())
+            .unwrap();
+        let publication: Publication =
+            serde_json::from_value(serde_json::to_value(event).unwrap()).unwrap();
+        let receipt = crate::media_registration::Receipt {
+            version: 1,
+            request_id: content_id.strip_prefix("registered_").unwrap().into(),
+            nonce: "ab".repeat(32),
+            app_audience: "fixture".into(),
+            node_did: terms["nodeDid"].as_str().unwrap().into(),
+            producer: publication.pubkey.clone(),
+            project_id: "free-project".into(),
+            price_sats: 0,
+            viewing_seconds: 3600,
+            expires_at: 2000,
+            content_id: content_id.clone(),
+            sha256: sha256.clone(),
+            size_bytes: "1024".into(),
+            payment_methods: vec!["cashu".into()],
+            issued_at: 1000,
+            signature: "fixture".into(),
+        };
+        publication.verify_free_registration(&receipt).unwrap();
+        publication.verify_free_fresh(1000).unwrap();
+        assert!(publication.verify_fresh(1000).is_err());
+        let source = publication.free_source().unwrap();
+        assert_eq!(
+            (source.node_did, source.content_id, source.sha256),
+            (receipt.node_did.clone(), content_id, sha256)
+        );
+        assert!(publication.selection("cashu").is_err());
+        let mut changed = receipt.clone();
+        changed.price_sats = 1;
+        assert!(publication.verify_free_registration(&changed).is_err());
+        changed = receipt.clone();
+        changed.sha256 = "cd".repeat(32);
+        assert!(publication.verify_free_registration(&changed).is_err());
+        changed = receipt.clone();
+        changed.producer = "03".repeat(32);
+        assert!(publication.verify_free_registration(&changed).is_err());
+        let mut tampered = publication.clone();
+        tampered.content.push('x');
+        assert!(tampered.verify_free_registration(&receipt).is_err());
+    }
 }
 
 #[derive(Deserialize)]
@@ -178,6 +242,13 @@ struct Terms {
     price_sats: u64,
     viewing_seconds: u64,
     payment_methods: Vec<String>,
+}
+
+pub(crate) struct FreeSource {
+    pub project_id: String,
+    pub node_did: String,
+    pub content_id: String,
+    pub sha256: String,
 }
 
 impl Publication {
@@ -194,7 +265,7 @@ impl Publication {
         Ok(&tag[1])
     }
 
-    fn terms(&self) -> Result<Terms> {
+    fn checked_terms(&self) -> Result<Terms> {
         let bytes = serde_json::to_vec(self)?;
         anyhow::ensure!(
             bytes.len() <= 32 * 1024
@@ -206,11 +277,13 @@ impl Publication {
         let event: nostr_sdk::Event = serde_json::from_slice(&bytes)?;
         event.verify()?;
         anyhow::ensure!(
-            self.tag("protocol")? == "archipelago-rental-v1"
-                && self
-                    .tags
-                    .iter()
-                    .any(|t| t.len() == 2 && t[0] == "t" && t[1] == "archipelago-rental-v1"),
+            matches!(
+                self.tag("protocol")?,
+                "archipelago-rental-v1" | "archipelago-film-v2"
+            ) && self
+                .tags
+                .iter()
+                .any(|t| t.len() == 2 && t[0] == "t" && t[1] == self.tag("protocol").unwrap_or("")),
             "Unsupported rental publication"
         );
         let project = self.tag("d")?;
@@ -229,13 +302,12 @@ impl Publication {
         );
         let terms: Terms = serde_json::from_str(self.tag("rental")?)?;
         anyhow::ensure!(
-            terms.price_sats > 0
-                && terms.price_sats <= 9_007_199_254_740_991
+            terms.price_sats <= 9_007_199_254_740_991
                 && (1..=31_536_000).contains(&terms.viewing_seconds)
-                && terms.payment_methods.len() <= 4
+                && terms.payment_methods.len() <= 5
                 && terms.payment_methods.iter().all(|r| matches!(
                     r.as_str(),
-                    "cashu" | "lightning" | "lightning-cashu" | "fedimint"
+                    "cashu" | "lightning" | "lightning-cashu" | "fedimint" | "onchain"
                 ))
                 && terms
                     .payment_methods
@@ -246,6 +318,45 @@ impl Publication {
             "Native rental: Not offered"
         );
         Ok(terms)
+    }
+
+    fn terms(&self) -> Result<Terms> {
+        let terms = self.checked_terms()?;
+        anyhow::ensure!(terms.price_sats > 0, "Native rental: Not offered");
+        Ok(terms)
+    }
+
+    /// A signed free offer remains bound to the original producer registration.
+    /// Paid selection continues to reject zero-price terms.
+    pub(crate) fn verify_free_registration(
+        &self,
+        receipt: &crate::media_registration::Receipt,
+    ) -> Result<()> {
+        let terms = self.checked_terms()?;
+        anyhow::ensure!(terms.price_sats == 0, "Not a free offer");
+        anyhow::ensure!(
+            self.pubkey == receipt.producer
+                && self.tag("d")? == receipt.project_id
+                && terms.node_did == receipt.node_did
+                && terms.content_id == receipt.content_id
+                && terms.sha256 == receipt.sha256
+                && receipt.price_sats == 0
+                && terms.viewing_seconds == receipt.viewing_seconds
+                && terms.payment_methods == receipt.payment_methods,
+            "Signed free offer does not match registered media"
+        );
+        Ok(())
+    }
+
+    pub(crate) fn free_source(&self) -> Result<FreeSource> {
+        let terms = self.checked_terms()?;
+        anyhow::ensure!(terms.price_sats == 0, "Not a free offer");
+        Ok(FreeSource {
+            project_id: self.tag("d")?.to_owned(),
+            node_did: terms.node_did,
+            content_id: terms.content_id,
+            sha256: terms.sha256,
+        })
     }
 
     pub(crate) fn verify(
@@ -274,7 +385,7 @@ impl Publication {
     ) -> Result<crate::content_purchase_caller::ExpectedRental> {
         let terms = self.terms()?;
         anyhow::ensure!(
-            matches!(rail, "cashu" | "lightning")
+            matches!(rail, "cashu" | "lightning" | "onchain")
                 && terms.payment_methods.iter().any(|r| r == rail),
             "Not offered"
         );
@@ -290,6 +401,15 @@ impl Publication {
 
     pub(crate) fn verify_fresh(&self, now: u64) -> Result<()> {
         self.terms()?;
+        self.verify_fresh_tag(now)
+    }
+
+    pub(crate) fn verify_free_fresh(&self, now: u64) -> Result<()> {
+        self.free_source()?;
+        self.verify_fresh_tag(now)
+    }
+
+    fn verify_fresh_tag(&self, now: u64) -> Result<()> {
         anyhow::ensure!(
             self.created_at <= now.saturating_add(60),
             "Future rental publication"

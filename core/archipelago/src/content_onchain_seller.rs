@@ -1,4 +1,6 @@
 //! Buyer-bound seller address allocation. Unknown allocation never creates a replacement.
+#[path = "content_onchain_profits.rs"]
+pub(crate) mod profits;
 use crate::{
     content_lightning::{Binding, RetainedFile},
     content_onchain::{ChainNetwork, Quote},
@@ -26,11 +28,40 @@ pub(crate) struct Record {
     pub network: ChainNetwork,
     pub allocation: Allocation,
     pub paid: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) revenue_source: Option<crate::wallet::profits::ProfitSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) settlement: Option<profits::Settlement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rental_selection: Option<crate::content_onchain_rental::Selection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rental_authority: Option<crate::content_onchain_rental::Authority>,
 }
 impl Record {
-    fn validate(&self) -> Result<()> {
+    pub(crate) fn validate(&self) -> Result<()> {
         self.binding.validate()?;
+        profits::validate_record(self)?;
         self.source.validate()?;
+        crate::content_onchain_rental::verify_source(&self.binding, &self.source)?;
+        if let Some(selected) = &self.rental_selection {
+            selected.verify(&self.binding)?;
+            anyhow::ensure!(
+                selected.metadata.network == self.network,
+                "Original rental network changed"
+            );
+        } else {
+            anyhow::ensure!(
+                self.binding.rental.is_none(),
+                "Registered rental selection missing"
+            );
+        }
+        if let Some(authority) = &self.rental_authority {
+            anyhow::ensure!(self.paid, "Unpaid rental grant");
+            authority.validate(
+                &self.binding,
+                &self.quote()?.context("Original rental address missing")?,
+            )?;
+        }
         anyhow::ensure!(
             (546..=2_100_000_000_000_000).contains(&self.binding.price_sats),
             "On-chain price below supported minimum"
@@ -103,6 +134,77 @@ pub(crate) struct Journal {
     _lock: fs::File,
 }
 impl Journal {
+    /// Inspect existing on-chain seller state without creating a wallet or journal.
+    pub async fn inspect(data_dir: &Path) -> Result<Option<Self>> {
+        Self::existing(data_dir, false).await
+    }
+    pub(super) async fn update_existing(data_dir: &Path) -> Result<Option<Self>> {
+        Self::existing(data_dir, true).await
+    }
+    async fn existing(data_dir: &Path, exclusive: bool) -> Result<Option<Self>> {
+        let data = data_dir.to_path_buf();
+        tokio::task::spawn_blocking(move || {
+            use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
+            let directory = data.join("content-onchain-seller");
+            let metadata = match fs::symlink_metadata(&directory) {
+                Ok(value) => value,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(error) => return Err(error.into()),
+            };
+            anyhow::ensure!(
+                metadata.is_dir(),
+                "On-chain seller journal is not a directory"
+            );
+            let lock = fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(directory.join(".lock"))?;
+            anyhow::ensure!(lock.metadata()?.is_file(), "Invalid on-chain seller lock");
+            loop {
+                if unsafe {
+                    libc::flock(
+                        lock.as_raw_fd(),
+                        if exclusive {
+                            libc::LOCK_EX
+                        } else {
+                            libc::LOCK_SH
+                        },
+                    )
+                } == 0
+                {
+                    break;
+                }
+                let error = std::io::Error::last_os_error();
+                if error.kind() != std::io::ErrorKind::Interrupted {
+                    return Err(error.into());
+                }
+            }
+            Ok(Some(Self {
+                directory,
+                _lock: lock,
+            }))
+        })
+        .await?
+    }
+    pub(crate) fn retained_rental_authority(
+        &self,
+        id: &str,
+    ) -> Result<Option<crate::content_onchain_rental::Authority>> {
+        let Some(record) = self.read::<Record>("seller", id)? else {
+            return Ok(None);
+        };
+        record.validate()?;
+        anyhow::ensure!(
+            record.binding.id == id && record.paid,
+            "Original on-chain rental is not settled"
+        );
+        Ok(Some(
+            record
+                .rental_authority
+                .context("Original on-chain grant missing")?,
+        ))
+    }
+
     pub async fn open(data_dir: &Path) -> Result<Self> {
         let data = data_dir.to_path_buf();
         tokio::task::spawn_blocking(move || {
@@ -251,7 +353,18 @@ impl Journal {
         );
         if let Some(old) = self.load(&record.binding)? {
             anyhow::ensure!(
-                old.source == record.source && old.network == record.network,
+                old.revenue_source == record.revenue_source
+                    && old.settlement.as_ref().is_none_or(|proof| record
+                        .settlement
+                        .as_ref()
+                        .is_some_and(|next| next.preserves(proof)))
+                    && old.source == record.source
+                    && old.network == record.network
+                    && old.rental_selection == record.rental_selection
+                    && old
+                        .rental_authority
+                        .as_ref()
+                        .is_none_or(|grant| record.rental_authority.as_ref() == Some(grant)),
                 "Original file/network changed"
             );
             anyhow::ensure!(
@@ -278,13 +391,34 @@ impl Journal {
         source: RetainedFile,
         network: ChainNetwork,
     ) -> Result<Record> {
+        self.prepare_selected(binding, source, network, None)
+    }
+    pub(crate) fn prepare_selected(
+        &self,
+        binding: Binding,
+        source: RetainedFile,
+        network: ChainNetwork,
+        rental_selection: Option<crate::content_onchain_rental::Selection>,
+    ) -> Result<Record> {
+        self.prepare_revenue_selected(binding, source, network, rental_selection, None)
+    }
+    pub(crate) fn prepare_revenue_selected(
+        &self,
+        binding: Binding,
+        source: RetainedFile,
+        network: ChainNetwork,
+        rental_selection: Option<crate::content_onchain_rental::Selection>,
+        revenue_source: Option<crate::wallet::profits::ProfitSource>,
+    ) -> Result<Record> {
         anyhow::ensure!(
             self.retirement(&binding)?.is_none(),
             "Original address operation is retired"
         );
         if let Some(old) = self.load(&binding)? {
             anyhow::ensure!(
-                old.source == source && old.network == network,
+                old.source == source
+                    && old.network == network
+                    && old.rental_selection == rental_selection,
                 "Original sale changed"
             );
             return Ok(old);
@@ -295,6 +429,10 @@ impl Journal {
             network,
             allocation: Allocation::Prepared,
             paid: false,
+            revenue_source,
+            settlement: None,
+            rental_selection,
+            rental_authority: None,
         };
         self.save(&record)?;
         Ok(record)
@@ -307,6 +445,13 @@ pub(crate) trait Wallet {
     async fn preflight(&self, network: ChainNetwork) -> Result<()>;
     async fn allocate(&self) -> Result<String>;
     async fn received(&self, address: &str, amount: u64) -> Result<bool>;
+    async fn received_with_evidence(
+        &self,
+        address: &str,
+        amount: u64,
+    ) -> Result<(bool, Option<profits::Settlement>)> {
+        Ok((self.received(address, amount).await?, None))
+    }
 }
 pub(crate) async fn drive<W: Wallet>(
     journal: &Journal,
@@ -331,13 +476,68 @@ pub(crate) async fn drive<W: Wallet>(
     }
     if !saved.paid {
         if let Allocation::Ready { address } = &saved.allocation {
-            if wallet.received(address, saved.binding.price_sats).await? {
+            let (paid, evidence) = if saved.revenue_source.is_some() {
+                wallet
+                    .received_with_evidence(address, saved.binding.price_sats)
+                    .await?
+            } else {
+                (
+                    wallet.received(address, saved.binding.price_sats).await?,
+                    None,
+                )
+            };
+            if paid {
                 saved.paid = true;
+                if let Some(proof) = evidence {
+                    // Evidence absence or damage cannot withhold confirmed delivery.
+                    retain_settlement_if_valid(&mut saved, proof);
+                }
                 journal.save(&saved)?;
             }
         }
+    } else if saved.revenue_source.is_some() && saved.settlement.is_none() {
+        // A confirmed payment may have arrived before LND exposed complete
+        // transaction evidence. An explicit status request can later retain
+        // the original output proof without touching payment or delivery.
+        if let Allocation::Ready { address } = &saved.allocation {
+            if let Ok((true, Some(proof))) = wallet
+                .received_with_evidence(address, saved.binding.price_sats)
+                .await
+            {
+                if retain_settlement_if_valid(&mut saved, proof) {
+                    journal.save(&saved)?;
+                }
+            }
+        }
+    }
+    if saved.paid && saved.rental_selection.is_some() && saved.rental_authority.is_none() {
+        use rand::RngCore;
+        let quote = saved.quote()?.context("Original address missing")?;
+        let mut secret = [0u8; 32];
+        rand::rngs::OsRng.fill_bytes(&mut secret);
+        saved.rental_authority = Some(crate::content_onchain_rental::Authority {
+            binding: binding.clone(),
+            network: saved.network,
+            address_sha256: hex::encode(Sha256::digest(quote.address.as_bytes())),
+            capability: hex::encode(secret),
+        });
+        journal.save(&saved)?;
     }
     Ok(saved)
+}
+
+fn retain_settlement_if_valid(record: &mut Record, proof: profits::Settlement) -> bool {
+    if proof.validate(record).is_err() {
+        return false;
+    }
+    let mut with_proof = record.clone();
+    with_proof.settlement = Some(proof);
+    if serde_json::to_vec(&with_proof).is_ok_and(|bytes| bytes.len() <= 48_000) {
+        *record = with_proof;
+        true
+    } else {
+        false
+    }
 }
 
 #[cfg(test)]
@@ -418,6 +618,41 @@ mod tests {
             )
             .unwrap();
         (data, journal, binding)
+    }
+    #[tokio::test]
+    async fn rental_grant_requires_confirmation_and_survives_recovery_without_new_address() {
+        let (data, selected, binding) = crate::content_onchain_rental::fixture().await;
+        let journal = Journal::open(data.path()).await.unwrap();
+        journal
+            .prepare_selected(
+                binding.clone(),
+                RetainedFile {
+                    sha256: "ab".repeat(32),
+                    size: 1024,
+                    filename: "film.mp4".into(),
+                    mime_type: "video/mp4".into(),
+                },
+                ChainNetwork::Regtest,
+                Some(selected),
+            )
+            .unwrap();
+        let wallet = mock();
+        let unpaid = drive(&journal, &binding, true, &wallet).await.unwrap();
+        assert!(!unpaid.paid && unpaid.rental_authority.is_none());
+        assert!(journal.retained_rental_authority(&binding.id).is_err());
+        wallet.paid.store(true, Ordering::SeqCst);
+        let paid = drive(&journal, &binding, true, &wallet).await.unwrap();
+        let grant = paid.rental_authority.unwrap();
+        assert!(!format!("{:?}", grant).contains(&grant.capability));
+        drop(journal);
+        let journal = Journal::open(data.path()).await.unwrap();
+        let recovered = drive(&journal, &binding, true, &wallet).await.unwrap();
+        assert_eq!(recovered.rental_authority, Some(grant.clone()));
+        assert_eq!(wallet.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            journal.retained_rental_authority(&binding.id).unwrap(),
+            Some(grant)
+        );
     }
     #[tokio::test]
     async fn lost_address_response_never_allocates_again_even_after_restart() {

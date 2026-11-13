@@ -167,6 +167,7 @@
 
 <script setup lang="ts">
 import { rememberRecentFile } from '@/composables/useRecentFiles'
+import { cloudSources } from '@/api/cloud-sources'
 import { ref, computed, watch, onBeforeUnmount, onUnmounted, nextTick } from 'vue'
 import type { FileBrowserItem } from '@/api/filebrowser-client'
 import { getFileCategory } from '@/composables/useFileType'
@@ -268,6 +269,7 @@ function isAudioFile(item: FileBrowserItem) { return category(item) === 'audio' 
 function isPlayableFile(item: FileBrowserItem) { return isImageFile(item) || isVideoFile(item) || isAudioFile(item) }
 function revokeUrl(url: string) {
   if (props.revokeBlobUrls !== false && url.startsWith('blob:')) URL.revokeObjectURL(url)
+  if (/^\/api\/blob\/cloud-source\/[a-f0-9-]{36}$/.test(url)) void cloudSources.release(url).catch(() => {})
 }
 
 async function loadMedia(item: FileBrowserItem) {

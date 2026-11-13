@@ -471,6 +471,7 @@
       </div>
     </div>
     </Teleport>
+    <BetaFundsWarningModal :show="showFundsNotice" @continue="continueFundsNotice" @leave="leaveFundsNotice" />
   </div>
 </template>
 
@@ -482,6 +483,8 @@ import { rpcClient } from '@/api/rpc-client'
 import ChannelBalanceDetails from './ChannelBalanceDetails.vue'
 import { useCachedResource } from '@/composables/useCachedResource'
 import { useTxExplorer } from '@/composables/useTxExplorer'
+import BetaFundsWarningModal from '@/components/BetaFundsWarningModal.vue'
+import { useBetaFundsNotice } from '@/composables/useBetaFundsNotice'
 
 defineProps<{ compact?: boolean }>()
 
@@ -671,6 +674,21 @@ async function copyNodePubkey() {
 }
 
 const showOpenModal = ref(false)
+const fundsNotice = useBetaFundsNotice()
+const showFundsNotice = ref(false)
+const pendingFundsAction = ref<'open' | 'close' | null>(null)
+
+function leaveFundsNotice() {
+  showFundsNotice.value = false
+  pendingFundsAction.value = null
+}
+function continueFundsNotice() {
+  const action = pendingFundsAction.value
+  fundsNotice.acknowledge()
+  leaveFundsNotice()
+  if (action === 'open') void openChannel()
+  if (action === 'close') void closeChannel()
+}
 const defaultOpenForm = () => ({
   peerUri: '',
   amount: 100000,
@@ -773,6 +791,12 @@ async function openChannel() {
   const fee = feeParams()
   if (!fee) return
 
+  if (!fundsNotice.acknowledged.value) {
+    pendingFundsAction.value = 'open'
+    showFundsNotice.value = true
+    return
+  }
+
   const parts = uri.split('@')
   const pubkey = parts[0]
   const address = parts[1] || undefined
@@ -810,6 +834,11 @@ async function closeChannel() {
   closeError.value = null
   const fee = feeParams(closeForm.value, message => { closeError.value = message })
   if (!fee) return
+  if (!fundsNotice.acknowledged.value) {
+    pendingFundsAction.value = 'close'
+    showFundsNotice.value = true
+    return
+  }
   closingChannel.value = true
   try {
     await rpcClient.call({

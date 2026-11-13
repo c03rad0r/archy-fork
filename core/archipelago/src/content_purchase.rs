@@ -18,7 +18,7 @@ use tokio::{
 
 use crate::wallet::{cashu::CashuToken, ecash::EcashNetwork};
 
-mod profits_adapter;
+pub(crate) mod profits_adapter;
 const VERSION: u8 = 1;
 const MAX_RECORD_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_TOKEN_BYTES: usize = 512 * 1024;
@@ -244,8 +244,15 @@ pub(crate) struct BuyerRecord {
     acceptance: Option<Acceptance>,
     token: Option<PreparedToken>,
     receipt: Option<Receipt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    external_funding: Option<PreparedToken>,
 }
 impl BuyerRecord {
+    pub fn external_token(&self) -> Option<&str> {
+        self.external_funding
+            .as_ref()
+            .map(|token| token.encoded.as_str())
+    }
     pub fn public_status(&self) -> serde_json::Value {
         let (state, settlement_confirmed, delivered) = match self.phase {
             BuyerPhase::Intent => ("intent", false, false),
@@ -277,8 +284,23 @@ impl BuyerRecord {
     pub fn receipt(&self) -> Option<&Receipt> {
         self.receipt.as_ref()
     }
+    /// Stable ordering for previously settled viewing windows. This is not
+    /// playback authority; the selected receipt and seller window are checked.
+    pub(crate) fn accepted_at(&self) -> Option<i64> {
+        self.acceptance.as_ref().map(|acceptance| acceptance.accepted_at)
+    }
+
     fn validate(&self) -> Result<()> {
         self.contract.validate()?;
+        if let Some(external) = &self.external_funding {
+            external.validate(&self.contract)?;
+            anyhow::ensure!(
+                self.token
+                    .as_ref()
+                    .is_none_or(|token| token.encoded == external.encoded),
+                "External funding changed"
+            );
+        }
         if let Some(acceptance) = &self.acceptance {
             acceptance.validate(&self.contract)?;
         }
@@ -564,6 +586,7 @@ impl Journal {
                     | "envelope-seller"
                     | "plan-buyer"
                     | "rental-publication"
+                    | "profit-terms"
             ),
             "Invalid purchase journal role"
         );
@@ -740,6 +763,13 @@ impl Journal {
         &self,
         offer: &crate::content_purchase_protocol::Offer,
     ) -> Result<()> {
+        self.save_protocol_offer_with_revenue(offer, None).await
+    }
+    pub(crate) async fn save_protocol_offer_with_revenue(
+        &self,
+        offer: &crate::content_purchase_protocol::Offer,
+        source: Option<crate::wallet::profits::ProfitSource>,
+    ) -> Result<()> {
         offer.validate()?;
         let retired: Option<RetiredOffer> = self.read("offer-retired", &offer.id).await?;
         anyhow::ensure!(
@@ -789,6 +819,10 @@ impl Journal {
                     "Buyer offer storage limit reached; recover an existing operation"
                 );
             }
+        }
+        // Enrollment follows admission/quota checks, but precedes exposure.
+        if let Some(source) = source {
+            self.pin_forward_profit_offer(offer, source).await?;
         }
         self.write("protocol-offer", &offer.id, offer).await
     }
@@ -860,6 +894,26 @@ impl Journal {
             std::fs::File::open(&self.directory)?.sync_all()?;
         }
         Ok(())
+    }
+    /// Terminal proof that this buyer's UUID never acquired seller liability.
+    /// Used by metered accounting to retire an abandoned credit without treating
+    /// a missing or merely expired record as permission for another payment.
+    pub(crate) async fn retired_unaccepted_offer(&self, id: &str, buyer: &str) -> Result<bool> {
+        validate_id(id)?;
+        let value: Option<RetiredOffer> = self.read("offer-retired", id).await?;
+        let Some(value) = value else {
+            return Ok(false);
+        };
+        anyhow::ensure!(
+            value.id == id && value.buyer_did == buyer && valid_hash(&value.offer_sha256),
+            "Retired offer identity changed"
+        );
+        anyhow::ensure!(
+            self.seller(id).await?.is_none()
+                && self.protocol_envelope("seller", id).await?.is_none(),
+            "Retired offer acquired conflicting liability"
+        );
+        Ok(true)
     }
     pub async fn retired_offer_matches(
         &self,
@@ -980,6 +1034,58 @@ impl Journal {
         }
         Ok(())
     }
+    pub(crate) async fn rental_history(
+        &self,
+        buyer: &str,
+    ) -> Result<Vec<crate::rental_history::Entry>> {
+        crate::identity::pubkey_bytes_from_did_key(buyer)?;
+        let mut entries = fs::read_dir(&self.directory).await?;
+        let mut result = Vec::new();
+        let mut count = 0;
+        while let Some(entry) = entries.next_entry().await? {
+            let name = entry.file_name();
+            let Some(id) = name
+                .to_str()
+                .and_then(|s| s.strip_prefix("buyer-"))
+                .and_then(|s| s.strip_suffix(".json"))
+            else {
+                continue;
+            };
+            count += 1;
+            anyhow::ensure!(count <= 10000, "Rental history requires maintenance");
+            let record = self
+                .buyer(id)
+                .await?
+                .context("Original rental disappeared")?;
+            if record.contract.buyer_did != buyer || record.receipt().is_none() {
+                continue;
+            }
+            let Some(publication) = self
+                .read::<crate::native_rental_checkout::Publication>("rental-publication", id)
+                .await?
+            else {
+                continue;
+            };
+            self.original_settled_rental(&record.contract, &publication)
+                .await?;
+            let rented_at = u64::try_from(
+                record
+                    .acceptance
+                    .as_ref()
+                    .context("Original acceptance missing")?
+                    .accepted_at,
+            )?;
+            result.push(crate::rental_history::Entry {
+                operation_id: id.into(),
+                publication,
+                rented_at,
+                ended: record.phase == BuyerPhase::Delivered,
+                payment_method: "cashu",
+            });
+        }
+        Ok(result)
+    }
+
     /// Discover existing node-owned intent after browser storage loss. The
     /// journal lock makes this lookup and prepare_buyer's duplicate guard one
     /// serialized decision; caller-supplied fresh UUIDs cannot bypass it.
@@ -1024,9 +1130,40 @@ impl Journal {
     }
 
     pub async fn prepare_buyer(&self, contract: &Contract, now: i64) -> Result<BuyerRecord> {
+        self.prepare_funded_buyer(contract, now, None, false).await
+    }
+    /// Metered credits settle independently; a retained settlement receipt is
+    /// sufficient to buy the next credit without claiming film delivery.
+    pub(crate) async fn prepare_metered_buyer(&self, contract: &Contract, now: i64) -> Result<BuyerRecord> {
+        anyhow::ensure!(contract.content_id.starts_with("metered_"), "Not a metered credit");
+        self.prepare_funded_buyer(contract, now, None, true).await
+    }
+    pub async fn prepare_external_buyer(
+        &self,
+        contract: &Contract,
+        now: i64,
+        encoded: &str,
+    ) -> Result<BuyerRecord> {
+        self.prepare_funded_buyer(contract, now, Some(encoded), false)
+            .await
+    }
+    async fn prepare_funded_buyer(
+        &self,
+        contract: &Contract,
+        now: i64,
+        external: Option<&str>,
+        metered: bool,
+    ) -> Result<BuyerRecord> {
         contract.validate()?;
+        let funding = external
+            .map(|value| PreparedToken::new(contract, value.to_owned()))
+            .transpose()?;
         if let Some(record) = self.buyer(&contract.id).await? {
             anyhow::ensure!(&record.contract == contract, "Buyer purchase terms changed");
+            anyhow::ensure!(
+                record.external_token() == external,
+                "Original payment source changed"
+            );
             return Ok(record);
         }
         let pending = self
@@ -1040,7 +1177,7 @@ impl Journal {
             pending.iter().all(|record| matches!(
                 record.phase,
                 BuyerPhase::Delivered | BuyerPhase::Cancelled
-            )),
+            ) || (metered && record.phase == BuyerPhase::ReceiptSaved && record.external_token().is_none())),
             "An existing purchase must be recovered before a new operation is created"
         );
         contract.validate_new_at(now)?;
@@ -1050,7 +1187,9 @@ impl Journal {
             acceptance: None,
             token: None,
             receipt: None,
+            external_funding: funding,
         };
+        record.validate()?;
         self.write("buyer", &contract.id, &record).await?;
         Ok(record)
     }

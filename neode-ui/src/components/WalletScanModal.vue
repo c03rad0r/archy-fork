@@ -249,6 +249,7 @@
       </div>
     </Transition>
   </Teleport>
+  <BetaFundsWarningModal :show="showFundsNotice" @continue="continueFundsAction" @leave="showFundsNotice = false" />
 </template>
 
 <script setup lang="ts">
@@ -259,6 +260,8 @@ import { useAnimatedQRDecoder } from '@/composables/useAnimatedQRDecoder'
 import { useModalKeyboard } from '@/composables/useModalKeyboard'
 import { useBodyScrollLock } from '@/composables/useBodyScrollLock'
 import PaymentSuccessPane, { type SuccessRow } from '@/components/PaymentSuccessPane.vue'
+import BetaFundsWarningModal from '@/components/BetaFundsWarningModal.vue'
+import { useBetaFundsNotice } from '@/composables/useBetaFundsNotice'
 
 type Rail = 'onchain' | 'lightning' | 'cashu' | 'fedimint'
 type Action = 'pay-invoice' | 'send-onchain' | 'redeem-token' | 'fedimint-join'
@@ -285,9 +288,16 @@ const PRESETS = [21, 2100, 21000, 100000]
 
 const props = defineProps<{ show: boolean }>()
 const emit = defineEmits<{ close: []; sent: [] }>()
+const fundsNotice = useBetaFundsNotice()
+const showFundsNotice = ref(false)
+function continueFundsAction() {
+  fundsNotice.acknowledge()
+  showFundsNotice.value = false
+  void confirmSend()
+}
 
 const modalRef = ref<HTMLElement | null>(null)
-useModalKeyboard(modalRef, computed(() => props.show), close)
+useModalKeyboard(modalRef, computed(() => props.show && !showFundsNotice.value), close)
 useBodyScrollLock(computed(() => props.show))
 
 // --- Pane state ---
@@ -710,6 +720,10 @@ const successNote = computed(() => {
 
 async function confirmSend() {
   if (processing.value) return
+  if (!fundsNotice.acknowledged.value) {
+    showFundsNotice.value = true
+    return
+  }
   processing.value = true
   error.value = ''
   try {

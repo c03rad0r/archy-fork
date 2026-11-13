@@ -108,7 +108,7 @@ fun NESPortraitController(
                     painter = painterResource(id = R.drawable.ic_logo_wide),
                     contentDescription = "Archipelago",
                     modifier = Modifier.width(140.dp),
-                    colorFilter = ColorFilter.tint(if (isClassic) NES.ClassicLabel else c.label),
+                    colorFilter = ColorFilter.tint(if (isClassic) NES.ClassicLabel else Color.White),
                 )
 
                 Spacer(Modifier.height(12.dp))
@@ -136,8 +136,8 @@ fun NESPortraitController(
                         Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
-                        CapsuleBtn("SELECT", c, 64.dp, 28.dp) { onKey("Escape") }
-                        CapsuleBtn("START", c, 64.dp, 28.dp) { onKey("Return") }
+                        CapsuleBtn("SELECT", ClassicPalette, 64.dp, 28.dp) { onKey("Escape") }
+                        CapsuleBtn("START", ClassicPalette, 64.dp, 28.dp) { onKey("Return") }
                     }
                 }
 

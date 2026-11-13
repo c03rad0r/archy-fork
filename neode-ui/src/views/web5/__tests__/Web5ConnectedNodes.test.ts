@@ -5,8 +5,10 @@ import { rpcClient } from '@/api/rpc-client'
 
 enableAutoUnmount(afterEach)
 
+const leaveRoute = vi.hoisted(() => ({ callback: () => {} }))
 const pushRoute = vi.hoisted(() => vi.fn())
 vi.mock('vue-router', () => ({
+  onBeforeRouteLeave: (callback: () => void) => { leaveRoute.callback = callback },
   useRouter: () => ({ push: pushRoute }),
 }))
 
@@ -46,6 +48,19 @@ describe('Web5ConnectedNodes', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     sessionStorage.clear()
+  })
+
+  it('uses the shared secondary-tab treatment without handing a swipe to the dashboard', async () => {
+    const wrapper = mount(Web5ConnectedNodes)
+    const strip = wrapper.get('[aria-label="Connected nodes sections"]')
+    expect(strip.classes()).toContain('connected-node-tabs')
+    expect(strip.attributes()).toHaveProperty('data-no-parent-swipe')
+    const tabs = strip.findAll('button')
+    expect(tabs).toHaveLength(3)
+    expect(tabs.every(tab => tab.classes().includes('connected-node-tab'))).toBe(true)
+    expect(tabs.map(tab => tab.attributes('aria-pressed'))).toEqual(['true', 'false', 'false'])
+    await tabs[1]!.trigger('click')
+    expect(tabs.map(tab => tab.attributes('aria-pressed'))).toEqual(['false', 'true', 'false'])
   })
 
   it('uses full-width paired mobile rows and a text refresh control', async () => {
@@ -144,6 +159,25 @@ describe('Web5ConnectedNodes', () => {
     expect(wrapper.text()).toContain('Unreachable · No confirmed contact')
     expect(wrapper.text()).toContain('Status unknown · No confirmed contact')
     expect(wrapper.text()).not.toContain('Offline for')
+  })
+
+  it('aborts probes before the next route loads and ignores their late replies', async () => {
+    vi.mocked(rpcClient.listPeers).mockResolvedValueOnce({ peers: [
+      { onion: 'slow.onion', pubkey: 'slow', name: 'Slow node' },
+    ] })
+    let reply!: (value: { onion: string; reachable: boolean }) => void
+    vi.mocked(rpcClient.checkPeerReachable).mockReturnValueOnce(new Promise(resolve => { reply = resolve }))
+    const wrapper = mount(Web5ConnectedNodes)
+    await wrapper.vm.loadPeers()
+    const signal = vi.mocked(rpcClient.checkPeerReachable).mock.calls[0]![1]!
+    expect(signal.aborted).toBe(false)
+    leaveRoute.callback()
+    expect(signal.aborted).toBe(true)
+    reply({ onion: 'slow.onion', reachable: true })
+    await flushPromises()
+    expect(wrapper.text()).toContain('Status unknown')
+    expect(wrapper.text()).not.toContain('Online ·')
+    expect(wrapper.text()).toContain('Slow node')
   })
 
 })

@@ -449,6 +449,45 @@ impl RpcHandler {
     }
 
     pub(super) async fn handle_wallet_networking_profits(&self) -> Result<serde_json::Value> {
+        // Only forward-enrolled, already-confirmed output mappings are eligible.
+        // This read requests their exact missing headers; it never scans a wallet,
+        // creates an address, sends funds, or retries a purchase.
+        let pending =
+            crate::content_onchain_seller::profits::pending(&self.config.data_dir).await?;
+        if !pending.is_empty() {
+            let identity = crate::identity::NodeIdentity::load_existing(
+                &self.config.data_dir.join("identity"),
+            )
+            .await?;
+            let seller = identity.did_key()?;
+            anyhow::ensure!(
+                pending
+                    .iter()
+                    .all(|record| record.binding.seller_did == seller),
+                "Pending earnings belong to another seller"
+            );
+            if let Ok(wallet) = self.onchain_purchase_wallet().await {
+                let result = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                    for record in pending.iter().take(16) {
+                        if let Some(original) = &record.settlement {
+                            if let Ok(enriched) = wallet.enrich_income_headers(original).await {
+                                crate::content_onchain_seller::profits::retain_headers(
+                                    &self.config.data_dir,
+                                    record,
+                                    enriched,
+                                )
+                                .await?;
+                            }
+                        }
+                    }
+                    Ok::<(), anyhow::Error>(())
+                })
+                .await;
+                if let Ok(result) = result {
+                    result?;
+                }
+            }
+        }
         let summary = profits::get_networking_profits(&self.config.data_dir).await?;
         Ok(serde_json::to_value(summary)?)
     }

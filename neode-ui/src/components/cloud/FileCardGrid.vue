@@ -1,5 +1,5 @@
 <template>
-  <div class="cloud-grid-card group" data-controller-container>
+  <div ref="thumbnailHost" class="cloud-grid-card group" data-controller-container>
     <!-- Cover / Thumbnail area -->
     <div class="cloud-grid-card-cover">
       <!-- Image thumbnail -->
@@ -67,6 +67,7 @@
 
       <!-- Badge at top-right -->
       <div class="cloud-grid-card-badges">
+        <span v-if="priceSats" class="cloud-grid-card-badge bg-orange-500/20 text-orange-200">Paid · {{ priceSats.toLocaleString() }} sats</span>
         <span class="cloud-grid-card-badge" :class="badgeClass">
           {{ badgeLabel }}
         </span>
@@ -96,6 +97,7 @@ import { useAudioPlayer } from '@/composables/useAudioPlayer'
 
 const props = defineProps<{
   item: FileBrowserItem
+  priceSats?: number
 }>()
 
 const emit = defineEmits<{
@@ -113,7 +115,8 @@ const ext = computed(() => props.item.extension)
 const isDir = computed(() => props.item.isDir)
 const { category, isImage, isAudio, isVideo, iconPaths, iconColor, badgeLabel, badgeClass } = useFileType(ext, isDir)
 
-const sourceThumbnail = useSourceThumbnail(toRef(props, 'item'))
+const thumbnailHost = ref<HTMLElement | null>(null)
+const sourceThumbnail = useSourceThumbnail(toRef(props, 'item'), thumbnailHost)
 const thumbnailUrl = computed(() => {
   if (props.item.source) return sourceThumbnail.value
   if (imgFailed.value) return null

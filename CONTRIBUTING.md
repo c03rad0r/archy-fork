@@ -10,7 +10,7 @@ improvements, and clear bug reports with reproducible evidence.
 
 ```bash
 cd neode-ui
-npm install
+npm ci
 npm start
 npm run type-check
 npm test
@@ -22,12 +22,14 @@ npm test
 cd core
 cargo fmt --all -- --check
 cargo clippy --all-targets --all-features -- -D warnings
-cargo test --all-features
+cd ..
+scripts/test-backend-isolated.sh
 ```
 
 Linux is required for host integration work involving Podman, systemd,
 networking, or image builds. Frontend development works locally with the mock
-backend.
+backend. On machines with installed apps, backend tests must use the isolated
+runner above; an unrestricted `cargo test` is not a safe substitute.
 
 ## App manifests
 
@@ -95,7 +97,8 @@ python3 scripts/check-git-mirrors.py --local
 Before publishing release artifacts, also check the actual release tag:
 
 ```bash
-python3 scripts/check-git-mirrors.py --local --ref refs/tags/v1.9.0-alpha
+release_tag=v2.1.0-beta.2  # Set this to the release being published.
+python3 scripts/check-git-mirrors.py --local --ref "refs/tags/$release_tag"
 ```
 
 Use the release's actual tag name. Missing refs, inaccessible mirrors or differing
@@ -115,6 +118,14 @@ fix: reject unsafe manifest volume
 docs: clarify app deployment flow
 test: cover catalog drift check
 ```
+
+## Release notes
+
+Write at least three curated, operator-facing bullets for each release. Explain
+what changed, why it matters, what to expect and any known limitations. Raw
+`git log --oneline` output is not release documentation.
+`scripts/check-release-manifest.sh` enforces the manifest notes gate before
+artifact publication.
 
 ## Reporting bugs
 

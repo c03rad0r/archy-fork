@@ -4,6 +4,7 @@ import { defineStore } from 'pinia'
 import { computed, ref, watch } from 'vue'
 import { rpcClient } from '../api/rpc-client'
 import { useSyncStore } from './sync'
+import { useCloudSourcesStore } from './cloudSources'
 import type { InstallProgress } from '../views/marketplace/marketplaceData'
 import type { InstallPhase } from '../types/api'
 
@@ -35,6 +36,13 @@ const PHASE_INFO: Record<InstallPhase, { progress: number; message: string; stat
 
 export const useServerStore = defineStore('server', () => {
   const sync = useSyncStore()
+
+  // Discover supported file apps when they become ready, including installs
+  // completed in another tab. Discovery preserves explicit disconnections.
+  watch(() => ['nextcloud', 'immich'].filter(id => sync.packages?.[id]?.state === 'running').join(','), (running) => {
+    if (running) void useCloudSourcesStore().refresh(true)
+  }, { immediate: true })
+
 
   // Global install/uninstall tracking — persists across navigation
   const installingApps = ref<Map<string, InstallProgress>>(new Map())

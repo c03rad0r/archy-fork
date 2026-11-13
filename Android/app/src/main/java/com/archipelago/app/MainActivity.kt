@@ -2,6 +2,7 @@ package com.archipelago.app
 
 import android.content.Intent
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -12,6 +13,7 @@ import com.archipelago.app.ui.navigation.AppNavHost
 import com.archipelago.app.ui.screens.finishKioskActivity
 import com.archipelago.app.ui.theme.ArchipelagoTheme
 import kotlinx.coroutines.flow.MutableStateFlow
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : ComponentActivity() {
     internal var cloudVideoPip: com.archipelago.app.ui.screens.CloudVideoPip? = null
@@ -31,9 +33,14 @@ class MainActivity : ComponentActivity() {
         // state — without this the splash dropped at the first composed frame,
         // which was EMPTY (the DataStore read hadn't landed): splash → black
         // flash → UI on every launch.
-        var navReady = false
+        val navReady = AtomicBoolean(false)
+        val splashStartedAt = SystemClock.uptimeMillis()
         val splash = installSplashScreen()
-        splash.setKeepOnScreenCondition { !navReady }
+        // A stalled saved-node read must never trap the user behind Android's
+        // system splash. AppNavHost draws a branded recovery surface underneath.
+        splash.setKeepOnScreenCondition {
+            !navReady.get() && SystemClock.uptimeMillis() - splashStartedAt < 2_500L
+        }
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         pendingPairUri.value = intent?.dataString
@@ -43,7 +50,8 @@ class MainActivity : ComponentActivity() {
                 AppNavHost(
                     pairUri = pairUri,
                     onPairUriConsumed = { pendingPairUri.value = null },
-                    onReady = { navReady = true },
+                    onReady = { navReady.set(true) },
+                    onRetryLaunch = { recreate() },
                 )
             }
         }

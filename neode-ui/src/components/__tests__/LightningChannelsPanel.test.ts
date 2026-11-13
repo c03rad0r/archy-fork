@@ -2,6 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import LightningChannelsPanel from '../LightningChannelsPanel.vue'
 import { rpcClient } from '@/api/rpc-client'
+import { BETA_FUNDS_NOTICE_KEY } from '@/composables/useBetaFundsNotice'
 vi.mock('@/api/rpc-client', () => ({ rpcClient: { call: vi.fn() } }))
 vi.mock('@/composables/useTxExplorer', () => ({ useTxExplorer: () => ({ openTx: vi.fn() }) }))
 vi.mock('@/composables/useCachedResource', async () => {
@@ -15,7 +16,23 @@ function open() {
   vm.confirmClose(channel)
   return { wrapper, vm }
 }
-beforeEach(() => { vi.clearAllMocks(); vi.mocked(rpcClient.call).mockResolvedValue({ success: true } as never) })
+beforeEach(() => { localStorage.setItem(BETA_FUNDS_NOTICE_KEY, 'acknowledged'); vi.clearAllMocks(); vi.mocked(rpcClient.call).mockResolvedValue({ success: true } as never) })
+describe('first channel funding action', () => {
+  it('keeps a valid open-channel request local until the beta notice is acknowledged', async () => {
+    localStorage.removeItem(BETA_FUNDS_NOTICE_KEY)
+    const wrapper = mount(LightningChannelsPanel, { global: { stubs: { Teleport: true } } })
+    const vm = (wrapper.vm as any).$.setupState
+    vm.openForm.peerUri = `02${'a'.repeat(64)}@peer.example`
+    vm.openForm.amount = 20000
+    await vm.openChannel(); await flushPromises()
+    expect(vm.showFundsNotice).toBe(true)
+    expect(rpcClient.call).not.toHaveBeenCalled()
+    vm.continueFundsNotice(); await flushPromises()
+    expect(rpcClient.call).toHaveBeenCalledWith(expect.objectContaining({ method: 'lnd.openchannel' }))
+    expect(localStorage.getItem(BETA_FUNDS_NOTICE_KEY)).toBe('acknowledged')
+    wrapper.unmount()
+  })
+})
 describe('channel balance presentation', () => {
   it('distinguishes unavailable, verified zero, and stale amounts without sending mutations', async () => {
     const wrapper = mount(LightningChannelsPanel, { global: { stubs: { Teleport: true } } })

@@ -94,6 +94,15 @@ pub(crate) async fn prepare_buyer_token_planned(
     contract: &Contract,
     plan: &crate::wallet::purchase_fee_plan::FeePlan,
 ) -> Result<String> {
+    prepare_buyer_token_planned_authorized(data_dir, contract, plan, None).await
+}
+
+pub(crate) async fn prepare_buyer_token_planned_authorized(
+    data_dir: &Path,
+    contract: &Contract,
+    plan: &crate::wallet::purchase_fee_plan::FeePlan,
+    authorization: Option<&ecash::FreshPaymentAuthorization>,
+) -> Result<String> {
     contract.validate()?;
     {
         let journal = Journal::open(data_dir).await?;
@@ -113,7 +122,8 @@ pub(crate) async fn prepare_buyer_token_planned(
     // Deadline is enforced inside the wallet after recovering original results,
     // immediately before a fresh exact send or mint POST. Do not pre-reject an
     // expired contract here: a previous wallet commit may need to be recovered.
-    let token = ecash::send_token_preplanned_before(data_dir, contract, plan).await?;
+    let token =
+        ecash::send_token_preplanned_authorized(data_dir, contract, plan, authorization).await?;
     let journal = Journal::open(data_dir).await?;
     let record = journal.record_token(contract, &token).await?;
     Ok(record

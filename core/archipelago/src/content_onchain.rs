@@ -62,6 +62,7 @@ impl Quote {
             .parse::<bitcoin::Address<bitcoin::address::NetworkUnchecked>>()?
             .require_network(self.network.bitcoin())?;
         self.source.validate()?;
+        crate::content_onchain_rental::verify_source(&self.binding, &self.source)?;
         Ok(())
     }
     pub(crate) fn script(&self) -> Result<bitcoin::ScriptBuf> {
@@ -168,6 +169,14 @@ pub(crate) enum ChangeAddress {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Record {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rental_selection: Option<crate::content_onchain_rental::Selection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rental_authority: Option<crate::content_onchain_rental::Authority>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rental_expiry: Option<(u64, u64)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rental_settled_at: Option<u64>,
     pub binding: Binding,
     pub seller_onion: String,
     pub quote: Option<Quote>,
@@ -185,6 +194,9 @@ pub(crate) struct Record {
     pub template: Option<Funded>,
     pub funded: Option<Funded>,
     pub signed: Option<Signed>,
+    /// A corrected witness for the identical transaction; the first signature remains immutable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature_correction: Option<Signed>,
     pub observed_leases: Vec<Lease>,
     pub mutations: u64,
     pub settled: bool,
@@ -203,6 +215,10 @@ impl Record {
         let mut lock_id = [0u8; 32];
         rand::rngs::OsRng.fill_bytes(&mut lock_id);
         Ok(Self {
+            rental_selection: None,
+            rental_authority: None,
+            rental_expiry: None,
+            rental_settled_at: None,
             binding,
             seller_onion,
             quote: None,
@@ -216,6 +232,7 @@ impl Record {
             template: None,
             funded: None,
             signed: None,
+            signature_correction: None,
             observed_leases: vec![],
             mutations: 0,
             settled: false,
@@ -243,6 +260,44 @@ impl Record {
     }
     fn validate(&self) -> Result<()> {
         self.binding.validate()?;
+        anyhow::ensure!(
+            self.rental_settled_at
+                .is_none_or(|t| t > 0 && self.settled && self.rental_authority.is_some()),
+            "Invalid original settlement time"
+        );
+        if let Some(selected) = &self.rental_selection {
+            selected.verify(&self.binding)?;
+            anyhow::ensure!(
+                self.network()
+                    .is_none_or(|n| n == selected.metadata.network),
+                "Original rental network changed"
+            );
+        } else {
+            anyhow::ensure!(
+                self.binding.rental.is_none(),
+                "Registered rental selection missing"
+            );
+        }
+        if let Some(authority) = &self.rental_authority {
+            anyhow::ensure!(self.settled, "Unsettled rental grant");
+            authority.validate(
+                &self.binding,
+                self.quote.as_ref().context("Original address missing")?,
+            )?;
+        }
+        if let Some((start, end)) = self.rental_expiry {
+            anyhow::ensure!(
+                self.rental_authority.is_some()
+                    && start > 0
+                    && self
+                        .binding
+                        .rental
+                        .as_ref()
+                        .is_some_and(|terms| start.checked_add(terms.viewing_seconds) == Some(end)),
+                "Original expiry changed"
+            );
+        }
+
         if let Some(ack) = &self.retirement {
             ack.validate(&self.binding)?;
             anyhow::ensure!(
@@ -444,6 +499,17 @@ impl Record {
         if let Some(signed) = &self.signed {
             validate_signed(self, signed)?;
         }
+        if let Some(corrected) = &self.signature_correction {
+            let original = self
+                .signed
+                .as_ref()
+                .context("Missing original signature evidence")?;
+            validate_signed(self, corrected)?;
+            anyhow::ensure!(
+                corrected.txid == original.txid && corrected.raw_hex != original.raw_hex,
+                "Signature correction must retain the original transaction identifier"
+            );
+        }
         if matches!(
             self.phase,
             Phase::Signed | Phase::BroadcastDispatched | Phase::Published
@@ -464,7 +530,7 @@ impl Record {
             .or_else(|| self.offer.as_ref().map(|o| o.network))
     }
     pub fn blocks_other_rails(&self) -> bool {
-        self.retirement.is_none()
+        self.retirement.is_none() && self.rental_expiry.is_none()
     }
 }
 #[derive(Serialize, Deserialize)]
@@ -528,6 +594,63 @@ impl Journal {
             })
         })
         .await?
+    }
+    pub(crate) fn rental_history(
+        data: &Path,
+        buyer: &str,
+    ) -> Result<Vec<crate::rental_history::Entry>> {
+        let directory = data.join("content-onchain");
+        let entries = match fs::read_dir(&directory) {
+            Ok(v) => v,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+            Err(e) => return Err(e.into()),
+        };
+        anyhow::ensure!(
+            fs::symlink_metadata(&directory)?.is_dir(),
+            "Invalid recovery directory"
+        );
+        let mut rows = Vec::new();
+        let mut count = 0;
+        for entry in entries {
+            let name = entry?.file_name();
+            let Some(id) = name.to_str().and_then(|s| s.strip_suffix(".json")) else {
+                continue;
+            };
+            count += 1;
+            anyhow::ensure!(count <= 10000, "Rental history requires maintenance");
+            let record = Self::read_existing(data, id)?.context("Original rental disappeared")?;
+            if record.binding.buyer_did != buyer || !record.settled {
+                continue;
+            }
+            if let (Some(selected), Some(rented_at)) =
+                (record.rental_selection, record.rental_settled_at)
+            {
+                record
+                    .rental_authority
+                    .context("Original rental grant missing")?;
+                rows.push(crate::rental_history::Entry {
+                    operation_id: id.into(),
+                    publication: selected.publication,
+                    rented_at,
+                    ended: record.rental_expiry.is_some(),
+                    payment_method: "onchain",
+                });
+            }
+        }
+        Ok(rows)
+    }
+    pub(crate) fn read_existing(data: &Path, id: &str) -> Result<Option<Record>> {
+        anyhow::ensure!(
+            uuid::Uuid::parse_str(id)?.to_string() == id,
+            "Invalid rental operation"
+        );
+        let directory = data.join("content-onchain");
+        match fs::symlink_metadata(&directory) {
+            Ok(meta) => anyhow::ensure!(meta.is_dir(), "Invalid on-chain recovery directory"),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        }
+        read_record(&directory, id)
     }
     pub fn load(&self) -> Result<Option<Record>> {
         read_record(&self.directory, &self.id)
@@ -594,7 +717,18 @@ impl Journal {
             anyhow::ensure!(
                 old.binding == record.binding
                     && old.seller_onion == record.seller_onion
-                    && old.lock_id == record.lock_id,
+                    && old.lock_id == record.lock_id
+                    && old
+                        .rental_settled_at
+                        .is_none_or(|t| record.rental_settled_at == Some(t))
+                    && old.rental_selection == record.rental_selection
+                    && old
+                        .rental_authority
+                        .as_ref()
+                        .is_none_or(|a| record.rental_authority.as_ref() == Some(a))
+                    && old
+                        .rental_expiry
+                        .is_none_or(|expiry| record.rental_expiry == Some(expiry)),
                 "Original payment binding changed"
             );
             anyhow::ensure!(
@@ -657,6 +791,12 @@ impl Journal {
                     .as_ref()
                     .is_none_or(|p| record.signed.as_ref() == Some(p)),
                 "Original signed transaction changed"
+            );
+            anyhow::ensure!(
+                old.signature_correction
+                    .as_ref()
+                    .is_none_or(|p| record.signature_correction.as_ref() == Some(p)),
+                "Original signature correction changed"
             );
             anyhow::ensure!(
                 record.phase >= old.phase,
@@ -998,6 +1138,11 @@ pub(crate) trait Wallet {
     }
 
     async fn sign(&self, funded: &Funded) -> Result<Signed>;
+    /// Repair only a recognized signing-format defect in the saved transaction.
+    /// No input selection, funding, leases, destinations or fees may change.
+    async fn repair_signature(&self, _funded: &Funded, _signed: &Signed) -> Result<Option<Signed>> {
+        Ok(None)
+    }
     async fn publish(&self, signed: &Signed) -> Result<()>;
     async fn transaction_known(&self, txid: &str) -> Result<bool>;
 }
@@ -1314,15 +1459,29 @@ pub(crate) async fn drive<W: Wallet>(
                 ),
                 "No original signed transaction"
             );
-            let signed = record
-                .signed
+            let mut signed = record
+                .signature_correction
                 .clone()
+                .or_else(|| record.signed.clone())
                 .context("Missing original signed transaction")?;
             validate_signed(&record, &signed)?;
             if wallet.transaction_known(&signed.txid).await? {
                 record.phase = Phase::Published;
                 journal.save(&record)?;
                 return Ok(record);
+            }
+            if record.signature_correction.is_none() && record.phase != Phase::Published {
+                let funded = record.funded.as_ref().context("Missing saved PSBT")?;
+                if let Some(corrected) = wallet.repair_signature(funded, &signed).await? {
+                    validate_signed(&record, &corrected)?;
+                    anyhow::ensure!(
+                        corrected.txid == signed.txid && corrected.raw_hex != signed.raw_hex,
+                        "Signature repair changed the original transaction"
+                    );
+                    record.signature_correction = Some(corrected.clone());
+                    journal.save(&record)?;
+                    signed = corrected;
+                }
             }
             let phase = if record.phase == Phase::Published {
                 Phase::Published

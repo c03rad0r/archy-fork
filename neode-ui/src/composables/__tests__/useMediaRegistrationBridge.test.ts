@@ -141,6 +141,20 @@ describe('native saved-master v2 confirmation boundary',()=>{
   const operation={intent,binding,paymentMethods:['cashu']}
   beforeEach(()=>{rpc.call.mockImplementation(async({method})=>method==='media.registration.context'?{...installed,masterProtocol:'app-master-admission-v2'}:
     method==='media.master.resolve'?{protocol:'app-master-admission-v2',binding,paymentMethods:['cashu']}:{version:2,binding,registration:{requestId:intent.requestId}})})
+  it('signs the selected subset of methods confirmed by the installed node',async()=>{
+    const f=fixture(), selected={...operation,paymentMethods:['lightning']}
+    rpc.call.mockImplementation(async({method})=>method==='media.registration.context'?{...installed,masterProtocol:'app-master-admission-v2'}:{binding,paymentMethods:['cashu','lightning']})
+    await f.send('master-approve',{operation:selected})
+    expect(f.bridge.request.value?.masterOperation?.paymentMethods).toEqual(['lightning'])
+    f.bridge.approve()
+    expect(JSON.parse(f.child.postMessage.mock.lastCall![0].result.event.content).operation.paymentMethods).toEqual(['lightning'])
+  })
+  it.each([['lightning','cashu'],['cashu','cashu'],['onchain'],[]])('rejects malformed receiving selection %j',async(...methods)=>{
+    const f=fixture()
+    await f.send('master-approve',{operation:{...operation,paymentMethods:methods}})
+    expect(f.bridge.request.value).toBeNull()
+    expect(f.child.postMessage.mock.lastCall![0].error).toBeTruthy()
+  })
   it('resolves before pricing without approval and requires native confirmation before producing the signed-event template',async()=>{
     const f=fixture();await f.send('master-resolve',{ownerId:'owner',producer:intent.producer,asset:binding.asset})
     expect(f.child.postMessage.mock.lastCall![0].result.binding).toEqual(binding);expect(localStorage.length).toBe(0);expect(f.bridge.request.value).toBeNull()
@@ -154,6 +168,18 @@ describe('native saved-master v2 confirmation boundary',()=>{
     await f.send('master-submit',{operation,approvalId:approval.approvalId,producerEvent:signed})
     expect(rpc.call.mock.calls.filter(([v])=>v.method==='media.master.prepare')).toHaveLength(1)
     expect(f.bridge.request.value).toBeNull()
+  })
+  it('uses the short resolve timeout only for an explicit revision review',async()=>{
+    const f=fixture()
+    await f.send('master-resolve',{ownerId:'owner',producer:intent.producer,asset:binding.asset})
+    await f.send('master-resolve',{ownerId:'owner',producer:intent.producer,asset:binding.asset,fastReview:true})
+    const calls=rpc.call.mock.calls.map(([v])=>v).filter(v=>v.method==='media.master.resolve')
+    expect(calls[0].params).toEqual({ownerId:'owner',producer:intent.producer,asset:binding.asset})
+    expect(calls[1].params).toEqual({ownerId:'owner',producer:intent.producer,asset:binding.asset,fastReview:true})
+    await f.send('master-approve',{operation})
+    const all=rpc.call.mock.calls.map(([v])=>v).filter(v=>v.method==='media.master.resolve')
+    const last=all[all.length-1]
+    expect(last?.params).toEqual({ownerId:'owner',producer:intent.producer,asset:binding.asset})
   })
   it.each(['price','source','owner'])('never substitutes changed %s on an approved retry',async field=>{
     const f=fixture();await f.send('master-approve',{operation});f.bridge.approve();const approval=f.child.postMessage.mock.lastCall![0].result

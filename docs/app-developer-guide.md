@@ -8,7 +8,12 @@ Apps run as rootless Podman containers on user nodes. You describe an app in `ap
 
 Archipelago's app contract is deliberately manifest-first. A developer should be able to describe images or local builds, ports, volumes, generated files, dependencies, health/readiness, data ownership, networking, secrets, and supported bridge integrations in the app manifest without asking for a custom OS image or app-specific backend patch. When a real app needs a capability that is not represented yet, the preferred path is to add a reusable manifest/orchestrator primitive that other apps can use too.
 
-The historical marketplace-publish design is not the active local developer contract for `1.8-alpha`. For this release, local manifests are the source of truth and catalog JSON is generated from them.
+Local manifests are the development source for packaged apps. Published nodes
+use the verified signed catalog's embedded manifest when one covers the app;
+editing only the on-disk manifest does not change a catalog-covered install.
+Follow the current catalog and release gates before claiming delivery. The
+older marketplace-publish design is a separate proposal, not a substitute for
+this packaging contract.
 
 ## App Manifest
 

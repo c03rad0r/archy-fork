@@ -140,7 +140,8 @@
 <script setup lang="ts">
 import { vScrollFade } from '@/directives/scrollFade'
 import Web5CardIcon from './Web5CardIcon.vue'
-import { ref } from 'vue'
+import { ref, onActivated, onDeactivated, onUnmounted } from 'vue'
+import { onBeforeRouteLeave } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { rpcClient } from '@/api/rpc-client'
 import ToggleSwitch from '@/components/ToggleSwitch.vue'
@@ -181,6 +182,20 @@ const discoveredNodes = ref<DiscoverableNode[]>([])
 const discovering = ref(false)
 const requestingPeer = ref<string | null>(null)
 const requestedPeers = ref(new Set<string>())
+let readController = new AbortController()
+function stopReads() {
+  readController.abort()
+  visibilityLoading.value = false
+  discovering.value = false
+}
+onBeforeRouteLeave(stopReads)
+onDeactivated(stopReads)
+onUnmounted(stopReads)
+onActivated(() => {
+  if (!readController.signal.aborted) return
+  readController = new AbortController()
+  void loadVisibility()
+})
 
 /** Own-npub display: keep the start and the FULL tail visible, ellipsis in
  *  the middle. (shortNpub below stays as-is — it formats the discovered list.) */
@@ -194,6 +209,8 @@ function shortNpub(npub: string): string {
 }
 
 async function loadVisibility() {
+  const { signal } = readController
+  if (signal.aborted || visibilityLoading.value) return
   visibilityLoading.value = true
   try {
     // Nostr discovery is the functional flag: when on, a presence event
@@ -201,20 +218,21 @@ async function loadVisibility() {
     // ANYONE can find this node and request a connection. The legacy
     // network.get-visibility tri-state is only read for the onion display.
     const [disc, vis] = await Promise.all([
-      rpcClient.nostrDiscoveryStatus(),
+      rpcClient.nostrDiscoveryStatus(signal),
       rpcClient
-        .call<{ visibility: string; onion_address?: string; tor_address?: string }>({ method: 'network.get-visibility' })
+        .call<{ visibility: string; onion_address?: string; tor_address?: string }>({ method: 'network.get-visibility', signal })
         .catch(() => null),
     ])
+    if (signal.aborted) return
     discoverEnabled.value = !!disc.enabled
     nodeNpub.value = disc.npub || null
     nodeName.value = disc.name || null
     nodeVisibility.value = (vis?.visibility as VisibilityLevel) || 'hidden'
     if (discoverEnabled.value) void discoverNodes()
   } catch {
-    discoverEnabled.value = false
+    if (!signal.aborted) discoverEnabled.value = false
   } finally {
-    visibilityLoading.value = false
+    if (!signal.aborted) visibilityLoading.value = false
   }
 }
 
@@ -274,15 +292,16 @@ async function applyDiscovery(enabled: boolean, name?: string) {
 }
 
 async function discoverNodes() {
-  if (discovering.value) return
+  const { signal } = readController
+  if (signal.aborted || discovering.value) return
   discovering.value = true
   try {
-    const res = await rpcClient.handshakeDiscover()
-    discoveredNodes.value = res.nodes || []
+    const res = await rpcClient.handshakeDiscover(signal)
+    if (!signal.aborted) discoveredNodes.value = res.nodes || []
   } catch {
     // keep whatever we had; the empty-state copy explains relay gossip lag
   } finally {
-    discovering.value = false
+    if (!signal.aborted) discovering.value = false
   }
 }
 

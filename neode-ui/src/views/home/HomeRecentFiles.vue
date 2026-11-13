@@ -1,8 +1,9 @@
 <template>
   <div class="home-quick-launch p-4 bg-white/5 rounded-lg flex items-center justify-around gap-2" data-home-recent-files>
     <template v-if="recentFiles.length">
-      <button v-for="entry in recentFiles" :key="entry.key" type="button" class="group min-w-0" :title="entry.item.name + ' — ' + entry.activity" :aria-label="'Open ' + entry.item.name" :disabled="busy" @click="open(entry)">
+      <button v-for="entry in recentFiles" :key="entry.key" type="button" class="group w-14 min-w-0 shrink-0 flex flex-col items-center gap-1" :title="entry.item.name + ' — ' + entry.activity" :aria-label="'Open ' + entry.item.name" :disabled="busy" @click="open(entry)">
         <RecentFileThumbnail :item="entry.item" :owned-url="entry.owned ? '/api/peer-content/' + encodeURIComponent(entry.owned.onion) + '/' + encodeURIComponent(entry.owned.content_id) : undefined" />
+        <span class="block w-14 max-w-full truncate text-center text-[11px] leading-tight text-white/60" aria-hidden="true">{{ entry.item.name }}</span>
       </button>
     </template>
     <p v-else class="text-xs text-white/50 text-center">Your recent files will appear here.</p>

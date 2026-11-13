@@ -188,6 +188,7 @@ pub(super) fn create_installing_entry(package_id: &str) -> PackageDataEntry {
         install_progress: None,
         uninstall_stage: None,
         available_update: None,
+        deployed_revision: None,
     };
     crate::container::docker_packages::apply_manifest_presentation(package_id, &mut entry);
     entry

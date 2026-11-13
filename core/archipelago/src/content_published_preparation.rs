@@ -21,6 +21,8 @@ struct PublishedPreparationRecord {
     request: PublishedPreparationRequest,
     preparation_sha256: String,
     state: PreparationState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cashu_receive: Option<super::CashuReceivePin>,
 }
 fn hex64(value: &str) -> bool {
     value.len() == 64
@@ -36,6 +38,20 @@ impl PublishedPreparationRecord {
                 && self.request.commitment()? == self.preparation_sha256,
             "Original publication preparation changed"
         );
+        if let Some(pin) = &self.cashu_receive {
+            let invoice: lightning_invoice::Bolt11Invoice = pin.invoice().parse()?;
+            anyhow::ensure!(
+                self.request.network() == "mainnet",
+                "Cashu receiver network changed"
+            );
+            pin.validate(binding, &invoice.payment_hash().to_string())?;
+            if let PreparationState::Prepared { payment_hash } = &self.state {
+                anyhow::ensure!(
+                    *payment_hash == invoice.payment_hash().to_string(),
+                    "Original provider hash changed"
+                );
+            }
+        }
         if let PreparationState::Prepared { payment_hash } = &self.state {
             anyhow::ensure!(
                 hex64(payment_hash),
@@ -77,6 +93,7 @@ impl Journal {
         anyhow::ensure!(
             payment_hash == original.prepared_payment_hash()
                 && seller.payment_hash == payment_hash
+                && seller.cashu_receive == record.cashu_receive
                 && seller.phase == Phase::Prepared
                 && seller.bolt11.is_none()
                 && seller.source.is_none()
@@ -110,12 +127,27 @@ impl Journal {
         authenticated: &AuthenticatedPreparation,
         native_info: &serde_json::Value,
     ) -> Result<Status> {
+        self.prepare_published_seller_receiver(authenticated, native_info, None)
+    }
+
+    pub(crate) fn prepare_published_seller_receiver(
+        &mut self,
+        authenticated: &AuthenticatedPreparation,
+        native_info: &serde_json::Value,
+        cashu_receive: Option<super::CashuReceivePin>,
+    ) -> Result<Status> {
         let request = authenticated.request();
         let binding = request.binding();
         let commitment = request.commitment()?;
         let existing: Option<PublishedPreparationRecord> = self.read(ROLE, &binding.id)?;
         let mut record = if let Some(record) = existing {
             record.validate(binding)?;
+            anyhow::ensure!(
+                cashu_receive
+                    .as_ref()
+                    .is_none_or(|pin| record.cashu_receive.as_ref() == Some(pin)),
+                "Original rental receive provider cannot change"
+            );
             anyhow::ensure!(
                 record.preparation_sha256 == commitment,
                 "Original publication preparation cannot change"
@@ -137,6 +169,7 @@ impl Journal {
                 request: request.clone(),
                 preparation_sha256: commitment,
                 state: PreparationState::Pending {},
+                cashu_receive,
             };
             // Persist v2 identity BEFORE the older two-file network/preimage
             // preparation. An interrupted new flow is distinguishable from v1.
@@ -154,12 +187,14 @@ impl Journal {
                 .context("Original publication network missing; do not prepare again")?;
             anyhow::ensure!(
                 seller.payment_hash == *payment_hash
+                    && seller.cashu_receive == record.cashu_receive
                     && super::rental_network_name(&currency) == request.network(),
                 "Original publication hash or network changed"
             );
             return Ok(seller.status());
         }
-        let seller = self.prepare_seller_rental_network(binding, request.network(), native_info)?;
+        let mut seller =
+            self.prepare_seller_rental_network(binding, request.network(), native_info)?;
         anyhow::ensure!(
             seller.phase == Phase::Prepared
                 && seller.bolt11.is_none()
@@ -167,6 +202,31 @@ impl Journal {
                 && seller.rental_capability.is_none(),
             "Incomplete publication preparation already has financial history"
         );
+        if let Some(pin) = &record.cashu_receive {
+            anyhow::ensure!(
+                request.network() == "mainnet",
+                "Cashu rental receive requires mainnet"
+            );
+            let invoice: lightning_invoice::Bolt11Invoice = pin.invoice().parse()?;
+            let hash = invoice.payment_hash().to_string();
+            pin.validate(binding, &hash)?;
+            anyhow::ensure!(
+                !invoice.is_expired(),
+                "Original Cashu invoice expired before admission"
+            );
+            if let Some(original) = &seller.cashu_receive {
+                anyhow::ensure!(
+                    original == pin && seller.payment_hash == hash,
+                    "Original receive pin changed"
+                );
+            }
+            seller.preimage.clear();
+            seller.payment_hash = hash;
+            seller.cashu_receive = Some(pin.clone());
+            // Keep the payable BOLT11 private until the admission reservation
+            // and fresh producer evidence have both been committed.
+            self.save_seller(&seller)?;
+        }
         record.state = PreparationState::Prepared {
             payment_hash: seller.payment_hash.clone(),
         };

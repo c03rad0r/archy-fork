@@ -247,6 +247,24 @@ pub(crate) async fn persist_intent(
     envelope: &crate::content_purchase_protocol::Envelope,
     plan: &PreparedPayment,
 ) -> Result<()> {
+    persist_intent_kind(data_dir, envelope, plan, false).await
+}
+
+pub(crate) async fn persist_metered_intent(
+    data_dir: &Path,
+    envelope: &crate::content_purchase_protocol::Envelope,
+    plan: &PreparedPayment,
+) -> Result<()> {
+    anyhow::ensure!(envelope.offer.viewing_seconds.is_none(), "Metered credit cannot contain a rental window");
+    persist_intent_kind(data_dir, envelope, plan, true).await
+}
+
+async fn persist_intent_kind(
+    data_dir: &Path,
+    envelope: &crate::content_purchase_protocol::Envelope,
+    plan: &PreparedPayment,
+    metered: bool,
+) -> Result<()> {
     let contract = envelope.contract()?;
     anyhow::ensure!(plan.fee_plan == envelope.fee_plan, "Buyer fee plan changed");
     let _held = mutation::guard(data_dir).await?;
@@ -257,8 +275,10 @@ pub(crate) async fn persist_intent(
     let journal = crate::content_purchase::Journal::open(data_dir).await?;
     journal.save_buyer_plan(&contract.id, plan).await?;
     journal.save_protocol_envelope("buyer", envelope).await?;
-    journal
-        .prepare_buyer(&contract, chrono::Utc::now().timestamp())
-        .await?;
+    if metered {
+        journal.prepare_metered_buyer(&contract, chrono::Utc::now().timestamp()).await?;
+    } else {
+        journal.prepare_buyer(&contract, chrono::Utc::now().timestamp()).await?;
+    }
     Ok(())
 }

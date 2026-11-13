@@ -23,7 +23,78 @@ struct CancelParams {
     onion: String,
     operation_id: String,
 }
+fn parallel_unpaid_external_receipts(
+    lightning: &crate::content_lightning::BuyerRecord,
+    lightning_authority: bool,
+    onchain: &crate::content_onchain::Record,
+) -> bool {
+    use crate::content_lightning::Phase as InvoicePhase;
+    use crate::content_onchain::Phase as ChainPhase;
+    lightning.external_exposure
+        && !lightning.native_dispatched
+        && lightning.native_replacement.is_none()
+        && !lightning_authority
+        && lightning
+            .last
+            .as_ref()
+            .is_some_and(|status| status.state == InvoicePhase::Issued)
+        && onchain.externally_exposed
+        && onchain.phase == ChainPhase::Quoted
+        && onchain.quote.is_some()
+        && onchain.plan.is_none()
+        && onchain.observed_leases.is_empty()
+        && onchain.template.is_none()
+        && onchain.funded.is_none()
+        && onchain.signed.is_none()
+        && !onchain.settled
+        && onchain.rental_authority.is_none()
+}
 impl RpcHandler {
+    pub(super) async fn handle_native_rental_history(
+        &self,
+        input: Option<serde_json::Value>,
+        session: &Option<String>,
+    ) -> Result<serde_json::Value> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Page {
+            offset: usize,
+            limit: usize,
+        }
+        let page: Page = serde_json::from_value(input.context("Missing history page")?)?;
+        anyhow::ensure!(
+            (1..=30).contains(&page.limit) && page.offset <= 20000,
+            "Invalid history page"
+        );
+        self.playback_context(session).await?;
+        let buyer =
+            crate::identity::NodeIdentity::load_existing(&self.config.data_dir.join("identity"))
+                .await?
+                .did_key()?;
+        let mut rows = Vec::new();
+        if let Some(journal) = Journal::inspect(&self.config.data_dir).await? {
+            rows.extend(journal.rental_history(&buyer).await?);
+        }
+        if let Some(journal) =
+            crate::content_lightning::Journal::inspect(&self.config.data_dir).await?
+        {
+            rows.extend(journal.rental_history(&buyer)?);
+        }
+        rows.extend(crate::content_onchain::Journal::rental_history(
+            &self.config.data_dir,
+            &buyer,
+        )?);
+        rows.sort_by(|a, b| {
+            b.rented_at
+                .cmp(&a.rented_at)
+                .then(a.operation_id.cmp(&b.operation_id))
+        });
+        let has_more = page.offset.saturating_add(page.limit) < rows.len();
+        Ok(
+            serde_json::json!({"items":rows.into_iter().skip(page.offset).take(page.limit).collect::<Vec<_>>(),"has_more":has_more}),
+        )
+    }
+
     pub(super) async fn handle_native_rental_inspect(
         &self,
         input: Option<serde_json::Value>,
@@ -33,10 +104,21 @@ impl RpcHandler {
         #[serde(deny_unknown_fields)]
         struct Inspect {
             publication: crate::native_rental_checkout::Publication,
+            operation_id: Option<String>,
         }
         let params: Inspect = serde_json::from_value(input.context("Missing signed rental")?)?;
+        if let Some(id) = params.operation_id.as_deref() {
+            anyhow::ensure!(
+                uuid::Uuid::parse_str(id)?.to_string() == id,
+                "Invalid original rental operation"
+            );
+        }
         self.playback_context(session).await?;
-        let expected = params.publication.selection("cashu")?;
+        let expected = params
+            .publication
+            .selection("cashu")
+            .or_else(|_| params.publication.selection("lightning"))
+            .or_else(|_| params.publication.selection("onchain"))?;
         let identity =
             crate::identity::NodeIdentity::load_existing(&self.config.data_dir.join("identity"))
                 .await?;
@@ -44,41 +126,261 @@ impl RpcHandler {
         if buyer == expected.seller_did {
             return Ok(serde_json::json!({"state":"owner"}));
         }
+        let lightning =
+            match crate::content_lightning::Journal::inspect(&self.config.data_dir).await? {
+                Some(journal) => {
+                    match journal.buyer_for(&buyer, &expected.seller_did, &expected.content_id)? {
+                        Some(record) => {
+                            let selection = journal
+                                .checkout_buyer(&record.binding.id)?
+                                .context("Original Lightning checkout terms missing")?;
+                            anyhow::ensure!(
+                                selection.publication == params.publication
+                                    && selection.binding == record.binding,
+                                "Original Lightning selection changed"
+                            );
+                            let authority = journal.buyer_rental_authority(&record.binding)?;
+                            Some((
+                                record,
+                                selection.fee_limit_sats,
+                                selection.external,
+                                authority,
+                            ))
+                        }
+                        None => None,
+                    }
+                }
+                None => None,
+            };
+        let onchain = crate::content_onchain::Journal::find_for(
+            &self.config.data_dir,
+            &buyer,
+            &expected.seller_did,
+            &expected.content_id,
+        )?;
+        if let Some(record) = &onchain {
+            anyhow::ensure!(
+                record
+                    .rental_selection
+                    .as_ref()
+                    .is_some_and(|selection| selection.publication == params.publication),
+                "Original on-chain selection changed"
+            );
+        }
+        let cashu_records = if let Some(journal) = Journal::inspect(&self.config.data_dir).await? {
+            let records = journal
+                .find_buyers(&buyer, &expected.seller_did, &expected.content_id)
+                .await?
+                .into_iter()
+                .filter(|record| record.phase != crate::content_purchase::BuyerPhase::Cancelled)
+                .collect::<Vec<_>>();
+            for record in &records {
+                if matches!(
+                    record.phase,
+                    crate::content_purchase::BuyerPhase::ReceiptSaved
+                        | crate::content_purchase::BuyerPhase::Delivered
+                ) {
+                    // Older settled originals did not retain a separate
+                    // publication record. Verify their paid envelope and
+                    // receipt without inventing or rewriting that history.
+                    journal
+                        .original_settled_rental(&record.contract, &params.publication)
+                        .await?;
+                } else {
+                    journal
+                        .check_rental_publication(&record.contract.id, &params.publication)
+                        .await?;
+                }
+            }
+            records
+        } else {
+            Vec::new()
+        };
+        let mut saved = Vec::new();
+        if let Some(record) = &onchain {
+            saved.push(serde_json::json!({
+                "operation_id":record.binding.id,"payment_method":"onchain",
+                "payment_origin":if record.rental_selection.as_ref().is_some_and(|s| s.external) {"external"} else {"node"},
+                "state":if record.rental_authority.is_some() {"settled"} else if record.externally_exposed {"external_receive"} else {"recovery"},
+            }));
+        }
+        if let Some((record, _, external, authority)) = &lightning {
+            saved.push(serde_json::json!({
+                "operation_id":record.binding.id,"payment_method":"lightning",
+                "payment_origin":if *external {"external"} else {"node"},
+                "state":if authority.is_some() {"settled"} else if record.external_exposure {"external_receive"} else {"recovery"},
+            }));
+        }
+        for record in &cashu_records {
+            saved.push(serde_json::json!({
+                "operation_id":record.contract.id,"payment_method":"cashu",
+                "payment_origin":if record.external_token().is_some() {"external"} else {"node"},
+                "state":if record.receipt().is_some() {"settled"} else {"recovery"},
+            }));
+        }
+        anyhow::ensure!(saved.len() <= 100, "Rental attempts require maintenance");
+        let settled_ids = saved
+            .iter()
+            .filter(|entry| entry["state"] == "settled")
+            .filter_map(|entry| entry["operation_id"].as_str())
+            .collect::<Vec<_>>();
+        // A local settlement marker only nominates an operation for the
+        // seller entitlement check below. Other histories require an exact
+        // choice; neither timestamps nor UUID order select a payable request.
+        let selected_id = params
+            .operation_id
+            .clone()
+            .or_else(|| (settled_ids.len() == 1).then(|| settled_ids[0].to_string()));
+        if let Some(id) = selected_id.as_deref() {
+            anyhow::ensure!(
+                saved
+                    .iter()
+                    .filter(|entry| entry["operation_id"] == id)
+                    .count()
+                    == 1,
+                "Selected original rental operation changed"
+            );
+        } else if saved.len() > 1 {
+            return Ok(serde_json::json!({"state":"multiple_saved_payments","items":saved}));
+        }
+        let with_saved_choices = |result: serde_json::Value| {
+            if params.operation_id.is_none() && saved.len() > 1 && result["state"] == "expired" {
+                // Seller verified the old entitlement, but it is no longer
+                // current. Keep all exposed attempts selectable by exact ID.
+                serde_json::json!({
+                    "state":"multiple_saved_payments",
+                    "items":&saved,
+                    "expired_entitlement_operation_id":result["operation_id"],
+                })
+            } else {
+                result
+            }
+        };
+        let onchain = onchain.filter(|record| {
+            selected_id
+                .as_deref()
+                .is_none_or(|id| record.binding.id == id)
+        });
+        let lightning = lightning.filter(|(record, _, _, _)| {
+            selected_id
+                .as_deref()
+                .is_none_or(|id| record.binding.id == id)
+        });
+        anyhow::ensure!(
+            lightning.is_none()
+                || onchain.is_none()
+                || lightning.as_ref().zip(onchain.as_ref()).is_some_and(
+                    |((record, _, _, authority), chain)| parallel_unpaid_external_receipts(
+                        record,
+                        authority.is_some(),
+                        chain
+                    )
+                ),
+            "Conflicting original payment histories; recover without another payment"
+        );
+        if let Some(record) = onchain {
+            let selected = record
+                .rental_selection
+                .as_ref()
+                .context("Original on-chain selection missing")?;
+            anyhow::ensure!(
+                selected.publication == params.publication,
+                "Original on-chain selection changed"
+            );
+            let mut result = if let Some(authority) = &record.rental_authority {
+                let transport = FipsPurchaseTransport::load(
+                    self.config.data_dir.clone(),
+                    record.seller_onion.clone(),
+                )
+                .await?;
+                anyhow::ensure!(
+                    transport.seller_did() == expected.seller_did,
+                    "Original seller changed"
+                );
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(25),
+                    transport.inspect_rental_selection(
+                        &expected.content_id,
+                        &record.binding.id,
+                        &authority.capability,
+                        expected.viewing_seconds,
+                    ),
+                )
+                .await??
+            } else {
+                serde_json::json!({"state":"recovery"})
+            };
+            result["operation_id"] = record.binding.id.into();
+            result["payment_method"] = "onchain".into();
+            result["payment_origin"] = if selected.external {
+                "external"
+            } else {
+                "node"
+            }
+            .into();
+            result["fee_limit_sats"] = record.plan.as_ref().map(|p| p.max_fee_sats).into();
+            return Ok(with_saved_choices(result));
+        }
+        if let Some((record, fee_limit, external, authority)) = lightning {
+            let mut result = if let Some(authority) = authority {
+                let transport =
+                    FipsPurchaseTransport::load(self.config.data_dir.clone(), record.seller_onion)
+                        .await?;
+                anyhow::ensure!(
+                    transport.seller_did() == expected.seller_did,
+                    "Original seller identity changed"
+                );
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(25),
+                    transport.inspect_rental_selection(
+                        &expected.content_id,
+                        &record.binding.id,
+                        &authority.capability,
+                        expected.viewing_seconds,
+                    ),
+                )
+                .await??
+            } else {
+                serde_json::json!({"state":"recovery"})
+            };
+            result["operation_id"] = record.binding.id.into();
+            result["payment_method"] = "lightning".into();
+            result["payment_origin"] = if external { "external" } else { "node" }.into();
+            result["fee_limit_sats"] = fee_limit.into();
+            return Ok(with_saved_choices(result));
+        }
         let original = {
             let Some(journal) = Journal::inspect(&self.config.data_dir).await? else {
                 return Ok(serde_json::json!({"state":"none"}));
             };
-            let records = journal
-                .find_buyers(&buyer, &expected.seller_did, &expected.content_id)
-                .await?;
-            let live: Vec<_> = records
-                .iter()
-                .filter(|r| {
-                    !matches!(
-                        r.phase,
-                        crate::content_purchase::BuyerPhase::Delivered
-                            | crate::content_purchase::BuyerPhase::Cancelled
-                    )
+            let records = cashu_records
+                .into_iter()
+                .filter(|record| {
+                    selected_id
+                        .as_deref()
+                        .is_none_or(|id| record.contract.id == id)
                 })
-                .collect();
-            let record = if live.len() == 1 {
-                live[0]
-            } else if live.is_empty() && records.len() == 1 {
+                .collect::<Vec<_>>();
+            let record = if records.len() == 1 {
                 &records[0]
             } else if records.is_empty() {
                 return Ok(serde_json::json!({"state":"none"}));
             } else {
-                return Ok(serde_json::json!({"state":"recovery"}));
+                anyhow::bail!("Select an exact saved rental operation");
             };
             let Some(_) = record.receipt() else {
                 return Ok(
-                    serde_json::json!({"state":"recovery","operation_id":record.contract.id}),
+                    serde_json::json!({"state":"recovery","operation_id":record.contract.id,"payment_method":"cashu","payment_origin":if record.external_token().is_some() {"external"} else {"node"}}),
                 );
             };
             let (receipt, _) = journal
                 .original_settled_rental(&record.contract, &params.publication)
                 .await?;
-            (record.contract.clone(), receipt.capability)
+            (
+                record.contract.clone(),
+                receipt.capability,
+                record.external_token().is_some(),
+            )
         };
         let onion = crate::content_purchase_transport::seller_onion_for_did(
             &self.config.data_dir,
@@ -92,7 +394,9 @@ impl RpcHandler {
         )
         .await??;
         result["operation_id"] = original.0.id.into();
-        Ok(result)
+        result["payment_method"] = "cashu".into();
+        result["payment_origin"] = if original.2 { "external" } else { "node" }.into();
+        Ok(with_saved_choices(result))
     }
 
     pub(super) async fn handle_content_purchase(
@@ -118,9 +422,8 @@ impl RpcHandler {
             &params.content_id,
         )
         .await?;
-        self.ensure_onchain_allows_other_rail(&buyer, transport.seller_did(), &params.content_id)
-            .await?;
-        self.ensure_invoice_allows_other_rail(&buyer, transport.seller_did(), &params.content_id)
+        self.ensure_onchain_allows_cashu_rail(&buyer, transport.seller_did(), &params.content_id)?;
+        self.ensure_invoice_allows_cashu_rail(&buyer, transport.seller_did(), &params.content_id)
             .await?;
 
         let result = caller::purchase(
@@ -134,7 +437,7 @@ impl RpcHandler {
         )
         .await?;
         match result {
-            ReadyPurchase::Preparing { .. } => {
+            ReadyPurchase::Preparing { .. } | ReadyPurchase::ExternalTokenRequired { .. } => {
                 anyhow::bail!("Ordinary purchase cannot prepare a timed rental")
             }
             ReadyPurchase::AwaitingConfirmation {
@@ -143,13 +446,14 @@ impl RpcHandler {
                 gross_token_sats,
                 seller_net_sats,
                 wallet_debit_sats,
+                redemption_fee_sats,
                 expires_at,
                 network,
                 mint_url,
             } => Ok(
                 serde_json::json!({"state":"confirmation_required","operation_id":operation_id,
                     "envelope_sha256":envelope_sha256,"gross_token_sats":gross_token_sats,
-                    "seller_net_sats":seller_net_sats,"wallet_debit_sats":wallet_debit_sats,"expires_at":expires_at,"network":network,"mint_url":mint_url}),
+                    "seller_net_sats":seller_net_sats,"wallet_debit_sats":wallet_debit_sats,"redemption_fee_sats":redemption_fee_sats,"expires_at":expires_at,"network":network,"mint_url":mint_url}),
             ),
             ReadyPurchase::Cancelled { operation_id } => {
                 Ok(serde_json::json!({"state":"cancelled_unspent","operation_id":operation_id}))
@@ -183,7 +487,7 @@ impl RpcHandler {
         let identity =
             crate::identity::NodeIdentity::load_existing(&self.config.data_dir.join("identity"))
                 .await?;
-        let (envelope, plan) = {
+        let (envelope, plan, external) = {
             let journal = Journal::open(&self.config.data_dir).await?;
             let record = journal
                 .buyer(&params.operation_id)
@@ -199,13 +503,30 @@ impl RpcHandler {
                     .protocol_envelope("buyer", &params.operation_id)
                     .await?
                     .context("Original payment shape missing")?,
-                journal
-                    .buyer_plan(&params.operation_id)
-                    .await?
-                    .context("Original wallet plan missing")?,
+                journal.buyer_plan(&params.operation_id).await?,
+                record.external_token().is_some(),
             )
         };
-        caller::cancel_purchase(&self.config.data_dir, &envelope, &plan, &transport).await?;
+        if external {
+            let contract = envelope.contract()?;
+            let _rail = crate::content_payment_admission::lock(
+                &self.config.data_dir,
+                &contract.buyer_did,
+                &contract.seller_did,
+                &contract.content_id,
+            )
+            .await?;
+            crate::content_purchase_external::cancel(&self.config.data_dir, &envelope, &transport)
+                .await?;
+        } else {
+            caller::cancel_purchase(
+                &self.config.data_dir,
+                &envelope,
+                &plan.context("Original wallet plan missing")?,
+                &transport,
+            )
+            .await?;
+        }
         Ok(serde_json::json!({"state":"cancelled_unspent","operation_id":params.operation_id}))
     }
 }
@@ -215,11 +536,13 @@ impl RpcHandler {
 struct RentalParams {
     publication: Option<crate::native_rental_checkout::Publication>,
     payment_method: Option<String>,
+    external_token: Option<String>,
     fee_limit_sats: Option<u64>,
     #[serde(default)]
     retry_preparation: bool,
     #[serde(default)]
     renew_expired: bool,
+    renewal_from_operation_id: Option<String>,
     seller_did: String,
     content_id: String,
     expected_sha256: String,
@@ -229,12 +552,255 @@ struct RentalParams {
     consent: Option<PurchaseConsent>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedRentalPaymentParams {
+    publication: crate::native_rental_checkout::Publication,
+    operation_id: String,
+}
+
+fn saved_external_onchain_is_unpaid(record: &crate::content_onchain::Record) -> bool {
+    record.externally_exposed
+        && record.phase == crate::content_onchain::Phase::Quoted
+        && !record.settled
+        && record.retirement.is_none()
+        && record.signed.is_none()
+        && record.plan.is_none()
+}
+
+fn saved_external_lightning_is_unpaid(record: &crate::content_lightning::BuyerRecord) -> bool {
+    record.external_exposure
+        && !record.native_dispatched
+        && !record.native_retired
+        && record.native_replacement.is_none()
+        && record.native_result.is_none()
+        && record.last.as_ref().is_some_and(|status| {
+            status.state == crate::content_lightning::Phase::Issued
+                && !status.can_switch_method
+                && status.source.is_none()
+        })
+}
+
+impl RpcHandler {
+    /// Show the original external receive request from the buyer journal.
+    /// This has no peer call, quote creation, exposure transition or wallet
+    /// status poll. A separate explicit recovery action handles liability.
+    pub(super) async fn handle_native_rental_saved_payment(
+        &self,
+        input: Option<serde_json::Value>,
+        session: &Option<String>,
+    ) -> Result<serde_json::Value> {
+        let params: SavedRentalPaymentParams =
+            serde_json::from_value(input.context("Missing saved rental payment")?)?;
+        anyhow::ensure!(
+            uuid::Uuid::parse_str(&params.operation_id)?.to_string() == params.operation_id,
+            "Invalid original payment operation"
+        );
+        self.playback_context(session).await?;
+        let data = &self.config.data_dir;
+        let buyer = crate::identity::NodeIdentity::load_existing(&data.join("identity"))
+            .await?
+            .did_key()?;
+        let chain = crate::content_onchain::Journal::read_existing(data, &params.operation_id)?;
+        let invoices = crate::content_lightning::Journal::inspect(data).await?;
+        let lightning = invoices
+            .as_ref()
+            .map(|journal| journal.buyer(&params.operation_id))
+            .transpose()?
+            .flatten();
+        anyhow::ensure!(
+            chain.is_none() || lightning.is_none(),
+            "Ambiguous saved payment"
+        );
+        if let Some(record) = chain {
+            let selected = record
+                .rental_selection
+                .as_ref()
+                .context("Original signed on-chain selection missing")?;
+            anyhow::ensure!(
+                selected.publication == params.publication
+                    && selected.external
+                    && record.binding.buyer_did == buyer
+                    && record.binding.id == params.operation_id,
+                "Original external on-chain payment changed"
+            );
+            selected.verify(&record.binding)?;
+            anyhow::ensure!(
+                saved_external_onchain_is_unpaid(&record),
+                "Original on-chain payment needs recovery before display"
+            );
+            let quote = record
+                .quote
+                .as_ref()
+                .context("Original address unavailable")?;
+            return Ok(serde_json::json!({
+                "state":"external_payment_required", "operation_id":record.binding.id,
+                "rail":"onchain", "payment_origin":"external",
+                "price_sats":record.binding.price_sats,
+                "network":quote.network, "address":quote.address, "expires_at":null,
+            }));
+        }
+        let record = lightning.context("Original external payment unavailable")?;
+        let journal = invoices
+            .as_ref()
+            .context("Original invoice journal unavailable")?;
+        let selected = journal
+            .checkout_buyer(&record.binding.id)?
+            .context("Original signed Lightning selection missing")?;
+        anyhow::ensure!(
+            selected.publication == params.publication
+                && selected.external
+                && selected.binding == record.binding
+                && record.binding.buyer_did == buyer
+                && record.binding.id == params.operation_id
+                && saved_external_lightning_is_unpaid(&record),
+            "Original external Lightning payment changed"
+        );
+        let expected = params.publication.selection("lightning")?;
+        anyhow::ensure!(
+            expected.seller_did == record.binding.seller_did
+                && expected.content_id == record.binding.content_id
+                && expected.price_sats == record.binding.price_sats,
+            "Original signed Lightning terms changed"
+        );
+        let status = record
+            .last
+            .as_ref()
+            .context("Original invoice unavailable")?;
+        anyhow::ensure!(
+            status.state == crate::content_lightning::Phase::Issued
+                && status.binding == record.binding,
+            "Original Lightning payment needs recovery before display"
+        );
+        let bolt11 = status
+            .bolt11
+            .as_ref()
+            .context("Original invoice unavailable")?;
+        let signed: lightning_invoice::Bolt11Invoice = bolt11.parse()?;
+        signed.check_signature()?;
+        anyhow::ensure!(
+            signed.amount_milli_satoshis() == record.binding.price_sats.checked_mul(1000)
+                && signed.payment_hash().to_string() == status.payment_hash
+                && crate::content_lightning::rental_network_name(&signed.currency())
+                    == selected.metadata.network,
+            "Original invoice terms changed"
+        );
+        let expiry = signed
+            .timestamp()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_secs()
+            .checked_add(signed.expiry_time().as_secs())
+            .context("Original invoice expiry overflow")?;
+        Ok(serde_json::json!({
+            "state":"external_payment_required", "operation_id":record.binding.id,
+            "rail":"lightning", "payment_origin":"external",
+            "price_sats":record.binding.price_sats,
+            "network":crate::content_lightning::rental_network_name(&signed.currency()),
+            "invoice":bolt11, "expires_at":expiry,
+        }))
+    }
+}
+
 #[cfg(test)]
 mod native_checkout_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn saved_payment_journal_inspection_creates_no_operation_or_invoice() {
+        let data = tempfile::tempdir().unwrap();
+        let operation = uuid::Uuid::new_v4().to_string();
+        assert!(
+            crate::content_onchain::Journal::read_existing(data.path(), &operation)
+                .unwrap()
+                .is_none()
+        );
+        assert!(crate::content_lightning::Journal::inspect(data.path())
+            .await
+            .unwrap()
+            .is_none());
+        assert_eq!(std::fs::read_dir(data.path()).unwrap().count(), 0);
+    }
     use std::{path::Path, sync::Arc};
 
     const PASSWORD: &str = "rental-fixture-password";
+
+    #[test]
+    fn external_receive_reopen_requires_two_unpaid_requests() {
+        use crate::content_lightning::{Binding, BuyerRecord, Phase as InvoicePhase, Status};
+        use crate::content_onchain::{ChainNetwork, Phase as ChainPhase, Quote, Record};
+        let binding = Binding {
+            id: uuid::Uuid::new_v4().to_string(),
+            buyer_did: crate::identity::did_key_from_pubkey_hex(&hex::encode([7; 32])).unwrap(),
+            seller_did: crate::identity::did_key_from_pubkey_hex(&hex::encode([8; 32])).unwrap(),
+            content_id: "registered_11111111-1111-4111-8111-111111111111".into(),
+            price_sats: 546,
+            rental: Some(crate::registered_rental_terms::RegisteredRentalTerms {
+                version: 1,
+                content_sha256: "a".repeat(64),
+                content_size: 10,
+                terms_sha256: "b".repeat(64),
+                viewing_seconds: 3600,
+            }),
+        };
+        let onion = format!("{}.onion", "a".repeat(56));
+        let lightning = BuyerRecord {
+            binding: binding.clone(),
+            seller_onion: onion.clone(),
+            external_exposure: true,
+            native_retired: false,
+            native_replacement: None,
+            native_dispatched: false,
+            native_result: None,
+            last: Some(Status {
+                binding: binding.clone(),
+                payment_hash: "c".repeat(64),
+                bolt11: Some("lnbcfixture".into()),
+                state: InvoicePhase::Issued,
+                can_switch_method: false,
+                source: None,
+            }),
+        };
+        let mut onchain = Record::new(binding.clone(), onion).unwrap();
+        onchain.quote = Some(Quote {
+            binding,
+            address: "bc1qexampleaddress".into(),
+            network: ChainNetwork::Mainnet,
+            source: crate::content_lightning::RetainedFile {
+                sha256: "a".repeat(64),
+                size: 10,
+                filename: "film.mp4".into(),
+                mime_type: "video/mp4".into(),
+            },
+        });
+        onchain.phase = ChainPhase::Quoted;
+        onchain.externally_exposed = true;
+        assert!(saved_external_lightning_is_unpaid(&lightning));
+        assert!(saved_external_onchain_is_unpaid(&onchain));
+        assert!(parallel_unpaid_external_receipts(
+            &lightning, false, &onchain
+        ));
+        assert!(!parallel_unpaid_external_receipts(
+            &lightning, true, &onchain
+        ));
+        let mut sent = lightning.clone();
+        sent.native_dispatched = true;
+        assert!(!saved_external_lightning_is_unpaid(&sent));
+        assert!(!parallel_unpaid_external_receipts(&sent, false, &onchain));
+        let mut unknown = lightning.clone();
+        unknown.native_result = Some("unknown".into());
+        assert!(!saved_external_lightning_is_unpaid(&unknown));
+        let mut settled = lightning.clone();
+        settled.last.as_mut().unwrap().state = InvoicePhase::Settled;
+        assert!(!saved_external_lightning_is_unpaid(&settled));
+        assert!(!parallel_unpaid_external_receipts(
+            &settled, false, &onchain
+        ));
+        onchain.settled = true;
+        assert!(!saved_external_onchain_is_unpaid(&onchain));
+        assert!(!parallel_unpaid_external_receipts(
+            &lightning, false, &onchain
+        ));
+    }
 
     async fn checkout_handler(
         root: &Path,
@@ -438,6 +1004,43 @@ mod native_checkout_tests {
     }
 }
 impl RpcHandler {
+    pub(super) async fn ensure_cashu_allows_rental_switch(
+        &self,
+        buyer: &str,
+        seller: &str,
+        content: &str,
+        publication: &crate::native_rental_checkout::Publication,
+        renewal: Option<&super::rental_renewal::VerifiedExpiredRental>,
+    ) -> Result<()> {
+        let Some(journal) = Journal::inspect(&self.config.data_dir).await? else {
+            return Ok(());
+        };
+        for record in journal.find_buyers(buyer, seller, content).await? {
+            if record.phase == crate::content_purchase::BuyerPhase::Cancelled {
+                continue;
+            }
+            let verified_expired = renewal.is_some_and(|proof| {
+                proof.matches(
+                    "cashu",
+                    &record.contract.id,
+                    buyer,
+                    seller,
+                    content,
+                    publication,
+                ) && matches!(
+                    record.phase,
+                    crate::content_purchase::BuyerPhase::ReceiptSaved
+                        | crate::content_purchase::BuyerPhase::Delivered
+                ) && record.receipt().is_some()
+            });
+            anyhow::ensure!(
+                verified_expired,
+                "Recover or cancel original ecash rental before choosing another method"
+            );
+        }
+        Ok(())
+    }
+
     pub(super) async fn handle_native_rental_checkout(
         &self,
         input: Option<serde_json::Value>,
@@ -445,14 +1048,44 @@ impl RpcHandler {
         let value = input.context("Missing signed rental checkout")?;
         let params: RentalParams = serde_json::from_value(value.clone())?;
         anyhow::ensure!(
+            params.external_token.is_none()
+                || params.payment_method.as_deref() == Some("external-cashu"),
+            "External token is only accepted for external ecash checkout"
+        );
+        anyhow::ensure!(
             params.publication.is_some(),
             "Signed rental publication required"
         );
-        if params.payment_method.as_deref() == Some("lightning") {
+        if matches!(
+            params.payment_method.as_deref(),
+            Some("onchain" | "external-onchain")
+        ) {
+            let publication = params.publication.unwrap();
+            let selected = publication.selection("onchain")?;
             anyhow::ensure!(
-                !params.renew_expired,
-                "Recover the original Lightning rental; renewal is not offered"
+                selected.seller_did == params.seller_did
+                    && selected.content_id == params.content_id
+                    && selected.sha256 == params.expected_sha256
+                    && selected.price_sats == params.expected_price_sats
+                    && selected.viewing_seconds == params.expected_viewing_seconds,
+                "Signed rental selection changed"
             );
+            return self
+                .handle_native_onchain_checkout(
+                    publication,
+                    params.payment_method.as_deref() == Some("external-onchain"),
+                    params.renew_expired,
+                    params.fee_limit_sats,
+                    params.max_wallet_debit,
+                    params.consent,
+                    params.renewal_from_operation_id,
+                )
+                .await;
+        }
+        if matches!(
+            params.payment_method.as_deref(),
+            Some("lightning" | "external-lightning")
+        ) {
             let publication = params.publication.unwrap();
             let selected = publication.selection("lightning")?;
             anyhow::ensure!(
@@ -466,11 +1099,18 @@ impl RpcHandler {
             return self
                 .handle_native_lightning_checkout(
                     publication,
-                    params
-                        .fee_limit_sats
-                        .context("Choose an explicit routing fee limit")?,
+                    params.renew_expired,
+                    params.payment_method.as_deref() == Some("external-lightning"),
+                    if params.payment_method.as_deref() == Some("external-lightning") {
+                        0
+                    } else {
+                        params
+                            .fee_limit_sats
+                            .context("Choose an explicit routing fee limit")?
+                    },
                     params.max_wallet_debit,
                     params.consent,
+                    params.renewal_from_operation_id,
                 )
                 .await;
         }
@@ -478,7 +1118,7 @@ impl RpcHandler {
             params
                 .payment_method
                 .as_deref()
-                .is_none_or(|method| method == "cashu")
+                .is_none_or(|method| matches!(method, "cashu" | "external-cashu"))
                 && params.fee_limit_sats.is_none(),
             "Not offered"
         );
@@ -491,6 +1131,11 @@ impl RpcHandler {
     ) -> Result<serde_json::Value> {
         let params: RentalParams =
             serde_json::from_value(input.context("Missing rental purchase terms")?)?;
+        let external = params.payment_method.as_deref() == Some("external-cashu");
+        anyhow::ensure!(
+            external || params.external_token.is_none(),
+            "External funding method changed"
+        );
         anyhow::ensure!(
             params.content_id.starts_with("registered_")
                 && params.expected_price_sats > 0
@@ -546,17 +1191,43 @@ impl RpcHandler {
             &params.content_id,
         )
         .await?;
-        self.ensure_onchain_allows_other_rail(&buyer, transport.seller_did(), &params.content_id)
+        let publication = expected
+            .publication
+            .as_ref()
+            .context("Signed rental publication required")?;
+        let renewal = self
+            .verify_cross_rail_renewal(
+                publication,
+                &buyer,
+                transport.seller_did(),
+                &params.content_id,
+                "cashu",
+                params.renew_expired,
+                params.renewal_from_operation_id.as_deref(),
+            )
             .await?;
-        self.ensure_invoice_allows_other_rail(&buyer, transport.seller_did(), &params.content_id)
-            .await?;
+        self.ensure_onchain_allows_rental_switch(
+            &buyer,
+            transport.seller_did(),
+            &params.content_id,
+            publication,
+            renewal.as_ref(),
+        )?;
+        self.ensure_invoice_allows_rental_switch(
+            &buyer,
+            transport.seller_did(),
+            &params.content_id,
+            publication,
+            renewal.as_ref(),
+        )
+        .await?;
         let (state, _) = self.state_manager.get_snapshot().await;
         let data = self.config.data_dir.clone();
         tokio::task::spawn_blocking(move || {
             crate::container::registration_pin::installed_context(&data, &identity, &state)
         })
         .await??;
-        if params.renew_expired {
+        if params.renew_expired && renewal.is_none() {
             let journal = Journal::open(&self.config.data_dir).await?;
             let matching = journal
                 .find_buyers(&buyer, transport.seller_did(), &params.content_id)
@@ -596,18 +1267,38 @@ impl RpcHandler {
                     .await?;
             }
         }
-        match caller::purchase_bound(
-            &self.config.data_dir,
-            &buyer,
-            &params.content_id,
-            None,
-            params.max_wallet_debit,
-            params.consent.as_ref(),
-            &transport,
-            Some(&expected),
-        )
-        .await?
-        {
+        let result = if external {
+            crate::content_purchase_external::purchase(
+                &self.config.data_dir,
+                &buyer,
+                &expected,
+                params.external_token.as_deref(),
+                params.max_wallet_debit,
+                params.consent.as_ref(),
+                &transport,
+            )
+            .await?
+        } else {
+            caller::purchase_bound(
+                &self.config.data_dir,
+                &buyer,
+                &params.content_id,
+                None,
+                params.max_wallet_debit,
+                params.consent.as_ref(),
+                &transport,
+                Some(&expected),
+            )
+            .await?
+        };
+        match result {
+            ReadyPurchase::ExternalTokenRequired {
+                network,
+                mint_url,
+                seller_net_sats,
+            } => Ok(serde_json::json!({
+                "state":"external_token_required", "rail":"cashu", "payment_origin":"external",
+                "network":network, "mint_url":mint_url, "seller_net_sats":seller_net_sats})),
             ReadyPurchase::Preparing {
                 completed_bytes,
                 total_bytes,
@@ -619,12 +1310,13 @@ impl RpcHandler {
                 gross_token_sats,
                 seller_net_sats,
                 wallet_debit_sats,
+                redemption_fee_sats,
                 expires_at,
                 network,
                 mint_url,
             } => Ok(serde_json::json!({
-                "state":"confirmation_required","operation_id":operation_id,"envelope_sha256":envelope_sha256,
-                "gross_token_sats":gross_token_sats,"seller_net_sats":seller_net_sats,"wallet_debit_sats":wallet_debit_sats,
+                "state":"confirmation_required","payment_origin":if external {"external"} else {"node"},"operation_id":operation_id,"envelope_sha256":envelope_sha256,
+                "gross_token_sats":gross_token_sats,"seller_net_sats":seller_net_sats,"wallet_debit_sats":wallet_debit_sats,"redemption_fee_sats":redemption_fee_sats,
                 "expires_at":expires_at,"seller_onion":onion,"network":network,"mint_url":mint_url})),
             ReadyPurchase::Entitlement { contract, .. } => Ok(
                 serde_json::json!({"state":"entitled","operation_id":contract.id,"seller_onion":onion}),

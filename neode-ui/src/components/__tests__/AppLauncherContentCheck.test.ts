@@ -69,11 +69,11 @@ describe('delayed launcher content-check ownership', () => {
     await nextTick()
     expect(read).not.toHaveBeenCalled()
     expect(iframe()).toBe(frame)
-    // The current check remains functional and retains its own handle.
+    // The current check must also avoid inspecting a cross-origin document.
     await vi.advanceTimersByTimeAsync(2000)
-    expect(read).toHaveBeenCalledTimes(1)
-    expect(document.querySelector('iframe')).toBeNull()
-    expect(document.body.textContent).toContain("Can't display in frame")
+    expect(read).not.toHaveBeenCalled()
+    expect(document.querySelector('iframe')).toBe(frame)
+    expect(document.body.textContent).not.toContain("Can't display in frame")
   })
 
   it.each(['replacement', 'reopen'] as const)('rejects queued checks before reading a %s frame', async action => {

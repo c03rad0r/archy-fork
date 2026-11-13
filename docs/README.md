@@ -1,95 +1,55 @@
 # Archipelago documentation
 
-Start here. This index groups the docs by what you're trying to do. The
-authoritative behaviour is always the code in `core/`; where a doc and the code
-disagree, the code wins and the doc is a bug.
+Start with the smallest set for your task. This index distinguishes current
+entry points from proposals and dated evidence. Code and the root
+[`AGENTS.md`](../AGENTS.md) govern actual behavior and authority; a dated plan,
+passing test or historical node receipt does not certify a newer build.
 
-## Getting started
+## New developer path
 
-- [User Walkthrough](user-walkthrough.md) — setting up and using a node, from hardware to daily use
-- [Talking to your node](COMMANDS.md) — the conversational command surface
-- [Seed Verification](SEED-VERIFICATION.md) — independently verify your 24-word backup
-- [Troubleshooting](troubleshooting.md) — common problems and how to resolve them
-- [OpenWrt Gateway Setup](openwrt-gateway-setup.md) — pairing an OpenWrt router and provisioning TollGate pay-as-you-go WiFi
-- [Gamepad / Controller Navigation](GAMEPAD-NAV.md) — driving the UI from a controller
-- [Pine voice commands](pine-voice-commands.md) — the voice-satellite phrase surface
+1. [Project README](../README.md) — what ships and which installer and update
+   releases are published.
+2. [Contribution guide](../CONTRIBUTING.md) and [developer guide](developer-guide.md)
+   — canonical ngit workflow, source map and safe local checks.
+3. [OS architecture](architecture.md) ([visual HTML guide](architecture.html))
+   — browser, backend, rootless apps, data, trust and protected host maintenance.
+4. [Release & Testing](../Release%20%26%20Testing/README.md) — current scope,
+   evidence levels and open acceptance gates.
 
-## Architecture
+## Work by area
 
-- [Architecture](architecture.md) — the system at a glance
-- [Multi-Node Architecture](multi-node-architecture.md) — how nodes relate across a fleet
-- [API Reference](api-reference.md) — the JSON-RPC surface
+| Area | Read first | Then, if relevant |
+| --- | --- | --- |
+| Backend/API | [Developer guide](developer-guide.md) | [RPC overview](api-reference.md), [container lifecycle](container-lifecycle.md) |
+| Frontend | [Developer guide](developer-guide.md) | [Gamepad navigation](GAMEPAD-NAV.md), [TV input](tv-input-iframe-apps.md) |
+| App packaging | [App developer guide](app-developer-guide.md) | [Manifest spec](app-manifest-spec.md), [Quadlet compilation](quadlet-compilation.md), [app secrets](secrets.md), [catalog distribution](registry-manifest-design.md) |
+| Installer and updates | [Image recipe](../image-recipe/README.md) | [OS updates](os-updates.md), [protected executor contract](OS-OTA-CONTRACT-20261103.md), [system-level OTA design](system-level-ota-design.md) |
+| Network and fleet | [Multi-node architecture](multi-node-architecture.md) | [Peering trust](peering-trust-model.md), [external access and websites](external-access-and-websites.md), [OpenWrt setup](openwrt-gateway-setup.md) |
+| Security | [Security policy](../SECURITY.md) | [2.1 beta audit matrix](security/2.1-beta-audit-acceptance-matrix.md), [Bitcoin RPC exposure](security/BITCOIN-RPC-PROXY-EXPOSURE.md), [PSBT signing](security/PSBT-SIGNING-ARCHITECTURE.md) |
+| Release operations | [Release & Testing](../Release%20%26%20Testing/README.md) | [Candidate catalog qualification](candidate-catalog-qualification.md), [target-specific OS manifests](target-specific-release-manifests.md) |
 
-## Contributing to Archipelago itself
+The API overview is hand-maintained. Verify exact method behavior in
+`core/archipelago/src/api/rpc/` and its tests. App and OS changes require their
+separate acceptance contracts; do not treat a generic build or UI mock as an
+installed-node pass.
 
-- [Developer Guide](developer-guide.md) — building the workspace, the frontend, and an ISO
-- [Contributor guide (`CLAUDE.md`)](../CLAUDE.md) — invariants, build/verify, the production test gate
-- [Bulletproof containers](bulletproof-containers.md) — why the reconciler is level-triggered
-- [Release signing runbook](workstream-b-signing-runbook.md) — the ceremony and key handling
-- [1.8.0 Release Hardening Plan](1.8.0-RELEASE-HARDENING-PLAN.md) — the release-blocking checklist
-- [Third-party license audit](LICENSE-COMPLIANCE-AUDIT.md) — dependency licensing posture
-- [Demo build info](demo-build-info.md) — operating the public demo sandbox
+## Users and operators
 
-## App development
+- [User walkthrough](user-walkthrough.md) and [troubleshooting](troubleshooting.md).
+- [Seed verification](SEED-VERIFICATION.md) and [talking to your node](COMMANDS.md).
+- [Pine voice commands](pine-voice-commands.md) and
+  [Companion pairing QR](companion-pairing-qr.md).
 
-- [App Developer Guide](app-developer-guide.md) — build and package a containerized app
-- [App Manifest Specification](app-manifest-spec.md) — the manifest schema, field by field
-- [Manifest → Quadlet unit](quadlet-compilation.md) — how a manifest compiles to a systemd-owned container unit
-- [Container lifecycle](container-lifecycle.md) — the reconciler state machine: install/adopt/start/stop/self-heal
-- [App secrets](secrets.md) — declaring, generating and injecting per-install credentials
-- [Registry-Distributed Manifests](registry-manifest-design.md) — how manifests reach nodes via the signed catalog
-- [Decentralized Marketplace Protocol](marketplace-protocol.md) — publishing apps via an external registry
-- [Open AI compute market over FIPS (proposal)](fips-compute-market-proposal.md) — selling local, LAN and resold AI over FIPS; discovery, settlement, jobs, roadmap
-- [Bitcoin RPC Relay](bitcoin-rpc-relay.md) — letting an external wallet reach the node's Bitcoin RPC
-- [Companion Pairing QR](companion-pairing-qr.md) — the pairing handoff contract
-- [TV input inside iframe apps](tv-input-iframe-apps.md) — keyboard/gamepad routing into embedded apps
+## Dated designs and evidence
 
+The [public roadmap](ROADMAP.md) records direction, not an active release
+checklist. [`TODO.md`](TODO.md) holds unscoped follow-ups; the current
+release plan and failure gates are in [Release & Testing](../Release%20%26%20Testing/README.md).
 
-## Design docs
-
-These record why a thing is built the way it is. They are design records, not
-step-by-step guides, and some predate the current implementation.
-
-- [Registry-Distributed Manifests](registry-manifest-design.md)
-- [DHT Distribution](dht-distribution-design.md)
-- [Bitcoin Multi-Version](bitcoin-multi-version-design.md)
-- [Dual Ecash](dual-ecash-design.md)
-- [Hardware Signer](hardware-signer-design.md)
-- [Manifest Hooks](manifest-hooks-design.md)
-- [Peering & Federation Trust](peering-trust-model.md) — naming/semantics of trust levels vs discovery (#134)
-- [kdump + rasdaemon Troubleshooting](kdump-rasdaemon-design.md) — post-mortem and hardware-error capture on nodes (#144)
-- [System-Level OTA](system-level-ota-design.md) — how host-level packages/config reach already-deployed nodes
-- [Meshroller Integration](meshroller-integration-design.md)
-- [Nostr Git Source Hosting](nostr-git-source-hosting.md)
-- [Nostr Identity Import](nostr-identity-import-plan.md) · [Nostr Signer Login (research)](nostr-signer-login-research.md)
-- [Streaming Ecash (phase 4)](phase4-streaming-ecash-plan.md)
-- [App Packaging Migration](APP-PACKAGING-MIGRATION-PLAN.md)
-
-## Decisions (ADRs)
-
-- [ADR-001: Podman over Docker](adr/001-podman-over-docker.md)
-- [ADR-002: DID Key Method for Node Identity](adr/002-did-key-method.md)
-- [ADR-003: Nostr Relays for Discovery](adr/003-nostr-for-discovery.md)
-- [ADR-004: Tor Hidden Services for Peer Communication](adr/004-tor-for-peer-communication.md)
-- [ADR-005: ChaCha20-Poly1305 for Backup Encryption](adr/005-chacha20-backup-encryption.md)
-- [ADR-006: Nostr Relays for Marketplace Discovery](adr/006-nostr-marketplace-discovery.md)
-- [ADR-007: DID-Based Federation Trust](adr/007-did-federation-trust.md)
-- [ADR-008: Dual Key Strategy (Ed25519 + Secp256k1)](adr/008-dual-key-strategy.md)
-- [ADR-009: Manifest-Level Container Security](adr/009-manifest-container-security.md)
-- [ADR-011: DWN Deprioritization](adr/011-dwn-deprioritization.md)
-
-There is no ADR-010 — the number was never issued, so the gap is not a missing
-file.
-
-## Security
-
-- [Security Policy](../SECURITY.md) — how to report a vulnerability
-- [PSBT Signing Architecture](security/PSBT-SIGNING-ARCHITECTURE.md)
-- [Bitcoin RPC Proxy Exposure](security/BITCOIN-RPC-PROXY-EXPOSURE.md)
-- [Entropy Enforcement (KEY-05)](security/KEY-05-ENTROPY-ENFORCEMENT.md)
-
-## Roadmap & history
-
-- [Roadmap](ROADMAP.md) — where the project is going
-- [TODO](TODO.md) — working backlog of unscoped forward-looking items
-- [archive/](archive/README.md) — superseded design and status documents, kept for provenance
+Other design documents in `docs/` describe proposed or historical behavior.
+Read their date and status before using them. The [`adr/`](adr/) directory
+records design decisions; [`archive/`](archive/README.md) and Git history retain
+superseded material. Dated release acceptance and incident records remain
+version-specific evidence, not instructions to rerun their old actions. Old
+deployment runbooks and completed checklists removed from the active tree are
+available in Git history.

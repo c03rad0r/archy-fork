@@ -2,6 +2,65 @@
 use super::*;
 use serde_json::{json, Value};
 
+#[tokio::test]
+async fn security_identity_app_nostr_consent_needs_session_and_origin_not_another_password() {
+    let (handler, dir) = tests_support::test_rpc_handler().await;
+    handler.auth_manager.complete_onboarding().await.unwrap();
+    let manager = crate::identity_manager::IdentityManager::new(dir.path())
+        .await
+        .unwrap();
+    let identity = manager
+        .create(
+            "App login".into(),
+            crate::identity_manager::IdentityPurpose::Personal,
+        )
+        .await
+        .unwrap();
+    let token = handler.session_store.create().await;
+    let csrf = derive_csrf_token(&token).await.unwrap();
+    let params = json!({"id":identity.id,"event":{"kind":27235,"created_at":chrono::Utc::now().timestamp(),"tags":[["u","http://node.example:7778/api/auth/nostr/session"],["method","POST"]],"content":""}});
+    for (session, proof, origin) in [
+        (None, None, Some("http://node.example")),
+        (Some(token.as_str()), None, Some("http://node.example")),
+        (
+            Some(token.as_str()),
+            Some(csrf.as_str()),
+            Some("http://node.example:7778"),
+        ),
+        (
+            Some(token.as_str()),
+            Some(csrf.as_str()),
+            Some("https://attacker.example"),
+        ),
+    ] {
+        let (_, body) = call(
+            &handler,
+            "identity.nostr-sign",
+            params.clone(),
+            session,
+            proof,
+            origin,
+        )
+        .await;
+        assert!(body["result"].is_null(), "{body}");
+    }
+    let (_, body) = call(
+        &handler,
+        "identity.nostr-sign",
+        params,
+        Some(&token),
+        Some(&csrf),
+        Some("http://node.example"),
+    )
+    .await;
+    assert!(body["error"].is_null(), "{body}");
+    let signed: nostr_sdk::Event = serde_json::from_value(body["result"].clone()).unwrap();
+    signed.verify().unwrap();
+    assert_eq!(Some(signed.pubkey.to_hex()), identity.nostr_pubkey);
+    assert!(reauth::protected("identity.export-keys", false));
+    assert!(reauth::protected("lnd.payinvoice", true));
+}
+
 async fn call(
     handler: &Arc<RpcHandler>,
     method: &str,
@@ -297,4 +356,253 @@ async fn security_identity_unauthenticated_telemetry_is_bounded_at_rpc_and_store
         handler.handle(request).await.unwrap().status(),
         StatusCode::PAYLOAD_TOO_LARGE
     );
+}
+
+#[tokio::test]
+async fn app_login_proof_is_dashboard_bound_and_never_signs_caller_messages() {
+    let (handler, dir) = tests_support::test_rpc_handler().await;
+    handler.auth_manager.complete_onboarding().await.unwrap();
+    let manager = crate::identity_manager::IdentityManager::new(dir.path())
+        .await
+        .unwrap();
+    let identity = manager
+        .create(
+            "App profile".into(),
+            crate::identity_manager::IdentityPurpose::Personal,
+        )
+        .await
+        .unwrap();
+    let token = handler.session_store.create().await;
+    let csrf = derive_csrf_token(&token).await.unwrap();
+    let params = json!({"id":identity.id,"app_id":"indeedhub"});
+    for (session, proof, origin) in [
+        (None, None, Some("http://node.example")),
+        (Some(token.as_str()), None, Some("http://node.example")),
+        (Some(token.as_str()), Some(csrf.as_str()), None),
+        (
+            Some(token.as_str()),
+            Some(csrf.as_str()),
+            Some("http://node.example:3333"),
+        ),
+        (
+            Some(token.as_str()),
+            Some(csrf.as_str()),
+            Some("https://attacker.example"),
+        ),
+    ] {
+        let (_, body) = call(
+            &handler,
+            "identity.app-login",
+            params.clone(),
+            session,
+            proof,
+            origin,
+        )
+        .await;
+        assert!(body["result"].is_null(), "{body}");
+    }
+    let (_, body) = call(
+        &handler,
+        "identity.app-login",
+        params.clone(),
+        Some(&token),
+        Some(&csrf),
+        Some("http://node.example"),
+    )
+    .await;
+    let result = &body["result"];
+    let challenge = result["challenge"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{body}"));
+    let timestamp: i64 = challenge
+        .strip_prefix("archipelago-identity:")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((chrono::Utc::now().timestamp_millis() - timestamp).abs() < 5000);
+    assert!(manager
+        .verify(
+            &identity.did,
+            challenge.as_bytes(),
+            result["signature"].as_str().unwrap()
+        )
+        .await
+        .unwrap());
+    for bad in [
+        json!({"id":identity.id,"app_id":"indeedhub","message":"pay arbitrary recipient"}),
+        json!({"id":identity.id,"app_id":"other-app"}),
+        json!({"id":"../node_key","app_id":"indeedhub"}),
+    ] {
+        let (_, body) = call(
+            &handler,
+            "identity.app-login",
+            bad,
+            Some(&token),
+            Some(&csrf),
+            Some("http://node.example"),
+        )
+        .await;
+        assert!(body["result"].is_null(), "{body}");
+    }
+    let (mut state, _) = handler.state_manager.get_snapshot().await;
+    state.server_info.pubkey = identity.pubkey_hex;
+    handler.state_manager.update_data(state).await;
+    let (_, body) = call(
+        &handler,
+        "identity.app-login",
+        params,
+        Some(&token),
+        Some(&csrf),
+        Some("http://node.example"),
+    )
+    .await;
+    assert!(body["result"].is_null(), "{body}");
+    assert!(reauth::protected("identity.sign", false));
+    assert!(!reauth::protected("identity.nostr-sign", false));
+}
+
+#[tokio::test]
+async fn security_identity_app_http_auth_binds_installed_app_session_without_generic_authority() {
+    let (handler, dir) = tests_support::test_rpc_handler().await;
+    handler.auth_manager.complete_onboarding().await.unwrap();
+    let manager = crate::identity_manager::IdentityManager::new(dir.path())
+        .await
+        .unwrap();
+    let identity = manager
+        .create(
+            "App session profile".into(),
+            crate::identity_manager::IdentityPurpose::Personal,
+        )
+        .await
+        .unwrap();
+    let pubkey = identity
+        .nostr_pubkey
+        .clone()
+        .expect("new profile Nostr key");
+    let (mut state, _) = handler.state_manager.get_snapshot().await;
+    let package: crate::data_model::PackageDataEntry = serde_json::from_value(json!({
+        "state":"running","static-files":{"license":"","instructions":"","icon":""},
+        "manifest":{"id":"indeedhub","title":"IndeeHub","version":"fixture","description":{"short":"","long":""},"release-notes":"","license":"","wrapper-repo":"","upstream-repo":"","support-site":"","marketing-site":""},
+        "installed":{"current-dependents":{},"current-dependencies":{},"interface-addresses":{"main":{"tor-address":format!("{}.onion", "a".repeat(56)),"lan-address":"http://localhost:7778"}},"status":"running"}
+    })).unwrap();
+    state.package_data.insert("indeedhub".into(), package);
+    handler.state_manager.update_data(state).await;
+    let token = handler.session_store.create().await;
+    let csrf = derive_csrf_token(&token).await.unwrap();
+    let params = json!({"id":identity.id,"app_id":"indeedhub","event":{"kind":27235,"created_at":chrono::Utc::now().timestamp(),"tags":[["u","http://node.example:7778/api/auth/nostr/session"],["method","POST"]],"content":"","pubkey":pubkey}});
+    for (session, proof, origin) in [
+        (None, None, Some("http://node.example")),
+        (Some(token.as_str()), None, Some("http://node.example")),
+        (Some(token.as_str()), Some(csrf.as_str()), None),
+        (
+            Some(token.as_str()),
+            Some(csrf.as_str()),
+            Some("http://node.example:7778"),
+        ),
+        (
+            Some(token.as_str()),
+            Some(csrf.as_str()),
+            Some("https://attacker.example"),
+        ),
+    ] {
+        let (_, body) = call(
+            &handler,
+            "identity.app-http-auth",
+            params.clone(),
+            session,
+            proof,
+            origin,
+        )
+        .await;
+        assert!(body["result"].is_null(), "{body}");
+    }
+    let (_, body) = call(
+        &handler,
+        "identity.app-http-auth",
+        params.clone(),
+        Some(&token),
+        Some(&csrf),
+        Some("http://node.example"),
+    )
+    .await;
+    assert!(body["error"].is_null(), "{body}");
+    let signed: nostr_sdk::Event = serde_json::from_value(body["result"].clone()).unwrap();
+    signed.verify().unwrap();
+    assert_eq!(signed.pubkey.to_hex(), pubkey);
+    for (host, allowed) in [("a".repeat(56), true), ("b".repeat(56), false)] {
+        let mut tor = params.clone();
+        tor["event"]["tags"][0][1] = json!(format!("http://{host}.onion/api/auth/nostr/session"));
+        let (_, result) = call(
+            &handler,
+            "identity.app-http-auth",
+            tor,
+            Some(&token),
+            Some(&csrf),
+            Some("http://node.example"),
+        )
+        .await;
+        assert_eq!(result["error"].is_null(), allowed, "{result}");
+    }
+    assert!(handler
+        .dispatch(
+            "identity.app-http-auth",
+            Some(params.clone()),
+            &Some(token.clone())
+        )
+        .await
+        .is_err());
+    for change in 0..5 {
+        let mut bad = params.clone();
+        match change {
+            0 => bad["app_id"] = json!("other"),
+            1 => bad["event"]["pubkey"] = json!("00".repeat(32)),
+            2 => {
+                bad["event"]["tags"][0][1] =
+                    json!("http://node.example:7777/api/auth/nostr/session")
+            }
+            3 => bad["event"]["sig"] = json!("supplied"),
+            _ => bad["event_hash"] = json!("00".repeat(32)),
+        };
+        let (_, body) = call(
+            &handler,
+            "identity.app-http-auth",
+            bad,
+            Some(&token),
+            Some(&csrf),
+            Some("http://node.example"),
+        )
+        .await;
+        assert!(body["result"].is_null(), "{body}");
+    }
+    let (mut state, _) = handler.state_manager.get_snapshot().await;
+    state.package_data.get_mut("indeedhub").unwrap().state =
+        crate::data_model::PackageState::Stopped;
+    handler.state_manager.update_data(state).await;
+    let (_, body) = call(
+        &handler,
+        "identity.app-http-auth",
+        params.clone(),
+        Some(&token),
+        Some(&csrf),
+        Some("http://node.example"),
+    )
+    .await;
+    assert!(body["result"].is_null(), "{body}");
+    let (mut state, _) = handler.state_manager.get_snapshot().await;
+    state.package_data.get_mut("indeedhub").unwrap().state =
+        crate::data_model::PackageState::Running;
+    state.server_info.pubkey = identity.pubkey_hex;
+    handler.state_manager.update_data(state).await;
+    let (_, body) = call(
+        &handler,
+        "identity.app-http-auth",
+        params,
+        Some(&token),
+        Some(&csrf),
+        Some("http://node.example"),
+    )
+    .await;
+    assert!(body["result"].is_null(), "{body}");
+    assert!(!reauth::protected("identity.nostr-sign", false));
+    assert!(reauth::protected("identity.sign", false));
 }

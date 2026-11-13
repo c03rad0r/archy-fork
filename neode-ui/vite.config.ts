@@ -8,6 +8,22 @@ import { nativeAIUIStyles, filterNativePrecache } from './vite-aiui-native'
 export default defineConfig({
   plugins: [
     vue(),
+    {
+      name: 'archy-build-profile',
+      apply: 'build',
+      generateBundle() {
+        this.emitFile({
+          type: 'asset',
+          fileName: 'ARCHY-BUILD-PROFILE.json',
+          source: JSON.stringify({
+            schema: 1,
+            builder: 'vite-dashboard',
+            demo: process.env.VITE_DEMO === '1',
+            source_revision: process.env.ARCHY_SOURCE_REVISION || null,
+          }),
+        })
+      },
+    },
     nativeAIUIStyles(),
     VitePWA({
       registerType: 'autoUpdate',
