@@ -1,5 +1,15 @@
 # Changelog
 
+## v2.1.3-beta (2026-11-13)
+
+- Correct first-generation application upgrades with authenticated historical recovery files, bounded retry storage, and disk-space checks before archive expansion.
+- Preserve legacy generated web routing during adoption and retain recovery markers safely when system and data directories use separate filesystems.
+- Require historical recovery assets to be publicly verified before the corrected update can be advertised to supported older installations.
+- Retain the approved beta dashboard, app launch and signer UX, and Companion Bump28; wallets, payment records, app data and existing installation choices remain protected.
+- Correct the generic installer archive root-directory permissions for the separately qualified ISO; new first-install account and Wi-Fi setup remains deferred.
+
+Source and isolated checks do not establish installed acceptance. Public feed promotion requires the signed production artifact, supported legacy-node upgrade and preservation checks; ISO acceptance remains separate.
+
 ## v2.1.0-beta.2 (2026-11-10)
 
 - Let already-running maintenance helpers finish before a signed application upgrade, including helpers queued during legacy startup.
