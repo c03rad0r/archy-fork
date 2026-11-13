@@ -63,7 +63,7 @@
       <div v-if="catalogError" class="p-3 rounded-lg border border-red-400/20 bg-red-500/10 text-red-200/85 text-sm">
         {{ catalogError }}
       </div>
-      <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+      <div class="peer-file-grid grid grid-cols-2 lg:grid-cols-3 gap-4">
         <div
           v-for="item in catalogItems"
           :key="item.id"
@@ -2242,15 +2242,24 @@ defineExpose({ loadCatalog })
 <style scoped>
 @media (max-width: 920px) {
   .peer-files-identity { gap: 8px; }
-  .peer-files-connections { width: 100px; }
+  .peer-files-connections { width: auto; align-self: center; }
   .peer-files-connections .mode-switcher-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     width: 100%;
     min-width: 0;
-    padding-inline: 8px;
-    white-space: normal;
+    min-height: 32px;
+    padding: 4px 10px;
+    white-space: nowrap;
     line-height: 1.2;
     font-size: 12px;
   }
+}
+@media (max-width: 767px) {
+  .peer-file-grid { gap: 0.75rem; }
+  .peer-file-grid > .glass-card { min-width: 0; }
+  .peer-file-grid > .glass-card > .mt-auto { flex-wrap: wrap; gap: 0.5rem; padding: 0.75rem; }
 }
 </style>
 

@@ -116,3 +116,31 @@ it('loads paid files once when returning directly to the selected paid tab', asy
   wrapper.unmount()
   routeFixture.query = {}
 })
+
+it('filters purchased files by category using the shared file icons', async () => {
+  routeFixture.query = { tab: 'paid', category: 'all' }
+  vi.mocked(rpcClient.federationListNodes).mockResolvedValue({ nodes: [] })
+  const items = [
+    { filename: 'photo.jpg', mime_type: 'image/jpeg' },
+    { filename: 'movie.mp4', mime_type: 'video/mp4' },
+    { filename: 'song.mp3', mime_type: 'audio/mpeg' },
+  ].map((item, index) => ({ ...item, onion: 'fixture', content_id: String(index), size_bytes: 1024, paid_sats: 2, purchased_at: '' }))
+  vi.mocked(rpcClient.call).mockImplementation((async request => ({ items: request.method === 'content.owned-list' ? items : [] })) as typeof rpcClient.call)
+  const wrapper = mount(Cloud, { global: { plugins: [createPinia()] } })
+  await flushPromises()
+  const select = async (label: string) => { await wrapper.findAll('button').find(button => button.text() === label)!.trigger('click') }
+  await select('Photos & Video')
+  expect(wrapper.text()).toContain('photo.jpg')
+  expect(wrapper.text()).toContain('movie.mp4')
+  expect(wrapper.text()).not.toContain('song.mp3')
+  expect(wrapper.text()).not.toMatch(/[🎬🖼🎵📄]/u)
+  await select('Music')
+  expect(wrapper.text()).toContain('song.mp3')
+  expect(wrapper.text()).not.toContain('photo.jpg')
+  await select('Documents')
+  expect(wrapper.text()).toContain('No purchased files in this category.')
+  await select('All')
+  expect(wrapper.text()).toContain('movie.mp4')
+  wrapper.unmount()
+  routeFixture.query = {}
+})

@@ -122,13 +122,28 @@ app.config.errorHandler = (err, _instance, info) => recordError('Vue Error', err
 function syncViewportHeightVar() {
   try {
     const height = window.visualViewport?.height ?? window.innerHeight
+    const top = window.visualViewport?.offsetTop ?? 0
     document.documentElement.style.setProperty('--visual-viewport-height', `${height}px`)
+    document.documentElement.style.setProperty('--visual-viewport-top', `${top}px`)
+    document.documentElement.style.setProperty('--visual-viewport-bottom', `${Math.max(0, window.innerHeight - top - height)}px`)
   } catch { /* non-browser environment */ }
 }
 syncViewportHeightVar()
 window.addEventListener('resize', syncViewportHeightVar)
 window.addEventListener('orientationchange', syncViewportHeightVar)
 window.visualViewport?.addEventListener('resize', syncViewportHeightVar)
+window.visualViewport?.addEventListener('scroll', syncViewportHeightVar)
+// Re-entry/BFCache and route-driven layout changes need a measurement too;
+// some mobile browsers finish updating their viewport on the next frame.
+function refreshVisibleViewport() {
+  syncViewportHeightVar()
+  requestAnimationFrame(syncViewportHeightVar)
+}
+window.addEventListener('pageshow', refreshVisibleViewport)
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') refreshVisibleViewport()
+})
+router.afterEach(refreshVisibleViewport)
 
 // After a frontend deploy the browser's cached index.html still points at the
 // OLD hashed chunks (e.g. AppSession-Cq93o4ao.js), which 404 — Vite then throws

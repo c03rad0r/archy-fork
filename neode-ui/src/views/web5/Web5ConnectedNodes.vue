@@ -7,37 +7,36 @@
     </div>
 
     <!-- Tabs: Trusted | Observers | Requests -->
-    <div class="connected-node-tabs mb-4 shrink-0" data-no-parent-swipe aria-label="Connected nodes sections">
+    <div class="mode-switcher connected-node-tabs mb-4 shrink-0" data-no-parent-swipe aria-label="Connected nodes sections">
       <button
         type="button"
         @click="nodesContainerTab = 'trusted'"
-        class="connected-node-tab"
-        :class="{ 'connected-node-tab-active': nodesContainerTab === 'trusted' }"
+        class="mode-switcher-btn connected-node-tab"
+        :class="{ 'mode-switcher-btn-active': nodesContainerTab === 'trusted' }"
         :aria-pressed="nodesContainerTab === 'trusted'"
       >
         {{ t('web5.trusted') }}
-        <span v-if="peers.length > 0" class="ml-1.5 text-xs text-white/50">({{ peers.length }})</span>
+        <span v-if="peers.length > 0" class="connected-node-count">{{ peers.length }}</span>
       </button>
       <button
         type="button"
         @click="nodesContainerTab = 'observers'"
-        class="connected-node-tab"
-        :class="{ 'connected-node-tab-active': nodesContainerTab === 'observers' }"
+        class="mode-switcher-btn connected-node-tab"
+        :class="{ 'mode-switcher-btn-active': nodesContainerTab === 'observers' }"
         :aria-pressed="nodesContainerTab === 'observers'"
       >
         {{ t('web5.observers') }}
-        <span v-if="observers.length > 0" class="ml-1.5 text-xs text-white/50">({{ observers.length }})</span>
+        <span v-if="observers.length > 0" class="connected-node-count">{{ observers.length }}</span>
       </button>
       <button
         type="button"
         @click="switchToRequestsTab"
-        class="connected-node-tab flex items-center justify-center gap-1.5"
-        :class="{ 'connected-node-tab-active': nodesContainerTab === 'requests' }"
+        class="mode-switcher-btn connected-node-tab"
+        :class="{ 'mode-switcher-btn-active': nodesContainerTab === 'requests' }"
         :aria-pressed="nodesContainerTab === 'requests'"
       >
         {{ t('web5.requests') }}
-        <span v-if="requestCount > 0" class="ml-1.5 text-xs text-orange-400">({{ requestCount }})</span>
-        <span v-if="requestCount > 0" class="w-2 h-2 rounded-full bg-orange-500 animate-pulse"></span>
+        <span v-if="requestCount > 0" class="connected-node-count">{{ requestCount }}</span>
       </button>
     </div>
 
@@ -535,33 +534,35 @@ defineExpose({ loadPeers, loadReceivedMessages, loadConnectionRequests, peers, o
 
 <style scoped>
 .connected-node-tabs {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   width: 100%;
-  gap: 2px;
-  padding: 3px;
-  border: 1px solid rgba(247, 147, 26, 0.22);
-  border-radius: 0.5rem;
-  background: rgba(247, 147, 26, 0.08);
-  overflow-x: auto;
   overscroll-behavior-x: contain;
 }
 .connected-node-tab {
-  flex: 1 0 auto;
+  position: relative;
+  min-width: 0;
   min-height: 2.5rem;
   padding: 0.6rem 0.35rem;
-  border: 0;
-  border-radius: 0.375rem;
-  background: transparent;
-  color: rgba(255, 255, 255, 0.6);
   font-size: 0.8rem;
-  font-weight: 600;
   white-space: nowrap;
-  transition: background-color 0.15s ease, color 0.15s ease;
 }
-.connected-node-tab:hover { color: rgba(255, 255, 255, 0.9); }
-.connected-node-tab-active {
-  background: rgba(247, 147, 26, 0.25);
-  color: #ffd9a8;
+.connected-node-count {
+  position: absolute;
+  top: -0.25rem;
+  right: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1rem;
+  height: 1rem;
+  padding: 0 0.2rem;
+  border-radius: 999px;
+  background: #292929;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  color: rgba(255, 255, 255, 0.9);
+  font-size: 0.625rem;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
 }
-.connected-node-tab:focus-visible { outline: 2px solid #ffd9a8; outline-offset: -2px; }
 </style>

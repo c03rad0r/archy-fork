@@ -382,6 +382,6 @@ function getIconPath(iconName: string): string[] {
 .mobile-tab-controls a {
   touch-action: manipulation;
 }
-.settings-mobile-tabs { overflow-x: auto; justify-content: flex-start; scrollbar-width: none; }
-.settings-mobile-tabs a { flex: 0 0 auto; white-space: nowrap; }
+.settings-mobile-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.settings-mobile-tabs a { min-width: 0; width: 100%; justify-content: center; white-space: nowrap; }
 </style>

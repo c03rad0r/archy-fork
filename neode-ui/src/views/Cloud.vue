@@ -166,15 +166,20 @@
       <div v-else-if="paidItems.length === 0" class="glass-card p-8 text-center text-white/40 text-sm">
         Nothing purchased yet — files you buy from peers appear here and are saved into your folders automatically.
       </div>
+      <div v-else-if="filteredPaidItems.length === 0" class="glass-card p-8 text-center text-white/40 text-sm">No purchased files in this category.</div>
       <div v-else class="space-y-2">
         <div
-          v-for="it in paidItems"
+          v-for="it in filteredPaidItems"
           :key="it.onion + it.content_id"
           class="glass-card p-3 flex items-center gap-3 transition-colors"
           :class="paidItemViewer.opening.value === paidItemKey(it) ? 'cursor-default' : 'cursor-pointer hover:bg-white/5'"
           @click="paidItemViewer.opening.value === paidItemKey(it) ? null : viewPaidItem(it)"
         >
-          <span class="text-xl shrink-0">{{ it.mime_type.startsWith('image/') ? '🖼️' : it.mime_type.startsWith('video/') ? '🎬' : it.mime_type.startsWith('audio/') ? '🎵' : '📄' }}</span>
+          <span class="w-9 h-9 rounded-lg flex items-center justify-center shrink-0" :class="categoryMeta(categoryOf(it.mime_type || it.filename)).iconBg">
+            <svg class="w-5 h-5" :class="categoryMeta(categoryOf(it.mime_type || it.filename)).iconColor" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+              <path v-for="(path, index) in categoryMeta(categoryOf(it.mime_type || it.filename)).iconPaths" :key="index" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" :d="path" />
+            </svg>
+          </span>
           <div class="min-w-0 flex-1">
             <p class="text-sm text-white/90 truncate">{{ it.filename.split('/').pop() }}</p>
             <p class="text-[11px] text-white/40">
@@ -603,6 +608,9 @@ async function viewPaidItem(it: PaidItem) {
 watch(activeTab, (t) => { if (t === 'paid') void loadPaidItems() })
 
 const selectedCategory = ref<CategoryId>(cloudSelection(route.query).category as CategoryId)
+const filteredPaidItems = computed(() => paidItems.value.filter(item =>
+  selectedCategory.value === 'all' || categoryOf(item.mime_type || item.filename) === selectedCategory.value,
+))
 watch([() => route.query.tab, () => route.query.category], () => {
   if (route.name !== 'cloud') return
   const selection = cloudSelection(route.query)

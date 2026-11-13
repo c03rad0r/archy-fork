@@ -449,7 +449,7 @@ const backdropClasses = computed(() => {
 })
 
 const panelClasses = computed(() => {
-  const base = 'app-session-panel glass-card relative overflow-hidden'
+  const base = 'app-session-panel glass-card relative overflow-hidden' + (appId.value === 'botfights' ? '' : ' app-session-browser')
   if (inlinePanelMode.value) return `${base} app-session-inline`
   if (displayMode.value === 'fullscreen' && !isMobile.value) return `${base} app-session-fullscreen`
   return `${base} app-session-overlay`
@@ -833,7 +833,7 @@ onBeforeUnmount(() => {
   .app-session-backdrop-overlay {
     /* The browser's bottom chrome can shorten the visible viewport without
        moving fixed descendants. Anchor the whole session to that viewport. */
-    inset: 0 0 auto;
+    inset: var(--visual-viewport-top, 0px) 0 auto;
     height: var(--visual-viewport-height, 100dvh);
   }
   .app-session-root {
@@ -866,6 +866,19 @@ onBeforeUnmount(() => {
     height: calc(100dvh - var(--app-session-mobile-bar-height, 84px) - var(--safe-area-top, env(safe-area-inset-top, 0px)));
     height: calc(var(--visual-viewport-height, 100dvh) - var(--app-session-mobile-bar-height, 84px) - var(--safe-area-top, env(safe-area-inset-top, 0px)));
     padding-bottom: 0;
+  }
+  /* Let the actual toolbar (including safe-area padding) reserve its space.
+     A fixed 84px estimate clips content when the toolbar grows on phones. */
+  .app-session-browser .app-session-frame-safe {
+    flex: 1 1 0% !important;
+    height: auto;
+    min-height: 0;
+  }
+  .app-session-browser .app-session-mobile-bar {
+    position: relative;
+    left: auto;
+    right: auto;
+    bottom: auto;
   }
 }
 

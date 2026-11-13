@@ -190,6 +190,7 @@ async function logout() {
 
 <style scoped>
 .settings-search-target { scroll-margin-top: 5rem; }
+.settings-search-target.glass-card { margin-bottom: 1.5rem; }
 .settings-search-target:focus { outline: 1px solid rgba(251,146,60,.4); outline-offset: 4px; border-radius: 12px; }
 .feedback-overlay { position: fixed; inset: 0; z-index: 3000; display: grid; place-items: center; padding: max(12px, env(safe-area-inset-top, 0px)) max(12px, env(safe-area-inset-right, 0px)) max(12px, env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px)); background: rgba(0, 0, 0, .68); }
 .feedback-dialog-shell { position: relative; width: min(100%, 760px); height: min(100%, 840px); min-height: 0; }

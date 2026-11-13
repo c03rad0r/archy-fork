@@ -347,36 +347,35 @@ describe('FileBrowserClient', () => {
   })
 
   describe('getUsage', () => {
-    it('returns usage summary for root directory', async () => {
+    it('counts nested files without counting directory metadata as file bytes', async () => {
       setAuthenticated()
 
       const mockData = {
         items: [
-          { name: 'photos', path: '/photos', size: 0, modified: '2026-01-01', isDir: true, type: '', extension: '' },
+          { name: 'photos', path: '/photos', size: 4096, modified: '2026-01-01', isDir: true, type: '', extension: '' },
           { name: 'file1.txt', path: '/file1.txt', size: 500, modified: '2026-01-01', isDir: false, type: '', extension: 'txt' },
-          { name: 'file2.jpg', path: '/file2.jpg', size: 1500, modified: '2026-01-01', isDir: false, type: '', extension: 'jpg' },
+          { name: 'file2.jpg', path: '/photos/file2.jpg', size: 1500, modified: '2026-01-01', isDir: false, type: '', extension: 'jpg' },
         ],
         numDirs: 1,
         numFiles: 2,
         sorting: { by: 'name', asc: true },
       }
-      mockFetch.mockResolvedValueOnce(jsonResponse(mockData))
+      mockFetch.mockResolvedValueOnce(jsonResponse(mockData.items))
 
       const usage = await fileBrowserClient.getUsage()
 
       expect(usage.totalSize).toBe(2000)
       expect(usage.folderCount).toBe(1)
       expect(usage.fileCount).toBe(2)
+      expect(mockFetch.mock.calls[0]?.[0]).toContain('/api/resources/recursive/')
     })
 
-    it('returns zeros on failed request', async () => {
+    it('does not report an empty library when the request fails', async () => {
       setAuthenticated()
 
       mockFetch.mockResolvedValueOnce(jsonResponse(null, 500))
 
-      const usage = await fileBrowserClient.getUsage()
-
-      expect(usage).toEqual({ totalSize: 0, folderCount: 0, fileCount: 0 })
+      await expect(fileBrowserClient.getUsage()).rejects.toThrow('File storage usage is unavailable')
     })
   })
 
