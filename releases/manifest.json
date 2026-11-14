@@ -1,38 +1,36 @@
 {
+  "application_update": {
+    "mode": "signed-application-runtime",
+    "version": 2
+  },
   "changelog": [
-    "Add an owner terminal with xterm rendering, preserved scrollback, focused keyboard handling and Codex skills preinstalled; restrict it to the dashboard origin.",
-    "Prevent monitoring alerts from lingering after the condition recovers.",
-    "Show free disk capacity (\"X free / Y total\", TB-aware) from live data on Home, Monitoring and Server instead of a stale cached snapshot.",
-    "Allow explicit renewal of expired IndeeHub rentals, and keep the IndeeHub provider injection idempotent when the app already bundles it.",
-    "Make IndeeHub native login, registration and media registration reliable on managed stacks; route the IndeeHub catalog and free playback across nodes through FIPS.",
-    "Add a private phone setup goal, shared hardware listings, GrapheneOS Pixel artwork and Archipelago router NIP-99 listings.",
-    "Open the file-browser goal in the native Cloud view.",
-    "Keep isolated backend tests hermetic and add an ARM proposal test lane.",
-    "Lightning rental on IndeeHub is not accepted: BTCPay is unconfigured on the IndeeHub API.",
-    "Metered ecash playback and the Shorty signed-in operator acceptance are not yet verified.",
-    "Remaining items in the post-1.8.22 regression checklist stay open.",
-    "Pre-existing historical mirror drift between ngit and Gitea is inventoried, not resolved."
+    "Support signed application upgrades from historical ISO installations as well as nodes previously updated over the air.",
+    "Preserve the verified recovery layout when an older ISO omitted the bundled runtime directory; modified files and incomplete runtime bundles remain rejected.",
+    "Stop login startup checks when leaving the login screen, including requests that finish after navigation.",
+    "Restore missing release notes in Settings using the existing modal layout and styling.",
+    "Retain the approved dashboard and app UX and Companion Bump28, with identity, wallet, payment and app data preservation checks required before rollout."
   ],
   "components": [
     {
-      "current_version": "1.9.1-alpha",
-      "download_url": "https://source.archipelago-foundation.org/lfg2025/archy/releases/download/v1.9.1-alpha/archipelago",
+      "current_version": "2.1.22",
+      "download_url": "https://source.archipelago-foundation.org/lfg2025/archy/releases/download/v2.1.22/archipelago",
       "name": "archipelago",
-      "new_version": "1.9.1-alpha",
-      "sha256": "35f2ef259089bac2c8a9b9769ed228eacdcb7d95587ad9474596ec7ca7d0e235",
-      "size_bytes": 77367896
+      "new_version": "2.1.22",
+      "sha256": "17bb75426cecd91d7d4613681b8f648fa2865324a439d0c3e36e33e2b7cee80f",
+      "size_bytes": 80730088
     },
     {
-      "current_version": "1.9.1-alpha",
-      "download_url": "https://source.archipelago-foundation.org/lfg2025/archy/releases/download/v1.9.1-alpha/archipelago-frontend-1.9.1-alpha.tar.gz",
-      "name": "archipelago-frontend-1.9.1-alpha.tar.gz",
-      "new_version": "1.9.1-alpha",
-      "sha256": "d7c7de43245a4a7721f141516bf422fb6c741077d5f134304947d327a7b9f3a4",
-      "size_bytes": 107992893
+      "current_version": "2.1.22",
+      "download_url": "https://source.archipelago-foundation.org/lfg2025/archy/releases/download/v2.1.22/archipelago-frontend-2.1.22.tar.gz",
+      "name": "archipelago-frontend-2.1.22.tar.gz",
+      "new_version": "2.1.22",
+      "sha256": "28af5daf3dcea4956236091ee2590444206671c71c997960eea6f77dbab5ed7e",
+      "size_bytes": 127571961
     }
   ],
-  "release_date": "2026-10-10",
-  "signature": "073cad00a5a87201f868f3015c1c6e74c6b35f0172418e458248de9fe95efcbc06664c9707b77b30e1213a2628dcedc5a53f1fb23a1fcb59ed05ae03b05da501",
+  "release_date": "2026-11-13",
+  "signature": "a6954efaf3eda25c84a6b265c3aa0b5b87e535810f52138b8b702b92c77efa6987aaa4534ad54ee8b14163962a41bd61ebb0ac58b9b570cf9c7a2ab1a58b7000",
   "signed_by": "did:key:z6Mkfu5LT8d4DjETtrkATvHh9Dvcbnr7zBCUwfau8Sw7DLWT",
-  "version": "1.9.1-alpha"
+  "source_commit": "1c43d039ed3fbc993bc38ed193f77d469cc3a196",
+  "version": "2.1.22"
 }
