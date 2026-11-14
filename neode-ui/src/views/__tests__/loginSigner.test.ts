@@ -78,6 +78,7 @@ describe('Login with a signer', () => {
   it('preserves dashboard access and gives a persistent retry action when setup cannot set SSH password', async () => {
     rpc.call.mockImplementation(async (opts: { method: string }) => {
       if (opts.method === 'auth.isSetup') return false
+      if (opts.method === 'auth.isInstallerPasswordPending') return false
       if (opts.method === 'auth.setup') return { success: true, ssh_updated: false }
       return { message: 'pong' }
     })

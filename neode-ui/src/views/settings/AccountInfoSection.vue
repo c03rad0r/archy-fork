@@ -254,6 +254,20 @@ init()
               </button>
             </div>
             <div class="overflow-y-auto flex-1 min-h-0 space-y-6 pr-1">
+              <!-- v2.1.23 -->
+              <div>
+                <div class="flex items-center gap-2 mb-3">
+                  <span class="text-xs font-mono px-2 py-0.5 rounded bg-orange-500/20 text-orange-300">v2.1.23</span>
+                  <span class="text-xs text-white/40">November 14, 2026</span>
+                </div>
+                <div class="space-y-3 text-sm text-white/80 pl-3 border-l border-white/10">
+                  <p>Choose a personal username, hostname, password and optional Wi-Fi connection during a fresh ISO installation.</p>
+                  <p>Use the installer password for the first dashboard login after identity onboarding, with optional signer setup.</p>
+                  <p>Make seed confirmation accessible by keyboard and retain clear installer completion and failure screens.</p>
+                  <p>Preserve the corrected legacy updater, existing app and signer UX, and Companion Bump28.</p>
+                  <p>Build installer media with explicit permissions and retain the qualified FIPS networking package.</p>
+                </div>
+              </div>
               <!-- v2.1.22 -->
               <div>
                 <div class="flex items-center gap-2 mb-3">

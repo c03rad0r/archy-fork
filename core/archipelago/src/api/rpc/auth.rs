@@ -33,7 +33,21 @@ impl RpcHandler {
             .and_then(|v| v.as_str())
             .ok_or_else(|| anyhow::anyhow!("Missing password"))?;
 
-        let is_setup = self.auth_manager.is_setup().await?;
+        let mut is_setup = self.auth_manager.is_setup().await?;
+        if !is_setup && self.auth_manager.installer_password_pending() {
+            anyhow::ensure!(
+                crate::identity::fips_key_exists(&self.config.data_dir.join("identity")),
+                "Not supported: complete identity onboarding before login"
+            );
+            self.auth_manager.claim_installer_password(password).await?;
+            if let Err(error) =
+                super::seed_rpc::save_pending_seed_encrypted(&self.config.data_dir, password).await
+            {
+                tracing::warn!(%error, "installer seed backup could not be saved");
+            }
+            tracing::info!("installer dashboard account claimed");
+            is_setup = true;
+        }
         if !is_setup {
             // Dev BUILDS only: allow the default password so the UI can log
             // in without running setup. cfg-gated so no release binary can
@@ -227,6 +241,10 @@ impl RpcHandler {
         &self,
         params: Option<serde_json::Value>,
     ) -> Result<serde_json::Value> {
+        anyhow::ensure!(
+            !self.auth_manager.installer_password_pending(),
+            "Not supported: use the password chosen in the ISO installer to log in"
+        );
         // Prevent re-setup if already set up. Kept ahead of the gate so the
         // existing, more specific message survives for this common case.
         let is_setup = self.auth_manager.is_setup().await?;

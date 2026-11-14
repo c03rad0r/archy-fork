@@ -61,6 +61,15 @@ class ProvisionTests(unittest.TestCase):
         self.assertEqual(os.readlink(mask), '/operator/unit')
         self.assertFalse((self.root / 'etc/archipelago').exists())
 
+    def test_foreign_fips_policy_preserved(self):
+        policy = self.root / 'etc/fips/fips.nft'
+        policy.parent.mkdir(parents=True)
+        policy.write_text('operator policy\n')
+        with self.assertRaisesRegex(ValueError, 'different existing image asset preserved'):
+            p.provision(self.root, HERE)
+        self.assertEqual(policy.read_text(), 'operator policy\n')
+        self.assertFalse((self.root / 'etc/archipelago').exists())
+
     def test_keyring_escape_refused(self):
         keyring = self.root / 'usr/share/keyrings/debian-archive-keyring.gpg'
         keyring.unlink(); keyring.symlink_to('/etc/passwd')

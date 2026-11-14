@@ -146,6 +146,20 @@ use container::{
 use server::Server;
 
 fn main() -> Result<()> {
+    if std::env::args().nth(1).as_deref() == Some("stage-installer-password-v1") {
+        anyhow::ensure!(
+            std::env::args().count() == 3,
+            "expected target data directory"
+        );
+        use std::io::Read;
+        use zeroize::Zeroizing;
+        let mut password = Zeroizing::new(String::new());
+        std::io::stdin().read_to_string(&mut password)?;
+        anyhow::ensure!(password.ends_with('\n'), "password input incomplete");
+        password.pop();
+        return auth::AuthManager::new(std::env::args().nth(2).unwrap().into())
+            .stage_installer_password(&password);
+    }
     if std::env::args().nth(1).as_deref() == Some("migrate-login-v1") {
         return c01_supervisor::migrate_default_login();
     }
