@@ -100,6 +100,10 @@ def derive(original, old_version="0.4.1-1", new_version="0.4.1-1+archy.iso1"):
     control_names = [normalized(item.name) for item, _ in controls]
     if control_names.count("control") != 1 or control_names.count("conffiles") != 1:
         raise ValueError("unexpected control members")
+    if "md5sums" in control_names:
+        # Neither reviewed input contains this member. A future input with one
+        # needs a separate, explicit digest-entry transformation and review.
+        raise ValueError("md5sums requires a separately reviewed transformation")
     changed = {}
     updated_controls = []
     for item, content in controls:
@@ -173,18 +177,27 @@ def main():
         raise SystemExit("input SHA mismatch")
     if args.expected_input_sha256 not in REVIEWED_INPUTS:
         raise SystemExit("input SHA is not a reviewed FIPS package")
-    if args.output.exists() or args.receipt.exists():
-        raise SystemExit("refusing to overwrite output or receipt")
     output, receipt = derive(original, *REVIEWED_INPUTS[args.expected_input_sha256])
     args.output.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     args.receipt.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    args.output.write_bytes(output)
-    args.receipt.write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
-    os.chmod(args.output, 0o600)
-    os.chmod(args.receipt, 0o600)
-    with args.output.open("rb") as handle:
+    if any(directory.stat().st_mode & 0o077 for directory in
+           {args.output.parent, args.receipt.parent}):
+        raise SystemExit("private output directories must be mode 0700")
+    receipt_bytes = (json.dumps(receipt, indent=2, sort_keys=True) + "\n").encode()
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    output_fd = os.open(args.output, flags, 0o600)
+    try:
+        receipt_fd = os.open(args.receipt, flags, 0o600)
+    except BaseException:
+        os.close(output_fd)
+        raise
+    with os.fdopen(output_fd, "wb") as handle:
+        handle.write(output)
+        handle.flush()
         os.fsync(handle.fileno())
-    with args.receipt.open("rb") as handle:
+    with os.fdopen(receipt_fd, "wb") as handle:
+        handle.write(receipt_bytes)
+        handle.flush()
         os.fsync(handle.fileno())
     for directory in {args.output.parent, args.receipt.parent}:
         fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)

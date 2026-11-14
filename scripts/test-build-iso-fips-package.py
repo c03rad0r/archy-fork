@@ -3,8 +3,11 @@
 
 import importlib.util
 import io
+import hashlib
 from pathlib import Path
+import sys
 import tarfile
+import tempfile
 import unittest
 
 SOURCE = Path(__file__).with_name("build-iso-fips-package.py")
@@ -25,12 +28,14 @@ def tar(members):
     return buffer.getvalue()
 
 
-def fixture(*, version="0.4.1-1", nft=True, declared=True):
+def fixture(*, version="0.4.1-1", nft=True, declared=True, md5sums=False):
     controls = [
         ("control", f"Package: fips\nVersion: {version}\nArchitecture: amd64\n".encode()),
         ("conffiles", b"/etc/fips/hosts\n" + (b"/etc/fips/fips.nft\n" if declared else b"")),
         ("postinst", b"#!/bin/sh\nexit 0\n"),
     ]
+    if md5sums:
+        controls.append(("md5sums", b"deadbeef  etc/fips/fips.nft\n"))
     data = [("etc/fips/hosts", b"hosts\n")]
     if nft:
         data.append(("etc/fips/fips.nft", b"old nft\n"))
@@ -67,11 +72,36 @@ class DerivativeTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "package version"):
             module.derive(fixture(version="0.5.3"))
 
+    def test_unreviewed_md5sums_refused(self):
+        with self.assertRaisesRegex(ValueError, "md5sums"):
+            module.derive(fixture(md5sums=True))
+
     def test_reviewed_handoff_version(self):
         _, receipt = module.derive(
             fixture(version="0.5.3+archy.handoff1"),
             "0.5.3+archy.handoff1", "0.5.3+archy.handoff1.iso1")
         self.assertEqual(receipt["new_version"], "0.5.3+archy.handoff1.iso1")
+
+    def test_dangling_output_symlink_refused(self):
+        package = fixture()
+        digest = hashlib.sha256(package).hexdigest()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, output, receipt = root / "source.deb", root / "output.deb", root / "receipt.json"
+            source.write_bytes(package)
+            output.symlink_to(root / "missing")
+            old_argv = sys.argv
+            module.REVIEWED_INPUTS[digest] = ("0.4.1-1", "0.4.1-1+archy.iso1")
+            sys.argv = [str(SOURCE), "--input", str(source), "--expected-input-sha256", digest,
+                        "--output", str(output), "--receipt", str(receipt)]
+            try:
+                with self.assertRaises(FileExistsError):
+                    module.main()
+            finally:
+                sys.argv = old_argv
+                del module.REVIEWED_INPUTS[digest]
+            self.assertFalse((root / "missing").exists())
+            self.assertFalse(receipt.exists())
 
 
 if __name__ == "__main__":
