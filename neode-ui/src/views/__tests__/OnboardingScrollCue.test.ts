@@ -45,9 +45,9 @@ describe('OnboardingSeedGenerate scroll cue (UIFIX-03)', () => {
     Element.prototype.scrollIntoView = vi.fn()
   })
 
-  async function mountWithWords() {
+  async function mountWithWords(attachTo?: Element) {
     vi.mocked(rpcClient.call).mockResolvedValue({ words: WORDS })
-    const wrapper = mount(OnboardingSeedGenerate)
+    const wrapper = mount(OnboardingSeedGenerate, { attachTo })
     await flushPromises()
     await wrapper.vm.$nextTick()
     return wrapper
@@ -121,8 +121,10 @@ describe('OnboardingSeedGenerate scroll cue (UIFIX-03)', () => {
     expect(wrapper.text()).not.toContain('One more step below')
   })
 
-  it('activating the cue scrolls the tickbox into view and never touches confirmed', async () => {
-    const wrapper = await mountWithWords()
+  it('activating the cue focuses the tickbox without confirming the seed', async () => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const wrapper = await mountWithWords(host)
     const container = wrapper.get('.overflow-y-auto').element as HTMLElement
     const label = wrapper.get('label').element as HTMLElement
 
@@ -143,7 +145,10 @@ describe('OnboardingSeedGenerate scroll cue (UIFIX-03)', () => {
 
     expect(label.scrollIntoView).toHaveBeenCalledWith({ behavior: 'smooth', block: 'center' })
     const checkbox = wrapper.get('input[type="checkbox"]').element as HTMLInputElement
+    expect(document.activeElement).toBe(checkbox)
     expect(checkbox.checked).toBe(false)
+    wrapper.unmount()
+    host.remove()
   })
 
   it('never shows the cue while loading, regardless of overflow', async () => {

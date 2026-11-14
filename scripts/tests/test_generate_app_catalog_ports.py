@@ -1,5 +1,7 @@
 import importlib.util
+import json
 from pathlib import Path
+import re
 import unittest
 
 import yaml
@@ -18,6 +20,10 @@ class SecondaryHttpsUiPorts(unittest.TestCase):
         self.assertEqual(generator.manifest_secondary_https_ui_ports(pine), [10381])
         generated = (ROOT / "core/archipelago/src/fips/app_ports.rs").read_text()
         self.assertIn("    10380,\n    10381,\n", generated)
+        host_policy = json.loads((ROOT / "image-recipe/host-policy/app-ports.json").read_text())
+        self.assertEqual(host_policy, [int(port) for port in
+                         re.findall(r"^    (\d+),$", generated, re.M)])
+        self.assertIn(10381, host_policy)
 
     def test_secondary_port_needs_matching_https_ui_and_public_tcp_mapping(self):
         app = {

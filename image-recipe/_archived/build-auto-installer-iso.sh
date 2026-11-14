@@ -829,21 +829,47 @@ SYSTEMDSERVICE
     $CONTAINER_CMD rm archipelago-rootfs-tmp
     # Apply offline policy after all package/service build operations.
     POLICY_ROOT=$(mktemp -d "$WORK_DIR/policy-root.XXXXXX")
-    tar --numeric-owner -xf "$ROOTFS_TAR" -C "$POLICY_ROOT"
-    mkdir -p "$POLICY_ROOT/usr/lib/archipelago/host-policy"
-    cp -a "$INPUT_STAGE/source/image-recipe/host-policy/." "$POLICY_ROOT/usr/lib/archipelago/host-policy/"
-    python3 "$INPUT_STAGE/source/image-recipe/host-policy/provision.py" --root "$POLICY_ROOT"
-    chmod 755 "$POLICY_ROOT"
-    /usr/sbin/chroot "$POLICY_ROOT" /usr/sbin/runuser -u archipelago -- /bin/bash -c true
-    tar --numeric-owner -cf "$ROOTFS_TAR" -C "$POLICY_ROOT" .
-    rm -rf "$POLICY_ROOT"
-    
+    if [ "$EUID" -eq 0 ]; then
+        tar --numeric-owner -xf "$ROOTFS_TAR" -C "$POLICY_ROOT"
+        # mktemp creates the extraction directory as 0700. Tar exports that
+        # directory as /, so a nonroot service cannot execute /bin/bash.
+        chmod 755 "$POLICY_ROOT"
+        /usr/sbin/chroot "$POLICY_ROOT" /usr/sbin/runuser -u archipelago -- /bin/bash -c true
+        mkdir -p "$POLICY_ROOT/usr/lib/archipelago/host-policy"
+        cp -a "$INPUT_STAGE/source/image-recipe/host-policy/." "$POLICY_ROOT/usr/lib/archipelago/host-policy/"
+        python3 "$INPUT_STAGE/source/image-recipe/host-policy/provision.py" --root "$POLICY_ROOT"
+        tar --numeric-owner -cf "$ROOTFS_TAR" -C "$POLICY_ROOT" .
+        rm -rf "$POLICY_ROOT"
+    elif [ "$CONTAINER_CMD" = podman ]; then
+        # Extract and repack inside the rootless user namespace so tar retains
+        # root and service UIDs. Running only provision.py there would make the
+        # installed image's files belong to the build host's user instead.
+        $CONTAINER_CMD unshare bash -euo pipefail -c '
+            root=$1; archive=$2; policy=$3
+            tar --numeric-owner --same-owner -xf "$archive" -C "$root"
+            chmod 755 "$root"
+            test "$(stat -c %u "$root/etc")" = 0
+            test "$(stat -c %u "$root/home/archipelago")" = 1000
+            test "$(stat -c %a "$root")" = 755
+            /usr/sbin/chroot "$root" /usr/sbin/runuser -u archipelago -- /bin/bash -c true
+            mkdir -p "$root/usr/lib/archipelago/host-policy"
+            cp -a "$policy/." "$root/usr/lib/archipelago/host-policy/"
+            python3 "$policy/provision.py" --root "$root"
+            tar --numeric-owner -cf "$archive" -C "$root" .
+            rm -rf "$root"
+        ' _ "$POLICY_ROOT" "$ROOTFS_TAR" "$INPUT_STAGE/source/image-recipe/host-policy"
+    else
+        echo 'Offline image policy needs root or isolated rootless Podman' >&2
+        exit 1
+    fi
     sha256sum "$ROOTFS_TAR" | cut -d' ' -f1 > "$ROOTFS_DIGEST"
     echo "$RECIPE_HASH" > "$ROOTFS_STAMP"
     echo "✅ Root filesystem created: $(du -h "$ROOTFS_TAR" | cut -f1)"
 else
     echo "✅ Using cached root filesystem: $(du -h "$ROOTFS_TAR" | cut -f1)"
 fi
+# A service-user execution failure here would otherwise surface only after
+# the operator has partitioned and formatted the install target.
 if [ "$(tar --occurrence=1 -tvf "$ROOTFS_TAR" . | awk 'NR == 1 {print $1}')" != drwxr-xr-x ]; then
     echo 'Root filesystem archive root must be mode 0755' >&2
     exit 1
@@ -858,6 +884,12 @@ fi
 echo ""
 echo "Step 2: Building minimal installer environment via debootstrap..."
 
+# The release wrapper keeps receipts and input custody private with umask 077.
+# From this point the tree is public boot media; xorriso preserves its modes.
+# Without an explicit stage umask, /, live/, archipelago/ and generated boot
+# files become 0700/0600, so the unprivileged ISO smoke check cannot read them.
+# Rootfs extraction and private image policy work above retain their own modes.
+umask 022
 INSTALLER_ISO="$WORK_DIR/installer-iso"
 INSTALLER_SQUASHFS="$WORK_DIR/installer-squashfs"
 rm -rf "$INSTALLER_ISO" "$INSTALLER_SQUASHFS"
@@ -909,7 +941,7 @@ kmod,procps,iproute2,ca-certificates,gdisk,python3,\
 cryptsetup,cryptsetup-initramfs,parted,dosfstools,e2fsprogs,\
 ${KERNEL_INCLUDE}grub-efi-${DEB_ARCH},grub-efi-${DEB_ARCH}-signed,shim-signed,shim-helpers-${DEB_ARCH}-signed,sbsigntool,grub-pc-bin,\
 ifupdown,isc-dhcp-client,\
-wpasupplicant,wireless-regdb,iw,rfkill,\
+network-manager,wpasupplicant,wireless-regdb,iw,rfkill,\
 pciutils,usbutils,less,nano \
     trixie /installer http://snapshot.debian.org/archive/debian/20261109T224401Z/
 
@@ -955,6 +987,7 @@ echo "   [container] Configuring installer environment..."
 
 # Set hostname
 echo "archipelago-installer" > /installer/etc/hostname
+chroot /installer systemctl enable NetworkManager.service
 
 # The installer console uses physical autologin, never a shared root password.
 chroot /installer passwd --lock root
@@ -1187,16 +1220,7 @@ if [ -d "$WORK_DIR/grub-fonts" ]; then
     # Also copy unicode font for GRUB to load
     cp "$WORK_DIR/grub-fonts/dejavu_16.pf2" "$INSTALLER_ISO/boot/grub/font.pf2"
 fi
-# Copy GRUB background image (static asset or generate if missing)
-GRUB_BG="$SCRIPT_DIR/branding/grub-theme/background.png"
-if [ -f "$GRUB_BG" ]; then
-    cp "$GRUB_BG" "$THEME_DST/background.png"
-    echo "   Installed GRUB background"
-elif [ -f "$SCRIPT_DIR/branding/generate-grub-background.py" ]; then
-    echo "   Generating GRUB background..."
-    python3 "$SCRIPT_DIR/branding/generate-grub-background.py" "$THEME_DST/background.png" 2>/dev/null || \
-        echo "   WARNING: Could not generate GRUB background"
-fi
+# No bitmap backdrop: the theme uses its solid desktop color on all screens.
 
 echo "   Installer squashfs: $(du -h "$INSTALLER_ISO/live/filesystem.squashfs" | cut -f1)"
 echo "   Kernel: $(du -h "$INSTALLER_ISO/live/vmlinuz" | cut -f1)"
@@ -2248,7 +2272,7 @@ cat > "$ARCH_DIR/auto-install.sh" <<'INSTALLER_SCRIPT'
 # Automatically installs to internal disk (StartOS-like experience)
 #
 
-set -e
+set -eE
 
 # Log file — verbose command output goes here, TUI stays on console
 INSTALL_LOG="/tmp/archipelago-install.log"
@@ -2256,6 +2280,29 @@ INSTALL_LOG="/tmp/archipelago-install.log"
 # TUI functions (p, step, ok, etc.) print directly to console
 run() { "$@" >> "$INSTALL_LOG" 2>&1; }
 runq() { "$@" >>"$INSTALL_LOG" 2>&1 || true; }
+
+# The live login shell resumes when this script exits. Keep an installation
+# failure on a clear recovery screen and retain the command output on disk.
+installer_abort() {
+    local status="$1" line="$2" command="$3"
+    trap - ERR
+    set +e
+    printf '\n  Installation stopped (exit %s, line %s).\n' "$status" "$line"
+    printf '  Command: %s\n\n' "$command"
+    if [ -s "$INSTALL_LOG" ]; then
+        tail -n 30 "$INSTALL_LOG"
+    fi
+    if mountpoint -q /mnt/target && [ -d /mnt/target/var/log ] && [ -f "$INSTALL_LOG" ]; then
+        install -m 600 "$INSTALL_LOG" /mnt/target/var/log/archipelago-install.log
+        printf '\n  Full log saved on the installed disk.\n'
+    fi
+    printf '\n  Leave the installer USB inserted. Press Enter to restart it.\n'
+    read -r _ < /dev/tty
+    /sbin/reboot -f
+    printf '  Restart failed; hold the power button to turn off this machine.\n'
+    while :; do sleep 3600; done
+}
+trap 'installer_abort "$?" "$LINENO" "$BASH_COMMAND"' ERR
 
 # Detect architecture at install time
 case "$(uname -m)" in
@@ -2304,7 +2351,7 @@ typewrite() {
 
 # Phase display
 STEP=0
-TOTAL_STEPS=8
+TOTAL_STEPS=9
 step() {
     STEP=$((STEP + 1))
     echo ""
@@ -2387,6 +2434,14 @@ if [ ! -f "$ROOTFS_TAR" ]; then
     echo -e "${RED}❌ Root filesystem not found: $ROOTFS_TAR${NC}"
     exit 1
 fi
+
+OWNER_HELPER="$BOOT_MEDIA/archipelago/scripts/lib/installer-owner.sh"
+if [ ! -f "$OWNER_HELPER" ]; then
+    fail "Owner setup is missing from the installer media"
+    exit 1
+fi
+source "$OWNER_HELPER"
+installer_collect_owner || { fail "Owner setup was not completed"; exit 1; }
 
 # Find the boot USB device to exclude it
 BOOT_DEV=$(findmnt -n -o SOURCE "$BOOT_MEDIA" 2>/dev/null | sed 's/[0-9]*$//' | sed 's/p[0-9]*$//')
@@ -2503,7 +2558,14 @@ mount "$EFI_PART" /mnt/target/boot/efi
 
 step "Installing system"
 run tar -xf "$ROOTFS_TAR" -C /mnt/target
+# Tar may restore the archive's top-level mode onto the mounted root. Keep /
+# traversable for the fixed service account before any runuser handoff.
 run chmod 755 /mnt/target
+# The encrypted data mount covers /var/lib/archipelago. Preserve the signed
+# kernel package receipt from the rootfs before that mount hides it; the
+# installer and first boot both verify this exact receipt against the kernel.
+KERNEL_RECEIPT_STAGE=$(mktemp -d /tmp/archipelago-kernel-receipts.XXXXXX)
+run cp -a /mnt/target/var/lib/archipelago/kernel-security/. "$KERNEL_RECEIPT_STAGE/"
 
 # LUKS2 encryption for data partition
 step "Encrypting data partition"
@@ -2521,13 +2583,13 @@ mount --bind /dev /mnt/target/dev
 mount --bind /proc /mnt/target/proc
 mount --bind /sys /mnt/target/sys
 
-# Detect AES-NI support for cipher selection
+# AES-XTS is available with or without AES-NI. The old non-AES fallback
+# selected Adiantum, which this kernel does not support on some machines.
+LUKS_CIPHER="aes-xts-plain64"
 if grep -q aes /proc/cpuinfo 2>/dev/null; then
-    LUKS_CIPHER="aes-xts-plain64"
     echo "   AES-NI detected — using AES-256-XTS"
 else
-    LUKS_CIPHER="xchacha20,aes-adiantum-plain64"
-    echo "   No AES-NI — using ChaCha20-Adiantum"
+    echo "   No AES-NI — using AES-256-XTS in software"
 fi
 
 # Format LUKS2 partition with key file
@@ -2563,6 +2625,11 @@ if [ -f /mnt/target/etc/archipelago/nostr-relay-config.toml ]; then
   cp /mnt/target/etc/archipelago/nostr-relay-config.toml /mnt/target/var/lib/archipelago/nostr-relay/config.toml
 fi
 chown -R 1000:1000 /mnt/target/var/lib/archipelago
+run install -d -m 0700 -o root -g root /mnt/target/var/lib/archipelago/kernel-security
+run cp -a "$KERNEL_RECEIPT_STAGE/." /mnt/target/var/lib/archipelago/kernel-security/
+run chown -R root:root /mnt/target/var/lib/archipelago/kernel-security
+run chmod 0700 /mnt/target/var/lib/archipelago/kernel-security
+run rm -r "$KERNEL_RECEIPT_STAGE"
 
 echo "   ✅ Data partition encrypted with LUKS2 ($LUKS_CIPHER)"
 
@@ -2653,14 +2720,7 @@ UUID=$(blkid -s UUID -o value "$EFI_PART")   /boot/efi            vfat  umask=00
 /var/lib/archipelago/swapfile                none                 swap  sw,nofail  0  0
 EOF
 
-# Configure hostname
-echo "archipelago" > /mnt/target/etc/hostname
-cat > /mnt/target/etc/hosts <<EOF
-127.0.0.1   localhost
-127.0.1.1   archipelago
-::1         localhost ip6-localhost ip6-loopback
-EOF
-chmod 644 /mnt/target/etc/hosts
+# Hostname and human owner account were configured from the live installer form.
 
 # Pre-create container storage dirs (ReadWritePaths needs these to exist)
 mkdir -p /mnt/target/home/archipelago/.local/share/containers
@@ -2951,7 +3011,7 @@ if [ -t 0 ] && [ -z "$ARCHIPELAGO_WELCOMED" ]; then
     echo -e "  ${O}▄▀█ █▀▄ █▀▀ █ █ █ █▀█ █▀▀ █   ▄▀█ █▀▀ █▀█${N}"
     echo -e "  ${O}█▀█ █▀▄ █   █▀█ █ █▀▀ ██▀ █   █▀█ █ █ █ █${N}"
     echo -e "  ${O}▀ ▀ ▀ ▀ ▀▀▀ ▀ ▀ ▀ ▀   ▀▀▀ ▀▀▀ ▀ ▀ ▀▀▀ ▀▀▀${N}"
-    echo -e "                              ${OD}bitcoin node os${N}"
+    echo -e "  ${OD}bitcoin node os${N}"
     if [ -n "$IP" ]; then
         echo -e "  ${W}web ui    http://$IP${N}"
         # The mDNS name survives any DHCP change — it is the address to
@@ -2959,8 +3019,10 @@ if [ -t 0 ] && [ -z "$ARCHIPELAGO_WELCOMED" ]; then
         if systemctl is-active avahi-daemon >/dev/null 2>&1; then
             echo -e "  ${W}          http://$(hostname).local${N}"
         fi
-        echo -e "  ${W}ssh       archipelago@$IP${N}"
-        echo -e "  ${OD}create your password in the web UI before using password-based SSH${N}"
+        OWNER=$(cat /etc/archipelago/owner-account 2>/dev/null || true)
+        if [ -n "$OWNER" ]; then
+            echo -e "  ${OD}ssh       ${OWNER}@$IP (key only, after adding your key)${N}"
+        fi
     else
         echo -e "  ${OD}Waiting for network...${N}"
     fi
@@ -2974,7 +3036,7 @@ if [ -t 0 ] && [ -z "$ARCHIPELAGO_WELCOMED" ]; then
     if systemctl is-active archipelago-kiosk.service >/dev/null 2>&1; then
         echo -e "  ${OD}display   Kiosk active (Ctrl+Alt+F2 for terminal)${N}"
     else
-        echo -e "  ${OD}display   Console (Ctrl+Alt+F1 for kiosk)${N}"
+        echo -e "  ${OD}display   Console (kiosk is not running)${N}"
     fi
     echo ""
 fi
@@ -3271,12 +3333,17 @@ mount --bind /proc /mnt/target/proc
 mount --bind /sys /mnt/target/sys
 mount --bind /run /mnt/target/run
 
-# Retain the image's locked accounts. auth.setup assigns the owner's chosen
-# password; installation and later upgrades must never restore a shared one.
+installer_install_owner /mnt/target || { fail "Owner account setup failed"; exit 1; }
+
+# Retain the image's locked service/root accounts. The installer creates a
+# separate named human owner; no reusable image credential is unlocked here.
 if ! awk -F: '($1 == "archipelago" || $1 == "root") { seen++; if ($2 !~ /^[!*]/) bad=1 } END { exit (seen != 2 || bad) }' /mnt/target/etc/shadow; then
     fail "Fresh image contains an unexpected login credential; refusing installation"
 fi
-echo "   Password logins remain locked until owner setup"
+if ! awk -F: -v owner="$INSTALLER_OWNER_USER" '$1 == owner { seen++; if ($2 == "" || $2 ~ /^[!*]/) bad=1 } END { exit (seen != 1 || bad) }' /mnt/target/etc/shadow; then
+    fail "Owner login password was not installed; refusing installation"
+fi
+echo "   Service and root logins remain locked; the chosen owner account is ready"
 
 # Stage the authenticated signed UEFI chain after update-grub below. Never
 # purge shim or replace the firmware entry with a locally generated unsigned
@@ -3589,13 +3656,9 @@ cat > /mnt/target/etc/systemd/system/tmp.mount.d/override.conf <<'TMPSIZE'
 Options=mode=1777,strictatime,nosuid,nodev,size=75%,nr_inodes=1m
 TMPSIZE
 
-# Auto-login on tty1 — no password prompt on console
-mkdir -p /mnt/target/etc/systemd/system/getty@tty1.service.d
-cat > /mnt/target/etc/systemd/system/getty@tty1.service.d/autologin.conf <<'AUTOLOGIN'
-[Service]
-ExecStart=
-ExecStart=-/sbin/agetty --autologin archipelago --noclear %I $TERM
-AUTOLOGIN
+# A human console must ask for the owner account. The fixed service account
+# has no password and must never be selected by an agetty auto-login override.
+rm -f /mnt/target/etc/systemd/system/getty@tty1.service.d/autologin.conf
 chroot /mnt/target systemctl enable archipelago-diagnostics.service 2>/dev/null || true
 
 # Post-install smoke test — runs Phase 1 (install verification) only on first boot
@@ -3749,9 +3812,9 @@ p "${ORANGE_DIM}  After reboot, access from any device:${NC}"
 echo ""
 p "${ORANGE}  http://<this machine's IP>${NC}"
 echo ""
-p "${WHITE}  SSH       ssh archipelago@<IP>${NC}"
-p "${WHITE}  Web Login create your password on first visit${NC}"
-p "${WHITE}  SSH       use your chosen password after setup${NC}"
+p "${WHITE}  Console   $INSTALLER_OWNER_USER (the password you chose)${NC}"
+p "${WHITE}  Dashboard complete onboarding, then log in with the same password${NC}"
+p "${WHITE}  SSH       key-only after explicit key setup${NC}"
 echo ""
 hrule
 echo ""
@@ -3860,8 +3923,11 @@ if loadfont ($root)/boot/grub/font.pf2; then
     set gfxmode=auto
     set gfxpayload=keep
     insmod gfxterm
+    insmod gfxmenu
     insmod png
-    terminal_output gfxterm serial
+    # A serial output alongside gfxterm selects GRUB's plain text menu.
+    # Keep serial input for headless diagnostics, but render only to gfxterm.
+    terminal_output gfxterm
 else
     terminal_output console serial
 fi
@@ -3900,16 +3966,11 @@ GRUBCFG
 
 # Create ISOLINUX configuration (legacy BIOS boot)
 echo "   Writing ISOLINUX config..."
-# Copy background image for ISOLINUX graphical menu
-ISOLINUX_BG="$SCRIPT_DIR/branding/grub-theme/background.png"
-if [ -f "$ISOLINUX_BG" ]; then
-    cp "$ISOLINUX_BG" "$INSTALLER_ISO/isolinux/splash.png"
-fi
-
-# Copy vesamenu.c32 for graphical menu (with background support)
+# Copy vesamenu.c32 for the legacy BIOS menu.
 if [ -f "$WORK_DIR/vesamenu.c32" ]; then
     cp "$WORK_DIR/vesamenu.c32" "$INSTALLER_ISO/isolinux/vesamenu.c32"
 fi
+cp "$SCRIPT_DIR/branding/isolinux-background.png" "$INSTALLER_ISO/isolinux/background.png"
 
 cat > "$INSTALLER_ISO/isolinux/isolinux.cfg" <<'ISOCFG'
 UI vesamenu.c32
@@ -3917,21 +3978,20 @@ PROMPT 0
 TIMEOUT 0
 
 MENU TITLE
-MENU BACKGROUND splash.png
 MENU RESOLUTION 1024 768
-MENU VSHIFT 20
-MENU HSHIFT 6
-MENU WIDTH 68
-MENU MARGIN 2
+MENU BACKGROUND background.png
+MENU VSHIFT 22
+MENU HSHIFT 8
+MENU WIDTH 62
+MENU MARGIN 0
 MENU ROWS 5
-MENU TABMSG press tab to edit  |  archipelago.sh
-MENU COLOR screen      37;40   #00000000 #00000000 none
-MENU COLOR border      30;40   #00000000 #00000000 none
-MENU COLOR title       1;37;40 #80888888 #00000000 none
-MENU COLOR sel         7;37;40 #ffffffff #c0181818 std
-MENU COLOR unsel       37;40   #ffaaaaaa #00000000 none
-MENU COLOR hotkey      1;37;40 #fffb923c #00000000 none
-MENU COLOR hotsel      1;37;40 #fffb923c #c0181818 std
+MENU TABMSG arrows to select  |  enter to boot
+MENU COLOR border      37;40   #00000000 #00000000 none
+MENU COLOR title       1;37;40 #00000000 #00000000 none
+MENU COLOR sel         1;37;40 #fffb923c #ff202027 std
+MENU COLOR unsel       37;40   #ffb6b5b8 #00000000 std
+MENU COLOR hotkey      1;37;40 #fffb923c #00000000 std
+MENU COLOR hotsel      1;37;40 #fffb923c #ff202027 std
 MENU COLOR timeout_msg 37;40   #ff555555 #00000000 none
 MENU COLOR timeout     1;37;40 #fffb923c #00000000 none
 MENU COLOR tabmsg      37;40   #ff444444 #00000000 none
@@ -4011,6 +4071,18 @@ fi
 # EFI boot image — embedded inside ISO (same approach as the working main ISO)
 # The efi.img must be copied into the ISO directory in Step 2 artifact placement
 EFI_IMG="$INSTALLER_ISO/boot/grub/efi.img"
+
+# xorriso records the staged files' modes.  umask only controls newly created
+# files: cp also carries a private source's 0600/0700 mode into this public
+# tree.  Normalize the completed ISO tree, never the rootfs archive contents
+# or the private input/work trees.  Keep owner-executable scripts executable.
+normalize_public_iso_tree() {
+    local tree="$1"
+    find "$tree" -type d -exec chmod 0755 {} +
+    find "$tree" -type f -perm /u+x -exec chmod 0755 {} +
+    find "$tree" -type f ! -perm /u+x -exec chmod 0644 {} +
+}
+normalize_public_iso_tree "$INSTALLER_ISO"
 
 if [ ! -f "$EFI_IMG" ]; then
     echo "   WARNING: No EFI boot image — ISO will only support Legacy BIOS boot"

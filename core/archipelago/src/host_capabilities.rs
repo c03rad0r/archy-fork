@@ -553,7 +553,7 @@ pub(super) fn set_login_password(
     end: Duration,
 ) -> Result<Vec<u8>> {
     ensure!(now()? < end, "login password update expired");
-    let input = hash.input();
+    let input = hash.input()?;
     run_with_input(
         executable(Program::Chpasswd)?,
         vec!["--encrypted".into()],

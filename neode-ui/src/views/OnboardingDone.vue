@@ -15,7 +15,9 @@
 
         <!-- Description -->
         <p class="text-sm sm:text-base md:text-[20px] text-white/80 leading-relaxed max-w-[600px] mx-auto mb-6 sm:mb-8">
-          Your sovereign identity is ready. You can now log in and start your journey as a noderunner.
+          {{ installerPasswordPending === true
+            ? 'Your sovereign identity is ready. Log in with the password you chose during installation, then add a signer if you wish.'
+            : 'Your sovereign identity is ready. You can now log in and start your journey as a noderunner.' }}
         </p>
 
         <!-- Features Grid -->
@@ -51,14 +53,14 @@
           <span class="text-white/60">{{ fipsLabel }}</span>
         </div>
 
-        <!-- Set Password Button -->
-        <p class="text-xs text-white/50 mb-3">You'll create your node password next</p>
+        <!-- Installer password is claimed by the login that follows. -->
+        <p class="text-xs text-white/50 mb-3">{{ installerPasswordPending === true ? 'Use your installation password' : installerPasswordPending === false ? "You'll create your node password next" : 'Continue to your node' }}</p>
         <button
           ref="setPasswordButton"
           @click="goToLogin"
           class="path-action-button path-action-button--continue mx-auto"
         >
-          Set Password
+          {{ installerPasswordPending === true ? 'Log In' : installerPasswordPending === false ? 'Set Password' : 'Continue' }}
         </button>
       </div>
     </div>
@@ -72,6 +74,7 @@ import { rpcClient } from '@/api/rpc-client'
 import { playNavSound } from '@/composables/useNavSounds'
 
 const router = useRouter()
+const installerPasswordPending = ref<boolean | null>(null)
 const setPasswordButton = ref<HTMLButtonElement | null>(null)
 
 // FIPS auto-activates in a detached task after the seed is written, so it can
@@ -108,6 +111,9 @@ async function pollFips() {
 }
 
 onMounted(() => {
+  rpcClient.call<boolean>({ method: 'auth.isInstallerPasswordPending' })
+    .then((pending) => { installerPasswordPending.value = Boolean(pending) })
+    .catch(() => {})
   setTimeout(() => {
     setPasswordButton.value?.focus({ preventScroll: true })
   }, 500)

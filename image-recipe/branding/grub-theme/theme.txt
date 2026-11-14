@@ -1,52 +1,69 @@
-# Archipelago GRUB Theme
-# Dark background with Bitcoin orange accents
+# Match the installer console: left-aligned Archipelago mark and choices.
 
 title-text: ""
-desktop-color: "#0a0a0a"
-desktop-image: "background.png"
-desktop-image-scale-method: "stretch"
+desktop-color: "#0b0d12"
 
 + boot_menu {
-    left = 10%
-    top = 35%
-    width = 80%
-    height = 40%
-    item_font = "DejaVu Sans Bold 16"
-    item_color = "#aaaaaa"
-    selected_item_font = "DejaVu Sans Bold 16"
-    selected_item_color = "#f7931a"
-    item_height = 36
-    item_spacing = 8
-    item_padding = 16
+    left = 8%
+    top = 46%
+    width = 84%
+    height = 24%
+    item_font = "DejaVu Sans Mono Bold 16"
+    item_color = "#bbb5b0"
+    selected_item_font = "DejaVu Sans Mono Bold 16"
+    selected_item_color = "#fb923c"
+    item_height = 40
+    item_spacing = 10
+    item_padding = 0
     scrollbar = false
 }
 
 + label {
-    left = 10%
-    top = 18%
-    width = 80%
+    left = 8%
+    top = 17%
+    width = 84%
     font = "DejaVu Sans Mono Bold 24"
-    text = "a r c h i p e l a g o"
-    color = "#f7931a"
-    align = "center"
+    text = "▄▀█ █▀▄ █▀▀ █ █ █ █▀█ █▀▀ █   ▄▀█ █▀▀ █▀█"
+    color = "#fb923c"
+    align = "left"
 }
 
 + label {
-    left = 10%
-    top = 26%
-    width = 80%
-    font = "DejaVu Sans Bold 14"
-    text = "bitcoin node os"
-    color = "#888888"
-    align = "center"
+    left = 8%
+    top = 22%
+    width = 84%
+    font = "DejaVu Sans Mono Bold 24"
+    text = "█▀█ █▀▄ █   █▀█ █ █▀▀ ██▀ █   █▀█ █ █ █ █"
+    color = "#fb923c"
+    align = "left"
 }
 
 + label {
-    left = 10%
-    top = 90%
-    width = 80%
-    font = "DejaVu Sans Bold 12"
-    text = "press tab to edit  |  use arrow keys to select  |  enter to boot"
-    color = "#555555"
-    align = "center"
+    left = 8%
+    top = 27%
+    width = 84%
+    font = "DejaVu Sans Mono Bold 24"
+    text = "▀ ▀ ▀ ▀ ▀▀▀ ▀ ▀ ▀ ▀   ▀▀▀ ▀▀▀ ▀ ▀ ▀▀▀ ▀▀▀"
+    color = "#fb923c"
+    align = "left"
+}
+
++ label {
+    left = 8%
+    top = 35%
+    width = 84%
+    font = "DejaVu Sans Bold 16"
+    text = "YOUR NODE. YOUR KEYS. YOUR WAY."
+    color = "#b6b5b8"
+    align = "left"
+}
+
++ label {
+    left = 8%
+    top = 84%
+    width = 84%
+    font = "DejaVu Sans Mono Bold 12"
+    text = "arrow keys to select  ·  enter to boot"
+    color = "#777477"
+    align = "left"
 }

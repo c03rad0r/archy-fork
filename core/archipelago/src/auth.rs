@@ -126,6 +126,47 @@ impl AuthManager {
         Self { data_dir }
     }
 
+    /// Installer handoff: a verifier exists before the web account is claimed.
+    /// It never contains the password or grants a session on its own.
+    pub fn installer_password_pending(&self) -> bool {
+        self.data_dir.join("installer-password.json").is_file()
+    }
+
+    pub fn stage_installer_password(&self, password: &str) -> Result<()> {
+        anyhow::ensure!(
+            password.len() >= 12,
+            "Password must be at least 12 characters"
+        );
+        anyhow::ensure!(!self.data_dir.join("user.json").exists(), "Already set up");
+        let path = self.data_dir.join("installer-password.json");
+        let hash = argon2id_hash(password)?;
+        use std::io::Write;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(path)?;
+        file.write_all(hash.as_bytes())?;
+        file.sync_all()?;
+        Ok(())
+    }
+
+    pub async fn claim_installer_password(&self, password: &str) -> Result<()> {
+        anyhow::ensure!(
+            self.installer_password_pending(),
+            "Not supported: no installer password is pending"
+        );
+        let path = self.data_dir.join("installer-password.json");
+        let hash = fs::read_to_string(&path).await?;
+        anyhow::ensure!(argon2id_verify(password, &hash), "Password is incorrect");
+        self.setup_user(password).await?;
+        fs::remove_file(path).await?;
+        Ok(())
+    }
+
     pub async fn is_setup(&self) -> Result<bool> {
         let user_file = self.data_dir.join("user.json");
         Ok(user_file.exists())
@@ -561,8 +602,10 @@ pub(crate) async fn change_ssh_password(new_password: &str) -> Result<()> {
         !new_password.bytes().any(|b| matches!(b, 0 | b'\n' | b'\r')),
         "SSH passwords cannot contain line breaks or NUL"
     );
-    let ssh_user =
-        std::env::var("ARCHIPELAGO_SSH_USER").unwrap_or_else(|_| "archipelago".to_string());
+    let ssh_user = match std::env::var("ARCHIPELAGO_SSH_USER") {
+        Ok(user) => user,
+        Err(_) => crate::host_access::login::selected_login_account()?,
+    };
 
     // Generate crypt hash via openssl (SHA-512, compatible with /etc/shadow)
     // Use /usr/bin/openssl - systemd services often have minimal PATH
@@ -652,6 +695,29 @@ fn argon2id_verify(password: &str, hash: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn installer_password_claim_requires_the_chosen_password_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth = AuthManager::new(dir.path().into());
+        auth.stage_installer_password("Unique-Owner-123!").unwrap();
+        assert!(auth.installer_password_pending());
+        assert!(!auth.is_setup().await.unwrap());
+        assert!(auth
+            .claim_installer_password("wrong-password")
+            .await
+            .is_err());
+        assert!(!auth.is_setup().await.unwrap());
+        auth.claim_installer_password("Unique-Owner-123!")
+            .await
+            .unwrap();
+        assert!(!auth.installer_password_pending());
+        assert!(auth.verify_password("Unique-Owner-123!").await.unwrap());
+        assert!(auth
+            .claim_installer_password("Unique-Owner-123!")
+            .await
+            .is_err());
+    }
 
     /// An already-open descriptor must keep the complete old account after
     /// replacement. A truncate/write update would modify these same bytes,

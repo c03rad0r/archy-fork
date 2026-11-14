@@ -184,6 +184,7 @@
           <div v-if="isDemo" class="mb-4 p-3 bg-orange-500/15 border border-orange-400/30 rounded-lg text-orange-100 text-sm text-center">
             🎮 Demo mode — Password: <span class="font-mono font-semibold">{{ DEMO_PASSWORD }}</span>
           </div>
+          <p v-if="installerPasswordPending" class="mb-4 text-sm text-white/70 text-center">Log in with the password you chose during installation. You can add a signer next.</p>
 
           <!-- All auth inputs opt out of controller-nav's Enter→click-next-button
                pattern (data-controller-no-submit): they submit via their own Enter
@@ -310,6 +311,7 @@ const confirmPassword = ref('')
 const loading = ref(false)
 const error = ref<string | null>(null)
 const isSetup = ref(false)
+const installerPasswordPending = ref(false)
 const whooshAway = ref(false)
 const requiresTotp = ref(false)
 const totpCode = ref('')
@@ -471,7 +473,8 @@ onMounted(async () => {
   try {
     const result = await rpcClient.call<boolean>({ method: 'auth.isSetup', params: {}, timeout: 8000 })
     isSetup.value = Boolean(result)
-    isSetupMode.value = !isSetup.value
+    installerPasswordPending.value = !isSetup.value && Boolean(await rpcClient.call<boolean>({ method: 'auth.isInstallerPasswordPending', params: {}, timeout: 8000 }))
+    isSetupMode.value = !isSetup.value && !installerPasswordPending.value
   } catch {
     isSetup.value = true
     isSetupMode.value = false
@@ -499,7 +502,8 @@ async function retrySetupProbe() {
     try {
       const result = await rpcClient.call<boolean>({ method: 'auth.isSetup', params: {}, timeout: 8000 })
       isSetup.value = Boolean(result)
-      isSetupMode.value = !isSetup.value
+      installerPasswordPending.value = !isSetup.value && Boolean(await rpcClient.call<boolean>({ method: 'auth.isInstallerPasswordPending', params: {}, timeout: 8000 }))
+      isSetupMode.value = !isSetup.value && !installerPasswordPending.value
       if (isSetup.value) void probeSignerLogin()
       return
     } catch {
@@ -618,6 +622,15 @@ async function handleLogin() {
     } catch {
       error.value = 'Login succeeded but session could not be established. Try clearing cookies and refreshing.'
       store.logout()
+      return
+    }
+    if (installerPasswordPending.value) {
+      localStorage.setItem('neode_onboarding_complete', '1')
+      if (signerPortOk) {
+        connectingSigner.value = true
+        return
+      }
+      await finishConnectSigner()
       return
     }
     stopSynthwave()

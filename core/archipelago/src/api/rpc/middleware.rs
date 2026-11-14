@@ -19,6 +19,7 @@ pub(crate) const UNAUTHENTICATED_METHODS: &[&str] = &[
     "auth.login.signer.finish",
     "auth.isOnboardingComplete",
     "auth.isSetup",
+    "auth.isInstallerPasswordPending",
     "auth.setup",
     "auth.onboardingComplete",
     "health",

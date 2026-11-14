@@ -97,9 +97,11 @@
             <!-- Confirmation Checkbox -->
             <label ref="confirmLabel" class="flex items-center justify-center gap-3 mt-3 cursor-pointer select-none">
               <input
+                ref="confirmCheckbox"
                 v-model="confirmed"
                 type="checkbox"
-                class="w-5 h-5 rounded border-white/20 bg-black/40 accent-orange-400"
+                class="w-5 h-5 rounded border-white/20 bg-black/40 accent-orange-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-400 focus-visible:ring-offset-2 focus-visible:ring-offset-black"
+                @focus="scrollConfirmIntoView"
               />
               <span class="text-xs sm:text-sm text-white/80">I have written down these 24 words in a safe place</span>
             </label>
@@ -157,6 +159,7 @@ const words = ref<string[]>([])
 const scrollContainer = ref<HTMLElement | null>(null)
 const contentWrapper = ref<HTMLElement | null>(null)
 const confirmLabel = ref<HTMLElement | null>(null)
+const confirmCheckbox = ref<HTMLInputElement | null>(null)
 const showScrollCue = ref(false)
 let cueResizeObserver: ResizeObserver | null = null
 
@@ -182,9 +185,14 @@ function updateScrollCue() {
   showScrollCue.value = labelBottom > containerBottom
 }
 
-// Wayfinding only — this must never set `confirmed`, never focus/enable the
-// Continue button, and never call proceed().
+// The cue is a keyboard route to the checkbox when it is below the fold.
+// Focus alone never confirms the words or enables Continue.
 function revealConfirm() {
+  scrollConfirmIntoView()
+  confirmCheckbox.value?.focus({ preventScroll: true })
+}
+
+function scrollConfirmIntoView() {
   confirmLabel.value?.scrollIntoView({ behavior: 'smooth', block: 'center' })
 }
 

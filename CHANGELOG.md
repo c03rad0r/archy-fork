@@ -1,5 +1,15 @@
 # Changelog
 
+## v2.1.23 (2026-11-14)
+
+- Choose a personal username, hostname, password and optional Wi-Fi connection during a fresh ISO installation.
+- Use the installer password for the first dashboard login after identity onboarding, with optional signer setup.
+- Make seed confirmation accessible by keyboard and retain clear installer completion and failure screens.
+- Preserve the corrected legacy updater, existing app and signer UX, and Companion Bump28.
+- Build installer media with explicit permissions and retain the qualified FIPS networking package.
+
+Source qualification, signed artifacts and clean-install acceptance are required before publication.
+
 ## v2.1.22 (2026-11-13)
 
 - Support signed application upgrades from historical ISO installations as well as nodes previously updated over the air.

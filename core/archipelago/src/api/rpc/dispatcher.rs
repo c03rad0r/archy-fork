@@ -112,6 +112,7 @@ impl RpcHandler {
                     .await
             },
             "auth.isSetup" => self.handle_auth_is_setup().await,
+            "auth.isInstallerPasswordPending" => Ok(serde_json::json!(self.auth_manager.installer_password_pending())),
             "auth.setup" => self.handle_auth_setup(params).await,
             "auth.onboardingComplete" => self.handle_auth_onboarding_complete().await,
             "auth.isOnboardingComplete" => self.handle_auth_is_onboarding_complete().await,
