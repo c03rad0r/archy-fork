@@ -24,7 +24,7 @@ class DoctorOverlayTests(unittest.TestCase):
                      ROOT / 'image-recipe/configs/archipelago-npm-bridge.service',
                      ROOT / 'image-recipe/configs/archipelago-npm-bridge.timer']
             helpers = [ROOT / 'scripts' / name for name in
-                       ['dashboard-public-guard.py', 'npm-public-bridge.py', 'sync-npm-public-hosts.sh', 'filebrowser-credentials.py']]
+                       ['ota-crash-guard.sh', 'dashboard-public-guard.py', 'npm-public-bridge.py', 'sync-npm-public-hosts.sh', 'filebrowser-credentials.py']]
             for path in helpers:
                 shutil.copyfile(path, payload / path.name)
             for path in files:
@@ -43,6 +43,10 @@ class DoctorOverlayTests(unittest.TestCase):
                 self.assertEqual(installed.read_bytes(), path.read_bytes())
                 self.assertEqual(installed.stat().st_mode & 0o777, 0o755)
             self.assertTrue((units / 'timers.target.wants/archipelago-npm-bridge.timer').is_symlink())
+            (payload / 'ota-crash-guard.sh').unlink()
+            failed = subprocess.run(['bash', '-c', script], env={'BOOT_MEDIA': str(media), 'PATH': '/usr/bin:/bin'}, capture_output=True)
+            self.assertNotEqual(failed.returncode, 0, 'Missing crash guard must fail installation')
+            shutil.copyfile(ROOT / 'scripts/ota-crash-guard.sh', payload / 'ota-crash-guard.sh')
             (payload / 'filebrowser-credentials.py').unlink()
             failed = subprocess.run(['bash', '-c', script], env={'BOOT_MEDIA': str(media), 'PATH': '/usr/bin:/bin'}, capture_output=True)
             self.assertNotEqual(failed.returncode, 0, 'Missing credential provisioner must fail installation')
