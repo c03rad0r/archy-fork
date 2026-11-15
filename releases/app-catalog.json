@@ -2537,15 +2537,15 @@
         "app": {
           "container": {
             "data_uid": "472:472",
+            "generated_secrets": [
+              {
+                "kind": "hex32",
+                "name": "grafana-admin-password"
+              }
+            ],
             "image": "source.archipelago-foundation.org/lfg2025/grafana:10.2.0",
             "image_signature": "cosign://...",
             "pull_policy": "if-not-present",
-            "generated_secrets": [
-              {
-                "name": "grafana-admin-password",
-                "kind": "hex32"
-              }
-            ],
             "secret_env": [
               {
                 "key": "GF_SECURITY_ADMIN_PASSWORD",
@@ -4859,14 +4859,14 @@
       "manifest": {
         "app": {
           "container": {
-            "image": "source.archipelago-foundation.org/lfg2025/photoprism:240915",
-            "pull_policy": "if-not-present",
             "generated_secrets": [
               {
-                "name": "photoprism-admin-password",
-                "kind": "hex32"
+                "kind": "hex32",
+                "name": "photoprism-admin-password"
               }
             ],
+            "image": "source.archipelago-foundation.org/lfg2025/photoprism:240915",
+            "pull_policy": "if-not-present",
             "secret_env": [
               {
                 "key": "PHOTOPRISM_ADMIN_PASSWORD",
@@ -6100,7 +6100,7 @@
     "tag": "NOSTR IDENTITY // YOUR NODE"
   },
   "schema": 1,
-  "signature": "1befe88b57e8b73728ceab79ff1989091372a149ce47ff9c9a8555e7a8cd7f537971a11b78b7fc56fd6b3d88fab1aadea13cc66577f4e10aa782e1dab620da06",
+  "signature": "fb3e14f0ce8e20d3198839b5fddf24928e1cdc7d4c217540e21eed62096aae0f6321a5e804dfc5fe2a4eb73a7c1dde2d30c2f831cd6d5368064ef409dd5f490c",
   "signed_by": "did:key:z6Mkfu5LT8d4DjETtrkATvHh9Dvcbnr7zBCUwfau8Sw7DLWT",
   "storefront": {
     "popular": [
