@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "target_version": "2.1.23",
+  "supported": [
+    {
+      "version": "1.9.1-alpha",
+      "manifest_sha256": "19dfbac51a9f266aafa6342aa1df32fc6e48b5e35a7b332a253ae2edcb49dcad"
+    },
+    {
+      "version": "1.9.0-alpha",
+      "manifest_sha256": "d402e995aff6c372023841a4b141e74afc16f872a8e8277c02e631ca1c224b6b"
+    },
+    {
+      "version": "1.8.22-alpha",
+      "manifest_sha256": "c319d29c62a1fa448d99a2b44655f526afa10725277f679d8441ac241308a807"
+    },
+    {
+      "version": "1.8.21-alpha",
+      "manifest_sha256": "17efe3c386d013167df2ebfd7fdbc6790264ad1ac829ce79040b3f563b1395b3"
+    },
+    {
+      "version": "1.8.20-alpha",
+      "manifest_sha256": "7f974eecb97ef4e55c38fc4198f09fffa2f407cee7365b9dc76525754a86ef0b"
+    },
+    {
+      "version": "1.8.19-alpha",
+      "manifest_sha256": "dd01af49ed7e556a66b57fd6b1f325149ad36e5c93f78f6273052f3547f1ddae"
+    },
+    {
+      "version": "1.8.18-alpha",
+      "manifest_sha256": "5c5f46b1a45a9d468aca28da67672e5dea886512b5b4e7f6c92e6962a873214f"
+    },
+    {
+      "version": "1.8.17-alpha",
+      "manifest_sha256": "1f3ed6ec06ee57703f7b124567275c316488274f7a1f51f7b12024283029d410"
+    },
+    {
+      "version": "1.8.16-alpha",
+      "manifest_sha256": "4b573395621ad1bdfdc36389a919bef07c099d25d00e28f4b39e2cda997c9f5e"
+    },
+    {
+      "version": "1.8.15-alpha",
+      "manifest_sha256": "15d289de8e7c099b0a3f19326ce4ac13aee826243032a67bfb07355f40abd594"
+    },
+    {
+      "version": "1.8.14-alpha",
+      "manifest_sha256": "383cdd4f1dcadaf998a1c1a9b6c4c618c7f1868c83ffc93f1bb75977d6f5cd0c"
+    },
+    {
+      "version": "1.8.13-alpha",
+      "manifest_sha256": "5c20b37b637baae70bac1b9c6cfbcfd67a71eb257e56f5ed7cfeef6b6334a472"
+    }
+  ]
+}
