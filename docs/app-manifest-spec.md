@@ -192,6 +192,8 @@ Do not treat the guest gate as authorization for an application's internal API.
 
 ## Credentials
 
+Follow the app developer guide’s required [app/OS independence rule](app-developer-guide.md#app-and-os-independence-required-integration-rule), including its deployed-version compatibility and submission gates.
+
 Some apps hand the operator something to use elsewhere: an API key for an
 external client, a first login. Declare it and the dashboard shows it on the
 app's page through `package.credentials`, which requires the node session.
