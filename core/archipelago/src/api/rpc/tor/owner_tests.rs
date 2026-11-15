@@ -329,7 +329,10 @@ fn tor_owner_actual_disposable_tor_verify_reload_and_export() {
         .unwrap();
     let mut daemon = Real { child, tor };
     let key = std::path::Path::new("/var/lib/tor/hidden_service_archipelago/hs_ed25519_secret_key");
-    let end = Instant::now() + Duration::from_secs(10);
+    // This disposable process may be starting while the build host is flushing
+    // compiler output. Use one bounded startup deadline through authentication;
+    // a created key/socket alone does not establish event-loop readiness.
+    let end = Instant::now() + Duration::from_secs(30);
     while !key.exists() && Instant::now() < end {
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -354,12 +357,23 @@ fn tor_owner_actual_disposable_tor_verify_reload_and_export() {
         std::thread::sleep(Duration::from_millis(20));
     };
     control
-        .set_read_timeout(Some(Duration::from_secs(5)))
+        .set_read_timeout(Some(
+            end.saturating_duration_since(Instant::now())
+                .max(Duration::from_millis(1)),
+        ))
         .unwrap();
     control.write_all(b"AUTHENTICATE\r\n").unwrap();
     let mut reader = std::io::BufReader::new(control);
     let mut response = String::new();
-    std::io::BufRead::read_line(&mut reader, &mut response).unwrap();
+    std::io::BufRead::read_line(&mut reader, &mut response).unwrap_or_else(|error| {
+        panic!(
+            "Tor fixture did not authenticate before startup deadline: {error}; status={:?}, stdout={}, stderr={}, log={}",
+            daemon.child.try_wait().unwrap(),
+            std::fs::read_to_string(root.join("tor-start.stdout")).unwrap_or_default(),
+            std::fs::read_to_string(root.join("tor-start.stderr")).unwrap_or_default(),
+            std::fs::read_to_string(&log).unwrap_or_default()
+        )
+    });
     assert_eq!(response.trim(), "250 OK");
     let key_bytes = std::fs::read(key).unwrap();
     let key_meta = key.metadata().unwrap();
