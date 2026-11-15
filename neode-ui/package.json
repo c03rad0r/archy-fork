@@ -25,7 +25,7 @@
     "generate-welcome-speech": "node scripts/generate-welcome-speech.js",
     "prebuild:production": "npm run prebuild",
     "predev": "node scripts/prepare-native-aiui.mjs",
-    "pretest": "node scripts/prepare-native-aiui.mjs"
+    "pretest": "node scripts/prepare-native-aiui.mjs && node --test scripts/tests/*.node-test.mjs"
   },
   "dependencies": {
     "@noble/hashes": "2.2.0",

@@ -254,6 +254,21 @@ init()
               </button>
             </div>
             <div class="overflow-y-auto flex-1 min-h-0 space-y-6 pr-1">
+              <!-- v2.1.26 -->
+              <div>
+                <div class="flex items-center gap-2 mb-3">
+                  <span class="text-xs font-mono px-2 py-0.5 rounded bg-orange-500/20 text-orange-300">v2.1.26</span>
+                  <span class="text-xs text-white/40">November 15, 2026</span>
+                </div>
+                <div class="space-y-3 text-sm text-white/80 pl-3 border-l border-white/10">
+                  <p>Bound OTA backup storage with automatic retention and space checks while preserving rollback and unfinished recovery.</p>
+                  <p>Restore fresh-install FIPS configuration, activation and peer connections through restricted privileged operations.</p>
+                  <p>Respect Bitcoin UI stop and uninstall decisions during companion recovery.</p>
+                  <p>Separate Display and Graphics settings, hide Language, improve mobile actions and shorten the mobile wallet tab to Chain.</p>
+                  <p>Show current OS information and cached Debian package updates separately from application OTA and kernel activation.</p>
+                  <p>Correct installer shutdown instructions and red GRUB lettering, and compress ISO payloads without changing their contents.</p>
+                </div>
+              </div>
               <!-- v2.1.25 -->
               <div>
                 <div class="flex items-center gap-2 mb-3">
