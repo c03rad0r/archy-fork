@@ -358,7 +358,7 @@ fn tor_owner_actual_disposable_tor_verify_reload_and_export() {
     };
     control
         .set_read_timeout(Some(
-            end.saturating_duration_since(Instant::now())
+            Duration::from_nanos(end.0.saturating_sub(Instant::now().0))
                 .max(Duration::from_millis(1)),
         ))
         .unwrap();
