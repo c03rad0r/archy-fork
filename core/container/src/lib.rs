@@ -21,3 +21,8 @@ pub use podman_client::{
 };
 pub use port_manager::{PortError, PortManager};
 pub use runtime::{AutoRuntime, ContainerRuntime, DockerRuntime, PodmanRuntime};
+
+// Test the production image reference parser through the isolated container harness.
+#[cfg(test)]
+#[path = "../../archipelago/src/container/image_versions.rs"]
+mod image_versions;

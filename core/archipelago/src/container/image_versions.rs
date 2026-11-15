@@ -303,18 +303,18 @@ fn parse_version_parts(tag: &str) -> Option<Vec<u64>> {
 /// e.g. "source.archipelago-foundation.org/lfg2025/lnd:v0.18.4-beta" → "v0.18.4-beta"
 /// Returns "latest" if no tag or tag is empty.
 pub fn extract_version_from_image(image: &str) -> String {
-    // Split off the tag after the last colon, but only if it comes after the last slash
-    // (to avoid splitting on registry port like "registry.example.com:3000")
-    if let Some(slash_pos) = image.rfind('/') {
-        let after_slash = &image[slash_pos..];
-        if let Some(colon_pos) = after_slash.rfind(':') {
-            let tag = &after_slash[colon_pos + 1..];
-            if !tag.is_empty() {
-                return tag.to_string();
-            }
+    let (reference, digest) = image
+        .split_once('@')
+        .map_or((image, None), |(name, digest)| (name, Some(digest)));
+    let name = reference.rsplit('/').next().unwrap_or(reference);
+    if let Some((_, tag)) = name.rsplit_once(':') {
+        if !tag.is_empty() {
+            return tag.to_string();
         }
     }
-    "latest".to_string()
+    // A digest-only image has no known release tag. Preserve that identity so
+    // comparison cannot manufacture an upgrade or a version called "latest".
+    digest.unwrap_or("latest").to_string()
 }
 
 fn is_floating_tag(tag: &str) -> bool {
@@ -334,11 +334,10 @@ pub fn image_without_registry_or_tag(image: &str) -> &str {
 }
 
 fn strip_tag(image: &str) -> &str {
-    if let Some(slash_pos) = image.rfind('/') {
-        let after_slash = &image[slash_pos..];
-        if let Some(colon_pos) = after_slash.rfind(':') {
-            return &image[..slash_pos + colon_pos];
-        }
+    let image = image.split('@').next().unwrap_or(image);
+    let name_start = image.rfind('/').map_or(0, |pos| pos + 1);
+    if let Some(colon) = image[name_start..].rfind(':') {
+        return &image[..name_start + colon];
     }
     image
 }
@@ -415,6 +414,37 @@ mod tests {
                 "source.archipelago-foundation.org/lfg2025/bitcoin-knots:latest"
             ),
             "latest"
+        );
+    }
+
+    #[test]
+    fn immutable_references_keep_release_tags_and_repository_identity() {
+        assert_eq!(
+            extract_version_from_image("registry.test:5000/team/app:1.0.60@sha256:abcdef"),
+            "1.0.60"
+        );
+        assert_eq!(extract_version_from_image("app:1.0.60"), "1.0.60");
+        assert_eq!(
+            extract_version_from_image("registry.test:5000/team/app@sha256:abcdef"),
+            "sha256:abcdef"
+        );
+        assert_eq!(
+            image_without_registry_or_tag("registry.test:5000/team/app:1.0.60@sha256:abcdef"),
+            "team/app"
+        );
+        assert_eq!(
+            available_update_for_images(
+                "registry.test/team/app:1.0.60@sha256:abcdef",
+                "registry.test/team/app:1.0.0"
+            ),
+            Some("1.0.60".to_owned())
+        );
+        assert_eq!(
+            available_update_for_images(
+                "registry.test/team/app:1.0.60@sha256:abcdef",
+                "registry.test/team/app:1.0.60@sha256:abcdef"
+            ),
+            None
         );
     }
 

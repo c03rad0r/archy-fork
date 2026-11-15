@@ -241,7 +241,7 @@ impl DockerPackageScanner {
                     support_site: metadata.repo.clone(),
                     marketing_site: metadata.repo.clone(),
                     donation_url: None,
-                    author: Some("Archipelago".to_string()),
+                    author: None,
                     website: lan_address.clone(),
                     tier: Some(metadata.tier.to_string()),
                     interfaces: {
@@ -587,18 +587,21 @@ mod lifecycle_regression_tests {
     #[test]
     fn manifest_presentation_reports_the_declared_author() {
         let mut entry = installing_fixture();
-        entry.manifest.author = Some("Archipelago".to_owned());
+        entry.manifest.author = None;
         for (metadata, expected) in [
-            (serde_json::json!({}), "Archipelago"),
-            (serde_json::json!({"author":"  "}), "Archipelago"),
-            (serde_json::json!({"author":3}), "Archipelago"),
-            (serde_json::json!({"author":" ForgeSworn "}), "ForgeSworn"),
+            (serde_json::json!({}), None),
+            (serde_json::json!({"author":"  "}), None),
+            (serde_json::json!({"author":3}), None),
+            (
+                serde_json::json!({"author":" ForgeSworn "}),
+                Some("ForgeSworn"),
+            ),
         ] {
             apply_manifest_value(
                 &serde_json::json!({"app":{"metadata":metadata}}),
                 &mut entry,
             );
-            assert_eq!(entry.manifest.author.as_deref(), Some(expected));
+            assert_eq!(entry.manifest.author.as_deref(), expected);
         }
     }
 
@@ -957,7 +960,7 @@ fn apply_manifest_value(value: &serde_json::Value, entry: &mut PackageDataEntry)
         if let Some(icon) = text(metadata.get("icon")) {
             entry.static_files.icon = icon;
         }
-        // The scanner's default author is the node OS; a declared author wins.
+        // Credit the declared app creator; the node OS is not a default author.
         if let Some(author) = text(metadata.get("author")) {
             entry.manifest.author = Some(author);
         }
