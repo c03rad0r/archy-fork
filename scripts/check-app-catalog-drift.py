@@ -11,7 +11,7 @@ from typing import Any
 
 import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from release_payload import check_catalog, excluded
+from release_payload import check_catalog, catalog_excluded
 
 INTERNAL_MANIFEST_IDS = {
     "aiui",
@@ -184,7 +184,7 @@ def main() -> int:
     catalog_ids = set(catalog)
     manifest_ids = set(manifests)
     missing_manifests = sorted(catalog_ids - manifest_ids)
-    missing_catalog = sorted(app_id for app_id in manifest_ids - catalog_ids if not excluded(app_id))
+    missing_catalog = sorted(app_id for app_id in manifest_ids - catalog_ids if not catalog_excluded(app_id))
     if args.release:
         missing_manifests = [app_id for app_id in missing_manifests if app_id not in LEGACY_STACK_CATALOG_IDS]
         missing_catalog = [app_id for app_id in missing_catalog if app_id not in INTERNAL_MANIFEST_IDS]

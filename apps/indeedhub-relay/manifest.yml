@@ -51,3 +51,6 @@ app:
     interval: 30s
     timeout: 5s
     retries: 3
+
+  metadata:
+    author: scsibug / Nostr RS Relay contributors

@@ -221,4 +221,5 @@ app:
     monetization_enabled: true
 
   metadata:
+    author: hoytech
     guest_access: true

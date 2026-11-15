@@ -66,6 +66,7 @@ app:
       protocol: http
 
   metadata:
+    author: Alby
     icon: /assets/img/app-icons/alby-hub.svg
     repo: https://github.com/getAlby/hub
     tier: optional

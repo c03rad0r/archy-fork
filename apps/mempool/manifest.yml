@@ -66,3 +66,6 @@ app:
   bitcoin_integration:
     rpc_access: read-only
     sync_required: true
+
+  metadata:
+    author: Mempool

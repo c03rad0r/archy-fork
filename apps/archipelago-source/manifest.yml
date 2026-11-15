@@ -63,7 +63,7 @@ app:
     # Versioned filename deliberately invalidates dashboard/browser icon caches
     # when the Source prototype is replaced by the upstream GitWorkshop mark.
     icon: /assets/img/app-icons/gitworkshop-dc36db6.svg
-    author: GitWorkshop contributors
+    author: GitWorkshop contributors / Archipelago
     repo: https://github.com/DanConwayDev/gitworkshop
     maintainer_npub: npub1w3sqdkrhn0gyuvsex32effzgnfpyde6qrrc4u467flg5e9txh4wsfn5vjg
     tier: optional

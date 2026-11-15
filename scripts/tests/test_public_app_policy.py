@@ -15,6 +15,25 @@ import release_payload
 
 
 class PublicAppPolicyTests(unittest.TestCase):
+    def test_unlisted_angor_preserves_installed_payloads(self):
+        names = ('angor-indexer', 'angor-relay')
+        for apps in ([{'id': n} for n in names] + [{'id': 'indeedhub'}],
+                     {**{n: {} for n in names}, 'indeedhub': {}}):
+            filtered = public_catalog({'apps': apps, 'featured': list(names) + ['indeedhub']})
+            check_catalog(filtered)
+            self.assertEqual(filtered['featured'], ['indeedhub'])
+            self.assertNotIn('angor-', json.dumps(filtered))
+        with tempfile.TemporaryDirectory() as tmp:
+            source, dest = Path(tmp) / 'apps', Path(tmp) / 'stage'
+            for name in names:
+                path = source / name / 'manifest.yml'
+                path.parent.mkdir(parents=True)
+                path.write_text(name)
+                check_member(f'archipelago-runtime/apps/{name}/manifest.yml')
+            copy_public_tree(source, dest)
+            for name in names:
+                self.assertEqual((dest / name / 'manifest.yml').read_text(), name)
+
     def test_storefront_and_both_catalog_formats(self):
         for apps in ([{'id': 'kithmoot'}, {'id': 'node-demo-v4v'}, {'id': 'podsteadr'}],
                      {'kithmoot': {}, 'v4v': {}, 'podsteadr': {}}):
@@ -56,6 +75,8 @@ class PublicAppPolicyTests(unittest.TestCase):
             catalog = json.loads(output.read_text())
             check_catalog(catalog)
             self.assertNotIn('kithmoot', catalog['apps'])
+            self.assertNotIn('angor-indexer', catalog['apps'])
+            self.assertNotIn('angor-relay', catalog['apps'])
             self.assertIn('podsteadr', catalog['apps'])
 
     def test_archive_verifier_rejects_private_content_before_missing_payload(self):

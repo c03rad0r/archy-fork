@@ -1,7 +1,7 @@
 app:
   id: indeedhub-api
   name: IndeedHub API
-  version: "1.0.0"
+  version: "1.0.60"
   # Built by this project — there is no upstream release feed to watch.
   upstream:
     kind: internal
@@ -17,7 +17,7 @@ app:
   container:
     # Public identity pins only; registration/publication stay disabled by default.
     media_registration_identity: true
-    image: source.archipelago-foundation.org/lfg2025/indeedhub-api:1.0.0
+    image: source.archipelago-foundation.org/chaum/indeedhub-api:1.0.60
     pull_policy: if-not-present
     network: indeedhub-net
     network_aliases: [api]
@@ -80,3 +80,6 @@ app:
     interval: 30s
     timeout: 5s
     retries: 10
+
+  metadata:
+    author: IndeeHub / Archipelago

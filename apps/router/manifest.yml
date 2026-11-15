@@ -76,3 +76,6 @@ app:
     local_network_access: true
     device_discovery: true
     routing_protocols: [olsr, babel]
+
+  metadata:
+    author: Archipelago

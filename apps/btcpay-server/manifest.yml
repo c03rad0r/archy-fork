@@ -113,5 +113,6 @@ app:
       path: /
 
   metadata:
+    author: BTCPay Server Foundation
     launch:
       open_in_new_tab: true

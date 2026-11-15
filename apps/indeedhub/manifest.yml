@@ -1,7 +1,7 @@
 app:
   id: indeedhub
   name: IndeeHub
-  version: "1.0.0"
+  version: "1.0.60"
   # Built by this project — there is no upstream release feed to watch.
   upstream:
     kind: internal
@@ -15,7 +15,7 @@ app:
   container_name: indeedhub
 
   container:
-    image: source.archipelago-foundation.org/lfg2025/indeedhub:1.0.0
+    image: source.archipelago-foundation.org/chaum/indeedhub:1.0.60
     pull_policy: if-not-present
     network: indeedhub-net
 
@@ -100,7 +100,7 @@ app:
       path: /
 
   metadata:
-    author: Indeehub Team
+    author: IndeeHub / Archipelago
     icon: /assets/img/app-icons/indeedhub.png
     website: https://indeedhub.com
     repo: https://github.com/indeedhub/indeedhub

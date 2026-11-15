@@ -109,6 +109,7 @@ app:
       path: /
 
   metadata:
+    author: Gitea
     icon: /assets/img/app-icons/gitea.svg
     repo: https://gitea.com
     tier: optional

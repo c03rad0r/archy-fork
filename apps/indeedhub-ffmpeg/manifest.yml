@@ -53,3 +53,6 @@ app:
     - S3_PUBLIC_BUCKET_NAME=indeedhub-public
     - S3_PRIVATE_BUCKET_NAME=indeedhub-private
     - ENVIRONMENT=production
+
+  metadata:
+    author: IndeeHub / Archipelago

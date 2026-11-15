@@ -64,3 +64,6 @@ app:
     relay_type: public
     monetization_enabled: true  # Earn networking profits
     event_storage: sqlite
+
+  metadata:
+    author: Nostr RS Relay

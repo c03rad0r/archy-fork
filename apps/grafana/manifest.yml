@@ -66,5 +66,6 @@ app:
     retries: 5
 
   metadata:
+    author: Grafana Labs
     launch:
       open_in_new_tab: true
