@@ -42,6 +42,11 @@ acceptance; this is a new paid-file incident.
 
 ## Current tasks
 
+- 2026-11-15 linked upgrade-rescue proposal exposed an additional systemd
+  directory umask defect still present in tagged 2.1.24. Hold that candidate;
+  qualify the permanent correction as 2.1.25. Existing stuck-2.1.21 rescue is
+  separate from fresh upgrade acceptance. See `release-2.1.25-beta-acceptance.md`.
+
 - 2026-11-15 App Store and public-update regression: an invalid public catalog
   signature produced an empty App Store on a node without a verified cache.
   The signature-only repair of the unchanged catalog is published and actual

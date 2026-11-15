@@ -1,5 +1,15 @@
 # Changelog
 
+## v2.1.25 (2026-11-15)
+
+- Prevent upgrade rollback caused by private systemd drop-in directory permissions.
+- Restore the public App Store catalog with a verified release-root signature.
+- Fix update status checks on nodes with private updater journals.
+- Allow the next download after a completed root-staged update while retaining the previous signed files.
+- Retain the approved first-install account, password and Wi-Fi setup and Companion Bump28.
+
+Signed production artifacts, actual-node download and preservation checks, and clean-install acceptance are required before publication.
+
 ## v2.1.24 (2026-11-15)
 
 - Restore the public App Store catalog with a verified release-root signature.
