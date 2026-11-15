@@ -26,3 +26,10 @@ pub use runtime::{AutoRuntime, ContainerRuntime, DockerRuntime, PodmanRuntime};
 #[cfg(test)]
 #[path = "../../archipelago/src/container/image_versions.rs"]
 mod image_versions;
+
+// Compile the production credential boundary in the existing isolated harness.
+#[cfg(test)]
+extern crate self as archipelago_container;
+#[cfg(test)]
+#[path = "../../archipelago/src/api/rpc/package/qortal_credentials.rs"]
+mod qortal_credentials;

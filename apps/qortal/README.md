@@ -2,8 +2,8 @@
 
 This directory contains startup validation and a locally buildable candidate
 image, not an installable manifest, published image or accepted app entry.
-Full package, first boot, lifecycle, credential, provenance and operator gates
-remain. Bounded initialized-fixture API evidence is described separately below.
+Package-input provenance is accepted and bound below. Full package, first boot,
+lifecycle, credential and operator gates remain. Bounded initialized-fixture API evidence is described separately below.
 
 The initial packaging proposal is Gitea PR164 at
 `f115478fdfd7f561fed4f48d46333b6b204f7253`, subsequently updated to
@@ -89,13 +89,15 @@ noncanonical contract fields, existing outputs and rollback byte/path drift.
 `start.sh` runs this preparation before settings, credentials, nginx or Core and
 launches only the verified runtime JAR.
 
-The checked-in contract deliberately records `upstream_provenance_status` as
-`pending` and has no provenance receipt hash. The Dockerfile therefore copies
-the helper and contract but **does not embed the retained test-only class**.
-Until an independent upstream/package provenance decision supplies and reviews
-that exact class and changes the contract atomically, startup refuses with exit
-78. The retained fixture JAR and class under historical evidence are not silently
-promoted into package inputs.
+The package now consumes the exact input archive independently accepted on
+2026-10-26 (SHA-256 `57f6351f356e255ad48326ac9a4c950d0f60b800dfbc1080b0c73f6b65ea6db9`).
+The accepted contract and replacement class are shipped atomically, with receipt
+`fbcf0edac758a8b669117743a9754d15a574f7f98da6ad17da2141ee09754b26`.
+Complete corresponding tag source, exact patch, GPL-3.0 text, modification notice
+and class-reproduction instructions are included at `/usr/share/doc/qortal`.
+The Docker build verifies their hashes. Missing or drifted runtime inputs still
+refuse with exit 78. This resolves the pending package-input provenance gate;
+installed lifecycle, network bootstrap and operator acceptance remain separate.
 
 Rollback verifies the unchanged official JAR and exact prepared runtime bytes
 before deleting only the runtime JAR and its receipt. Operator `/qortal` data is

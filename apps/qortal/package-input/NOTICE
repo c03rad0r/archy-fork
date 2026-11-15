@@ -1,0 +1,8 @@
+Qortal 6.1.9 / Archipelago modification
+
+Upstream: https://github.com/Qortal/qortal, tag v6.1.9, commit 108bf191d42d710ec617f535af30cfd82fc03c87.
+Archipelago changes ArbitraryDataCacheManager to skip an empty HSQLDB batch while preserving completion and transaction handling. The original official JAR remains unchanged; the guarded entrypoint creates a temporary one-class runtime overlay.
+
+Complete corresponding tag source, the exact modification patch, GPL-3.0 license text and reproducible class-build instructions accompany this image in /usr/share/doc/qortal. Third-party notices remain in the JAR. Run reproduce-class.sh with the compiler identified in that script to reproduce the class. The original JAR is linked under inputs/.
+
+The package inputs were independently accepted on 2026-10-26 as PASS_QORTAL_PACKAGE_INPUT_PROVENANCE. Accepted portable archive SHA256: 57f6351f356e255ad48326ac9a4c950d0f60b800dfbc1080b0c73f6b65ea6db9. Accepted provenance receipt SHA256: fbcf0edac758a8b669117743a9754d15a574f7f98da6ad17da2141ee09754b26. The receipt retains its original pre-review wording; the subsequent acceptance binds these exact bytes. This is package-input acceptance, not installation or release acceptance.

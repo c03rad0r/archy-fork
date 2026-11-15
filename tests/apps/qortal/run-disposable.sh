@@ -105,10 +105,17 @@ podman rm "$name" >/dev/null
 # the original key/settings rather than silently rotating or resetting them.
 podman run -d --name "$name" "${common[@]}" --volume "$volume:/qortal:U" \
   --env QORTAL_API_KEY="$(printf '22%.0s' {1..32})" "$image" >/dev/null
-for _ in $(seq 1 20); do
+# Preparing the verified runtime JAR precedes credential validation. Allow that
+# bounded work to finish on constrained CPUs before judging the refusal.
+for _ in $(seq 1 120); do
   test "$(podman inspect --format '{{.State.Running}}' "$name")" = false && break
-  sleep 0.2
+  sleep 1
 done
+if test "$(podman inspect --format '{{.State.Running}}' "$name")" != false; then
+  echo 'Credential-conflict refusal did not finish within 120 seconds' >&2
+  podman logs "$name" >&2
+  exit 1
+fi
 test "$(podman inspect --format '{{.State.ExitCode}}' "$name")" = 78
 podman logs "$name" > "$work/refusal.log" 2>&1
 if grep -Fq "$(printf '22%.0s' {1..32})" "$work/refusal.log"; then

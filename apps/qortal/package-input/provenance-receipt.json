@@ -1,0 +1,54 @@
+{
+  "schema": "archipelago.qortal.provenance-receipt.v1",
+  "created_utc": "2026-10-26T03:55:03Z",
+  "status": "CANDIDATE_FOR_INDEPENDENT_ACCEPTANCE",
+  "accepted_source_manifest_sha256": "83ca2f4398f895a3b4c965cba1507a8701f150fd4d3f188321a97ad15cf527e1",
+  "upstream": {
+    "repository": "https://github.com/Qortal/qortal.git",
+    "tag": "v6.1.9",
+    "commit": "108bf191d42d710ec617f535af30cfd82fc03c87",
+    "tree": "274a7f608441f0d083f1db21e47d35f20460b5b4",
+    "tag_api_receipt_sha256": "5648aa24410aaa19e9f427275df122831d998c1fe3b15403974c652fad48398c",
+    "release_api_receipt_sha256": "515906a21b7a0e02ffef8ffe88063f2affa64949119e3071c910ed53dfc327f0",
+    "release_asset_id": 470889488,
+    "official_jar_sha256": "a5fbe763645a53995565c9cb93491e024384431ee29eee38a4146b6a13ed2e87",
+    "official_jar_size": 94721819
+  },
+  "source": {
+    "complete_tag_archive_sha256": "e26935ea4069dcd058904d556e036ab95a2f9debbb02626535a963e6cadf8abc",
+    "complete_tag_archive_size": 4319621,
+    "upstream_java_sha256": "6f9e5c6b615bbc9d4bf519c305b253597d1dada5da502fa8ed2446fe074883a4",
+    "patch_sha256": "7fccb0afc2113abe19af0e1fa2e70cb7a61fbd8c410ad372e4e9d28ef31ae0c8",
+    "patch_application": "patch --batch --fuzz=0 -p1",
+    "candidate_java_sha256": "43016bd596edc7d61a6b5ed5e2824e6bc736dc49d1e3b4e9bfffd42172058061"
+  },
+  "class_reproduction": {
+    "command": "/usr/lib/jvm/java-21-openjdk-amd64/bin/javac -proc:none --release 17 -cp qortal-v6.1.9-official.jar -d classes ArbitraryDataCacheManager.java",
+    "java_sha256": "92f009187bc813ecadabe4624738a814c9665c7549d38067447edc2f3f0c88dd",
+    "javac_sha256": "69d1075c36aa6203475ece5e305f8184f5ea6dcaf185babb9df22db2ccd70e01",
+    "replacement_class_sha256": "5fea2e7a6b61ec840fcc252e89032df26bdb84601e819932794e033d68d21c54",
+    "replacement_class_size": 14709,
+    "retained_fixture_match": true,
+    "reproduction_match": true
+  },
+  "license": {
+    "project_license": "GNU General Public License version 3",
+    "tag_root_license_sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+    "license_introducing_commit": "55f5d9180e80030cda44a8455551cc7a50285ac3",
+    "redistribution_disposition": "Eligible for modified-object-code redistribution under GPL-3.0 only when the complete corresponding source, modification patch and notice, GPL-3.0 license, and reproducible build instructions retained by this package input are conveyed or offered in compliance with GPL-3.0. This receipt does not authorize omission of those materials or third-party notices already embedded in the official JAR.",
+    "corresponding_source_included": true,
+    "modification_patch_included": true,
+    "license_text_included": true,
+    "reproduction_script_included": true
+  },
+  "promotion": {
+    "original_jar_sha256": "a5fbe763645a53995565c9cb93491e024384431ee29eee38a4146b6a13ed2e87",
+    "target_entry": "org/qortal/controller/arbitrary/ArbitraryDataCacheManager.class",
+    "replacement_class_sha256": "5fea2e7a6b61ec840fcc252e89032df26bdb84601e819932794e033d68d21c54",
+    "behavior_review_status": "accepted",
+    "provenance_acceptance": "PENDING_DISTINCT_INDEPENDENT_REVIEW",
+    "publication_authority": false,
+    "installation_authority": false,
+    "deployment_authority": false
+  }
+}

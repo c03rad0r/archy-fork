@@ -26,9 +26,8 @@ trap cleanup EXIT
 trap 'exit 143' TERM
 trap 'exit 130' INT
 
-# The package intentionally ships no replacement class while upstream provenance
-# is pending. Missing bytes or a pending/drifted contract refuse before settings,
-# credentials, nginx, or Core are touched.
+# The reviewed class and provenance contract are shipped together. Missing or
+# drifted inputs refuse before settings, credentials, nginx, or Core are touched.
 python3 "/usr/local/bin/qortal-prepare-runtime-jar.py" prepare \
     /usr/local/qortal/qortal.jar \
     /usr/local/qortal/empty-cache/ArbitraryDataCacheManager.class \

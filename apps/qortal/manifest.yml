@@ -32,8 +32,8 @@ app:
       # (X-API-KEY header) on every admin / sensitive API route.
       - key: QORTAL_API_KEY
         secret_file: qortal-api-key
-    # Image runs as uid 1000:100 (upstream's choice) = host 100999:100099.
-    data_uid: "100999:100099"
+    # Declare image IDs; the runtime maps these into its own user namespace.
+    data_uid: "1000:100"
 
   # Chain DB, QDN data and settings live here; preserve across repairs.
   backup_before_runtime_change: true
@@ -166,7 +166,7 @@ app:
       path: /
 
   metadata:
-    author: Qortal Project
+    author: Qortal Project / Archipelago
     icon: /assets/img/app-icons/qortal.png
     website: https://qortal.org
     repo: https://github.com/Qortal/qortal

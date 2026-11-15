@@ -125,15 +125,27 @@ class PackageOverlayContract(unittest.TestCase):
         self.assertLess(settings, java)
         self.assertNotIn("-jar /usr/local/qortal/qortal.jar", start)
 
-    def test_package_keeps_provenance_pending_and_does_not_embed_test_binary(self):
-        contract_path = ROOT / "apps/qortal/empty-cache-overlay-contract.json"
-        contract = json.loads(contract_path.read_text(encoding="utf-8"))
-        self.assertEqual(contract["upstream_provenance_status"], "pending")
-        self.assertIsNone(contract["provenance_receipt_sha256"])
-        dockerfile = (ROOT / "apps/qortal/Dockerfile").read_text(encoding="utf-8")
-        self.assertIn("prepare-runtime-jar.py", dockerfile)
-        self.assertIn("empty-cache-overlay-contract.json", dockerfile)
-        self.assertNotIn("ArbitraryDataCacheManager.class", dockerfile)
+    def test_package_binds_independently_accepted_inputs_and_corresponding_source(self):
+        package = ROOT / "apps/qortal/package-input"
+        contract = json.loads((ROOT / "apps/qortal/empty-cache-overlay-contract.json").read_text())
+        self.assertEqual(contract["upstream_provenance_status"], "accepted")
+        self.assertEqual(contract["provenance_receipt_sha256"],
+                         "fbcf0edac758a8b669117743a9754d15a574f7f98da6ad17da2141ee09754b26")
+        for name, expected in {
+            "provenance-receipt.json": contract["provenance_receipt_sha256"],
+            "inputs/ArbitraryDataCacheManager.class": "5fea2e7a6b61ec840fcc252e89032df26bdb84601e819932794e033d68d21c54",
+            "source/qortal-v6.1.9-source.tar.gz": "e26935ea4069dcd058904d556e036ab95a2f9debbb02626535a963e6cadf8abc",
+            "source/empty-cache.patch": contract["source_patch_sha256"],
+            "source/QORTAL-LICENSE-GPL-3.0.txt": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+        }.items():
+            with self.subTest(name=name):
+                self.assertEqual(sha((package / name).read_bytes()), expected)
+        self.assertTrue((package / "reproduce-class.sh").is_file())
+        self.assertIn("Archipelago changes ArbitraryDataCacheManager", (package / "NOTICE").read_text())
+        dockerfile = (ROOT / "apps/qortal/Dockerfile").read_text()
+        self.assertIn("COPY package-input/ /usr/share/doc/qortal/", dockerfile)
+        self.assertIn("sha256sum -c SHA256SUMS", dockerfile)
+        self.assertIn("COPY package-input/inputs/ArbitraryDataCacheManager.class", dockerfile)
 
     def test_existing_credential_drift_refuses_through_package_validator(self):
         settings = self.root / "settings.json"
