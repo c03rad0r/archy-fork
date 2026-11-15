@@ -82,6 +82,7 @@ app:
       protocol: http
       path: /
   metadata:
+    author: Gashboard contributors
     icon: /assets/img/app-icons/gashboard.svg
     category: bitcoin
     tier: optional

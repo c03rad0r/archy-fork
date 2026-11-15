@@ -84,3 +84,6 @@ app:
     interval: 30s
     timeout: 5s
     retries: 3
+
+  metadata:
+    author: Second

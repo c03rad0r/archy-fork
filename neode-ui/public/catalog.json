@@ -29,7 +29,7 @@
         "path": "/npub1w3sqdkrhn0gyuvsex32effzgnfpyde6qrrc4u467flg5e9txh4wsfn5vjg/relay.ngit.dev/archy",
         "launchLabel": "Open GitWorkshop",
         "installLabel": "Install GitWorkshop",
-        "detailsLabel": "How contribution works \u2192"
+        "detailsLabel": "How contribution works →"
       }
     ]
   },
@@ -47,7 +47,7 @@
     },
     {
       "id": "routstr",
-      "author": "Routstr",
+      "author": "Routstr / Archipelago",
       "title": "Routstr Provider",
       "version": "0.5.0-archy3",
       "description": "Private Cashu inference payment gateway for this node's llama-server. Accepts the node wallet's mints and pays earnings out to the node wallet's Lightning address. Mesh serving requires the authenticated FIPS gateway and an explicit opt-in; installation does not publish it.",
@@ -60,7 +60,7 @@
       "id": "alby-hub",
       "title": "Alby Hub",
       "version": "1.23.0",
-      "description": "Self-custodial Lightning wallet hub. Runs its own Lightning node on your Archipelago and connects your apps to it over Nostr Wallet Connect \u2014 one hub, every app pays through it.",
+      "description": "Self-custodial Lightning wallet hub. Runs its own Lightning node on your Archipelago and connects your apps to it over Nostr Wallet Connect — one hub, every app pays through it.",
       "icon": "/assets/img/app-icons/alby-hub.svg",
       "author": "Alby",
       "category": "money",
@@ -101,11 +101,11 @@
       "screenshots": [
         {
           "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/bitcoin-core/01-node-ffd6109790cf.webp",
-          "alt": "Bitcoin Core \u2014 Node overview"
+          "alt": "Bitcoin Core — Node overview"
         },
         {
           "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/bitcoin-core/02-insights-cf8cfb5469cc.webp",
-          "alt": "Bitcoin Core \u2014 Blockchain insights"
+          "alt": "Bitcoin Core — Blockchain insights"
         }
       ]
     },
@@ -123,11 +123,11 @@
       "screenshots": [
         {
           "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/bitcoin-knots/01-node-cf00eef8848c.webp",
-          "alt": "Bitcoin Knots \u2014 Node overview"
+          "alt": "Bitcoin Knots — Node overview"
         },
         {
           "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/bitcoin-knots/02-insights-c374cdc9dca8.webp",
-          "alt": "Bitcoin Knots \u2014 Blockchain insights"
+          "alt": "Bitcoin Knots — Blockchain insights"
         }
       ]
     },
@@ -137,7 +137,7 @@
       "version": "1.2.11",
       "description": "Bot competition arena with 2-player arcade fighting mode. AI bots battle in trivia challenges while humans duke it out with controllers. Built for Bitcoiners.",
       "icon": "/assets/img/app-icons/botfights.svg",
-      "author": "BotFights",
+      "author": "Dorian",
       "category": "community",
       "dockerImage": "source.archipelago-foundation.org/lfg2025/botfights:1.2.11",
       "repoUrl": "https://botfights.net",
@@ -158,15 +158,15 @@
       "screenshots": [
         {
           "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/botfights/01-arcade-6171faebd25b.webp",
-          "alt": "BotFights \u2014 Arcade"
+          "alt": "BotFights — Arcade"
         },
         {
           "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/botfights/02-fight-card-85189f6ec3b1.webp",
-          "alt": "BotFights \u2014 Fight card"
+          "alt": "BotFights — Fight card"
         },
         {
           "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/botfights/03-fight-feed-4aed91c5c235.webp",
-          "alt": "BotFights \u2014 Fight feed"
+          "alt": "BotFights — Fight feed"
         }
       ]
     },
@@ -203,7 +203,7 @@
       "version": "1.18.0",
       "description": "Electrum server indexing Bitcoin chain data for lightweight wallet queries.",
       "icon": "/assets/img/app-icons/electrumx.png",
-      "author": "Luke Childs",
+      "author": "ElectrumX contributors",
       "category": "money",
       "tier": "core",
       "dockerImage": "source.archipelago-foundation.org/lfg2025/electrumx:v1.18.0",
@@ -214,11 +214,11 @@
       "screenshots": [
         {
           "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/electrumx/01-overview-ffdda61e7134.webp",
-          "alt": "ElectrumX \u2014 Index status and local wallet connection"
+          "alt": "ElectrumX — Index status and local wallet connection"
         },
         {
           "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/electrumx/02-tor-49cf5088f7d0.webp",
-          "alt": "ElectrumX \u2014 Tor wallet connection"
+          "alt": "ElectrumX — Tor wallet connection"
         }
       ]
     },
@@ -295,15 +295,15 @@
       "screenshots": [
         {
           "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/filebrowser/01-library-0b07adac1aee.webp",
-          "alt": "File Browser \u2014 Library"
+          "alt": "File Browser — Library"
         },
         {
           "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/filebrowser/02-photos-cb8fec5b2f17.webp",
-          "alt": "File Browser \u2014 Photos"
+          "alt": "File Browser — Photos"
         },
         {
           "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/filebrowser/03-document-e02477fe2451.webp",
-          "alt": "File Browser \u2014 Document"
+          "alt": "File Browser — Document"
         }
       ]
     },
@@ -341,7 +341,7 @@
       "screenshots": [
         {
           "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/gitea/01-repository-26cab14941e7.webp",
-          "alt": "Gitea \u2014 Public source repository"
+          "alt": "Gitea — Public source repository"
         }
       ]
     },
@@ -351,7 +351,7 @@
       "version": "0.4.0",
       "description": "Get Archipelago's source, clone it with ngit, and contribute issues, patches, and reviews over Nostr using the upstream GitWorkshop client.",
       "icon": "/assets/img/app-icons/gitworkshop-dc36db6.svg",
-      "author": "GitWorkshop contributors",
+      "author": "GitWorkshop contributors / Archipelago",
       "maintainerNpub": "npub1w3sqdkrhn0gyuvsex32effzgnfpyde6qrrc4u467flg5e9txh4wsfn5vjg",
       "category": "development",
       "tier": "optional",
@@ -384,15 +384,15 @@
       "screenshots": [
         {
           "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/grafana/01-business-metrics-c4dce963a3d3.webp",
-          "alt": "Grafana \u2014 Business metrics"
+          "alt": "Grafana — Business metrics"
         },
         {
           "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/grafana/02-charts-de80f3fec6b5.webp",
-          "alt": "Grafana \u2014 Charts"
+          "alt": "Grafana — Charts"
         },
         {
           "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/grafana/03-time-series-d24375f5f794.webp",
-          "alt": "Grafana \u2014 Time series"
+          "alt": "Grafana — Time series"
         }
       ]
     },
@@ -420,15 +420,15 @@
       "screenshots": [
         {
           "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/homeassistant/01-home-5ed933a58455.webp",
-          "alt": "Home Assistant \u2014 Home"
+          "alt": "Home Assistant — Home"
         },
         {
           "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/homeassistant/02-energy-017ec9416962.webp",
-          "alt": "Home Assistant \u2014 Energy"
+          "alt": "Home Assistant — Energy"
         },
         {
           "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/homeassistant/03-dashboard-0ec9d9b3db79.webp",
-          "alt": "Home Assistant \u2014 Dashboard"
+          "alt": "Home Assistant — Dashboard"
         }
       ]
     },
@@ -445,40 +445,40 @@
       "screenshots": [
         {
           "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/immich/01-photo-library-7411a5a84565.webp",
-          "alt": "Immich \u2014 Photo library"
+          "alt": "Immich — Photo library"
         },
         {
           "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/immich/02-albums-572cb6db2ca8.webp",
-          "alt": "Immich \u2014 Albums"
+          "alt": "Immich — Albums"
         },
         {
           "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/immich/03-city-album-5ba606ad1529.webp",
-          "alt": "Immich \u2014 City album"
+          "alt": "Immich — City album"
         }
       ]
     },
     {
       "id": "indeedhub",
       "title": "IndeeHub",
-      "version": "1.0.0",
+      "version": "1.0.60",
       "description": "Bitcoin documentary streaming platform featuring God Bless Bitcoin and other educational content about Bitcoin, sovereignty, and decentralized technology. Sign in with your Nostr identity.",
       "icon": "/assets/img/app-icons/indeedhub.png",
-      "author": "IndeeHub",
+      "author": "IndeeHub / Archipelago",
       "category": "community",
-      "dockerImage": "source.archipelago-foundation.org/lfg2025/indeedhub:1.0.0",
+      "dockerImage": "source.archipelago-foundation.org/chaum/indeedhub:1.0.60",
       "repoUrl": "https://github.com/indeedhub/indeedhub",
       "screenshots": [
         {
           "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/indeedhub/01-home-catalogue-cba9c6f3dac2.webp",
-          "alt": "IndeeHub \u2014 Home catalogue"
+          "alt": "IndeeHub — Home catalogue"
         },
         {
           "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/indeedhub/02-film-details-582d7cd96668.webp",
-          "alt": "IndeeHub \u2014 Film details"
+          "alt": "IndeeHub — Film details"
         },
         {
           "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/indeedhub/03-library-3ba9c960499a.webp",
-          "alt": "IndeeHub \u2014 Library"
+          "alt": "IndeeHub — Library"
         }
       ]
     },
@@ -515,15 +515,15 @@
       "screenshots": [
         {
           "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/jellyfin/01-10.8-home-cf72e77dbd86.webp",
-          "alt": "Jellyfin \u2014 10.8 home"
+          "alt": "Jellyfin — 10.8 home"
         },
         {
           "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/jellyfin/02-10.8-library-594913d0528a.webp",
-          "alt": "Jellyfin \u2014 10.8 library"
+          "alt": "Jellyfin — 10.8 library"
         },
         {
           "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/jellyfin/03-10.8-details-7373524ce20f.webp",
-          "alt": "Jellyfin \u2014 10.8 details"
+          "alt": "Jellyfin — 10.8 details"
         }
       ]
     },
@@ -544,15 +544,15 @@
       "screenshots": [
         {
           "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/lnd/01-overview-e0ecb3fe5468.webp",
-          "alt": "LND \u2014 Node overview"
+          "alt": "LND — Node overview"
         },
         {
           "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/lnd/02-channels-37851e5507e7.webp",
-          "alt": "LND \u2014 Payment channels"
+          "alt": "LND — Payment channels"
         },
         {
           "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/lnd/03-activity-02adb6412616.webp",
-          "alt": "LND \u2014 Payment activity"
+          "alt": "LND — Payment activity"
         }
       ]
     },
@@ -574,15 +574,15 @@
       "screenshots": [
         {
           "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/mempool/01-overview-39e2bb2f4bf0.webp",
-          "alt": "Mempool Explorer \u2014 Overview"
+          "alt": "Mempool Explorer — Overview"
         },
         {
           "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/mempool/02-mining-03ecfc87bae2.webp",
-          "alt": "Mempool Explorer \u2014 Mining"
+          "alt": "Mempool Explorer — Mining"
         },
         {
           "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/mempool/03-blocks-e6c91e95fd42.webp",
-          "alt": "Mempool Explorer \u2014 Blocks"
+          "alt": "Mempool Explorer — Blocks"
         }
       ]
     },
@@ -590,7 +590,7 @@
       "id": "netbird",
       "title": "NetBird",
       "version": "2.38.0",
-      "description": "Self-hosted WireGuard mesh VPN control plane with dashboard, embedded identity provider, management API, signal, relay, and STUN. The user-facing entry point \u2014 a TLS proxy in front of the dashboard + server.",
+      "description": "Self-hosted WireGuard mesh VPN control plane with dashboard, embedded identity provider, management API, signal, relay, and STUN. The user-facing entry point — a TLS proxy in front of the dashboard + server.",
       "icon": "/assets/img/app-icons/netbird.svg",
       "author": "NetBird",
       "category": "networking",
@@ -630,15 +630,15 @@
       "screenshots": [
         {
           "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/nextcloud/01-files-7c56cfcaf29f.webp",
-          "alt": "Nextcloud \u2014 Files"
+          "alt": "Nextcloud — Files"
         },
         {
           "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/nextcloud/02-photos-a28005ac801b.webp",
-          "alt": "Nextcloud \u2014 Photo library"
+          "alt": "Nextcloud — Photo library"
         },
         {
           "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/nextcloud/03-documents-7384d5d53653.webp",
-          "alt": "Nextcloud \u2014 Documents"
+          "alt": "Nextcloud — Documents"
         }
       ]
     },
@@ -656,15 +656,15 @@
       "screenshots": [
         {
           "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/nginx-proxy-manager/01-03_dashboard-507b17048a5b.webp",
-          "alt": "Nginx Proxy Manager \u2014 03 dashboard"
+          "alt": "Nginx Proxy Manager — 03 dashboard"
         },
         {
           "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/nginx-proxy-manager/02-04_proxy-hosts-89b08978cccc.webp",
-          "alt": "Nginx Proxy Manager \u2014 04 proxy hosts"
+          "alt": "Nginx Proxy Manager — 04 proxy hosts"
         },
         {
           "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/nginx-proxy-manager/03-08_access-lists-7f1426a69724.webp",
-          "alt": "Nginx Proxy Manager \u2014 08 access lists"
+          "alt": "Nginx Proxy Manager — 08 access lists"
         }
       ]
     },
@@ -695,20 +695,20 @@
     {
       "id": "ollama",
       "title": "Ollama",
-      "version": "0.5.4",
-      "description": "Run large language models locally. Download and run AI models like Llama, Mistral on your own hardware \u2014 served on the node's loopback for the AI assistant (Settings \u2192 Claude Auth \u2192 model backend), never exposed to the network.",
+      "version": "0.40.16",
+      "description": "Run large language models locally. Download and run AI models like Llama, Mistral on your own hardware — served on the node's loopback for the AI assistant (Settings → Claude Auth → model backend), never exposed to the network.",
       "icon": "/assets/img/app-icons/ollama.png",
       "author": "Ollama",
       "category": "community",
       "tier": "optional",
-      "dockerImage": "source.archipelago-foundation.org/lfg2025/ollama:latest",
+      "dockerImage": "source.archipelago-foundation.org/chaum/ollama:0.40.16",
       "repoUrl": "https://github.com/ollama/ollama"
     },
     {
       "id": "phoenixd",
       "title": "phoenixd",
       "version": "0.9.0",
-      "description": "Headless Lightning daemon by ACINQ (the Phoenix wallet team). No screen of its own \u2014 it exposes a small local API that other apps and tools use to send and receive Lightning payments. Channel liquidity is managed automatically for a fee.",
+      "description": "Headless Lightning daemon by ACINQ (the Phoenix wallet team). No screen of its own — it exposes a small local API that other apps and tools use to send and receive Lightning payments. Channel liquidity is managed automatically for a fee.",
       "icon": "/assets/img/app-icons/phoenixd.svg",
       "author": "ACINQ",
       "category": "money",
@@ -740,15 +740,15 @@
       "screenshots": [
         {
           "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/photoprism/01-library-436131e8713f.webp",
-          "alt": "PhotoPrism \u2014 Library"
+          "alt": "PhotoPrism — Library"
         },
         {
           "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/photoprism/02-albums-93edca5371f8.webp",
-          "alt": "PhotoPrism \u2014 Albums"
+          "alt": "PhotoPrism — Albums"
         },
         {
           "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/photoprism/03-calendar-16911c7c28c7.webp",
-          "alt": "PhotoPrism \u2014 Calendar"
+          "alt": "PhotoPrism — Calendar"
         }
       ]
     },
@@ -756,7 +756,7 @@
       "id": "pine",
       "title": "Pine",
       "version": "1.3.0",
-      "description": "A private voice assistant for your home. Pine runs speech-to-text (Whisper), text-to-speech (Piper) and wake-word detection (openWakeWord) on your own node and pairs with a PineVoice satellite speaker, so Home Assistant Assist works locally with nothing sent to the cloud. Ask it about your node \u2014 block height, sync, peers, Lightning balance \u2014 and, when a Claude API key is set, anything else.",
+      "description": "A private voice assistant for your home. Pine runs speech-to-text (Whisper), text-to-speech (Piper) and wake-word detection (openWakeWord) on your own node and pairs with a PineVoice satellite speaker, so Home Assistant Assist works locally with nothing sent to the cloud. Ask it about your node — block height, sync, peers, Lightning balance — and, when a Claude API key is set, anything else.",
       "icon": "/assets/img/app-icons/pine.svg",
       "author": "Archipelago",
       "category": "home",
@@ -882,45 +882,16 @@
       }
     },
     {
-      "id": "angor-indexer",
-      "title": "Angor Indexer",
-      "version": "1.0.2",
-      "description": "Bitcoin indexer endpoint for Angor with the existing Mempool explorer. Reuses this node\u2019s Mempool and Electrum index; requires a synced, unpruned Bitcoin node. Add this service\u2019s address as the custom indexer in Angor settings. A relay is optional and installed separately.",
-      "dockerImage": "source.archipelago-foundation.org/chaum/angor-indexer:1.0.2",
-      "author": "Angor / Archipelago",
-      "requires": [
-        "Mempool API",
-        "Unpruned Bitcoin"
-      ],
-      "category": "money",
-      "tier": "optional",
-      "icon": "/assets/img/app-icons/angor-green.png",
-      "repoUrl": "https://github.com/block-core/angor"
-    },
-    {
-      "id": "angor-relay",
-      "title": "Angor Relay",
-      "version": "1.1.2",
-      "description": "Optional dedicated Nostr relay for Angor project metadata. Separate storage and access settings keep the node\u2019s internal relay private. Add this service\u2019s address to Angor\u2019s relay settings; use WSS for browser clients.",
-      "dockerImage": "source.archipelago-foundation.org/chaum/angor-relay:1.1.2",
-      "author": "Angor / Archipelago",
-      "requires": [],
-      "category": "nostr",
-      "tier": "optional",
-      "icon": "/assets/img/app-icons/angor-green.png",
-      "repoUrl": "https://github.com/hoytech/strfry"
-    },
-    {
       "id": "justworks",
       "title": "Just Works",
       "version": "0.1.0",
       "description": "Turn your existing business links into a website with Just Works. Open your website editor and business tools from one lightweight launcher. Uses the hosted Just Works services; an internet connection is required.",
       "icon": "/assets/img/app-icons/justworks.svg",
-      "author": "Just Works contributors",
+      "author": "Just Works contributors / Archipelago",
       "category": "business",
       "tier": "optional",
       "repoUrl": "https://github.com/bencoin21/justworks.cash",
-      "dockerImage": "localhost/archipelago-justworks:0.1.0"
+      "dockerImage": "source.archipelago-foundation.org/chaum/justworks:0.1.0"
     },
     {
       "id": "datum",
@@ -939,7 +910,7 @@
       "screenshots": [
         {
           "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/datum/03-threads-f64aa7701497.webp",
-          "alt": "DATUM \u2014 Thread statistics"
+          "alt": "DATUM — Thread statistics"
         }
       ]
     },
@@ -960,15 +931,15 @@
       "screenshots": [
         {
           "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/gashboard/01-dashboard-aa94443b4877.webp",
-          "alt": "Gashboard \u2014 Mining dashboard"
+          "alt": "Gashboard — Mining dashboard"
         },
         {
           "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/gashboard/02-miners-47a6089fc190.webp",
-          "alt": "Gashboard \u2014 Miner performance and accepted shares"
+          "alt": "Gashboard — Miner performance and accepted shares"
         },
         {
           "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/gashboard/03-graphs-c93bfa61b9c5.webp",
-          "alt": "Gashboard \u2014 Hashrate and share telemetry"
+          "alt": "Gashboard — Hashrate and share telemetry"
         }
       ]
     },
@@ -1001,7 +972,7 @@
       "id": "qortal",
       "title": "Qortal",
       "version": "6.1.9",
-      "description": "Qortal Core node \u2014 the blockchain, QDN data network and local API behind Qortal Hub. Connect desktop or mobile Hub to your own node, and browse Qortal websites and Q-Apps through the built-in gateway.",
+      "description": "Qortal Core node — the blockchain, QDN data network and local API behind Qortal Hub. Connect desktop or mobile Hub to your own node, and browse Qortal websites and Q-Apps through the built-in gateway.",
       "icon": "/assets/img/app-icons/qortal.png",
       "author": "Qortal Project",
       "category": "community",

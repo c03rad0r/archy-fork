@@ -23,21 +23,28 @@ TARGET = 'x86_64-unknown-linux-gnu'
 # Keep publication checks self-contained: the appointed verifier is installed
 # as a single pinned file, independently of candidate source/modules.
 PRIVATE_TEST_APPS = frozenset({'kithmoot', 'v4v', 'node-demo-v4v'})
+# Existing private deployments retain their manifests and recovery images.
+# These apps are omitted only from public discovery, never runtime payloads.
+UNLISTED_APPS = frozenset({'angor-indexer', 'angor-relay'})
 
 
 def excluded(app_id):
     return isinstance(app_id, str) and app_id.casefold() in PRIVATE_TEST_APPS
 
 
+def catalog_excluded(app_id):
+    return excluded(app_id) or (isinstance(app_id, str) and app_id.casefold() in UNLISTED_APPS)
+
+
 def public_catalog(value):
     """Remove private app entries and storefront references from either format."""
     if isinstance(value, dict):
         return {key: public_catalog(item) for key, item in value.items()
-                if not excluded(key) and not excluded(item)}
+                if not catalog_excluded(key) and not catalog_excluded(item)}
     if isinstance(value, list):
         return [public_catalog(item) for item in value
-                if not excluded(item) and not (isinstance(item, dict) and
-                    any(excluded(item.get(key)) for key in ('id', 'appId', 'app_id')))]
+                if not catalog_excluded(item) and not (isinstance(item, dict) and
+                    any(catalog_excluded(item.get(key)) for key in ('id', 'appId', 'app_id')))]
     return value
 
 

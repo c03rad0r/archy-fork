@@ -89,3 +89,6 @@ app:
   lightning_integration:
     channel_management: true
     payment_routing: true
+
+  metadata:
+    author: Lightning Labs

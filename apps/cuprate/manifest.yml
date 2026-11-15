@@ -205,5 +205,5 @@ app:
     icon: /assets/img/app-icons/cuprate.svg
     category: money
     tier: optional
-    author: Cuprate
+    author: Cuprate contributors
     repo: https://github.com/Cuprate/cuprate

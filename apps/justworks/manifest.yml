@@ -11,10 +11,7 @@ app:
     kind: manual
     url: https://github.com/bencoin21/justworks-business
   container:
-    build:
-      context: /opt/archipelago/docker/justworks
-      dockerfile: Dockerfile
-      tag: localhost/archipelago-justworks:0.1.0
+    image: source.archipelago-foundation.org/chaum/justworks:0.1.0
     network: archy-net
   resources:
     cpu_limit: 1
@@ -54,7 +51,7 @@ app:
       path: /
   metadata:
     icon: /assets/img/app-icons/justworks.svg
-    author: Just Works contributors
+    author: Just Works contributors / Archipelago
     repo: https://github.com/bencoin21/justworks.cash
     tier: optional
     launch:

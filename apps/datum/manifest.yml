@@ -76,6 +76,7 @@ app:
     sync_required: true
     pruning_support: true
   metadata:
+    author: OCEAN contributors
     icon: /assets/img/app-icons/datum.svg
     category: bitcoin
     tier: optional

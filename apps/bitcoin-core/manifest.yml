@@ -123,3 +123,6 @@ app:
     sync_required: true
     testnet_support: false
     pruning_support: true
+
+  metadata:
+    author: Bitcoin Core contributors

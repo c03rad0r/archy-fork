@@ -88,6 +88,7 @@
             }
           },
           "metadata": {
+            "author": "Alby",
             "features": [
               "Self-custodial Lightning node (LDK) with a friendly wallet UI",
               "Connect wallets and apps via Nostr Wallet Connect (NWC)",
@@ -141,204 +142,6 @@
       },
       "version": "1.23.0"
     },
-    "angor-indexer": {
-      "manifest": {
-        "app": {
-          "bitcoin_integration": {
-            "pruning_support": false,
-            "rpc_access": "none",
-            "sync_required": true
-          },
-          "category": "money",
-          "container": {
-            "image": "source.archipelago-foundation.org/chaum/angor-indexer:1.0.2",
-            "network": "archy-net",
-            "pull_policy": "if-not-present"
-          },
-          "dependencies": [
-            {
-              "app_id": "mempool",
-              "version": ">=3.0.0"
-            },
-            {
-              "app_id": "mempool-api",
-              "version": ">=3.0.0"
-            },
-            "bitcoin:archival"
-          ],
-          "description": "Bitcoin indexer endpoint for Angor with the existing Mempool explorer. Reuses this node’s Mempool and Electrum index; requires a synced, unpruned Bitcoin node. Add this service’s address as the custom indexer in Angor settings. A relay is optional and installed separately.",
-          "health_check": {
-            "endpoint": "http://127.0.0.1:8080",
-            "interval": "30s",
-            "path": "/health",
-            "retries": 3,
-            "timeout": "8s",
-            "type": "http"
-          },
-          "id": "angor-indexer",
-          "install_prerequisites": [
-            "mempool",
-            "mempool-api"
-          ],
-          "interfaces": {
-            "main": {
-              "description": "Use this origin as Angor’s custom mainnet indexer URL, or open it to view the existing Mempool explorer. HTTPS is required for browser clients.",
-              "name": "Angor Indexer API",
-              "path": "/",
-              "port": 8998,
-              "protocol": "http",
-              "type": "api"
-            }
-          },
-          "metadata": {
-            "features": [
-              "Angor mainnet API",
-              "Mempool explorer on the same origin",
-              "Reuses existing Mempool indexing",
-              "No separate blockchain database",
-              "Optional independent relay"
-            ],
-            "icon": "/assets/img/app-icons/angor-green.png",
-            "repo": "https://github.com/block-core/angor",
-            "tier": "optional"
-          },
-          "name": "Angor Indexer",
-          "ports": [
-            {
-              "auth": "open",
-              "auth_rationale": "Public Bitcoin chain-data API and validated transaction broadcast for Angor clients; no wallet keys or node RPC credentials are exposed. Browser cookie login would break machine clients.",
-              "bind": "127.0.0.1",
-              "container": 8080,
-              "host": 8998,
-              "protocol": "tcp"
-            }
-          ],
-          "resources": {
-            "cpu_limit": 1,
-            "disk_limit": "128Mi",
-            "memory_limit": "128Mi"
-          },
-          "security": {
-            "capabilities": [],
-            "network_policy": "isolated",
-            "no_new_privileges": true,
-            "readonly_root": true,
-            "user": 101
-          },
-          "upstream": {
-            "kind": "github",
-            "repo": "block-core/angor"
-          },
-          "version": "1.0.2"
-        }
-      },
-      "version": "1.0.2"
-    },
-    "angor-relay": {
-      "manifest": {
-        "app": {
-          "category": "nostr",
-          "container": {
-            "image": "source.archipelago-foundation.org/chaum/angor-relay:1.1.2",
-            "pull_policy": "if-not-present"
-          },
-          "dependencies": [
-            {
-              "storage": "5Gi"
-            }
-          ],
-          "description": "Optional dedicated Nostr relay for Angor project metadata. Separate storage and access settings keep the node’s internal relay private. Add this service’s address to Angor’s relay settings; use WSS for browser clients.",
-          "files": [
-            {
-              "content": "##\n## Default strfry config\n##\n\n# Directory that contains the strfry LMDB database (restart required)\ndb = \"./strfry-db/\"\n\ndbParams {\n    # Maximum number of threads/processes that can simultaneously have LMDB transactions open (restart required)\n    maxreaders = 256\n\n    # Size of mmap() to use when loading LMDB (default is 10TB, does *not* correspond to disk-space used) (restart required)\n    mapsize = 10995116277760\n\n    # Disables read-ahead when accessing the LMDB mapping. Reduces IO activity when DB size is larger than RAM. (restart required)\n    noReadAhead = false\n}\n\nevents {\n    # Maximum size of normalised JSON, in bytes\n    maxEventSize = 65536\n\n    # Events newer than this will be rejected\n    rejectEventsNewerThanSeconds = 900\n\n    # Events older than this will be rejected\n    rejectEventsOlderThanSeconds = 94608000\n\n    # Ephemeral events older than this will be rejected\n    rejectEphemeralEventsOlderThanSeconds = 60\n\n    # Ephemeral events will be deleted from the DB when older than this\n    ephemeralEventsLifetimeSeconds = 300\n\n    # Maximum number of tags allowed\n    maxNumTags = 2000\n\n    # Maximum size for tag values, in bytes\n    maxTagValSize = 1024\n}\n\nrelay {\n    # Interface to listen on. Use 0.0.0.0 to listen on all interfaces (restart required)\n    bind = \"0.0.0.0\"\n\n    # Port to open for the nostr websocket protocol (restart required)\n    port = 7777\n\n    # Set OS-limit on maximum number of open files/sockets (if 0, don't attempt to set) (restart required)\n    nofiles = 0\n\n    # HTTP header that contains the client's real IP, before reverse proxying (ie x-real-ip) (MUST be all lower-case)\n    realIpHeader = \"\"\n\n    info {\n        # NIP-11: Name of this server. Short/descriptive (< 30 characters)\n        name = \"Angor Relay\"\n\n        # NIP-11: Detailed information about relay, free-form\n        description = \"Dedicated public relay for Angor project metadata.\"\n\n        # NIP-11: Administrative nostr pubkey, for contact purposes\n        pubkey = \"\"\n\n        # NIP-11: Alternative administrative contact (email, website, etc)\n        contact = \"\"\n\n        # NIP-11: URL pointing to an image to be used as an icon for the relay\n        icon = \"\"\n\n        # List of supported lists as JSON array, or empty string to use default. Example: \"[1,2]\"\n        nips = \"\"\n    }\n\n    # Maximum accepted incoming websocket frame size (should be larger than max event) (restart required)\n    maxWebsocketPayloadSize = 131072\n\n    # Maximum number of filters allowed in a REQ\n    maxReqFilterSize = 200\n\n    # Websocket-level PING message frequency (should be less than any reverse proxy idle timeouts) (restart required)\n    autoPingSeconds = 55\n\n    # If TCP keep-alive should be enabled (detect dropped connections to upstream reverse proxy)\n    enableTcpKeepalive = false\n\n    # How much uninterrupted CPU time a REQ query should get during its DB scan\n    queryTimesliceBudgetMicroseconds = 10000\n\n    # Maximum records that can be returned per filter\n    maxFilterLimit = 500\n\n    # Maximum number of subscriptions (concurrent REQs) a connection can have open at any time\n    maxSubsPerConnection = 20\n\n    writePolicy {\n        # If non-empty, path to an executable script that implements the writePolicy plugin logic\n        plugin = \"\"\n    }\n\n    compression {\n        # Use permessage-deflate compression if supported by client. Reduces bandwidth, but slight increase in CPU (restart required)\n        enabled = true\n\n        # Maintain a sliding window buffer for each connection. Improves compression, but uses more memory (restart required)\n        slidingWindow = true\n    }\n\n    logging {\n        # Dump all incoming messages\n        dumpInAll = false\n\n        # Dump all incoming EVENT messages\n        dumpInEvents = false\n\n        # Dump all incoming REQ/CLOSE messages\n        dumpInReqs = false\n\n        # Log performance metrics for initial REQ database scans\n        dbScanPerf = false\n\n        # Log reason for invalid event rejection? Can be disabled to silence excessive logging\n        invalidEvents = true\n    }\n\n    numThreads {\n        # Ingester threads: route incoming requests, validate events/sigs (restart required)\n        ingester = 3\n\n        # reqWorker threads: Handle initial DB scan for events (restart required)\n        reqWorker = 3\n\n        # reqMonitor threads: Handle filtering of new events (restart required)\n        reqMonitor = 3\n\n        # negentropy threads: Handle negentropy protocol messages (restart required)\n        negentropy = 2\n    }\n\n    negentropy {\n        # Support negentropy protocol messages\n        enabled = true\n\n        # Maximum records that sync will process before returning an error\n        maxSyncEvents = 1000000\n    }\n}\n",
-              "overwrite": false,
-              "path": "/var/lib/archipelago/angor-relay-config/angor-relay.conf"
-            }
-          ],
-          "health_check": {
-            "endpoint": "http://127.0.0.1:7777",
-            "interval": "30s",
-            "path": "/health",
-            "retries": 3,
-            "timeout": "5s",
-            "type": "http"
-          },
-          "id": "angor-relay",
-          "interfaces": {
-            "main": {
-              "description": "Nostr WebSocket endpoint; use ws:// for LAN or wss:// through your HTTPS domain.",
-              "name": "Angor Relay",
-              "path": "/",
-              "port": 8091,
-              "protocol": "http",
-              "type": "api"
-            }
-          },
-          "metadata": {
-            "features": [
-              "Angor project metadata",
-              "Separate from the node relay",
-              "Persistent Nostr event storage"
-            ],
-            "icon": "/assets/img/app-icons/angor-green.png",
-            "repo": "https://github.com/hoytech/strfry",
-            "tier": "optional"
-          },
-          "name": "Angor Relay",
-          "nostr_integration": {
-            "monetization_enabled": false,
-            "relay_type": "public"
-          },
-          "ports": [
-            {
-              "auth": "open",
-              "auth_rationale": "Dedicated public Nostr relay for Angor project metadata; strfry verifies event signatures. It has separate storage from the private node relay and no wallet or node credentials.",
-              "bind": "127.0.0.1",
-              "container": 7777,
-              "host": 8091,
-              "protocol": "tcp"
-            }
-          ],
-          "resources": {
-            "cpu_limit": 1,
-            "disk_limit": "5Gi",
-            "memory_limit": "512Mi"
-          },
-          "security": {
-            "apparmor_profile": "nostr-relay",
-            "capabilities": [],
-            "network_policy": "isolated",
-            "no_new_privileges": true,
-            "readonly_root": true,
-            "seccomp_profile": "default"
-          },
-          "upstream": {
-            "kind": "github",
-            "repo": "hoytech/strfry"
-          },
-          "version": "1.1.2",
-          "volumes": [
-            {
-              "options": [
-                "rw"
-              ],
-              "source": "/var/lib/archipelago/angor-relay",
-              "target": "/app/strfry-db",
-              "type": "bind"
-            },
-            {
-              "options": [
-                "ro"
-              ],
-              "source": "/var/lib/archipelago/angor-relay-config/angor-relay.conf",
-              "target": "/etc/strfry.conf",
-              "type": "bind"
-            }
-          ]
-        }
-      },
-      "version": "1.1.2"
-    },
     "archipelago-source": {
       "manifest": {
         "app": {
@@ -372,7 +175,7 @@
             }
           },
           "metadata": {
-            "author": "GitWorkshop contributors",
+            "author": "GitWorkshop contributors / Archipelago",
             "features": [
               "NIP-34 repository discovery and browsing",
               "Bandwidth-efficient Git explorer over GRASP",
@@ -463,6 +266,9 @@
             "type": "tcp"
           },
           "id": "archy-btcpay-db",
+          "metadata": {
+            "author": "PostgreSQL Global Development Group"
+          },
           "name": "BTCPay Postgres",
           "ports": [],
           "resources": {
@@ -540,6 +346,9 @@
             "type": "tcp"
           },
           "id": "archy-mempool-db",
+          "metadata": {
+            "author": "MariaDB Foundation"
+          },
           "name": "Mempool MariaDB",
           "ports": [],
           "resources": {
@@ -609,6 +418,9 @@
             "type": "http"
           },
           "id": "archy-mempool-web",
+          "metadata": {
+            "author": "Mempool"
+          },
           "name": "Mempool Web",
           "ports": [
             {
@@ -689,6 +501,9 @@
             "type": "http"
           },
           "id": "archy-nbxplorer",
+          "metadata": {
+            "author": "NBXplorer contributors"
+          },
           "name": "NBXplorer",
           "ports": [
             {
@@ -767,6 +582,9 @@
             "type": "tcp"
           },
           "id": "barkd",
+          "metadata": {
+            "author": "Second"
+          },
           "name": "Ark Wallet",
           "ports": [
             {
@@ -861,6 +679,9 @@
             "type": "tcp"
           },
           "id": "bitcoin-core",
+          "metadata": {
+            "author": "Bitcoin Core contributors"
+          },
           "name": "Bitcoin Core",
           "ports": [
             {
@@ -1011,6 +832,9 @@
             "type": "tcp"
           },
           "id": "bitcoin-knots",
+          "metadata": {
+            "author": "Bitcoin Knots"
+          },
           "name": "Bitcoin Knots",
           "ports": [
             {
@@ -1109,6 +933,9 @@
             "type": "http"
           },
           "id": "bitcoin-ui",
+          "metadata": {
+            "author": "Archipelago"
+          },
           "name": "Bitcoin UI",
           "ports": [
             {
@@ -1353,6 +1180,7 @@
             "payment_processing": false
           },
           "metadata": {
+            "author": "BTCPay Server Foundation",
             "launch": {
               "open_in_new_tab": true
             }
@@ -1433,6 +1261,9 @@
           "lightning_integration": {
             "channel_management": true,
             "payment_routing": true
+          },
+          "metadata": {
+            "author": "Elements Project"
           },
           "name": "Core Lightning (CLN)",
           "ports": [
@@ -1523,7 +1354,7 @@
           },
           "id": "cuprate",
           "metadata": {
-            "author": "Cuprate",
+            "author": "Cuprate contributors",
             "category": "money",
             "icon": "/assets/img/app-icons/cuprate.svg",
             "repo": "https://github.com/Cuprate/cuprate",
@@ -1660,6 +1491,9 @@
             "type": "http"
           },
           "id": "electrs-ui",
+          "metadata": {
+            "author": "Archipelago"
+          },
           "name": "Electrs UI",
           "ports": [
             {
@@ -1750,6 +1584,9 @@
               "protocol": "http",
               "type": "ui"
             }
+          },
+          "metadata": {
+            "author": "ElectrumX contributors"
           },
           "name": "ElectrumX",
           "ports": [
@@ -1870,6 +1707,9 @@
               "type": "ui"
             }
           },
+          "metadata": {
+            "author": "Fedimint"
+          },
           "name": "Fedimint Guardian",
           "ports": [
             {
@@ -1964,6 +1804,9 @@
             "type": "tcp"
           },
           "id": "fedimint-clientd",
+          "metadata": {
+            "author": "Fedimint"
+          },
           "name": "Fedimint Client",
           "ports": [
             {
@@ -2075,6 +1918,9 @@
             "type": "http"
           },
           "id": "fedimint-gateway",
+          "metadata": {
+            "author": "Fedimint"
+          },
           "name": "Fedimint Gateway",
           "ports": [
             {
@@ -2163,6 +2009,9 @@
             "type": "http"
           },
           "id": "filebrowser",
+          "metadata": {
+            "author": "File Browser"
+          },
           "name": "File Browser",
           "ports": [
             {
@@ -2237,6 +2086,9 @@
             "type": "http"
           },
           "id": "fips-ui",
+          "metadata": {
+            "author": "Archipelago"
+          },
           "name": "FIPS Mesh",
           "ports": [
             {
@@ -2311,6 +2163,7 @@
             }
           },
           "metadata": {
+            "author": "Gitea",
             "features": [
               "Git repositories with web UI",
               "Built-in container/package registry",
@@ -2449,6 +2302,7 @@
                 }
               },
               "metadata": {
+                "author": "Gitea",
                 "features": [
                   "Git repositories with web UI",
                   "Built-in container/package registry",
@@ -2574,6 +2428,7 @@
           },
           "id": "grafana",
           "metadata": {
+            "author": "Grafana Labs",
             "launch": {
               "open_in_new_tab": true
             }
@@ -2778,6 +2633,7 @@
             }
           },
           "metadata": {
+            "author": "Immich",
             "launch": {
               "open_in_new_tab": true
             }
@@ -2864,6 +2720,9 @@
             "type": "tcp"
           },
           "id": "immich-postgres",
+          "metadata": {
+            "author": "PostgreSQL Global Development Group / Immich"
+          },
           "name": "Immich Postgres",
           "ports": [],
           "resources": {
@@ -2920,6 +2779,9 @@
             "type": "tcp"
           },
           "id": "immich-redis",
+          "metadata": {
+            "author": "Valkey contributors"
+          },
           "name": "Immich Redis",
           "ports": [],
           "resources": {
@@ -2944,17 +2806,18 @@
       "version": "7-alpine"
     },
     "indeedhub": {
-      "image": "source.archipelago-foundation.org/lfg2025/indeedhub:1.0.0",
+      "digest": "sha256:d77b86bd41bfd1c7e6bf6f55744568b2a0a7329df2b8818434646289e8d2a9f8",
+      "image": "source.archipelago-foundation.org/chaum/indeedhub:1.0.60",
       "images": {
-        "indeedhub": "source.archipelago-foundation.org/lfg2025/indeedhub:1.0.0",
-        "indeedhub-api": "source.archipelago-foundation.org/lfg2025/indeedhub-api:1.0.0",
+        "indeedhub": "source.archipelago-foundation.org/chaum/indeedhub:1.0.60",
+        "indeedhub-api": "source.archipelago-foundation.org/chaum/indeedhub-api:1.0.60",
         "indeedhub-ffmpeg": "source.archipelago-foundation.org/lfg2025/indeedhub-ffmpeg:1.0.0"
       },
       "manifest": {
         "app": {
           "category": "community",
           "container": {
-            "image": "source.archipelago-foundation.org/lfg2025/indeedhub:1.0.0",
+            "image": "source.archipelago-foundation.org/chaum/indeedhub:1.0.60",
             "network": "indeedhub-net",
             "pull_policy": "if-not-present"
           },
@@ -2997,14 +2860,14 @@
                 "exec": [
                   "sh",
                   "-c",
-                  "grep -qF 'location = /nostr-provider.js {' /etc/nginx/conf.d/default.conf || sed -i '/location = /sw.js {/i\\    location = /nostr-provider.js {\\n        add_header Cache-Control \"no-cache, no-store, must-revalidate\";\\n        expires off;\\n    }\\n' /etc/nginx/conf.d/default.conf"
+                  "grep -qF 'location = /nostr-provider.js {' /etc/nginx/conf.d/default.conf || sed -i '/location = .*sw[.]js {/i\\    location = /nostr-provider.js {\\n        add_header Cache-Control \"no-cache, no-store, must-revalidate\";\\n        expires off;\\n    }\\n' /etc/nginx/conf.d/default.conf"
                 ]
               },
               {
                 "exec": [
                   "sh",
                   "-c",
-                  "grep -q nostr-provider /etc/nginx/conf.d/default.conf || sed -i 's#</head>#<script src=\"/nostr-provider.js\"></script></head>#' /etc/nginx/conf.d/default.conf"
+                  "if ! grep -qE '<script[^>]*nostr-provider' /usr/share/nginx/html/index.html && ! grep -qE '(sub_filter|<script).*nostr-provider' /etc/nginx/conf.d/default.conf; then sed -i 's#</head>#<script src=\"/nostr-provider.js\"></script></head>#' /usr/share/nginx/html/index.html; fi"
                 ]
               },
               {
@@ -3012,7 +2875,8 @@
                   "sed",
                   "-i",
                   "s#tab-signer-v2#tab-signer-v4#g; s#tab-signer-v3#tab-signer-v4#g",
-                  "/etc/nginx/conf.d/default.conf"
+                  "/etc/nginx/conf.d/default.conf",
+                  "/usr/share/nginx/html/index.html"
                 ]
               },
               {
@@ -3020,6 +2884,15 @@
                   "sed",
                   "-i",
                   "s#src=\"/nostr-provider.js\"#src=\"/nostr-provider.js?v=tab-signer-v4\"#g",
+                  "/etc/nginx/conf.d/default.conf",
+                  "/usr/share/nginx/html/index.html"
+                ]
+              },
+              {
+                "exec": [
+                  "sed",
+                  "-i",
+                  "s|proxy_set_header X-Forwarded-Prefix /api;|proxy_set_header X-Forwarded-Prefix $http_x_forwarded_prefix/api;|",
                   "/etc/nginx/conf.d/default.conf"
                 ]
               },
@@ -3044,7 +2917,7 @@
             }
           },
           "metadata": {
-            "author": "Indeehub Team",
+            "author": "IndeeHub / Archipelago",
             "icon": "/assets/img/app-icons/indeedhub.png",
             "license": "MIT",
             "repo": "https://github.com/indeedhub/indeedhub",
@@ -3085,7 +2958,7 @@
           "upstream": {
             "kind": "internal"
           },
-          "version": "1.0.0",
+          "version": "1.0.60",
           "volumes": [
             {
               "options": [
@@ -3110,9 +2983,10 @@
           ]
         }
       },
-      "version": "1.0.0"
+      "version": "1.0.60"
     },
     "indeedhub-api": {
+      "digest": "sha256:f9a3f6b0ae4edbed3a833c59e5e98f450f2caea4050bae3c1288355e0d0eeb64",
       "manifest": {
         "app": {
           "category": "community",
@@ -3127,7 +3001,8 @@
                 "name": "indeedhub-aes-master"
               }
             ],
-            "image": "source.archipelago-foundation.org/lfg2025/indeedhub-api:1.0.0",
+            "image": "source.archipelago-foundation.org/chaum/indeedhub-api:1.0.60",
+            "media_registration_identity": true,
             "network": "indeedhub-net",
             "network_aliases": [
               "api"
@@ -3190,6 +3065,9 @@
             "type": "tcp"
           },
           "id": "indeedhub-api",
+          "metadata": {
+            "author": "IndeeHub / Archipelago"
+          },
           "name": "IndeedHub API",
           "ports": [],
           "resources": {
@@ -3203,11 +3081,11 @@
           "upstream": {
             "kind": "internal"
           },
-          "version": "1.0.0",
+          "version": "1.0.60",
           "volumes": []
         }
       },
-      "version": "1.0.0"
+      "version": "1.0.60"
     },
     "indeedhub-ffmpeg": {
       "manifest": {
@@ -3254,6 +3132,9 @@
             "ENVIRONMENT=production"
           ],
           "id": "indeedhub-ffmpeg",
+          "metadata": {
+            "author": "IndeeHub / Archipelago"
+          },
           "name": "IndeedHub FFmpeg Worker",
           "ports": [],
           "resources": {
@@ -3320,6 +3201,9 @@
             "type": "http"
           },
           "id": "indeedhub-minio",
+          "metadata": {
+            "author": "MinIO"
+          },
           "name": "IndeedHub MinIO",
           "ports": [],
           "resources": {
@@ -3393,6 +3277,9 @@
             "type": "tcp"
           },
           "id": "indeedhub-postgres",
+          "metadata": {
+            "author": "PostgreSQL Global Development Group"
+          },
           "name": "IndeedHub Postgres",
           "ports": [],
           "resources": {
@@ -3457,6 +3344,9 @@
             "type": "tcp"
           },
           "id": "indeedhub-redis",
+          "metadata": {
+            "author": "Redis"
+          },
           "name": "IndeedHub Redis",
           "ports": [],
           "resources": {
@@ -3519,6 +3409,9 @@
             "type": "tcp"
           },
           "id": "indeedhub-relay",
+          "metadata": {
+            "author": "scsibug / Nostr RS Relay contributors"
+          },
           "name": "IndeedHub Nostr Relay",
           "ports": [],
           "resources": {
@@ -3641,6 +3534,85 @@
       },
       "version": "10.11.11"
     },
+    "justworks": {
+      "digest": "sha256:6566f74f635289c2ab505936f35e544b5e7613e50560bc62d1ddb92e2fbec447",
+      "image": "source.archipelago-foundation.org/chaum/justworks:0.1.0",
+      "manifest": {
+        "app": {
+          "category": "business",
+          "container": {
+            "image": "source.archipelago-foundation.org/chaum/justworks:0.1.0",
+            "network": "archy-net"
+          },
+          "description": "Turn your existing business links into a website with Just Works. Open your website editor and business tools from one lightweight launcher. Uses the hosted Just Works services; an internet connection is required.",
+          "environment": [],
+          "health_check": {
+            "endpoint": "http://127.0.0.1:8340",
+            "interval": "30s",
+            "path": "/healthz",
+            "retries": 3,
+            "timeout": "5s",
+            "type": "http"
+          },
+          "id": "justworks",
+          "interfaces": {
+            "main": {
+              "description": "Website and business tools",
+              "name": "Just Works",
+              "path": "/",
+              "port": 8340,
+              "protocol": "http",
+              "type": "ui"
+            }
+          },
+          "metadata": {
+            "author": "Just Works contributors / Archipelago",
+            "icon": "/assets/img/app-icons/justworks.svg",
+            "launch": {
+              "open_in_new_tab": false,
+              "requires_host_frame": true
+            },
+            "repo": "https://github.com/bencoin21/justworks.cash",
+            "tier": "optional"
+          },
+          "name": "Just Works",
+          "ports": [
+            {
+              "auth": "gated",
+              "bind": "127.0.0.1",
+              "container": 8340,
+              "host": 8340,
+              "protocol": "tcp",
+              "session_passthrough": true
+            }
+          ],
+          "resources": {
+            "cpu_limit": 1,
+            "disk_limit": "128Mi",
+            "memory_limit": "256m"
+          },
+          "security": {
+            "capabilities": [],
+            "network_policy": "isolated",
+            "no_new_privileges": true,
+            "readonly_root": true
+          },
+          "upstream": {
+            "kind": "manual",
+            "url": "https://github.com/bencoin21/justworks-business"
+          },
+          "version": "0.1.0",
+          "volumes": [
+            {
+              "source": "/var/lib/archipelago/justworks",
+              "target": "/data",
+              "type": "bind"
+            }
+          ]
+        }
+      },
+      "version": "0.1.0"
+    },
     "lnd": {
       "image": "source.archipelago-foundation.org/lfg2025/lnd:v0.21.2-beta",
       "manifest": {
@@ -3689,6 +3661,9 @@
           "lightning_integration": {
             "channel_management": true,
             "payment_routing": true
+          },
+          "metadata": {
+            "author": "Lightning Labs"
           },
           "name": "LND",
           "ports": [
@@ -3777,6 +3752,9 @@
             "type": "http"
           },
           "id": "lnd-ui",
+          "metadata": {
+            "author": "Archipelago"
+          },
           "name": "LND UI",
           "ports": [
             {
@@ -3849,6 +3827,9 @@
             "type": "http"
           },
           "id": "mempool",
+          "metadata": {
+            "author": "Mempool"
+          },
           "name": "Mempool Explorer",
           "ports": [
             {
@@ -3958,6 +3939,9 @@
             "type": "http"
           },
           "id": "mempool-api",
+          "metadata": {
+            "author": "Mempool"
+          },
           "name": "Mempool API",
           "ports": [
             {
@@ -4659,6 +4643,9 @@
             "type": "http"
           },
           "id": "nostr-rs-relay",
+          "metadata": {
+            "author": "Nostr RS Relay"
+          },
           "name": "Nostr Relay (Rust)",
           "nostr_integration": {
             "event_storage": "sqlite",
@@ -4708,11 +4695,12 @@
       "version": "0.10.0"
     },
     "ollama": {
-      "image": "source.archipelago-foundation.org/lfg2025/ollama:latest",
+      "digest": "sha256:a372a1c0d1e15b68e9521189785c3ca17795c26c2356f8b1b10122cfb59ed0d7",
+      "image": "source.archipelago-foundation.org/chaum/ollama:0.40.16",
       "manifest": {
         "app": {
           "container": {
-            "image": "source.archipelago-foundation.org/lfg2025/ollama:latest",
+            "image": "source.archipelago-foundation.org/chaum/ollama:0.40.16",
             "network": "pasta",
             "pull_policy": "if-not-present"
           },
@@ -4761,7 +4749,7 @@
             "kind": "github",
             "repo": "ollama/ollama"
           },
-          "version": "0.5.4",
+          "version": "0.40.16",
           "volumes": [
             {
               "options": [
@@ -4774,7 +4762,7 @@
           ]
         }
       },
-      "version": "latest"
+      "version": "0.40.16"
     },
     "phoenixd": {
       "manifest": {
@@ -4803,6 +4791,7 @@
           },
           "id": "phoenixd",
           "metadata": {
+            "author": "ACINQ",
             "features": [
               "Ultra-light Lightning node — no bitcoin node required",
               "Automated channel and liquidity management (fees apply)",
@@ -5397,6 +5386,7 @@
             }
           },
           "metadata": {
+            "author": "Portainer",
             "features": [
               "Container management dashboard",
               "Local Podman socket access",
@@ -5497,6 +5487,7 @@
                 }
               },
               "metadata": {
+                "author": "Portainer",
                 "features": [
                   "Container management dashboard",
                   "Local Podman socket access",
@@ -5601,6 +5592,9 @@
             "type": "http"
           },
           "id": "router",
+          "metadata": {
+            "author": "Archipelago"
+          },
           "name": "Mesh Router",
           "networking": {
             "device_discovery": true,
@@ -5704,6 +5698,9 @@
             "type": "http"
           },
           "id": "searxng",
+          "metadata": {
+            "author": "SearXNG"
+          },
           "name": "SearXNG",
           "ports": [
             {
@@ -5777,6 +5774,9 @@
             "type": "http"
           },
           "id": "strfry",
+          "metadata": {
+            "author": "hoytech"
+          },
           "name": "Strfry Nostr Relay",
           "nostr_integration": {
             "monetization_enabled": true,
@@ -6100,7 +6100,7 @@
     "tag": "NOSTR IDENTITY // YOUR NODE"
   },
   "schema": 1,
-  "signature": "fb3e14f0ce8e20d3198839b5fddf24928e1cdc7d4c217540e21eed62096aae0f6321a5e804dfc5fe2a4eb73a7c1dde2d30c2f831cd6d5368064ef409dd5f490c",
+  "signature": "7ffd8f843e4982aa4db5e86a4c39024617e001ec43be8ca80e23575dcfbb2b34ee01da44b25844caaad63a3719c384724f8dbd62dd24e6a7a8d8e6b5d2ce2400",
   "signed_by": "did:key:z6Mkfu5LT8d4DjETtrkATvHh9Dvcbnr7zBCUwfau8Sw7DLWT",
   "storefront": {
     "popular": [
@@ -6126,5 +6126,5 @@
       }
     ]
   },
-  "updated": "2026-10-05"
+  "updated": "2026-11-15"
 }

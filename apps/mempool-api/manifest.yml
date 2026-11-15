@@ -81,3 +81,6 @@ app:
     rpc_access: read-only
     sync_required: true
     pruning_support: false
+
+  metadata:
+    author: Mempool

@@ -118,3 +118,6 @@ app:
   bitcoin_integration:
     rpc_access: admin
     sync_required: true
+
+  metadata:
+    author: Fedimint

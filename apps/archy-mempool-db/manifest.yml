@@ -55,3 +55,6 @@ app:
   bitcoin_integration:
     rpc_access: none
     sync_required: false
+
+  metadata:
+    author: MariaDB Foundation

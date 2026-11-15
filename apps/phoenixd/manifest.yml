@@ -71,6 +71,7 @@ app:
     retries: 5
 
   metadata:
+    author: ACINQ
     icon: /assets/img/app-icons/phoenixd.svg
     repo: https://github.com/ACINQ/phoenixd
     tier: optional

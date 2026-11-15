@@ -1,7 +1,7 @@
 app:
   id: ollama
   name: Ollama
-  version: 0.5.4
+  version: 0.40.16
   upstream:
     kind: github
     repo: ollama/ollama
@@ -12,7 +12,7 @@ app:
     to the network.
 
   container:
-    image: source.archipelago-foundation.org/lfg2025/ollama:latest
+    image: source.archipelago-foundation.org/chaum/ollama:0.40.16
     pull_policy: if-not-present
     network: pasta
 
