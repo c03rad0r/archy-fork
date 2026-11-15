@@ -7,15 +7,23 @@ use std::path::Path;
 
 pub(super) fn validate_runtime(status: &ContainerStatus) -> Result<()> {
     let image = &status.image;
-    let repository = "source.archipelago-foundation.org/lfg2025/qortal-core";
-    let expected_image = image.strip_prefix(repository).is_some_and(|suffix| {
-        suffix.strip_prefix(':').is_some_and(|tag| {
-            !tag.is_empty()
-                && tag
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
-        }) || suffix.strip_prefix("@sha256:").is_some_and(|digest| {
-            digest.len() == 64 && digest.bytes().all(|c| c.is_ascii_hexdigit())
+    // Preserve legacy installs and the explicitly authorized publishing account.
+    // Never accept arbitrary repositories based only on the app name.
+    let expected_image = [
+        "source.archipelago-foundation.org/lfg2025/qortal-core",
+        "source.archipelago-foundation.org/chaum/qortal-core",
+    ]
+    .iter()
+    .any(|repository| {
+        image.strip_prefix(repository).is_some_and(|suffix| {
+            suffix.strip_prefix(':').is_some_and(|tag| {
+                !tag.is_empty()
+                    && tag
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+            }) || suffix.strip_prefix("@sha256:").is_some_and(|digest| {
+                digest.len() == 64 && digest.bytes().all(|c| c.is_ascii_hexdigit())
+            })
         })
     });
     ensure!(
@@ -115,6 +123,16 @@ mod tests {
             "ab".repeat(32)
         );
         assert!(validate_runtime(&s).is_ok());
+        for image in [
+            "source.archipelago-foundation.org/chaum/qortal-core:6.1.9-archy.1".to_owned(),
+            format!(
+                "source.archipelago-foundation.org/chaum/qortal-core@sha256:{}",
+                "ab".repeat(32)
+            ),
+        ] {
+            s.image = image;
+            assert!(validate_runtime(&s).is_ok());
+        }
         for state in [
             ContainerState::Created,
             ContainerState::Stopping,
@@ -132,6 +150,9 @@ mod tests {
         for image in [
             "localhost/qortal:test",
             "evil/qortal-core:6.1.9",
+            "source.archipelago-foundation.org/chaum/qortal-core-evil:6.1.9",
+            "source.archipelago-foundation.org/chaum/qortal-core:",
+            "source.archipelago-foundation.org/other/qortal-core:6.1.9",
             "source.archipelago-foundation.org/lfg2025/qortal-core-evil:6.1.9",
             "source.archipelago-foundation.org/lfg2025/qortal-core:",
             "source.archipelago-foundation.org/lfg2025/qortal-core@sha256:invalid",

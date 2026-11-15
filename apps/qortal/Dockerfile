@@ -25,7 +25,10 @@ COPY health.sh /usr/local/bin/qortal-health
 COPY check-settings.py /usr/local/bin/qortal-check-settings
 COPY prepare-runtime-jar.py /usr/local/bin/qortal-prepare-runtime-jar.py
 COPY empty-cache-overlay-contract.json /usr/local/qortal/empty-cache-overlay-contract.json
-RUN mkdir -p /usr/local/qortal/empty-cache && \
+COPY package-input/ /usr/share/doc/qortal/
+COPY package-input/inputs/ArbitraryDataCacheManager.class /usr/local/qortal/empty-cache/ArbitraryDataCacheManager.class
+RUN cd /usr/share/doc/qortal && sha256sum -c SHA256SUMS && \
+    ln -s /usr/local/qortal/qortal.jar inputs/qortal-v6.1.9-official.jar && \
     chmod 0755 /usr/local/bin/qortal-start /usr/local/bin/qortal-health \
       /usr/local/bin/qortal-prepare-runtime-jar.py
 USER 1000:100

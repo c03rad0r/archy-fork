@@ -26,3 +26,7 @@ hex = "0.4"
 [lib]
 name = "archipelago_container"
 path = "src/lib.rs"
+
+[dev-dependencies]
+libc = "0.2"
+tempfile = "3.10"
