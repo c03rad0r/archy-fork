@@ -2236,6 +2236,7 @@ fi
 
 # Always overlay the current doctor, including when rootfs.tar is cached.
 cp "$SCRIPT_DIR/../../scripts/container-doctor.sh" "$ARCH_DIR/scripts/"
+cp "$SCRIPT_DIR/../../scripts/ota-crash-guard.sh" "$ARCH_DIR/scripts/"
 cp "$SCRIPT_DIR/../configs/archipelago-doctor.service" "$ARCH_DIR/scripts/"
 cp "$SCRIPT_DIR/../configs/archipelago-doctor.timer" "$ARCH_DIR/scripts/"
 for npm_file in dashboard-public-guard.py npm-public-bridge.py sync-npm-public-hosts.sh filebrowser-credentials.py; do
@@ -2922,6 +2923,7 @@ mkdir -p /mnt/target/opt/archipelago/scripts /mnt/target/home/archipelago/archy/
 for doctor_dir in /mnt/target/opt/archipelago/scripts /mnt/target/home/archipelago/archy/scripts; do
     install -m 755 "$BOOT_MEDIA/archipelago/scripts/container-doctor.sh" "$doctor_dir/container-doctor.sh" || exit 1
 done
+install -m 755 "$BOOT_MEDIA/archipelago/scripts/ota-crash-guard.sh" /mnt/target/opt/archipelago/scripts/ota-crash-guard.sh || exit 1
 for doctor_unit in archipelago-doctor.service archipelago-doctor.timer; do
     install -m 644 "$BOOT_MEDIA/archipelago/scripts/$doctor_unit" "/mnt/target/etc/systemd/system/$doctor_unit" || exit 1
 done

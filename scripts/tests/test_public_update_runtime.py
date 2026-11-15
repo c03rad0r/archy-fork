@@ -69,6 +69,22 @@ class RuntimeTransaction(unittest.TestCase):
         self.assertEqual((self.dest / 'routing').read_text(), 'retained operator routing\n')
         self.assertTrue(list(self.dest.glob('.public-runtime-retired-*')))
 
+    def test_missing_legacy_recovery_helpers_install_and_restore_exact_prior_scripts(self):
+        names = ('container-doctor.sh', 'ota-crash-guard.sh')
+        for name in names:
+            self.assertFalse((self.dest / 'scripts' / name).exists())
+            (self.payload / 'scripts' / name).write_bytes((SCRIPTS / name).read_bytes())
+        state = self.prepare()
+        self.ns['runtime_replace'](self.tx, state, 'new')
+        for name in names:
+            installed = self.dest / 'scripts' / name
+            self.assertEqual(installed.read_bytes(), (SCRIPTS / name).read_bytes())
+            self.assertEqual(installed.stat().st_mode & 0o777, 0o755)
+        self.ns['runtime_replace'](self.tx, state, 'old')
+        self.assertEqual((self.dest / 'scripts/local.py').read_text(), 'old operator script\n')
+        for name in names:
+            self.assertFalse((self.dest / 'scripts' / name).exists())
+
     def test_private_app_source_omitted_from_public_payload_is_retained_locally(self):
         self.ns['RUNTIME_OBJECTS']['apps'] = (str(self.dest / 'apps'), 'apps', 'directory', True)
         private = self.dest / 'apps/private-app'

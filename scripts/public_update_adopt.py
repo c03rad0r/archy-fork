@@ -259,6 +259,58 @@ def retain_legacy_marker(tx, state):
     sync_directory(LEGACY_MARKER.parent)
 
 
+def legacy_frontend_candidates():
+    if os.path.lexists(LEGACY_FRONTEND):
+        yield LEGACY_FRONTEND
+    rotated = []
+    with os.scandir(LEGACY_FRONTEND.parent) as entries:
+        for entry in entries:
+            if re.fullmatch(re.escape(LEGACY_FRONTEND.name) + r'\.[0-9]{13}', entry.name):
+                rotated.append(Path(entry.path))
+                if len(rotated) > 16:
+                    raise ValueError('too many historical frontend backups; preserve for review')
+    yield from sorted(rotated, key=lambda path: path.name, reverse=True)
+
+
+def freeze_legacy_frontend(tx, old_version):
+    # Historical apply rotates an existing backup to .bak.<epoch-milliseconds>.
+    # A retry after binary-only recovery may leave a newer UI at plain .bak.
+    # Names are discovery only: every accepted byte must still match the signed
+    # historical archive (with only the existing explicit ISO/APK/routing rules).
+    for candidate in legacy_frontend_candidates():
+        info = candidate.lstat()
+        if not stat.S_ISDIR(info.st_mode):
+            raise ValueError('historical frontend backup is not an unlinked directory')
+        adoption_reset_tree(tx / 'old-expected')
+        extract(tx / 'previous-frontend.tar.gz', tx / 'old-expected', require_declaration=False)
+        historical_frontend_modes(tx / 'old-expected')
+        # Retain the signed template when it is unchanged. Some prior daemons
+        # instead carry accepted root-owned routing into the frontend runtime;
+        # permit only that exact alternative, never an arbitrary local edit.
+        relative = Path('archipelago-runtime/image-recipe/configs/nginx-archipelago.conf')
+        routing = Path(RUNTIME_OBJECTS['routing'][0])
+        retained, expected = candidate / relative, tx / 'old-expected' / relative
+        if (retained.is_file() and expected.is_file() and routing.exists()
+                and digest_file(retained) != digest_file(expected)):
+            atomic(expected, legacy_routing_bytes(routing), 0o444)
+        # Companion may have been independently updated to this same signed
+        # release's APK. Accept only the old or incoming signed artifact bytes.
+        for name in ('archipelago-companion.apk', 'archipelago-companion.json'):
+            relative = Path('packages') / name
+            retained, expected, incoming = candidate / relative, tx / 'old-expected' / relative, tx / 'new-frontend' / relative
+            if retained.is_file() and incoming.is_file() and digest_file(retained) == digest_file(incoming):
+                atomic(expected, secure_read(incoming, MAX_COMPONENT), 0o444)
+        project_legacy_iso_frontend(candidate, tx / 'old-expected', old_version)
+        if tree(candidate) != tree(tx / 'old-expected'):
+            continue
+        adoption_reset_tree(tx / 'old-frontend')
+        tree(candidate, tx / 'old-frontend')
+        if tree(tx / 'old-frontend') != tree(tx / 'old-expected'):
+            raise ValueError('historical frontend changed while freezing its preimage')
+        return candidate.name
+    raise ValueError('historical frontend backup contains unverified changes; preserve for review')
+
+
 def adopt_legacy_pair(bundle):
     require_legacy_service()
     if os.path.lexists(RUNTIME_RECORD):
@@ -361,32 +413,7 @@ def adopt_legacy_pair(bundle):
         adoption_reset_tree(tx / 'new-frontend')
         extract(tx / f'archipelago-frontend-{new_version}.tar.gz', tx / 'new-frontend')
         historical_frontend_modes(tx / 'new-frontend')
-        adoption_reset_tree(tx / 'old-expected')
-        extract(tx / 'previous-frontend.tar.gz', tx / 'old-expected', require_declaration=False)
-        historical_frontend_modes(tx / 'old-expected')
-        # Retain the signed template when it is unchanged. Some prior daemons
-        # instead carry accepted root-owned routing into the frontend runtime;
-        # permit only that exact alternative, never an arbitrary local edit.
-        relative = Path('archipelago-runtime/image-recipe/configs/nginx-archipelago.conf')
-        routing = Path(RUNTIME_OBJECTS['routing'][0])
-        retained, expected = LEGACY_FRONTEND / relative, tx / 'old-expected' / relative
-        if (retained.is_file() and expected.is_file() and routing.exists()
-                and digest_file(retained) != digest_file(expected)):
-            atomic(expected, legacy_routing_bytes(routing), 0o444)
-        # Companion may have been independently updated to this same signed
-        # release's APK. Accept only the old or incoming signed artifact bytes.
-        for name in ('archipelago-companion.apk', 'archipelago-companion.json'):
-            relative = Path('packages') / name
-            retained, expected, incoming = LEGACY_FRONTEND / relative, tx / 'old-expected' / relative, tx / 'new-frontend' / relative
-            if retained.is_file() and incoming.is_file() and digest_file(retained) == digest_file(incoming):
-                atomic(expected, secure_read(incoming, MAX_COMPONENT), 0o444)
-        project_legacy_iso_frontend(LEGACY_FRONTEND, tx / 'old-expected', old_version)
-        if tree(LEGACY_FRONTEND) != tree(tx / 'old-expected'):
-            raise ValueError('historical frontend backup contains unverified changes; preserve for review')
-        adoption_reset_tree(tx / 'old-frontend')
-        tree(LEGACY_FRONTEND, tx / 'old-frontend')
-        if tree(tx / 'old-frontend') != tree(tx / 'old-expected'):
-            raise ValueError('historical frontend changed while freezing its preimage')
+        legacy_frontend_name = freeze_legacy_frontend(tx, old_version)
         # Historical apply preserves separately installed static UI extras.
         # Their frozen old image is now authenticated; reproduce that merge
         # before checking the pair it installed. No runtime script is exempt.
@@ -402,6 +429,7 @@ def adopt_legacy_pair(bundle):
                  'old_version': old_version, 'new_version': new_version, 'was_active': True,
                  'adoption': True, 'initial': initial, 'runtime_requested': True,
                  'legacy_marker_sha256': hashlib.sha256(marker_raw).hexdigest(),
+                 'legacy_frontend_name': legacy_frontend_name,
                  'old': pair_identity(tx / 'old-binary', tx / 'old-frontend'),
                  'new': pair_identity(tx / 'new-binary', tx / 'new-frontend')}
         custody_frontend_parent()

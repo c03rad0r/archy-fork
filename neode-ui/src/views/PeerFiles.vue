@@ -63,7 +63,7 @@
       <div v-if="catalogError" class="p-3 rounded-lg border border-red-400/20 bg-red-500/10 text-red-200/85 text-sm">
         {{ catalogError }}
       </div>
-      <div class="peer-file-grid grid grid-cols-2 lg:grid-cols-3 gap-4">
+      <div class="peer-file-grid grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         <div
           v-for="item in catalogItems"
           :key="item.id"

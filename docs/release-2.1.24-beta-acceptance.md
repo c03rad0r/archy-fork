@@ -1,6 +1,8 @@
 # 2.1.24 App Store and update acceptance
 
-Status: repair candidate. Do not advertise this release from source checks alone.
+Status: held and superseded by 2.1.25. The tagged worker still creates public
+systemd unit directories as 0700 under its private umask. Retain the tag and
+build evidence; do not advertise this candidate.
 
 The operator requested correction of an empty App Store and updates that were
 offered but could not download, followed by a new release. Retain the immutable

@@ -254,6 +254,20 @@ init()
               </button>
             </div>
             <div class="overflow-y-auto flex-1 min-h-0 space-y-6 pr-1">
+              <!-- v2.1.25 -->
+              <div>
+                <div class="flex items-center gap-2 mb-3">
+                  <span class="text-xs font-mono px-2 py-0.5 rounded bg-orange-500/20 text-orange-300">v2.1.25</span>
+                  <span class="text-xs text-white/40">November 15, 2026</span>
+                </div>
+                <div class="space-y-3 text-sm text-white/80 pl-3 border-l border-white/10">
+                  <p>Prevent upgrade rollback caused by private systemd drop-in directory permissions.</p>
+                  <p>Restore the public App Store catalog with a verified release-root signature.</p>
+                  <p>Fix update status checks on nodes with private updater journals.</p>
+                  <p>Allow the next download after a completed root-staged update while retaining the previous signed files.</p>
+                  <p>Retain the approved first-install account, password and Wi-Fi setup and Companion Bump28.</p>
+                </div>
+              </div>
               <!-- v2.1.24 -->
               <div>
                 <div class="flex items-center gap-2 mb-3">

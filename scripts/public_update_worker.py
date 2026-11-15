@@ -158,20 +158,34 @@ def owner_dropin(state, path):
     return value.encode()
 
 
+def public_unit_directory(path):
+    # The worker deliberately uses umask 077 for journals. Systemd unit
+    # directories must nevertheless be traversable by the manager's ownership
+    # probe. Pin and validate root custody before setting only this directory's
+    # public metadata mode; never loosen transaction or recovery directories.
+    if path not in {BOOT_WANTS, *(item.parent for item in OWNER_DROPINS)}:
+        raise ValueError('unexpected public unit directory')
+    path.mkdir(mode=0o755, exist_ok=True)
+    fd = trusted_open(path, directory=True)
+    try:
+        os.fchmod(fd, 0o755)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def install_owner_dropins(state, *, reload=True):
     previous = load_transaction(state['previous_id'])[1] if state.get('previous_id') else None
     check_owner_dropins(previous, state)
     for path in OWNER_DROPINS:
-        path.parent.mkdir(mode=0o755, exist_ok=True)
-        os.close(trusted_open(path.parent, directory=True))
+        public_unit_directory(path.parent)
         atomic(path, owner_dropin(state, path), 0o644)
     if reload:
         command('/usr/bin/systemctl', 'daemon-reload')
 
 
 def retain_boot_recovery(unit):
-    BOOT_WANTS.mkdir(mode=0o755, exist_ok=True)
-    os.close(trusted_open(BOOT_WANTS, directory=True))
+    public_unit_directory(BOOT_WANTS)
     link = BOOT_WANTS / unit
     target = str(UNIT_DIR / unit)
     if os.path.lexists(link):
