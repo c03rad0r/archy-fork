@@ -1251,6 +1251,40 @@ pub async fn download_update(data_dir: &Path) -> Result<DownloadProgress> {
     let manifest = &authenticated;
 
     let staging_dir = data_dir.join("update-staging");
+    // A root-run bootstrap can leave its completed pair private to root.
+    // Only the fixed owner can match and retain that pair. Do not widen its
+    // permissions, erase its evidence, or use this route on protected nodes.
+    #[cfg(unix)]
+    if data_dir == Path::new("/var/lib/archipelago") {
+        use std::os::unix::fs::MetadataExt;
+        if let Ok(metadata) = fs::symlink_metadata(&staging_dir).await {
+            if metadata.is_dir() && metadata.uid() == 0 && metadata.mode() & 0o077 == 0 {
+                anyhow::ensure!(
+                    public_admission::selected_runtime_mode()?
+                        == public_admission::RuntimeMode::Legacy,
+                    "protected updater cannot retire legacy bootstrap staging"
+                );
+                let retired = host_sudo_output_with_input(
+                    &[
+                        "/usr/local/bin/archipelago",
+                        "public-update-owner-v1",
+                        "retire-completed-staging",
+                    ],
+                    b"",
+                )
+                .await?;
+                anyhow::ensure!(
+                    retired.status.success(),
+                    "bootstrap staging retirement refused; evidence retained"
+                );
+                let reply: serde_json::Value = serde_json::from_slice(&retired.stdout)?;
+                anyhow::ensure!(
+                    reply == serde_json::json!({"retained": true}),
+                    "invalid staging retirement response"
+                );
+            }
+        }
+    }
     fs::create_dir_all(&staging_dir)
         .await
         .context("Failed to create staging dir")?;
@@ -2041,7 +2075,7 @@ pub(crate) fn public_update_owner(args: &[String]) -> Result<()> {
         "root public update owner required"
     );
     anyhow::ensure!(
-        matches!(args, [mode] if mode == "status" || mode == "request-recovery" || mode == "adopt")
+        matches!(args, [mode] if mode == "status" || mode == "request-recovery" || mode == "adopt" || mode == "retire-completed-staging")
             || matches!(args, [mode, identity] if mode == "submit" && identity.len() == 64
             && identity.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))),
         "invalid public update owner command"

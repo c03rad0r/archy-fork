@@ -42,6 +42,17 @@ acceptance; this is a new paid-file incident.
 
 ## Current tasks
 
+- 2026-11-15 App Store and public-update regression: an invalid public catalog
+  signature produced an empty App Store on a node without a verified cache.
+  The signature-only repair of the unchanged catalog is published and actual
+  desktop/mobile catalog loading passes. Updates from 2.1.21 separately fail
+  status polling on an unprivileged journal stat and downloads on retained
+  root-private bootstrap staging. The operator requested all corrections before
+  a new release. Track 2.1.24 in `release-2.1.24-beta-acceptance.md`; ordinary
+  user download, installed preservation and final release gates remain open.
+  Do not claim that the signed 2.1.23 root-submitted canary resolves those UI
+  failures, and do not loosen catalog signatures or journal permissions.
+
 - 2026-10-10 three-node IndeeHub/terminal UAT checkpoint: Yaya, Framework and
   Shorty serve byte-identical IndeeHub entry pages
   (`0a2ef3393aacd96d834ad4666d4aa4c64c5fe0cc28f973351cfbc73a78156e7a`),
