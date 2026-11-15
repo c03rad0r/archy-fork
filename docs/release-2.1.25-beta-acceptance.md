@@ -29,3 +29,29 @@ an exact diagnosed recovery before describing an already-stuck node as fixed.
 The maintainer approved the new 2.1.25 notes; the modal layout remains
 unchanged. The previously approved four notes are retained with one added note
 about systemd drop-in permissions.
+
+## Older historical layouts
+
+A recovered 1.8.21 installation was independently compared read-only with the
+root-signed historical manifest and exact frontend archive: its backend and
+complete ISO-projected UI matched. Access was subsequently revoked; no update
+attempt or helper activation is authorized by that observation.
+
+Preserved failure evidence showed that plain `web-ui.bak` contained the newer
+UI after a retry, while the authentic original survived at the historical
+`.bak.<epoch-milliseconds>` location. Adoption now prefers the ordinary backup,
+then examines at most 16 correctly named rotated candidates. It accepts only
+the complete signed historical byte/mode domain with the existing narrow ISO,
+Companion and routing rules; it never treats the name or timestamp as trust.
+Every candidate remains in place. A frozen authenticated copy is compared again
+before the owner is scheduled. Changed bytes, links, unknown names and excessive
+candidate sets are refused, and no match retains the failure evidence.
+
+Both recovery helpers are already part of the OTA scripts transaction. A new
+filesystem regression verifies their installation with executable modes and
+exact restoration of the former scripts domain when absent originally. The
+active ISO recipe now explicitly stages and installs the current crash guard,
+as it already does for the doctor, even with a cached root filesystem. This does
+not enable broad legacy repair on the recovered node or claim that the legacy
+binary-only guard provides paired application recovery; the signed owner must
+pass its independent paired recovery acceptance.

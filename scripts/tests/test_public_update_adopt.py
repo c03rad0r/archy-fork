@@ -145,6 +145,79 @@ class LegacyAdoption(unittest.TestCase):
         state = self.adopt()
         self.assertEqual(state['old_version'], '1.8.22-alpha')
 
+    def rotated_1821_fixture(self):
+        self.iso_runtime_fixture('1.8.21-alpha')
+        backup = self.ns['LEGACY_FRONTEND']
+        rotated = backup.with_name(backup.name + '.1794753149191')
+        backup.rename(rotated)
+        shutil.copytree(self.ns['FRONTEND'], backup)
+        return backup, rotated
+
+    def test_rotated_1821_original_is_selected_instead_of_newer_plain_backup(self):
+        backup, rotated = self.rotated_1821_fixture()
+        before = {p: self.ns['tree'](p) for p in (backup, rotated)}
+        state = self.adopt()
+        self.assertEqual(state['legacy_frontend_name'], rotated.name)
+        self.assertEqual(state['old_version'], '1.8.21-alpha')
+        self.assertEqual((Path(state['transaction_path']) / 'old-frontend/index.html').read_bytes(), b'old UI')
+        self.assertEqual(before, {p: self.ns['tree'](p) for p in before})
+
+    def test_rotated_original_works_when_plain_backup_is_absent(self):
+        backup, rotated = self.rotated_1821_fixture()
+        self.ns['adoption_reset_tree'](backup)
+        state = self.adopt()
+        self.assertEqual(state['legacy_frontend_name'], rotated.name)
+
+    def test_rotated_backup_never_accepts_changed_old_ui(self):
+        backup, rotated = self.rotated_1821_fixture()
+        index = rotated / 'index.html'
+        index.chmod(0o644)
+        index.write_bytes(b'tampered old UI')
+        before = {p: self.ns['tree'](p) for p in (backup, rotated)}
+        with self.assertRaisesRegex(ValueError, 'historical frontend backup contains'):
+            self.adopt()
+        self.assertEqual(before, {p: self.ns['tree'](p) for p in before})
+        self.assertTrue(self.ns['LEGACY_MARKER'].exists())
+
+    def test_rotated_symlink_is_refused_without_following_target(self):
+        backup, rotated = self.rotated_1821_fixture()
+        elsewhere = self.root / 'external-original'
+        rotated.rename(elsewhere)
+        rotated.symlink_to(elsewhere, target_is_directory=True)
+        before = self.ns['tree'](elsewhere)
+        with self.assertRaisesRegex(ValueError, 'not an unlinked directory'):
+            self.adopt()
+        self.assertEqual(before, self.ns['tree'](elsewhere))
+
+    def test_rotated_backup_discovery_is_bounded_and_preserves_candidates(self):
+        backup, rotated = self.rotated_1821_fixture()
+        for n in range(16):
+            backup.with_name(backup.name + f'.{1700000000000 + n}').mkdir()
+        with self.assertRaisesRegex(ValueError, 'too many historical frontend backups'):
+            self.adopt()
+        self.assertTrue(rotated.is_dir())
+        self.assertTrue(self.ns['LEGACY_MARKER'].exists())
+
+    def test_nonhistorical_backup_name_is_not_recovery_authority(self):
+        backup, rotated = self.rotated_1821_fixture()
+        rotated.rename(backup.with_name(backup.name + '.operator-choice'))
+        with self.assertRaisesRegex(ValueError, 'historical frontend backup contains'):
+            self.adopt()
+
+    def test_plain_exact_backup_is_preferred_without_using_timestamped_copy(self):
+        self.iso_runtime_fixture('1.8.21-alpha')
+        backup = self.ns['LEGACY_FRONTEND']
+        shutil.copytree(backup, backup.with_name(backup.name + '.1794753149191'))
+        state = self.adopt()
+        self.assertEqual(state['legacy_frontend_name'], backup.name)
+
+    def test_valid_plain_backup_does_not_scan_unneeded_rotated_candidates(self):
+        self.iso_runtime_fixture('1.8.21-alpha')
+        backup = self.ns['LEGACY_FRONTEND']
+        for n in range(17):
+            backup.with_name(backup.name + f'.{1700000000000 + n}').mkdir()
+        self.assertEqual(self.adopt()['legacy_frontend_name'], backup.name)
+
     def test_accepts_first_19_iso_ui_without_ota_runtime_subtree(self):
         self.iso_runtime_fixture('1.9.0-alpha')
         state = self.adopt()

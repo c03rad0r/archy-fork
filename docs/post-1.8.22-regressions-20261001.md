@@ -42,6 +42,11 @@ acceptance; this is a new paid-file incident.
 
 ## Current tasks
 
+- 2026-11-15 older 1.8.21 recovery evidence: qualify signed timestamped
+  frontend-backup selection after a retry, explicit ISO crash-guard installation,
+  and paired helper replacement/restoration before the 2.1.25 artifact gates.
+  Recovered-node access is revoked; use preserved evidence and disposable tests.
+
 - 2026-11-15 linked upgrade-rescue proposal exposed an additional systemd
   directory umask defect still present in tagged 2.1.24. Hold that candidate;
   qualify the permanent correction as 2.1.25. Existing stuck-2.1.21 rescue is
