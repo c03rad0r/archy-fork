@@ -606,7 +606,7 @@ impl RpcHandler {
                         self.set_install_phase(package_id, InstallPhase::WaitingHealthy)
                             .await;
                         ensure_host_port_listener(package_id, &container_name, &[]).await?;
-                        crate::api::rpc::package::runtime::reconcile_companions_for(package_id)
+                        crate::api::rpc::package::runtime::reconcile_companions_for(package_id, &self.config.data_dir)
                             .await;
                         install_log(&format!(
                             "INSTALL ORCH OK: {} (app={}) — container={}",
@@ -2811,7 +2811,7 @@ mod tests {
         // Smoke only: unknown/non-companion apps are a no-op. Full companion
         // behavior is covered in container::companion tests; this guards that
         // the helper remains callable from install/start/restart paths.
-        reconcile_companions_for("filebrowser").await;
+        reconcile_companions_for("filebrowser", tempfile::tempdir().unwrap().path()).await;
     }
 
     #[test]

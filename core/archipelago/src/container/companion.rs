@@ -24,7 +24,7 @@
 
 use anyhow::{Context, Result};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use tokio::fs;
@@ -612,6 +612,28 @@ fn user_systemd_available() -> bool {
         .unwrap_or(false)
 }
 
+/// Both lifecycle managers must honor the same companion stop/removal decision.
+/// Otherwise the ordinary manager stops a removed UI and this loop resurrects
+/// it every tick (Shorty, 2026-11-15). Never clear markers during recovery.
+async fn recovery_candidates(
+    installed_apps: &[String],
+    data_dir: &Path,
+) -> Result<Vec<&'static CompanionSpec>> {
+    let stopped = crate::crash_recovery::lifecycle_names(data_dir, "user-stopped.json").await?;
+    let removed = crate::crash_recovery::lifecycle_names(data_dir, "user-uninstalled.json").await?;
+    let mut seen = std::collections::HashSet::new();
+    Ok(installed_apps
+        .iter()
+        .flat_map(|app| companions_for(app))
+        .filter(|spec| {
+            ![spec.name, spec.image_base]
+                .iter()
+                .any(|id| stopped.contains(*id) || removed.contains(*id))
+                && seen.insert(spec.name)
+        })
+        .collect())
+}
+
 /// Reconcile companion presence: every expected companion for the
 /// given installed apps must have its quadlet unit on disk and its
 /// service active. Returns a list of (companion, error) for anything
@@ -620,44 +642,45 @@ fn user_systemd_available() -> bool {
 /// Called from `boot_reconciler` so a deleted unit file or a stopped
 /// service is repaired within one tick. No-ops if the user systemd
 /// manager is not reachable (CI / test environments).
-pub async fn reconcile(installed_apps: &[String]) -> Vec<(String, anyhow::Error)> {
+/// Explicit companion stop/removal decisions take precedence over self-heal.
+pub async fn reconcile(installed_apps: &[String], data_dir: &Path) -> Vec<(String, anyhow::Error)> {
     if !user_systemd_available() {
         return Vec::new();
     }
     let mut failures = Vec::new();
-    for app_id in installed_apps {
-        for spec in companions_for(app_id) {
-            match needs_repair(spec).await {
-                Ok(false) => {}
-                Ok(true) => {
-                    if let Some(failed_at) =
-                        REPAIR_FAILED_AT.lock().unwrap().get(spec.name).copied()
-                    {
-                        if failed_at.elapsed() < REPAIR_COOLDOWN {
-                            continue;
-                        }
-                    }
-                    info!(
-                        companion = spec.name,
-                        "reconcile: companion not active, repairing"
-                    );
-                    match recover_saved_or_install_new(spec).await {
-                        Ok(()) => {
-                            REPAIR_FAILED_AT.lock().unwrap().remove(spec.name);
-                        }
-                        Err(e) => {
-                            REPAIR_FAILED_AT
-                                .lock()
-                                .unwrap()
-                                .insert(spec.name, Instant::now());
-                            failures.push((spec.name.to_string(), e));
-                        }
+    let candidates = match recovery_candidates(installed_apps, data_dir).await {
+        Ok(candidates) => candidates,
+        Err(error) => return vec![("companion-lifecycle-decisions".into(), error)],
+    };
+    for spec in candidates {
+        match needs_repair(spec).await {
+            Ok(false) => {}
+            Ok(true) => {
+                if let Some(failed_at) = REPAIR_FAILED_AT.lock().unwrap().get(spec.name).copied() {
+                    if failed_at.elapsed() < REPAIR_COOLDOWN {
+                        continue;
                     }
                 }
-                Err(e) => {
-                    warn!(companion = spec.name, error = %e, "reconcile probe failed");
-                    failures.push((spec.name.to_string(), e));
+                info!(
+                    companion = spec.name,
+                    "reconcile: companion not active, repairing"
+                );
+                match recover_saved_or_install_new(spec).await {
+                    Ok(()) => {
+                        REPAIR_FAILED_AT.lock().unwrap().remove(spec.name);
+                    }
+                    Err(e) => {
+                        REPAIR_FAILED_AT
+                            .lock()
+                            .unwrap()
+                            .insert(spec.name, Instant::now());
+                        failures.push((spec.name.to_string(), e));
+                    }
                 }
+            }
+            Err(e) => {
+                warn!(companion = spec.name, error = %e, "reconcile probe failed");
+                failures.push((spec.name.to_string(), e));
             }
         }
     }
@@ -880,6 +903,54 @@ fn managed_local_image(spec: &CompanionSpec, unit: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn companion_recovery_honors_stop_and_uninstall_aliases_without_erasing_intent() {
+        let installed = ids(&["bitcoin-knots", "bitcoin-core", "lnd"]);
+        for file in ["user-stopped.json", "user-uninstalled.json"] {
+            for marker in ["bitcoin-ui", "archy-bitcoin-ui"] {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join(file);
+                let bytes = serde_json::to_vec(&vec![marker, "bitcoin-core", "unrelated"]).unwrap();
+                fs::write(&path, &bytes).await.unwrap();
+                // Repeat ticks: the ordinary manager may stop the UI once;
+                // companion recovery must never put it back into that loop.
+                for _ in 0..3 {
+                    assert_eq!(
+                        names(&recovery_candidates(&installed, dir.path()).await.unwrap()),
+                        vec!["archy-lnd-ui"]
+                    );
+                    assert_eq!(fs::read(&path).await.unwrap(), bytes);
+                }
+                // An explicit UI start clears only its decision. Core remains
+                // removed/stopped, but the shared UI is still valid for Knots.
+                fs::write(&path, br#"["bitcoin-core", "unrelated"]"#)
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    names(&recovery_candidates(&installed, dir.path()).await.unwrap()),
+                    vec!["archy-bitcoin-ui", "archy-lnd-ui"]
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn companion_recovery_fails_closed_on_unreadable_lifecycle_decisions() {
+        for file in ["user-stopped.json", "user-uninstalled.json"] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(file);
+            fs::write(&path, b"not-json").await.unwrap();
+            assert!(recovery_candidates(&ids(&["bitcoin-knots"]), dir.path())
+                .await
+                .is_err());
+            fs::remove_file(&path).await.unwrap();
+            std::os::unix::fs::symlink(dir.path().join("missing"), &path).unwrap();
+            assert!(recovery_candidates(&ids(&["bitcoin-knots"]), dir.path())
+                .await
+                .is_err());
+        }
+    }
+
     #[tokio::test]
     async fn background_companion_recovery_preserves_pending_unit_and_obligation() {
         let dir = tempfile::tempdir().unwrap();

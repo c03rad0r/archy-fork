@@ -128,7 +128,8 @@ impl BootReconciler {
                         time::sleep(interval).await;
                         continue;
                     };
-                    let failures = crate::container::companion::reconcile(&installed).await;
+                    let failures =
+                        crate::container::companion::reconcile(&installed, &data_dir).await;
                     // Reaper, RE-WIRED 2026-08-10 — driven by the DURABLE
                     // installed-apps registry, never by runtime inference.
                     //

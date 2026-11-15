@@ -67,4 +67,24 @@ describe('OS update status', () => {
     expect(wrapper.text()).toContain('retained package journal')
     expect(wrapper.text()).not.toContain('OS updater upgrade required')
   })
+  it('shows current host facts without inventing OS transaction verification', () => {
+    const wrapper = mount(OsUpdateStatus, { props: { showHostInfo: true, host: {
+      available: true, os: 'Debian GNU/Linux 13', running_kernel: '6.12-current', cached_package_updates: 0,
+    } } })
+    expect(wrapper.text()).toContain('Debian GNU/Linux 13')
+    expect(wrapper.text()).toContain('6.12-current')
+    expect(wrapper.text()).toContain('Not verified')
+    expect(wrapper.text()).toContain('OS update status unavailable')
+    expect(wrapper.text()).toContain('does not download new lists')
+  })
+
+  it('requests a read-only refresh and distinguishes unavailable counts from zero', async () => {
+    const wrapper = mount(OsUpdateStatus, { props: { showHostInfo: true, host: { available: false } } })
+    expect(wrapper.text()).toContain('Available Debian package updates (cached): Unknown')
+    await wrapper.get('button').trigger('click')
+    expect(wrapper.emitted('refresh')).toHaveLength(1)
+    await wrapper.setProps({ checking: true })
+    expect(wrapper.get('button').attributes('disabled')).toBeDefined()
+  })
+
 })

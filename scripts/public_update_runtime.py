@@ -239,7 +239,9 @@ def runtime_replace(tx, state, label):
             else:
                 durable_mode(temporary, 0o755 if wanted['executable'] else 0o644)
         if os.path.lexists(target):
-            target.rename(target.with_name('.public-runtime-retired-' + uuid.uuid4().hex))
+            retained = target.with_name('.public-runtime-retired-' + uuid.uuid4().hex)
+            record_retired_object(tx, target, retained)
+            target.rename(retained)
             sync_directory(target.parent)
         if wanted is not None:
             temporary.rename(target)

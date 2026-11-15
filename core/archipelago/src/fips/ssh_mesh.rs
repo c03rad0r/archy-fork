@@ -119,7 +119,23 @@ pub async fn reconcile(data_dir: &Path) -> Result<ReconcileOutcome> {
         "SSH mesh rules require exact external deployment admission"
     );
     let state = load(data_dir).await;
+    let bytes = super::legacy_owner::request(super::legacy_owner::Request::SshRule {
+        enabled: state.enabled,
+        sources: state.sources,
+    })
+    .await?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
 
+pub(crate) async fn reconcile_as_owner(state: SshMeshState) -> Result<ReconcileOutcome> {
+    anyhow::ensure!(
+        unsafe { libc::geteuid() } == 0,
+        "SSH mesh rule requires owner"
+    );
+    let state = SshMeshState {
+        enabled: state.enabled,
+        sources: validate_sources(&state.sources)?,
+    };
     if !state.enabled {
         let removed = remove_dropin().await?;
         let reloaded = reload_nft().await;
@@ -144,7 +160,8 @@ pub async fn reconcile(data_dir: &Path) -> Result<ReconcileOutcome> {
     }
 
     let dropin = render_dropin(&state);
-    let stage = std::env::temp_dir().join(format!("fips-ssh-{}.nft", std::process::id()));
+    let temporary = tempfile::tempdir_in("/etc/fips")?;
+    let stage = temporary.path().join("ssh.nft");
     tokio::fs::write(&stage, &dropin)
         .await
         .context("stage ssh nft drop-in")?;
@@ -172,7 +189,7 @@ pub async fn reconcile(data_dir: &Path) -> Result<ReconcileOutcome> {
     })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReconcileOutcome {
     /// The allow rule is in place.
     pub applied: bool,

@@ -105,12 +105,25 @@ pub async fn daemon_version() -> Result<String> {
 }
 
 /// `sudo systemctl <verb> <unit>` — returns stderr on non-zero exit.
-async fn sudo_systemctl(verb: &str, unit: &str) -> Result<()> {
-    let out = Command::new("sudo")
-        .args(["systemctl", verb, unit])
-        .output()
-        .await
-        .with_context(|| format!("sudo systemctl {} {} failed to launch", verb, unit))?;
+pub(crate) async fn sudo_systemctl(verb: &str, unit: &str) -> Result<()> {
+    if unsafe { libc::geteuid() } != 0 {
+        super::legacy_owner::request(super::legacy_owner::Request::Service {
+            action: verb.into(),
+            unit: unit.into(),
+        })
+        .await?;
+        return Ok(());
+    }
+    let out = tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        Command::new("/usr/bin/systemctl")
+            .args([verb, unit])
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .context("FIPS service operation timed out")?
+    .with_context(|| format!("systemctl {} {} failed to launch", verb, unit))?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
         anyhow::bail!("systemctl {} {}: {}", verb, unit, stderr);
@@ -181,12 +194,7 @@ async fn read_peers() -> Result<Vec<u8>> {
         return crate::host_access::execute(crate::host_access::capabilities::Operation::FipsPeers)
             .await;
     }
-    let output = Command::new("sudo")
-        .args(["-n", "fipsctl", "show", "peers"])
-        .output()
-        .await?;
-    anyhow::ensure!(output.status.success(), "FIPS peer query failed");
-    Ok(output.stdout)
+    super::legacy_owner::request(super::legacy_owner::Request::Peers).await
 }
 
 /// Kill orphaned `fips` processes not owned by either known systemd unit.
@@ -201,6 +209,10 @@ pub async fn kill_stale_daemons() -> Result<()> {
         !crate::host_access::installed(),
         "stale FIPS process disposition belongs to deployment owner"
     );
+    if unsafe { libc::geteuid() } != 0 {
+        super::legacy_owner::request(super::legacy_owner::Request::Cleanup).await?;
+        return Ok(());
+    }
     let script = format!(
         r#"keep="$(systemctl show -p MainPID --value {managed} 2>/dev/null; systemctl show -p MainPID --value {upstream} 2>/dev/null)"
 for pid in $(pgrep -x fips 2>/dev/null || true); do

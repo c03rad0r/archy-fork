@@ -146,6 +146,9 @@ use container::{
 use server::Server;
 
 fn main() -> Result<()> {
+    if std::env::args().nth(1).as_deref() == Some("fips-owner-v1") {
+        return fips::legacy_owner::run();
+    }
     if std::env::args().nth(1).as_deref() == Some("stage-installer-password-v1") {
         anyhow::ensure!(
             std::env::args().count() == 3,

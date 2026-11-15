@@ -115,7 +115,7 @@ fi
 # rootfs.tar can silently omit the packages/configuration while the build passes.
 ROOTFS="$MNT/archipelago/rootfs.tar"
 if [ -f "$ROOTFS" ]; then
-    DPKG_STATUS="$(sudo tar -xOf "$ROOTFS" var/lib/dpkg/status 2>/dev/null || true)"
+    DPKG_STATUS="$(sudo tar -xOf "$ROOTFS" ./var/lib/dpkg/status 2>/dev/null || true)"
     for package in kdump-tools kexec-tools makedumpfile rasdaemon; do
         if awk -v wanted="$package" 'BEGIN { RS=""; FS="\n" }
             $0 ~ "(^|\\n)Package: " wanted "(\\n|$)" &&
@@ -127,7 +127,7 @@ if [ -f "$ROOTFS" ]; then
         fi
     done
 
-    KDUMP_DEFAULTS="$(sudo tar -xOf "$ROOTFS" etc/default/kdump-tools 2>/dev/null || true)"
+    KDUMP_DEFAULTS="$(sudo tar -xOf "$ROOTFS" ./etc/default/kdump-tools 2>/dev/null || true)"
     if grep -qE '^USE_KDUMP=.?1' <<<"$KDUMP_DEFAULTS"; then
         ok "rootfs enables kdump"
     else
@@ -139,7 +139,7 @@ if [ -f "$ROOTFS" ]; then
         bad "rootfs kdump target is not /var/crash"
     fi
 
-    KDUMP_SYSCTL="$(sudo tar -xOf "$ROOTFS" etc/sysctl.d/99-archipelago-kdump.conf 2>/dev/null || true)"
+    KDUMP_SYSCTL="$(sudo tar -xOf "$ROOTFS" ./etc/sysctl.d/99-archipelago-kdump.conf 2>/dev/null || true)"
     for setting in 'kernel.panic = 10' 'kernel.panic_on_oops = 1' \
                    'kernel.hung_task_panic = 1' 'kernel.hardlockup_panic = 1'; do
         if grep -Fqx "$setting" <<<"$KDUMP_SYSCTL"; then

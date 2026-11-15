@@ -1,3 +1,11 @@
+export interface HostOsInfo {
+  available: boolean
+  os?: string | null
+  running_kernel?: string | null
+  cached_package_updates?: number | null
+  observed_at?: string
+}
+
 // Missing, stale or malformed owner observations must never become success.
 export function osUpdatePresentation(value: unknown) {
   const unknown = {

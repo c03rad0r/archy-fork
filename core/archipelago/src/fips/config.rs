@@ -252,6 +252,27 @@ pub async fn install(identity_dir: &Path) -> Result<()> {
         })
         .await;
     }
+    let secret = tokio::fs::read_to_string(identity_dir.join("fips_key"))
+        .await
+        .with_context(|| {
+            format!(
+                "FIPS key not materialised at {} — run seed onboarding first",
+                identity_dir.join("fips_key").display()
+            )
+        })?;
+    super::legacy_owner::request(super::legacy_owner::Request::Install { secret }).await?;
+    let ssh_data_dir = identity_dir.parent().unwrap_or(identity_dir);
+    if let Err(error) = super::ssh_mesh::reconcile(ssh_data_dir).await {
+        tracing::warn!("ssh-over-mesh reconcile after config install failed: {error:#}");
+    }
+    Ok(())
+}
+
+pub(crate) async fn install_as_owner(identity_dir: &Path) -> Result<()> {
+    anyhow::ensure!(
+        unsafe { libc::geteuid() } == 0,
+        "FIPS install requires owner"
+    );
     let src_key = identity_dir.join("fips_key");
     let src_pub = identity_dir.join("fips_key.pub");
     if !src_key.exists() {
@@ -268,7 +289,7 @@ pub async fn install(identity_dir: &Path) -> Result<()> {
     // then `sudo install` it into place so we never need to write to
     // /etc directly.
     let yaml = render_config_yaml();
-    let stage = std::env::temp_dir().join(format!("fips-{}.yaml", std::process::id()));
+    let stage = identity_dir.join("fips.yaml");
     tokio::fs::write(&stage, yaml)
         .await
         .context("Failed to stage fips.yaml")?;
@@ -299,7 +320,7 @@ pub async fn install(identity_dir: &Path) -> Result<()> {
          tcp dport {peer_port} accept\n",
         peer_port = crate::fips::dial::PEER_PORT
     );
-    let nft_stage = std::env::temp_dir().join(format!("fips-webui-{}.nft", std::process::id()));
+    let nft_stage = identity_dir.join("web-ui.nft");
     tokio::fs::write(&nft_stage, dropin)
         .await
         .context("Failed to stage web-ui nft drop-in")?;
@@ -321,7 +342,7 @@ pub async fn install(identity_dir: &Path) -> Result<()> {
          # default-deny inbound baseline. Service/RPC ports stay closed.\n\
          tcp dport {{ {port_list} }} accept\n"
     );
-    let app_stage = std::env::temp_dir().join(format!("fips-appports-{}.nft", std::process::id()));
+    let app_stage = identity_dir.join("app-ports.nft");
     tokio::fs::write(&app_stage, app_dropin)
         .await
         .context("Failed to stage app-ports nft drop-in")?;
@@ -347,14 +368,6 @@ pub async fn install(identity_dir: &Path) -> Result<()> {
             Err(e) => tracing::warn!("nft reload after web-ui drop-in failed: {e}"),
             _ => {}
         }
-    }
-
-    // SSH-over-mesh rides every config install so the on-state survives
-    // upgrades, reconnects, and the startup self-heal (see ssh_mesh.rs —
-    // this module owns the 90-ssh.nft slot exclusively).
-    let ssh_data_dir = identity_dir.parent().unwrap_or(identity_dir);
-    if let Err(e) = super::ssh_mesh::reconcile(ssh_data_dir).await {
-        tracing::warn!("ssh-over-mesh reconcile after config install failed (non-fatal): {e:#}");
     }
 
     sudo_install_file(&src_key, DAEMON_KEY_PATH, "0600").await?;

@@ -415,7 +415,9 @@ def replace_pair(tx, state, label, *, unprepared_adoption=False):
                     durable_mode(p, 0o755 if p.stat().st_mode & 0o111 else 0o644)
                 durable_mode(Path(directory), 0o755)
             if os.path.lexists(target):
-                target.rename(target.with_name('.public-retired-' + uuid.uuid4().hex))
+                retained = target.with_name('.public-retired-' + uuid.uuid4().hex)
+                record_retired_object(tx, target, retained)
+                target.rename(retained)
                 sync_directory(target.parent)
         else:
             fd = trusted_open(tx / (label + '-binary'))
@@ -625,6 +627,193 @@ def run_worker(expected_id=None):
             state = journal(tx, state, state['phase'])
             recovery(tx, state)
             raise
+        try:
+            automatic_retention()
+        except Exception as error:
+            atomic(tx / 'retention-error.json', json.dumps({'error': str(error)}).encode())
+
+
+# A committed transaction already contains the previous runtime and the new
+# runtime. Older successful payloads add no rollback capability. Journals,
+# manifests, failed transactions and recovery workers remain durable evidence.
+def retention_remove(path, expected):
+    parent = trusted_open(path.parent, directory=True)
+    try:
+        if runtime_identity(path) != expected:
+            raise ValueError('retention candidate changed; preserving it')
+        if expected['kind'] == 'directory':
+            # Frozen copies use 0555 directories. Only the verified retired
+            # subtree becomes writable, never the live tree or rollback slot.
+            for directory, _, _ in os.walk(path, followlinks=False):
+                os.chmod(directory, 0o700, follow_symlinks=False)
+            shutil.rmtree(path.name, dir_fd=parent)
+        else:
+            os.unlink(path.name, dir_fd=parent)
+        os.fsync(parent)
+    finally:
+        os.close(parent)
+
+
+def retire_payloads(tx, state):
+    receipt = tx / 'payload-retention.json'
+    expected = {}
+    for label in ('old', 'new'):
+        expected[label + '-binary'] = {'kind': 'file', 'sha256': state[label]['binary'], 'executable': True}
+        expected[label + '-frontend'] = {'kind': 'directory', 'sha256': state[label]['frontend']}
+        for name, identities in state.get('runtime', {}).items():
+            if not re.fullmatch('[a-z_]+', name):
+                raise ValueError('unknown runtime retention name')
+            if identities[label] is not None:
+                expected[label + '-runtime/' + name] = identities[label]
+    manifest = json.loads(secure_read(tx / 'signed-manifest.json'), object_pairs_hook=pairs)
+    for component in manifest['components']:
+        name = component['name']
+        if name == 'archipelago-frontend-' + state['new_version'] + '.tar.gz':
+            expected[name] = {'kind': 'file', 'sha256': component['sha256'], 'executable': False}
+    plan = {'schema': 1, 'transaction': state['id'], 'payloads': expected}
+    if receipt.exists():
+        prior = json.loads(secure_read(receipt))
+        if prior != plan:
+            raise ValueError('retention plan differs; preserving payloads')
+    else:
+        # Verify the entire domain before the first deletion. On restart the
+        # root-private plan authorizes only these exact, already verified bytes.
+        for name, identity in expected.items():
+            if runtime_identity(tx / name) != identity:
+                raise ValueError('incomplete or changed old transaction; preserving it')
+        atomic(receipt, json.dumps(plan, sort_keys=True).encode())
+    for name, identity in expected.items():
+        path = tx / name
+        if os.path.lexists(path):
+            retention_remove(path, identity)
+
+
+def record_retired_object(tx, target, retained):
+    allowed = {FRONTEND, *(Path(row[0]) for row in RUNTIME_OBJECTS.values())}
+    if (target not in allowed or retained.parent != target.parent or
+            not re.fullmatch(r'\.public-(?:runtime-)?retired-[0-9a-f]{32}', retained.name)):
+        raise ValueError('retired object outside fixed application domain')
+    receipt = tx / 'retired-objects.json'
+    document = json.loads(secure_read(receipt)) if receipt.exists() else {'schema': 1, 'transaction': tx.name, 'objects': []}
+    if document.get('schema') != 1 or document.get('transaction') != tx.name:
+        raise ValueError('invalid retired object custody')
+    document['objects'].append({'target': str(target), 'path': str(retained), 'identity': runtime_identity(target)})
+    atomic(receipt, json.dumps(document, sort_keys=True).encode())
+
+
+def clean_recorded_retirements(tx):
+    receipt = tx / 'retired-objects.json'
+    if not receipt.exists():
+        return  # Older releases have no custody ledger: never glob-delete.
+    document = json.loads(secure_read(receipt))
+    if document.get('schema') != 1 or document.get('transaction') != tx.name:
+        raise ValueError('invalid retired object custody')
+    allowed = {FRONTEND, *(Path(row[0]) for row in RUNTIME_OBJECTS.values())}
+    objects = []
+    for item in document['objects']:
+        target, retained = Path(item['target']), Path(item['path'])
+        if (target not in allowed or retained.parent != target.parent or
+                not re.fullmatch(r'\.public-(?:runtime-)?retired-[0-9a-f]{32}', retained.name)):
+            raise ValueError('retirement outside fixed application domain')
+        if os.path.lexists(retained):
+            if runtime_identity(retained) != item['identity']:
+                raise ValueError('retired object changed; preserving it')
+            objects.append((retained, item['identity']))
+    for path, identity in objects:
+        retention_remove(path, identity)
+
+
+def retire_unused_snapshots(transactions, protected):
+    if not SNAPSHOTS.exists():
+        return
+    lock_path = SNAPSHOTS / '.prepare.lock'
+    if not lock_path.exists():
+        return
+    fd = trusted_open(lock_path)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        pinned = {state.get('release') for _, state in transactions if state['id'] in protected}
+        for tx, state in transactions:
+            identity = state.get('release')
+            if (state['id'] in protected or identity in pinned or
+                    not isinstance(identity, str) or not re.fullmatch('[0-9a-f]{64}', identity)):
+                continue
+            snapshot = SNAPSHOTS / identity
+            if not snapshot.exists():
+                continue
+            os.close(trusted_open(snapshot, directory=True))
+            raw = secure_read(tx / 'signed-manifest.json')
+            if secure_read(snapshot / 'signed-manifest.json') != raw:
+                raise ValueError('snapshot manifest differs; preserving it')
+            manifest = json.loads(raw, object_pairs_hook=pairs)
+            required_names = {'archipelago', 'archipelago-frontend-' + state['new_version'] + '.tar.gz'}
+            if len(manifest['components']) != 2 or {item['name'] for item in manifest['components']} != required_names:
+                raise ValueError('snapshot component domain differs')
+            names = {'signed-manifest.json'}
+            for item in manifest['components']:
+                name = item['name']
+                if name not in {'archipelago', 'archipelago-frontend-' + state['new_version'] + '.tar.gz'}:
+                    raise ValueError('unknown snapshot component')
+                names.add(name)
+                os.close(trusted_open(snapshot / name))
+                if digest_file(snapshot / name) != item['sha256']:
+                    raise ValueError('snapshot component changed; preserving it')
+            if set(os.listdir(snapshot)) != names:
+                raise ValueError('snapshot has extra contents; preserving it')
+            expected = runtime_identity(snapshot)
+            atomic(tx / 'snapshot-retention.json', json.dumps({'schema': 1, 'snapshot': identity, 'identity': expected}).encode())
+            retention_remove(snapshot, expected)
+    finally:
+        os.close(fd)
+
+
+def automatic_retention():
+    # Caller holds owner_lock. A pending or failed current update never prunes.
+    selected_tx, selected = current()
+    if (not selected or selected['phase'] != 'committed' or
+            selected.get('failure') or selected.get('recovery_requested')):
+        return
+    completed = selected_tx / 'retention-complete.json'
+    if completed.exists():
+        if json.loads(secure_read(completed)) == {'schema': 1, 'transaction': selected['id']}:
+            return
+        raise ValueError('retention completion identity differs')
+    check_preimages(selected_tx, selected)
+    if selected.get('runtime'):
+        runtime_verify_snapshots(selected_tx, selected)
+    if pair_identity(BINARY, FRONTEND) != selected['new']:
+        raise ValueError('live runtime differs; retaining all recovery copies')
+    transactions = []
+    protected = {selected['id']}
+    for path in TRANSACTIONS.iterdir():
+        if not re.fullmatch('[0-9a-f]{32}', path.name):
+            continue
+        os.close(trusted_open(path, directory=True))
+        tx, state = load_transaction(path.name)
+        transactions.append((tx, state))
+        if state['phase'] != 'committed' or state.get('failure') or state.get('recovery_requested'):
+            protected.add(state['id'])
+            if state.get('previous_id'):
+                protected.add(state['previous_id'])
+    clean_recorded_retirements(selected_tx)
+    for tx, state in transactions:
+        if state['id'] not in protected:
+            clean_recorded_retirements(tx)
+            retire_payloads(tx, state)
+    retire_unused_snapshots(transactions, protected)
+    atomic(completed, json.dumps({'schema': 1, 'transaction': selected['id']}).encode())
+
+
+def check_download_budget(additional):
+    require_legacy_service()
+    if type(additional) is not int or not 0 <= additional <= MAX_RETAINED_UPDATE_BYTES:
+        raise ValueError('update exceeds the recovery storage budget')
+    with owner_lock():
+        automatic_retention()
+        require_retention_budget(additional)
+        free = os.statvfs(TRANSACTIONS.parent)
+        if free.f_bavail * free.f_frsize < additional + 256 * 1024**2:
+            raise ValueError('insufficient update space; recovery copies preserved')
 
 
 def submit(identity, bundle):
@@ -651,6 +840,11 @@ def submit(identity, bundle):
         if not manager_active():
             raise ValueError('only an active standard manager may request activation')
         check_owner_dropins(previous)
+        with tarfile.open(ready / f"archipelago-frontend-{document['version']}.tar.gz", 'r:gz') as archive:
+            expanded = sum(member.size for member in archive if member.isfile())
+        old_bytes = BINARY.stat().st_size + tree(FRONTEND, with_size=True)[1]
+        # Reserve staged copies, expansion, rollback and installation work.
+        require_retention_budget(3 * (sum(c['size_bytes'] for c in components) + expanded + old_bytes))
         tx = TRANSACTIONS / uuid.uuid4().hex
         tx.mkdir(mode=0o700)
         for component in components:
@@ -766,6 +960,15 @@ def worker_main():
             raise ValueError('unprepared public recovery dependency')
         if state.get('adoption'):
             check_preimages(tx, state)
+    elif sys.argv[1:] == ['maintain-retention']:
+        require_legacy_service()
+        with owner_lock():
+            automatic_retention()
+        print(json.dumps({'maintained': True}))
+    elif (len(sys.argv) == 3 and sys.argv[1] == 'check-retention-budget'
+            and re.fullmatch('[0-9]{1,20}', sys.argv[2])):
+        check_download_budget(int(sys.argv[2]))
+        print(json.dumps({'admitted': True}))
     elif sys.argv[1:] == ['request-recovery']:
         with owner_lock():
             require_legacy_service()

@@ -4548,6 +4548,10 @@ app.post('/rpc/v1', async (req, res) => {
 
       // System / Network / Updates
       // =====================================================================
+      case 'system.os-info': {
+        return res.json({ result: { available: true, os: 'Debian GNU/Linux 13 (demo)',
+          running_kernel: '6.12-demo', cached_package_updates: 3, observed_at: new Date().toISOString() } })
+      }
       case 'system.stats': {
         return res.json({
           result: {

@@ -1,9 +1,10 @@
 import type { SettingsTab } from './settingsTabs'
 export interface SettingsSearchEntry { id: string; tab: SettingsTab; title: string; keywords: string }
 export const SETTINGS_SEARCH: SettingsSearchEntry[] = [
-  { id: 'node', tab: 'general', title: 'Node details, access and identity', keywords: 'name hostname version address ip onion tor uptime server language locale did npub nostr public key copy https http microphone camera local network session status' },
-  { id: 'interface', tab: 'general', title: 'Interface', keywords: 'mode easy pro graphics performance animations reduced motion appearance theme' },
+  { id: 'node', tab: 'general', title: 'Node details, access and identity', keywords: 'name hostname version address ip onion tor uptime server did npub nostr public key copy https http microphone camera local network session status' },
+  { id: 'interface', tab: 'general', title: 'Interface', keywords: 'mode easy pro animations reduced motion appearance theme' },
   { id: 'display', tab: 'general', title: 'Display', keywords: 'kiosk tv screen monitor resolution scaling rotation idle sleep brightness' },
+  { id: 'graphics', tab: 'general', title: 'Graphics', keywords: 'kiosk gpu rendering hardware acceleration compatibility quality performance' },
   { id: 'account', tab: 'security', title: 'Sign-in and sessions', keywords: 'password change set two factor authentication 2fa authenticator login signers hardware session timeout inactivity day expiry sign out spending funds reauthentication' },
   { id: 'location', tab: 'security', title: 'Location sharing', keywords: 'privacy gps position latitude longitude mesh discover map' },
   { id: 'telemetry', tab: 'security', title: 'Telemetry', keywords: 'analytics statistics anonymous diagnostic reporting privacy' },
@@ -19,7 +20,7 @@ export const SETTINGS_SEARCH: SettingsSearchEntry[] = [
   { id: 'ssh', tab: 'system', title: 'SSH over mesh', keywords: 'remote terminal access peers allowed sources command port 22' },
   { id: 'webhooks', tab: 'system', title: 'Webhook notifications', keywords: 'url secret events alerts crash container update available disk space warning backup complete test' },
   { id: 'maintenance', tab: 'system', title: 'Node maintenance', keywords: 'network diagnostics reboot restart shutdown power factory reset erase delete' },
-  { id: 'feedback', tab: 'help', title: 'Send beta feedback', keywords: 'help support report issue bug diagnostics private review screenshot publish' },
+  { id: 'feedback', tab: 'help', title: 'Send beta feedback', keywords: 'help support signal community group qr report issue bug diagnostics private review screenshot publish' },
 ]
 export function searchSettings(query: string) {
   const words = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean)

@@ -292,7 +292,7 @@ defineExpose({ loadBackups })
 <template>
   <!-- Recovery phrase Section -->
   <div class="glass-card px-6 py-6 mb-6">
-    <div class="flex items-start justify-between gap-4">
+    <div class="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
       <div class="min-w-0">
         <h2 class="text-xl font-semibold text-white/96 mb-1">Recovery phrase</h2>
         <p class="text-sm text-white/60">
@@ -304,15 +304,14 @@ defineExpose({ loadBackups })
           href="/entropy/"
           target="_blank"
           rel="noopener"
-          class="inline-flex items-center gap-1 mt-2 text-sm text-orange-300/90 hover:text-orange-200 transition-colors"
+          class="glass-button inline-flex w-full sm:w-auto items-center justify-center mt-3 rounded-lg px-4 py-2 text-sm font-medium"
         >
-          How your seed &amp; keys work — the full guide
-          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"/></svg>
+          How your seed &amp; keys work
         </a>
       </div>
       <button
         type="button"
-        class="shrink-0 glass-button rounded-lg px-4 py-2 text-sm font-medium"
+        class="w-full sm:w-auto shrink-0 glass-button rounded-lg px-4 py-2 text-sm font-medium"
         @click="openReveal"
       >Reveal</button>
     </div>
@@ -370,12 +369,7 @@ defineExpose({ loadBackups })
     <div class="mb-4">
       <h2 class="text-xl font-semibold text-white/96 mb-1">{{ t('settings.backup') }}</h2>
       <p class="text-sm text-white/60 mb-3">{{ t('settings.backupRestoreDesc') }}</p>
-      <button @click="showCreateBackupModal = true" class="w-full min-h-[44px] glass-button rounded-lg text-sm font-medium flex items-center justify-center gap-2">
-        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4" />
-        </svg>
-        {{ t('settings.createBackup') }}
-      </button>
+
     </div>
     <div v-if="loadingBackups && backupList.length === 0" class="text-sm text-white/40 py-4 text-center">{{ t('settings.loadingBackups') }}</div>
     <div v-else-if="backupList.length === 0" class="text-sm text-white/40 py-4 text-center">{{ t('settings.noBackups') }}</div>
@@ -416,6 +410,14 @@ defineExpose({ loadBackups })
     </div>
     <div v-if="backupStatusMsg" role="status" aria-live="polite" class="mt-3 text-xs px-3 py-2 rounded-lg" :class="backupStatusType === 'error' ? 'alert-error' : 'alert-success'">
       {{ backupStatusMsg }}
+    </div>
+    <div class="mt-4 flex justify-end">
+      <button @click="showCreateBackupModal = true" class="w-full sm:w-auto px-4 min-h-[44px] glass-button rounded-lg text-sm font-medium flex items-center justify-center gap-2">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4" />
+        </svg>
+        {{ t('settings.createBackup') }}
+      </button>
     </div>
   </div>
 

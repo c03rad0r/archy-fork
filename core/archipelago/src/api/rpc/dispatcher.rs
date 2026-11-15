@@ -688,6 +688,7 @@ impl RpcHandler {
             "security.set-app-gate" => self.handle_set_app_gate(params).await,
             "system.get-hostname" => self.handle_system_get_hostname().await,
             "system.stats" => self.handle_system_stats().await,
+            "system.os-info" => self.handle_system_os_info().await,
             "system.processes" => self.handle_system_processes().await,
             "system.temperature" => self.handle_system_temperature().await,
             "system.detect-usb-devices" => self.handle_system_detect_usb_devices().await,
