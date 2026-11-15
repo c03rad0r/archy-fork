@@ -86,6 +86,57 @@ def current():
     return load_transaction(name)
 
 
+def retire_completed_download_staging():
+    """Retain only a root-staged pair already owned by a committed transaction.
+
+    Operator bootstrap used root-only download staging. Do not chmod/chown
+    those files or the owner journal: the manager creates its next staging
+    directory after this exact old pair is moved aside.
+    """
+    require_legacy_service()
+    with owner_lock(), contextlib.ExitStack() as descriptors:
+        tx, state = current()
+        if not state or state.get('phase') != 'committed' or state.get('recovery_requested'):
+            raise ValueError('committed public transaction required before retiring staging')
+        stage_fd = os.open(STAGING, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        descriptors.callback(os.close, stage_fd)
+        info = os.fstat(stage_fd)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077:
+            raise ValueError('only root-private bootstrap staging may be retired')
+        manifest = json.loads(secure_read(tx / 'signed-manifest.json'), object_pairs_hook=pairs)
+        rows = manifest.get('components', [])
+        expected = {'archipelago', 'archipelago-frontend-' + state['new_version'] + '.tar.gz'}
+        if (manifest.get('version') != state['new_version'] or len(rows) != 2 or
+                {row.get('name') for row in rows} != expected or
+                set(os.listdir(stage_fd)) != expected):
+            raise ValueError('bootstrap staging differs from the committed component pair')
+        for row in rows:
+            with os.fdopen(os.open(row['name'], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                                   dir_fd=stage_fd), 'rb') as source:
+                before = os.fstat(source.fileno())
+                if (not stat.S_ISREG(before.st_mode) or before.st_uid != 0 or before.st_mode & 0o022 or
+                        before.st_size != row['size_bytes'] or
+                        hashlib.file_digest(source, 'sha256').hexdigest() != row['sha256']):
+                    raise ValueError('bootstrap component differs from the committed signed bytes')
+                after = os.fstat(source.fileno())
+                if (before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
+                        after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+                    raise ValueError('bootstrap component changed during inspection')
+            if row['name'] == 'archipelago' and row['sha256'] != state['new']['binary']:
+                raise ValueError('bootstrap backend differs from committed runtime')
+        now = STAGING.lstat()
+        if (now.st_dev, now.st_ino, now.st_uid, now.st_mode) != (
+                info.st_dev, info.st_ino, info.st_uid, info.st_mode):
+            raise ValueError('bootstrap staging changed during inspection')
+        retained = STAGING.with_name('update-staging-retained-' + uuid.uuid4().hex)
+        STAGING.rename(retained)
+        sync_directory(STAGING.parent)
+        moved = retained.lstat()
+        if (moved.st_dev, moved.st_ino) != (info.st_dev, info.st_ino):
+            raise ValueError('retained staging identity differs; evidence preserved')
+        return {'retained': True}
+
+
 def check_owner_dropins(previous, incoming=None):
     for path in OWNER_DROPINS:
         allowed = [owner_dropin(value, path) for value in (previous, incoming) if value]
@@ -735,6 +786,8 @@ def worker_main():
     elif sys.argv[1:] == ['status']:
         _, state = current()
         print(json.dumps(state))
+    elif sys.argv[1:] == ['retire-completed-staging']:
+        print(json.dumps(retire_completed_download_staging()))
     else:
         raise ValueError('fixed public worker command required')
 

@@ -167,6 +167,7 @@ def verify_production(root, backend, version, document, *, iso=False):
     build = check_build(root, backend, version, appointment)
     if digest(verifier) == build['backend_sha256']:
         raise ValueError('candidate cannot be its own appointed verifier')
+    verify_release_catalog(root, verifier)
     raw = regular(document)
     value = strict_json(raw)
     if value.get('signed_by') != RELEASE_ROOT or not value.get('signature'):
@@ -181,6 +182,20 @@ def verify_production(root, backend, version, document, *, iso=False):
                 or components[0]['size_bytes'] != len(candidate)):
             raise ValueError('manifest candidate/build identity mismatch')
     with sealed_bytes('release-verifier', verifier) as executable, sealed_bytes('release-document', raw) as doc:
+        subprocess.run([f'/proc/self/fd/{executable}', 'ceremony', 'verify', f'/proc/self/fd/{doc}'],
+                       pass_fds=(executable, doc), check=True, cwd='/',
+                       env={'PATH': '/usr/bin:/bin', 'HOME': '/nonexistent', 'LANG': 'C'})
+
+
+def verify_release_catalog(root, verifier):
+    """Do not ship an OTA/ISO alongside an unusable signed App Store feed."""
+    raw = regular(root / 'releases/app-catalog.json')
+    value = strict_json(raw)
+    check_catalog(value)
+    if (value.get('signed_by') != RELEASE_ROOT or not value.get('signature')
+            or not isinstance(value.get('apps'), dict) or not value['apps']):
+        raise ValueError('release app catalog must be signed and nonempty')
+    with sealed_bytes('catalog-verifier', verifier) as executable, sealed_bytes('release-catalog', raw) as doc:
         subprocess.run([f'/proc/self/fd/{executable}', 'ceremony', 'verify', f'/proc/self/fd/{doc}'],
                        pass_fds=(executable, doc), check=True, cwd='/',
                        env={'PATH': '/usr/bin:/bin', 'HOME': '/nonexistent', 'LANG': 'C'})

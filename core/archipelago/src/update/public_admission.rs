@@ -175,33 +175,37 @@ pub(super) async fn request_recovery() -> Result<()> {
 }
 
 pub(super) async fn status(data_dir: &Path) -> Result<super::UpdateState> {
+    // The journal parent can be root-only. Even stat(current) from the
+    // manager fails there. Ask the fixed privileged owner, which returns
+    // JSON null before the first transaction and refuses corrupt custody.
+    // Never widen journal permissions to make an unprivileged probe work.
+    let output = super::host_sudo_output_with_input(
+        &[
+            "/usr/local/bin/archipelago",
+            "public-update-owner-v1",
+            "status",
+        ],
+        b"",
+    )
+    .await?;
+    let owner = decode_owner_status(output.status.success(), &output.stdout)?;
+    status_from_owner(data_dir, owner).await
+}
+
+fn decode_owner_status(success: bool, raw: &[u8]) -> Result<Value> {
+    ensure!(success, "public update owner status unavailable");
+    let owner: Value = serde_json::from_slice(raw)?;
+    ensure!(
+        owner.is_null()
+            || (owner.get("schema").and_then(Value::as_u64) == Some(1)
+                && owner.get("phase").and_then(Value::as_str).is_some()),
+        "invalid public update owner status"
+    );
+    Ok(owner)
+}
+
+async fn status_from_owner(data_dir: &Path, owner: Value) -> Result<super::UpdateState> {
     use sha2::{Digest, Sha256};
-    // Absence is ordinary before the first application transaction. Presence
-    // errors must not synthesize a successful or rolled-back disposition.
-    let present =
-        match std::fs::symlink_metadata("/var/lib/archipelago-public-transactions/current") {
-            Ok(_) => true,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-            Err(error) => return Err(error.into()),
-        };
-    let owner = if present {
-        let output = super::host_sudo_output_with_input(
-            &[
-                "/usr/local/bin/archipelago",
-                "public-update-owner-v1",
-                "status",
-            ],
-            b"",
-        )
-        .await?;
-        ensure!(
-            output.status.success(),
-            "public update owner status unavailable"
-        );
-        serde_json::from_slice::<Value>(&output.stdout)?
-    } else {
-        Value::Null
-    };
     let Ok(_lock) = super::UPDATE_OP_LOCK.try_lock() else {
         return match tokio::fs::read(data_dir.join(super::UPDATE_STATE_FILE)).await {
             Ok(raw) => Ok(serde_json::from_slice(&raw)?),
@@ -558,17 +562,51 @@ mod tests {
             .unwrap();
         let before = std::fs::read(directory.path().join(super::super::UPDATE_STATE_FILE)).unwrap();
         let _download = super::super::UPDATE_OP_LOCK.lock().await;
-        let observed =
-            tokio::time::timeout(std::time::Duration::from_secs(1), status(directory.path()))
-                .await
-                .unwrap()
-                .unwrap();
+        let observed = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            status_from_owner(directory.path(), Value::Null),
+        )
+        .await
+        .unwrap()
+        .unwrap();
         assert_eq!(observed.current_version, "1.0.0-alpha");
         assert!(observed.update_in_progress);
         assert_eq!(
             std::fs::read(directory.path().join(super::super::UPDATE_STATE_FILE)).unwrap(),
             before
         );
+    }
+
+    #[test]
+    fn public_admission_owner_status_distinguishes_absence_from_failure() {
+        assert!(decode_owner_status(true, b"null").unwrap().is_null());
+        assert!(decode_owner_status(false, b"null").is_err());
+        for raw in [b"".as_slice(), b"{}", b"[]", b"false", b"{\"schema\":1}"] {
+            assert!(decode_owner_status(true, raw).is_err());
+        }
+        let committed = br#"{"schema":1,"phase":"committed"}"#;
+        assert_eq!(
+            decode_owner_status(true, committed).unwrap()["phase"],
+            "committed"
+        );
+    }
+
+    #[tokio::test]
+    async fn public_admission_owner_status_preserves_active_transaction() {
+        let directory = tempfile::tempdir().unwrap();
+        let observed =
+            status_from_owner(directory.path(), json!({"schema":1,"phase":"installing"}))
+                .await
+                .unwrap();
+        assert!(observed.update_in_progress);
+        assert!(!observed.rollback_available);
+        let observed = status_from_owner(directory.path(), json!({"schema":1,"phase":"committed"}))
+            .await
+            .unwrap();
+        assert!(observed.rollback_available);
+        // No matching download marker: do not invent completion or remove
+        // another operation's staging state just because the owner is done.
+        assert!(observed.update_in_progress);
     }
 
     #[test]
