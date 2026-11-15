@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest'
-import { resolveAppCredentials, shouldPromptBeforeLaunch } from '../appCredentials'
+import { __setSignedCatalogForTests } from '@/views/discover/curatedApps'
+import { afterEach, describe, expect, it } from 'vitest'
+import { appNeedsCredentialPrompt, hasAppCredentialDetails, resolveAppCredentials, shouldPromptBeforeLaunch } from '../appCredentials'
 
 describe('resolveAppCredentials', () => {
   it('uses backend credentials when they are available', () => {
@@ -42,5 +43,37 @@ describe('shouldPromptBeforeLaunch', () => {
 
   it('skips the prompt for app-page-only credentials', () => {
     expect(shouldPromptBeforeLaunch({ prompt_before_launch: false, credentials })).toBe(false)
+  })
+})
+
+describe('signed app credential presentation', () => {
+  afterEach(() => __setSignedCatalogForTests(null))
+  function declare(id: string, prompt: boolean, embeddedId = id) {
+    __setSignedCatalogForTests({ apps: { [id]: { version: '1', manifest: { app: {
+      id: embeddedId, credentials: { prompt_before_launch: prompt, items: [{ label: 'API key', secret_file: `${id}-key` }] },
+    } } } } })
+  }
+  it('new app IDs get details and an opted-in login prompt without a dashboard allowlist change', () => {
+    declare('new-catalog-app', true)
+    expect(hasAppCredentialDetails('new-catalog-app')).toBe(true)
+    expect(hasAppCredentialDetails('new-catalog-app', true)).toBe(true)
+    expect(appNeedsCredentialPrompt('new-catalog-app')).toBe(true)
+  })
+  it('external-client keys get app-page details without a toolbar or launch prompt', () => {
+    declare('new-catalog-app', false)
+    expect(hasAppCredentialDetails('new-catalog-app')).toBe(true)
+    expect(hasAppCredentialDetails('new-catalog-app', true)).toBe(false)
+    expect(appNeedsCredentialPrompt('new-catalog-app')).toBe(false)
+  })
+  it('a verified declaration can suppress a legacy launch prompt', () => {
+    declare('filebrowser', false)
+    expect(appNeedsCredentialPrompt('filebrowser')).toBe(false)
+  })
+  it('mismatched app identity or missing metadata never advertises an unknown credential provider', () => {
+    declare('new-catalog-app', true, 'other-app')
+    expect(hasAppCredentialDetails('new-catalog-app')).toBe(false)
+    expect(appNeedsCredentialPrompt('new-catalog-app')).toBe(false)
+    __setSignedCatalogForTests(null)
+    expect(hasAppCredentialDetails('new-catalog-app')).toBe(false)
   })
 })

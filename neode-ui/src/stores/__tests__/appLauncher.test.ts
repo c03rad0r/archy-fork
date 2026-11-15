@@ -348,6 +348,23 @@ describe('useAppLauncherStore', () => {
     expect(mockRpcCall).not.toHaveBeenCalled()
   })
 
+  it('uses a newly published app credential declaration for the launch interstitial', () => {
+    const id = 'new-catalog-app'
+    __setSignedCatalogForTests({ apps: { [id]: { version: '1', manifest: { app: {
+      id, credentials: { prompt_before_launch: true, items: [{}] },
+    } } } } })
+    useAppStore().data = { 'package-data': { [id]: {
+      state: 'running', 'ui-ready': true, manifest: { id, title: 'New app', version: '1' },
+    } } } as never
+    const store = useAppLauncherStore()
+    store.openSession(id)
+    expect(store.credentialPrompt).toMatchObject({ show: true, appId: id })
+    expect(store.panelAppId).toBeNull()
+    expect(mockRpcCall).not.toHaveBeenCalled()
+    store.continueCredentialLaunch()
+    expect(store.panelAppId).toBe(id)
+  })
+
   it('does not launch when app readiness is lost while the login interstitial is open', () => {
     const store = useAppLauncherStore()
     const app = useAppStore()

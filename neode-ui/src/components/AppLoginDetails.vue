@@ -36,7 +36,8 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { APP_LOGIN_CREDENTIALS } from '@/views/apps/appCredentials'
+import { hasAppCredentialDetails } from '@/views/apps/appCredentials'
+import { appLaunchPolicyLoaded, ensureAppLaunchPolicy } from '@/views/discover/curatedApps'
 import { fetchPackageCredentials } from '@/api/packageCredentials'
 import { useAuthStore } from '@/stores/auth'
 import type { AppCredential } from '@/types/api'
@@ -44,7 +45,7 @@ import type { AppCredential } from '@/types/api'
 const props = defineProps<{ appId: string; compact?: boolean; toolbar?: boolean; initiallyOpen?: boolean }>()
 const emit = defineEmits<{ empty: [] }>()
 const auth = useAuthStore()
-const eligible = computed(() => APP_LOGIN_CREDENTIALS.has(props.appId) || (!props.toolbar && props.appId === 'qortal'))
+const eligible = computed(() => hasAppCredentialDetails(props.appId, props.toolbar))
 const open = ref(false)
 const loading = ref(false)
 const credentials = ref<AppCredential[]>([])
@@ -100,10 +101,12 @@ async function copy(credential: AppCredential) {
     if (open.value && credentials.value.includes(credential)) copied.value = credential.label
   } catch (cause) { copyError.value = cause instanceof Error ? cause.message : 'Could not copy this field' }
 }
+watch(() => props.appId, () => { if (!auth.sessionClosed && !appLaunchPolicyLoaded()) void ensureAppLaunchPolicy() }, { immediate: true })
 watch(() => [props.appId, props.initiallyOpen] as const, () => {
   hide()
   if (props.initiallyOpen) void reveal()
 }, { immediate: true })
+watch(eligible, allowed => { if (!allowed) hide() })
 watch(() => auth.sessionClosed, closed => { if (closed) hide() })
 onBeforeUnmount(hide)
 </script>

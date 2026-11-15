@@ -1,3 +1,4 @@
+import { __setSignedCatalogForTests } from '@/views/discover/curatedApps'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
@@ -7,7 +8,7 @@ import { useAuthStore } from '@/stores/auth'
 vi.mock('@/api/packageCredentials', () => ({ fetchPackageCredentials: vi.fn() }))
 const fields = [{ label: 'Username', value: 'fixture-user' }, { label: 'Password', value: 'fixture-secret', sensitive: true }]
 beforeEach(() => {
-  setActivePinia(createPinia()); vi.clearAllMocks()
+  setActivePinia(createPinia()); vi.clearAllMocks(); __setSignedCatalogForTests({ apps: {} })
   vi.mocked(fetchPackageCredentials).mockResolvedValue({ credentials: fields })
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: vi.fn().mockResolvedValue(undefined) } })
 })
@@ -42,6 +43,18 @@ describe('explicit app login details', () => {
     await flushPromises()
     expect(wrapper.find('section').exists()).toBe(false)
     expect(fetchPackageCredentials).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+  it('offers a signed new app card without fetching secrets before explicit reveal', async () => {
+    __setSignedCatalogForTests({ apps: { 'new-catalog-app': { version: '1', manifest: { app: {
+      id: 'new-catalog-app', credentials: { prompt_before_launch: true, items: [{}] },
+    } } } } })
+    const wrapper = mount(AppLoginDetails, { props: { appId: 'new-catalog-app', toolbar: true } })
+    await flushPromises()
+    expect(wrapper.text()).toBe('Login details')
+    expect(fetchPackageCredentials).not.toHaveBeenCalled()
+    await wrapper.get('button').trigger('click'); await flushPromises()
+    expect(wrapper.findAll('input')).toHaveLength(2)
     wrapper.unmount()
   })
   it('closes and clears credentials using the top-right close button', async () => {

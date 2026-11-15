@@ -224,6 +224,28 @@ Validation fails closed: an unknown `secret_file`, an item with both or
 neither source, or an empty `items` list rejects the manifest. Nodes running an
 older daemon ignore the block (it lands in `extensions`).
 
+The next-release credential reader admits only an installed runtime whose image
+is verified by the orchestrator against its accepted installation recipe. It
+holds the app lifecycle leases until the read finishes. Current card metadata
+may come from the verified catalog, but every requested secret must belong to
+the installed manifest's generated-secret set. A catalog entry alone never
+establishes installation or expands that installed secret authority.
+The app ID and its own generated-secret prefix determine credential ownership;
+registry host, publisher namespace and image tag do not. Hex secrets retain the
+format declared by their generator. Secret reads are bounded, require a private
+regular file, refuse symlinks and never create or repair missing values.
+
+Qortal uses this contract, including its Hub card text, through its app manifest.
+After this platform capability is installed, changing Qortal's signed image
+reference or credential-card presentation does not require a new backend build.
+The dashboard discovers declared cards and optional launch prompts from the
+verified catalog too. It does not fetch secrets until an explicit reveal or
+launch action, and external-client keys remain on the app details page rather
+than adding a login prompt. New app IDs do not need a frontend allowlist change.
+New apps should use this contract instead of adding RPC branches or registry
+allowlists. Existing legacy login/setup adapters remain compatibility paths;
+new host capabilities still require platform support.
+
 ## Launch metadata
 
 `metadata.launch` is consumed by catalog generation and the dashboard

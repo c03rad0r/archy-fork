@@ -71,6 +71,7 @@ export interface SignedAppEntry {
       description?: string
       category?: string
       container?: { image?: string; build?: { tag?: string } }
+      credentials?: { prompt_before_launch?: boolean; items?: unknown[] }
       metadata?: { screenshots?: AppScreenshot[]; icon?: string; author?: string; repo?: string; launch?: { media_controls?: string; video_pip?: string; iframe_permissions?: unknown; requires_host_frame?: boolean; open_in_new_tab?: boolean } }
       ports?: { host?: number | string; container?: number | string; auth?: string }[]
     }
@@ -131,6 +132,14 @@ function verifiedLaunchEntry(id: string): SignedAppEntry | undefined {
     : signedCatalogCache.value?.apps[id]
   return entry?.manifest?.app?.id === id ? entry : undefined
 }
+/** Presentation only. Secret access still requires backend consent and verified
+ * installed-runtime admission; this never reads credential values from catalog. */
+export function appCredentialPresentation(id: string): { promptBeforeLaunch: boolean } | undefined {
+  const credentials = verifiedLaunchEntry(id)?.manifest?.app?.credentials
+  if (!Array.isArray(credentials?.items) || credentials.items.length === 0) return undefined
+  return { promptBeforeLaunch: credentials.prompt_before_launch === true }
+}
+
 /** Older package scanners expose the inspected image digest as manifest.version.
  * Accept that identity only when it matches the verified immutable image pin;
  * a tag, abbreviated digest or conflicting catalog field cannot substitute. */
