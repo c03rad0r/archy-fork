@@ -42,6 +42,10 @@ acceptance; this is a new paid-file incident.
 
 ## Current tasks
 
+- 2026-11-15 peer-folder files must return to one card per row on phones in
+  2.1.25. Qualify the actual responsive component and maintainer preview before
+  merge; retain tablet/desktop columns and check the signed installed UI.
+
 - 2026-11-15 older 1.8.21 recovery evidence: qualify signed timestamped
   frontend-backup selection after a retry, explicit ISO crash-guard installation,
   and paired helper replacement/restoration before the 2.1.25 artifact gates.

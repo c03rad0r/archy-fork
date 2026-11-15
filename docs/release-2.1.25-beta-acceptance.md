@@ -55,3 +55,14 @@ as it already does for the doctor, even with a cached root filesystem. This does
 not enable broad legacy repair on the recovered node or claim that the legacy
 binary-only guard provides paired application recovery; the signed owner must
 pass its independent paired recovery acceptance.
+
+## Peer-folder mobile layout
+
+The peer-folder detail screen uses one file card per row below 768px, two
+columns from 768px and three from 1024px. The former unconditional two-column
+base was still active on phones. Browser qualification uses the actual Vue
+component and dashboard styles with disposable catalog fixtures; verify free
+and paid cards, no horizontal overflow, empty/loading/error states, phone and
+desktop widths, and both OS color-scheme preferences. This is source-browser
+evidence; the signed installed dashboard remains a separate release check.
+Maintainer preview approval is required before merging this UI change.
