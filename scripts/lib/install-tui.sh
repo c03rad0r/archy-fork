@@ -47,9 +47,11 @@ tui_rand_hex() {
 
 # ── ASCII Logo ─────────────────────────────────────────────────
 LOGO_FRONT=(
-    '▄▀█ █▀▄ █▀▀ █ █ █ █▀█ █▀▀ █   ▄▀█ █▀▀ █▀█'
-    '█▀█ █▀▄ █   █▀█ █ █▀▀ ██▀ █   █▀█ █ █ █ █'
-    '▀ ▀ ▀ ▀ ▀▀▀ ▀ ▀ ▀ ▀   ▀▀▀ ▀▀▀ ▀ ▀ ▀▀▀ ▀▀▀'
+    ' #  ##   ## # # ### ##  ### #    #   ##  #'
+    '# # # # #   # #  #  # # #   #   # # #   # #'
+    '### ##  #   ###  #  ##  ##  #   ### # # # #'
+    '# # # # #   # #  #  #   #   #   # # # # # #'
+    '# # # #  ## # # ### #   ### ### # #  ##  #'
 )
 
 # ── Boot scan effect ──────────────────────────────────────────
@@ -99,12 +101,12 @@ tui_boot_scan() {
 tui_logo_decrypt_reveal() {
     local row="${1:-3}"
     local iterations=6
-    local scramble_chars='█▓▒░╳◆▀▄▌▐┃━╋╬╪'
+    local scramble_chars='@#%*+=-:'
     local front_col=$((LOGO_PAD + 1))
     local shadow_col=$((LOGO_PAD + 3))
 
     # Draw shadow layer (static, dark)
-    for li in 0 1 2; do
+    for li in "${!LOGO_FRONT[@]}"; do
         goto $((row + li + 1)) "$shadow_col"
         printf "%b%s%b" "$DARK" "${LOGO_FRONT[$li]}" "$NC"
     done
@@ -118,7 +120,7 @@ tui_logo_decrypt_reveal() {
             *)   color="$ORANGE_BRIGHT" ;;
         esac
 
-        for li in 0 1 2; do
+        for li in "${!LOGO_FRONT[@]}"; do
             local real="${LOGO_FRONT[$li]}"
             local out=""
             local len=${#real}
@@ -143,7 +145,7 @@ tui_logo_decrypt_reveal() {
 
     # Glow pulse
     for color in "$ORANGE_BRIGHT" "$ORANGE_GLOW" "$ORANGE_BRIGHT" "$ORANGE"; do
-        for li in 0 1 2; do
+        for li in "${!LOGO_FRONT[@]}"; do
             goto $((row + li)) "$front_col"
             printf "\033[K%b%s%b" "$color" "${LOGO_FRONT[$li]}" "$NC"
         done
@@ -157,7 +159,7 @@ tui_logo_celebrate() {
     local col=$((LOGO_PAD + 1))
     local party_colors=("$ORANGE" "$ORANGE_GLOW" "$WHITE" "$ORANGE_BRIGHT" "$GREEN_BRIGHT" "$ORANGE_GLOW" "$ORANGE")
     for color in "${party_colors[@]}"; do
-        for li in 0 1 2; do
+        for li in "${!LOGO_FRONT[@]}"; do
             goto $((row + li)) "$col"
             printf "\033[K%b%s%b" "$color" "${LOGO_FRONT[$li]}" "$NC"
         done
@@ -277,7 +279,7 @@ tui_welcome() {
     tui_logo_decrypt_reveal 3
     # Subtitle
     local sub_pad=$(printf "%*s" $((LOGO_PAD + LOGO_W - 15)) "")
-    goto 7 1
+    goto $((3 + ${#LOGO_FRONT[@]} + 1)) 1
     printf "%s%b%s%b\n" "$sub_pad" "$ORANGE_DIM" "bitcoin node os" "$NC"
     echo ""
 }

@@ -1032,9 +1032,11 @@ export INSTALLER_STARTED=1
 sleep 1
 clear
 echo ""
-echo -e "\033[91m  ▄▀█ █▀▄ █▀▀ █ █ █ █▀█ █▀▀ █   ▄▀█ █▀▀ █▀█\033[0m"
-echo -e "\033[91m  █▀█ █▀▄ █   █▀█ █ █▀▀ ██▀ █   █▀█ █ █ █ █\033[0m"
-echo -e "\033[91m  ▀ ▀ ▀ ▀ ▀▀▀ ▀ ▀ ▀ ▀   ▀▀▀ ▀▀▀ ▀ ▀ ▀▀▀ ▀▀▀\033[0m"
+echo -e "\033[91m   #  ##   ## # # ### ##  ### #    #   ##  #\033[0m"
+echo -e "\033[91m  # # # # #   # #  #  # # #   #   # # #   # #\033[0m"
+echo -e "\033[91m  ### ##  #   ###  #  ##  ##  #   ### # # # #\033[0m"
+echo -e "\033[91m  # # # # #   # #  #  #   #   #   # # # # # #\033[0m"
+echo -e "\033[91m  # # # #  ## # # ### #   ### ### # #  ##  #\033[0m"
 echo -e "                              \033[31mbitcoin node os\033[0m"
 echo ""
 
@@ -2438,9 +2440,11 @@ if [ "${TUI_AVAILABLE:-}" = "1" ]; then
 else
     clear
     echo ""
-    echo -e "${PADS}${ORANGE}▄▀█ █▀▄ █▀▀ █ █ █ █▀█ █▀▀ █   ▄▀█ █▀▀ █▀█${NC}"
-    echo -e "${PADS}${ORANGE}█▀█ █▀▄ █   █▀█ █ █▀▀ ██▀ █   █▀█ █ █ █ █${NC}"
-    echo -e "${PADS}${ORANGE}▀ ▀ ▀ ▀ ▀▀▀ ▀ ▀ ▀ ▀   ▀▀▀ ▀▀▀ ▀ ▀ ▀▀▀ ▀▀▀${NC}"
+    echo -e "${PADS}${ORANGE} #  ##   ## # # ### ##  ### #    #   ##  #${NC}"
+    echo -e "${PADS}${ORANGE}# # # # #   # #  #  # # #   #   # # #   # #${NC}"
+    echo -e "${PADS}${ORANGE}### ##  #   ###  #  ##  ##  #   ### # # # #${NC}"
+    echo -e "${PADS}${ORANGE}# # # # #   # #  #  #   #   #   # # # # # #${NC}"
+    echo -e "${PADS}${ORANGE}# # # #  ## # # ### #   ### ### # #  ##  #${NC}"
     typewrite "$(echo -e "${ORANGE_DIM}bitcoin node os${NC}")" 0.04
     echo ""
 fi
