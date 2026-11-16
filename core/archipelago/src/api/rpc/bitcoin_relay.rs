@@ -466,6 +466,7 @@ impl RpcHandler {
             Some(&peer.pubkey),
             data.server_info.name.as_deref(),
             Some(&self.config.data_dir),
+            false,
         )
         .await
     }

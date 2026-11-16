@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { MeshMessage } from '@/stores/mesh'
-import { channelContactId, isChannelMessage, isPublicChannelMessage } from '../channelMessages'
+import { channelContactId, isChannelMessage, isPublicChannelMessage, publicChannelSenderPrefix } from '../channelMessages'
 
 function message(peerContactId: number, transport = 'meshcore'): MeshMessage {
   return {
@@ -21,6 +21,11 @@ function message(peerContactId: number, transport = 'meshcore'): MeshMessage {
 }
 
 describe('Mesh public-channel compatibility', () => {
+  it('moves a MeshCore public sender prefix into the sender label', () => {
+    expect(publicChannelSenderPrefix('Alice: Hello from the public channel')).toEqual({ name: 'Alice', body: 'Hello from the public channel' })
+    expect(publicChannelSenderPrefix('A message without a sender')).toBeNull()
+    expect(publicChannelSenderPrefix('https://example.com')).toBeNull()
+  })
   it('shows a correctly decoded slot-zero message in Public', () => {
     expect(isPublicChannelMessage(message(channelContactId(0)))).toBe(true)
   })

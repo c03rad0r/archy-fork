@@ -5,6 +5,10 @@ import { finalizeEvent } from 'nostr-tools/pure'
 
 const { call } = vi.hoisted(() => ({ call: vi.fn() }))
 vi.mock('@/api/rpc-client', () => ({ rpcClient: { call } }))
+vi.mock('@/utils/hardwareMarketplacePolicy', () => ({
+  MARKETPLACE_RELAY_URL: 'wss://relay.invalid',
+  HARDWARE_SELLER_PUBKEYS: ['56b328b30c8bf5839e24058747879408bdb36241dc9c2e7c619faa12b2920967'],
+}))
 
 class Relay extends EventTarget {
   static instances: Relay[] = []
@@ -53,7 +57,7 @@ describe('hardware discovery fresh-search truthfulness', () => {
     call.mockRejectedValueOnce(new Error('offline'))
     await open()
     expect(wrapper.findAll('article')).toHaveLength(0)
-    expect(wrapper.text()).toContain('Unable to load configured Nostr relays')
+    expect(wrapper.text()).toContain('Unable to load Nostr relay settings')
     expect(wrapper.text()).not.toContain('Development preview')
     expect(Relay.instances).toHaveLength(0)
   })
@@ -62,8 +66,8 @@ describe('hardware discovery fresh-search truthfulness', () => {
     call.mockRejectedValueOnce(new Error('offline'))
     await open()
     expect(wrapper.findAll('article')).toHaveLength(0)
-    expect(wrapper.text()).toContain('Unable to load configured Nostr relays')
-    expect(wrapper.text()).not.toContain('No Archipelago Nostr relays are configured')
+    expect(wrapper.text()).toContain('Unable to load Nostr relay settings')
+    expect(wrapper.text()).not.toContain('The Archipelago listings relay is not enabled')
     await close(); await open()
     const relay = Relay.instances[Relay.instances.length - 1]!
     relay.frame(['EOSE', 'archy-router-5']); await flushPromises()
@@ -79,7 +83,7 @@ describe('hardware discovery fresh-search truthfulness', () => {
     expect(wrapper.text()).toContain('Searching relays for products')
     resolve({ relays: [] }); await flushPromises()
     expect(wrapper.findAll('article')).toHaveLength(0)
-    expect(wrapper.text()).toContain('No Archipelago Nostr relays are configured')
+    expect(wrapper.text()).toContain('The Archipelago listings relay is not enabled')
     expect(wrapper.text()).not.toContain('Development preview')
   })
 })

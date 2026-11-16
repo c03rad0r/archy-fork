@@ -3,8 +3,7 @@
  *
  * First-install vs returning-user gate: the synthwave loop, welcome
  * voice, pop/whoosh/oomph transitions exist for the first-boot cinematic
- * moment. After the user has completed onboarding we silence all of
- * them — every subsequent login should be quiet. Typing animations are silent.
+ * moment. After onboarding, later logins play only the short typing sound.
  */
 
 /** One-way, per-page-load override: when App.vue decides to run the intro
@@ -17,6 +16,11 @@ export function enableCinematicSounds() {
   cinematicMode = true
 }
 
+export function disableCinematicSounds() {
+  cinematicMode = false
+  stopSynthwave()
+}
+
 /** True when the node has not yet completed onboarding — i.e. we're
  *  still in the first-install cinematic — or when the intro is being
  *  deliberately replayed this page load (see enableCinematicSounds).
@@ -27,17 +31,19 @@ export function enableCinematicSounds() {
  *  through silent on an already-onboarded node — which is exactly what
  *  we want: ordinary re-logins stay quiet. */
 function isFirstInstallPhase(): boolean {
-  if (cinematicMode) return true
   try {
+    // A replayed splash may enable cinematic mode on this page load, but the
+    // completed onboarding flag must win when the user logs in again.
     return localStorage.getItem('neode_onboarding_complete') !== '1'
   } catch {
-    return true
+    return cinematicMode
   }
 }
 
 let audioContext: AudioContext | null = null
 let introAudio: HTMLAudioElement | null = null
 let introGain: GainNode | null = null
+let typingAudio: HTMLAudioElement | null = null
 
 /** Get AudioContext - only returns existing. Create via resumeAudioContext() after user gesture. */
 function getContext(): AudioContext | null {
@@ -149,6 +155,7 @@ export function stopAllAudio() {
   }
   // Stop intro typing
   stopIntroTyping()
+  stopTypingSound()
   // Close AudioContext to kill any lingering BufferSource nodes (playLoopStart)
   if (audioContext) {
     audioContext.close().catch(() => {})
@@ -172,8 +179,19 @@ export function playLoginSuccessWhoosh() {
   woosh.play().catch(() => {})
 }
 
-/** Compatibility exports: typing is always silent. */
-export function playTypingSound() {}
+/** A short, quiet typing tick used by the returning-login welcome animation. */
+export function playTypingSound() {
+  if (isFirstInstallPhase()) return
+  if (typingAudio) return
+  typingAudio = new Audio('/assets/audio/typing.mp3')
+  typingAudio.volume = 0.12
+  typingAudio.addEventListener('ended', () => { typingAudio = null }, { once: true })
+  typingAudio.play().catch(() => { typingAudio = null })
+}
+export function stopTypingSound() {
+  typingAudio?.pause()
+  typingAudio = null
+}
 export function playIntroTyping() {}
 export function stopIntroTyping() {}
 

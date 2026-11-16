@@ -142,6 +142,25 @@ afterEach(() => {
 })
 
 describe('Mesh tab cache (Task 1): six fetch groups', () => {
+  it('shows a public MeshCore sender prefix as the sender name, not in the message body', async () => {
+    const wrapper = mountMeshHost()
+    await flushPromises()
+    const mesh = useMeshStore()
+    mesh.messages = [{
+      id: 42, direction: 'received', peer_contact_id: 4294967295,
+      peer_name: 'Channel 0', plaintext: 'Alice: Hello from public mesh',
+      timestamp: '2026-11-16T00:00:00Z', delivered: true, encrypted: false,
+      transport: 'meshcore', message_type: 'text', typed_payload: null,
+      sender_pubkey: null, sender_seq: null,
+    }]
+    const publicRow = wrapper.findAll('.mesh-peer-row.is-channel').find(row => row.text().includes('Public'))
+    expect(publicRow).toBeDefined()
+    await publicRow!.trigger('click')
+    expect(wrapper.find('.mesh-chat-bubble-sender').text()).toBe('Alice')
+    expect(wrapper.find('.mesh-chat-bubble-text').text()).toBe('Hello from public mesh')
+    wrapper.unmount()
+  })
+
   it('a cold load fires all six groups concurrently — every RPC has already started before any microtask resolves', async () => {
     const wrapper = mountMeshHost()
 

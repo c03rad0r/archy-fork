@@ -417,7 +417,8 @@ fn validate_onion(onion: &str) -> Result<()> {
     Ok(())
 }
 
-/// Send an encrypted message to a peer over Tor.
+/// Send an encrypted message to a peer using the configured route, or FIPS
+/// with Tor fallback when the Archipelago channel selects Auto.
 /// The message is encrypted with ChaCha20-Poly1305 using an X25519 shared secret
 /// derived from both nodes' ed25519 keys.
 pub async fn send_to_peer(
@@ -431,6 +432,9 @@ pub async fn send_to_peer(
     // Federation data dir for last-transport recording; None skips recording
     // (callers without a data dir in scope).
     record_data_dir: Option<&std::path::Path>,
+    // The Archipelago channel always prefers FIPS, regardless of the
+    // ordinary direct-message transport preference.
+    prefer_fips: bool,
 ) -> Result<()> {
     validate_onion(onion)?;
 
@@ -442,11 +446,12 @@ pub async fn send_to_peer(
         from_name,
     )?;
 
-    let mut req =
-        crate::fips::dial::PeerRequest::new(fips_npub, onion, "/archipelago/node-message")
-            .service(crate::settings::transport::PeerService::Messaging)
-            .timeout(std::time::Duration::from_secs(60))
-            .fips_timeout(std::time::Duration::from_secs(8));
+    let mut req = crate::fips::dial::PeerRequest::new(fips_npub, onion, "/archipelago/node-message")
+        .timeout(std::time::Duration::from_secs(60))
+        .fips_timeout(std::time::Duration::from_secs(8));
+    if !prefer_fips {
+        req = req.service(crate::settings::transport::PeerService::Messaging);
+    }
     if let Some(dir) = record_data_dir {
         req = req.record_transport(dir);
     }

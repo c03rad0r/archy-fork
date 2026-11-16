@@ -48,6 +48,28 @@ function deferred<T>() {
 }
 
 describe('Web5Identities', () => {
+  it('opens private keys through the shared authorization modal without a second password field', async () => {
+    const identity = makeIdentity('Personal')
+    vi.mocked(rpcClient.call).mockResolvedValue({ ed25519_secret_hex: 'secret', nostr_secret_hex: null, nostr_nsec: null })
+    const wrapper = mount(Web5Identities, {
+      props: { showStagger: false },
+      global: { stubs: { Teleport: true } },
+    })
+    const vm = wrapper.vm as unknown as { openKeyViewer: (identity: ManagedIdentity) => void }
+    vm.openKeyViewer(identity)
+    await wrapper.vm.$nextTick()
+
+    const unlock = wrapper.findAll('button').find(button => button.text() === 'Unlock')
+    expect(unlock).toBeDefined()
+    expect(unlock!.classes()).toContain('w-full')
+    expect(wrapper.find('input[type="password"]').exists()).toBe(false)
+    await unlock!.trigger('click')
+    await flushPromises()
+
+    expect(rpcClient.call).toHaveBeenCalledWith({ method: 'identity.export-keys', params: { id: identity.id } })
+    expect(wrapper.text()).toContain('secret')
+  })
+
   it('keeps identities visible while refresh is pending or fails', async () => {
     vi.mocked(rpcClient.call).mockResolvedValueOnce({
       identities: [makeIdentity('Personal')],

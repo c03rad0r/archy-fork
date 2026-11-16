@@ -138,6 +138,7 @@ impl RpcHandler {
             Some(to_pubkey),
             data.server_info.name.as_deref(),
             Some(&self.config.data_dir),
+            false,
         )
         .await?;
 
@@ -200,6 +201,7 @@ impl RpcHandler {
             Some(&req.from_pubkey),
             data.server_info.name.as_deref(),
             Some(&self.config.data_dir),
+            false,
         )
         .await
         {

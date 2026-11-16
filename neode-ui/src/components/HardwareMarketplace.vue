@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onDeactivated, onMounted, ref, useId, watch 
 import { useRouter } from 'vue-router'
 import { rpcClient } from '@/api/rpc-client'
 import { HardwareInventory, type HardwareListing } from '@/utils/hardwareListings'
-import DeviceModel from '@/components/DeviceModel.vue'
+import { HARDWARE_SELLER_PUBKEYS, MARKETPLACE_RELAY_URL } from '@/utils/hardwareMarketplacePolicy'
 import BaseModal from '@/components/BaseModal.vue'
 
 const props = withDefaults(defineProps<{ expanded?: boolean; standalone?: boolean; routeOnBuy?: boolean; kind?: 'router' | 'phone' | 'lora' }>(), { expanded: false, kind: 'router' })
@@ -13,27 +13,11 @@ const router = useRouter()
 const productPaths = { router: '/dashboard/server/openwrt/products', phone: '/dashboard/setup/non-surveillance-phone/products', lora: '/dashboard/mesh/products' }
 
 const relayUrls = ref<string[]>([])
-const DEV_ROUTER_LISTINGS: HardwareListing[] = [
-  { id: 'dev-beryl-ax', pubkey: 'archipelago-demo-seller', title: 'GL.iNet Beryl AX (GL-MT3000)', summary: 'Wi‑Fi 6 travel router with OpenWrt, WireGuard and mesh-ready firmware.', content: '', location: 'London, UK', status: 'active', image: '/assets/img/router-mockups/beryl-ax.webp', price: { amount: '89', currency: 'EUR' }, relay: 'development mock' },
-  { id: 'dev-flint-2', pubkey: 'openwrt-demo-seller', title: 'GL.iNet Flint 2', summary: 'Dual 2.5G Ethernet OpenWrt router for a home gateway or node controller.', content: '', location: 'Berlin, DE', status: 'active', image: '/assets/img/router-mockups/flint-2.webp', price: { amount: '159', currency: 'EUR' }, relay: 'development mock' },
-  { id: 'dev-nano-pi', pubkey: 'community-demo-seller', title: 'NanoPi R5S OpenWrt gateway', summary: 'Compact RK3568 gateway with three Ethernet ports and community support.', content: '', location: 'Amsterdam, NL', status: 'active', image: '/assets/img/router-mockups/nanopi-r5s.webp', price: { amount: '74', currency: 'EUR' }, relay: 'development mock' },
-]
-const DEV_PHONE_LISTINGS: HardwareListing[] = [
-  { id: 'dev-pixel-9', pubkey: 'privacy-demo-seller', title: 'Pixel 9 · GrapheneOS ready', summary: 'Unlocked Pixel with a long update runway and a fresh install path.', content: '', location: 'London, UK', status: 'active', image: '/assets/img/phone-mockups/pixel-9.webp', price: { amount: '499', currency: 'EUR' }, relay: 'development mock' },
-  { id: 'dev-pixel-9a', pubkey: 'mobile-demo-seller', title: 'Pixel 9a · unlocked', summary: 'Compact everyday Pixel. Check the bootloader can be unlocked before buying.', content: '', location: 'Berlin, DE', status: 'active', image: '/assets/img/phone-mockups/pixel-9a.webp', price: { amount: '339', currency: 'EUR' }, relay: 'development mock' },
-  { id: 'dev-pixel-10', pubkey: 'phone-demo-seller', title: 'Pixel 10 · GrapheneOS ready', summary: 'A newer Pixel for private, independent mobile computing.', content: '', location: 'Amsterdam, NL', status: 'active', image: '/assets/img/phone-mockups/pixel-10.webp', price: { amount: '699', currency: 'EUR' }, relay: 'development mock' },
-]
-const DEV_LORA_LISTINGS: HardwareListing[] = [
-  { id: 'dev-t-deck', pubkey: 'demo-radio-seller', title: 'LILYGO T-Deck', summary: 'Handheld LoRa device with a screen and keyboard. Check firmware support and radio region with the seller.', content: '', location: 'London, UK', status: 'active', image: '', price: { amount: '89', currency: 'EUR' }, relay: 'development mock' },
-  { id: 'dev-t-echo', pubkey: 'demo-radio-seller', title: 'LILYGO T-Echo', summary: 'Compact e-paper LoRa handheld. Confirm the exact hardware revision and firmware before buying.', content: '', location: 'Berlin, DE', status: 'active', image: '', price: { amount: '65', currency: 'EUR' }, relay: 'development mock' },
-  { id: 'dev-heltec', pubkey: 'demo-radio-seller', title: 'Heltec V3', summary: 'Small LoRa development board. Ask the seller about enclosure, antenna and supported firmware.', content: '', location: 'Amsterdam, NL', status: 'active', image: '', price: { amount: '29', currency: 'EUR' }, relay: 'development mock' },
-]
 const hardwareCopy = computed(() => props.kind === 'phone'
   ? { eyebrow: 'Private mobile', title: 'Ready for a phone that answers to you?', message: 'Choose an unlockable Pixel. Install GrapheneOS. Lock the bootloader for verified boot.', buy: 'Buy phone', listings: 'Pixel phones for sale', plural: 'Pixel phones', singular: 'Pixel phone' }
   : props.kind === 'lora'
-  ? { eyebrow: 'LoRa mesh', title: 'Take your conversations off-grid', message: 'Find a LoRa device from your configured relays. Choose hardware and firmware supported by your mesh, with the right radio band for your region.', buy: 'Buy LoRa device', listings: 'LoRa devices for sale', plural: 'LoRa devices', singular: 'LoRa device' }
-  : { eyebrow: 'OpenWrt gateway', title: 'Not got an OpenWrt router?', message: 'Browse community-published router listings from Nostr marketplaces. We’ll add Archipelago checkout after discovery is in place.', buy: 'Buy router', listings: 'OpenWrt routers for sale', plural: 'OpenWrt routers', singular: 'OpenWrt router' })
-const devListings = computed(() => props.kind === 'phone' ? DEV_PHONE_LISTINGS : props.kind === 'lora' ? DEV_LORA_LISTINGS : DEV_ROUTER_LISTINGS)
+  ? { eyebrow: 'LoRa mesh', title: 'Take your conversations off-grid', message: 'Find a LoRa device from the Archipelago listings relay. Choose hardware and firmware supported by your mesh, with the right radio band for your region.', buy: 'Buy LoRa device', listings: 'LoRa devices for sale', plural: 'LoRa devices', singular: 'LoRa device' }
+  : { eyebrow: 'OpenWrt gateway', title: 'Not got an OpenWrt router?', message: 'Browse approved-seller router listings from the Archipelago listings relay. We’ll add Archipelago checkout after discovery is in place.', buy: 'Buy router', listings: 'OpenWrt routers for sale', plural: 'OpenWrt routers', singular: 'OpenWrt router' })
 const topicTags = computed(() => props.kind === 'phone' ? ['pixel'] : props.kind === 'lora' ? ['lora', 'meshcore', 'meshtastic', 't-deck', 'heltec'] : ['openwrt', 'router', 'gl-inet', 'beryl', 'flint'])
 const open = ref(false)
 const carousel = ref<HTMLElement>()
@@ -59,27 +43,22 @@ async function search() {
   try {
     const configured = await rpcClient.call<{ relays?: Array<{ url?: string; enabled?: boolean }> }>({ method: 'nostr.list-relays', params: {} })
     configuredUrls = (configured.relays ?? [])
-      .filter(relay => relay.enabled !== false && typeof relay.url === 'string' && /^wss?:\/\//.test(relay.url))
-      .map(relay => relay.url!.replace(/\/$/, ''))
+      .filter(relay => relay.enabled !== false && relay.url?.replace(/\/$/, '') === MARKETPLACE_RELAY_URL)
+      .map(() => MARKETPLACE_RELAY_URL)
   } catch {
     configurationFailed = true
   }
   if (run !== requestId) return
   relayUrls.value = configuredUrls
   if (!relayUrls.value.length) {
-    if (import.meta.env.DEV) {
-      listings.value = devListings.value
-      loading.value = false
-      return
-    }
     loading.value = false
     error.value = configurationFailed
-      ? 'Unable to load configured Nostr relays. Close and reopen discovery to try again.'
-      : 'No Archipelago Nostr relays are configured. Add a relay in Settings → Nostr Relays and try again.'
+      ? 'Unable to load Nostr relay settings. Close and reopen discovery to try again.'
+      : 'The Archipelago listings relay is not enabled. Enable it in Settings → Nostr Relays and try again.'
     return
   }
   const subscription = `archy-${props.kind}-${run}`
-  const found = new HardwareInventory()
+  const found = new HardwareInventory(new Set(HARDWARE_SELLER_PUBKEYS))
   let completedRelays = 0
   await Promise.all(relayUrls.value.map(relay => new Promise<void>(resolve => {
     let settled = false
@@ -92,11 +71,13 @@ async function search() {
       if (run !== requestId || settled) return
       socket.send(JSON.stringify(['REQ', subscription, {
         kinds: [30402],
+        authors: HARDWARE_SELLER_PUBKEYS,
         '#t': topicTags.value,
         limit: 100,
       }, {
         // Include signed deletion requests; the inventory verifies author ownership.
         kinds: [30402, 5],
+        authors: HARDWARE_SELLER_PUBKEYS,
         limit: 200,
       }]))
     })
@@ -116,16 +97,15 @@ async function search() {
   })))
   if (run !== requestId) return
   const current = found.listings(props.kind)
-  listings.value = current.length ? current : import.meta.env.DEV ? devListings.value : []
+  listings.value = current
   loading.value = false
   if (!listings.value.length) error.value = completedRelays
-    ? `No active ${hardwareCopy.value.singular} listings found on your configured relays.`
-    : 'Configured Nostr relays did not complete discovery. Close and reopen to try again.'
+    ? `No active ${hardwareCopy.value.singular} listings found on the Archipelago listings relay.`
+    : 'The Archipelago listings relay did not complete discovery. Close and reopen to try again.'
 }
 function openShop() {
   if (props.routeOnBuy) { void router.push(productPaths[props.kind]); return }
   open.value = true
-  if (import.meta.env.DEV) listings.value = devListings.value
   emit('open')
   void search()
 }
@@ -161,7 +141,7 @@ onBeforeUnmount(() => { requestId++; closeSockets() })
       <div class="flex flex-wrap items-start justify-between gap-3 mb-2">
         <div>
           <h2 :id="titleId" class="text-base font-semibold text-white">{{ hardwareCopy.listings }}</h2>
-          <p class="text-xs text-white/50 mt-1">{{ listings[0]?.relay === 'development mock' ? 'Development preview · conceptual images and sample prices' : 'Signed NIP-99 listings from your configured relays. Seller claims are not endorsed.' }}</p>
+          <p class="text-xs text-white/50 mt-1">Signed NIP-99 listings from the Archipelago listings relay. Seller claims are not endorsed.</p>
         </div>
         <div class="flex items-center gap-2" :class="{ 'hidden md:flex': props.standalone }">
           <button type="button" class="router-marketplace__nav" :disabled="loading || !listings.length" :aria-label="`Previous ${props.kind} listing`" @click="moveCarousel(-1)">‹</button>
@@ -172,13 +152,12 @@ onBeforeUnmount(() => { requestId++; closeSockets() })
       <div v-if="loading && !listings.length" class="relay-search" role="status" aria-live="polite">
         <div class="relay-search__signal" aria-hidden="true"><span></span><span></span><span></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 5 5"/></svg></div>
         <h3>Searching relays for products</h3>
-        <p>Looking for {{ hardwareCopy.plural }} across your configured relays.</p>
+        <p>Looking for {{ hardwareCopy.plural }} on the Archipelago listings relay.</p>
       </div>
       <div v-else-if="error && !listings.length" class="text-sm text-white/50 py-5 text-center">{{ error }}</div>
       <div v-else ref="carousel" class="router-marketplace__results" tabindex="0" :aria-label="`${hardwareCopy.plural} listings carousel`">
         <article v-for="item in listings" :key="item.id" class="router-marketplace__card">
           <img v-if="item.image" :src="item.image" :alt="item.title" class="router-marketplace__image" loading="lazy" referrerpolicy="no-referrer" />
-          <DeviceModel v-else-if="props.kind === 'lora' && item.relay === 'development mock'" :model="item.id === 'dev-t-deck' ? 't-deck' : item.id === 'dev-t-echo' ? 't-echo' : 'heltec-v3'" :label="item.title" :controls="false" />
           <div v-else class="router-marketplace__image router-marketplace__image--empty" aria-hidden="true">⌁</div>
           <div class="router-marketplace__details">
             <h3 class="text-sm font-medium text-white truncate">{{ item.title }}</h3>
@@ -214,7 +193,6 @@ onBeforeUnmount(() => { requestId++; closeSockets() })
           <dt>Event ID</dt><dd>{{ selected.id }}</dd>
         </dl>
         <p v-if="selected.signatureVerified">Signature verified for this public key, not the seller's identity, hardware claims or availability. Verify these with the seller. Archipelago does not process checkout here.</p>
-        <p v-else>Development example only. This is not a real offer.</p>
         <p v-if="selected.signatureVerified && !selected.sourceUri">Source link unavailable. The signed listing cannot be linked exactly in a Nostr app.</p>
         <a v-if="selected.sourceUri" :href="selected.sourceUri" class="glass-button">Open listing in a Nostr app</a>
       </div>

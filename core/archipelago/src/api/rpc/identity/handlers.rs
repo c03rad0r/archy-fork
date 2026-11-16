@@ -1070,7 +1070,8 @@ impl RpcHandler {
         }))
     }
 
-    /// Export private keys for an identity — REQUIRES password verification.
+    /// Export private keys for an identity. The RPC boundary requires a fresh,
+    /// one-use authorization grant bound to this identity before dispatch.
     pub(in crate::api::rpc) async fn handle_identity_export_keys(
         &self,
         params: Option<serde_json::Value>,
@@ -1080,16 +1081,7 @@ impl RpcHandler {
             .get("id")
             .and_then(|v| v.as_str())
             .ok_or_else(|| anyhow::anyhow!("Missing required parameter: id"))?;
-        let password = params
-            .get("password")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| anyhow::anyhow!("Missing required parameter: password"))?;
         validate_identity_id(id)?;
-
-        // Verify password against auth system
-        if !self.auth_manager.verify_password(password).await? {
-            anyhow::bail!("Invalid password");
-        }
 
         let manager = IdentityManager::new(&self.config.data_dir).await?;
         let keys = manager.export_keys(id).await?;
