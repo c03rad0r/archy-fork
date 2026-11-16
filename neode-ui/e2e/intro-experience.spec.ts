@@ -253,7 +253,7 @@ test.describe('first-visit cinematic', () => {
         const w = (window as unknown as { __introVideoWarm?: HTMLVideoElement }).__introVideoWarm
         return w ? { src: w.src, readyState: w.readyState } : null
       }), { timeout: 15_000 })
-      .toMatchObject({ src: expect.stringContaining('video-intro.mp4') })
+      .toMatchObject({ src: expect.stringContaining('video-intro-original-360-4k.mp4') })
     const ready = await page.evaluate(() =>
       (window as unknown as { __introVideoWarm?: HTMLVideoElement }).__introVideoWarm?.readyState ?? 0)
     expect(ready).toBeGreaterThanOrEqual(1) // metadata in = download underway

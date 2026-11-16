@@ -11,6 +11,8 @@
           >{{ m === 'onchain' ? t('receiveBitcoin.onChain') : m === 'lightning' ? t('receiveBitcoin.lightning') : m === 'ecash' ? t('receiveBitcoin.ecash') : 'Ark' }}</button>
         </div>
 
+        <WalletNodeSetup v-if="['onchain', 'lightning'].includes(receiveMethod) && !onchainReady" :lightning="receiveMethod === 'lightning'" />
+        <div v-show="!['onchain', 'lightning'].includes(receiveMethod) || onchainReady">
         <!-- Lightning -->
         <div v-if="receiveMethod === 'lightning'">
           <div class="mb-3">
@@ -92,6 +94,7 @@
           </div>
         </div>
 
+        </div>
         <div v-if="error" class="mb-3 alert-error">{{ error }}</div>
 
         <div class="flex gap-3">
@@ -102,7 +105,7 @@
             </svg>
             Scan
           </button>
-          <button @click="receive" :disabled="processing" class="flex-1 glass-button glass-button-success px-4 py-2 rounded-lg text-sm font-medium disabled:opacity-50">
+          <button @click="receive" :disabled="processing || (['onchain', 'lightning'].includes(receiveMethod) && !onchainReady)" class="flex-1 glass-button glass-button-success px-4 py-2 rounded-lg text-sm font-medium disabled:opacity-50">
             {{ processing ? t('receiveBitcoin.processing') : receiveMethod === 'onchain' ? t('receiveBitcoin.generateAddress') : receiveMethod === 'lightning' ? t('receiveBitcoin.createInvoice') : receiveMethod === 'ark' ? 'Get Ark address' : t('receiveBitcoin.receive') }}
           </button>
         </div>
@@ -134,6 +137,10 @@
 </template>
 
 <script setup lang="ts">
+import WalletNodeSetup from '@/components/WalletNodeSetup.vue'
+import { useOnchainSetup } from '@/composables/useOnchainSetup'
+const { ready: onchainReady } = useOnchainSetup()
+
 import { ref, computed, nextTick, watch, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { rpcClient } from '@/api/rpc-client'
@@ -522,6 +529,7 @@ function receiveAnother() {
 }
 
 async function receive() {
+  if (['onchain', 'lightning'].includes(receiveMethod.value) && !onchainReady.value) return
   processing.value = true
   error.value = ''
   try {
@@ -541,6 +549,7 @@ async function receive() {
       if (invoiceRHash.value) startWatchingInvoice()
       nextTick(() => renderQr(res.payment_request, lightningQrCanvas.value, 'lightning:'))
     } else if (receiveMethod.value === 'onchain') {
+      if (!onchainReady.value) return
       const res = await rpcClient.call<{ address: string }>({ method: 'lnd.newaddress' })
       if (!res.address) {
         throw new Error('LND did not return a Bitcoin address')

@@ -12,9 +12,9 @@
         muted
         playsinline
         preload="auto"
-        poster="/assets/img/bg-intro.jpg"
+        :poster="INTRO_POSTER_URL"
       >
-        <source src="/assets/video/video-intro.mp4?v=8" type="video/mp4">
+        <source :src="INTRO_VIDEO_URL" type="video/mp4">
         <!-- Fallback to image if video fails -->
         <div 
           class="absolute inset-0"
@@ -149,6 +149,7 @@
 </template>
 
 <script setup lang="ts">
+import { INTRO_VIDEO_URL, INTRO_POSTER_URL } from '@/utils/introVideo'
 import { ref, onMounted, onBeforeUnmount, watch } from 'vue'
 import ScreensaverLogo from '@/components/ScreensaverLogo.vue'
 import { playIntroTyping, playKeyboardTypingSound, playLoopStart, playPop, playWelcomeNoderunnerSpeech, resumeAudioContext, startSynthwave, stopIntroTyping } from '@/composables/useLoginSounds'

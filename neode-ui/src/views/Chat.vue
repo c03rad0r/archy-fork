@@ -223,8 +223,9 @@ function openAISettings() {
 
 function onNativeRequest(message: NativeRequest) {
   if (message.type === 'ai:setup-request') {
-    showConnectionSetup.value = true
     if (message.reason === 'funding') connectionSetup.value?.showRoutstr()
+    else connectionSetup.value?.showProviders()
+    showConnectionSetup.value = true
     return
   }
   broker?.receiveNative(message)

@@ -1,26 +1,13 @@
 <template>
-  <BaseModal :show="show" title="" max-width="max-w-lg" @close="emit('close')">
-    <!-- Header: app icon + "Install Bitcoin Knots/Core" -->
-    <div class="flex items-center gap-4 mb-5 -mt-2">
-      <!-- object-contain, not the default fill: app icons are not all square
-           (bitcoin-knots is not), so a fixed 56x56 box distorted or cropped the
-           mark against the rounded corners. Contain plus a dark plate shows the
-           whole icon whatever its aspect ratio. -->
-      <img
-        v-if="app?.icon"
-        :src="app.icon"
-        :alt="app?.title || ''"
-        class="w-14 h-14 rounded-xl shadow-lg shrink-0 object-contain bg-black/40 p-1"
-      />
-      <div v-else class="w-14 h-14 rounded-xl bg-white/10 flex items-center justify-center shrink-0">
-        <svg class="w-7 h-7 text-white/40" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+  <BaseModal :show="show" :z-index="zIndex" :title="t('marketplace.installModalTitle', { name: app?.title || appId })" max-width="max-w-lg" @close="emit('close')">
+    <template #title-leading>
+      <div class="w-12 h-12 shrink-0 flex items-center justify-center rounded-xl bg-white/5 p-1.5">
+        <img v-if="app?.icon" :src="app.icon" alt="" class="w-full h-full object-contain" />
+        <svg v-else class="w-7 h-7 text-white/40" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4" />
         </svg>
       </div>
-      <h3 class="text-xl font-semibold text-white leading-snug">
-        {{ t('marketplace.installModalTitle', { name: app?.title || appId }) }}
-      </h3>
-    </div>
+    </template>
 
     <div v-if="loading" class="py-6 text-center text-white/60 text-sm">{{ t('common.loading') }}</div>
 
@@ -77,6 +64,7 @@ import { rpcClient, type CatalogVersionInfo } from '../api/rpc-client'
 import { displayVersion } from '@/utils/version'
 
 const props = defineProps<{
+  zIndex?: string
   show: boolean
   appId: string
   app: { id: string; title?: string; icon?: string } | null

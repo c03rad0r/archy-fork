@@ -86,3 +86,20 @@ For every change, including fixes and release preparation:
   never be described as full historical mirror parity. Proposal-only branches
   may intentionally differ. Existing unrelated drift
   must be inventoried explicitly rather than silently overwritten.
+
+
+## Keep release listings current
+
+- For every published update, update the current release on both canonical ngit
+  and Gitea. This includes OTA/feed changes, catalog changes, Companion updates,
+  ISO publication, acceptance results and corrections to known limitations.
+- Keep both release descriptions consistent: identify the exact version, tag
+  and source commit; link the current Companion APK and published artifacts;
+  include ISO checksum/download when accepted; state pending work accurately.
+- Update the existing version's listing when adding artifacts or correcting its
+  status. Do not rebuild, retag or replace signed artifacts merely to edit notes.
+- Verify the public Gitea release and the actual Git Workshop release page after
+  each update, including links and artifact metadata. Relay acknowledgements or
+  local caches alone do not establish what users can see.
+- Ngit release listings start at 2.1.26. Keep later releases current and preserve
+  historical OTA/recovery assets even when retiring older release listings.

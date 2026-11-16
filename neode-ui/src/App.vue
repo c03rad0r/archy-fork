@@ -97,6 +97,7 @@
 </template>
 
 <script setup lang="ts">
+import { INTRO_VIDEO_URL } from '@/utils/introVideo'
 import { useUploadNotifications } from '@/composables/useUploadNotifications'
 import { computed, ref, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
@@ -522,7 +523,7 @@ onMounted(async () => {
       const warm = document.createElement('video')
       warm.muted = true
       warm.preload = 'auto'
-      warm.src = '/assets/video/video-intro.mp4?v=8'
+      warm.src = INTRO_VIDEO_URL
       ;(window as unknown as { __introVideoWarm?: HTMLVideoElement }).__introVideoWarm = warm
     } catch { /* ignore */ }
     // Coming from boot screen — show the full splash intro (Enter to Exit → typing → logo)
