@@ -30,3 +30,22 @@ def validate(binary, public_key, architecture):
         raise ValueError('verifier is not the selected native ELF')
     if digest != VERIFIER_SHA256[architecture]:
         raise ValueError('verifier differs from qualified Debian input')
+
+
+def require_root_custody(path):
+    for entry in (path, *path.parents):
+        info=entry.lstat()
+        if entry.is_symlink() or info.st_uid != 0 or info.st_mode & 0o022:
+            raise ValueError('image verifier inputs require immutable root custody')
+
+if __name__ == '__main__':
+    import argparse
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--installed',action='store_true',required=True)
+    p.parse_args()
+    import os
+    architecture={'x86_64':'amd64','aarch64':'arm64'}.get(os.uname().machine)
+    binary=Path('/opt/archipelago/scripts/cosign-native.sh')
+    public_key=Path('/opt/archipelago/scripts/cosign.pub')
+    require_root_custody(binary); require_root_custody(public_key)
+    validate(binary,public_key,architecture)

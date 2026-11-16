@@ -30,7 +30,7 @@ class PayloadTests(unittest.TestCase):
         self.source = self.root / 'source'
         self.dist = self.root / 'dist'
         for name, raw in {
-            'image-recipe/configs/cosign.pub': (SCRIPTS.parent/'image-recipe/configs/cosign.pub').read_bytes(),
+            'scripts/cosign.pub': (SCRIPTS.parent/'scripts/cosign.pub').read_bytes(),
             'scripts/d09_handoff.py': b'handoff',
             'scripts/c01_network_owner.py': b'network',
             'scripts/host_future_capability.py': b'new typed helper',
@@ -45,7 +45,7 @@ class PayloadTests(unittest.TestCase):
         self.verifier_pin=patch.dict(payload.image_verifier_inputs.VERIFIER_SHA256,
             amd64=payload.digest(elf_fixture('x86_64')), arm64=payload.digest(elf_fixture('aarch64')))
         self.verifier_pin.start(); self.addCleanup(self.verifier_pin.stop)
-        verifier=self.dist/'archipelago-runtime/bin/cosign'
+        verifier=self.dist/'archipelago-runtime/scripts/cosign-native.sh'
         verifier.parent.mkdir(parents=True); verifier.write_bytes(elf_fixture('x86_64'))
         payload.stage(self.source, self.dist, VERSION, COMMIT)
         for name, raw in {
@@ -59,7 +59,7 @@ class PayloadTests(unittest.TestCase):
 
     def test_arm_archive_requires_native_radio_tools_and_refuses_x86_bytes(self):
         from elf_fixture import elf_fixture
-        (self.dist/'archipelago-runtime/bin/cosign').write_bytes(elf_fixture('aarch64'))
+        (self.dist/'archipelago-runtime/scripts/cosign-native.sh').write_bytes(elf_fixture('aarch64'))
         with self.assertRaisesRegex(ValueError, 'missing native runtime tools'):
             payload.check_archive(self.source, self.archive(), VERSION, COMMIT, 'aarch64')
         radio = self.dist / 'archipelago-runtime/radio-tools'
@@ -73,8 +73,8 @@ class PayloadTests(unittest.TestCase):
 
     def test_missing_or_changed_verifier_refused(self):
         with self.assertRaisesRegex(ValueError,'missing native image verifier'):
-            self.check(omit='archipelago-runtime/bin/cosign')
-        binary=self.dist/'archipelago-runtime/bin/cosign'
+            self.check(omit='archipelago-runtime/scripts/cosign-native.sh')
+        binary=self.dist/'archipelago-runtime/scripts/cosign-native.sh'
         binary.write_bytes(binary.read_bytes()+b'unapproved')
         with self.assertRaisesRegex(ValueError,'unapproved native image verifier'):
             self.check()

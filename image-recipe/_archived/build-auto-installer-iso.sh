@@ -228,7 +228,8 @@ cp "$SCRIPT_DIR/../../scripts/uat_kernel.py" "$WORK_DIR/uat_kernel.py"
 cp "$SCRIPT_DIR/../configs/build-snapshot-sources.sh" "$WORK_DIR/build-snapshot-sources.sh"
 cp "$INPUT_STAGE/artifacts/fips.deb" "$INPUT_STAGE/artifacts/tailscale.deb" "$WORK_DIR/"
 cp "$INPUT_STAGE/artifacts/cosign" "$WORK_DIR/cosign"
-cp "$SCRIPT_DIR/../configs/cosign.pub" "$WORK_DIR/cosign.pub"
+cp "$SCRIPT_DIR/../../scripts/cosign.pub" "$WORK_DIR/cosign.pub"
+cp "$SCRIPT_DIR/../../scripts/image_verifier_inputs.py" "$WORK_DIR/image_verifier_inputs.py"
 
 if [ -n "$UAT_KERNEL" ]; then cp "$UAT_KERNEL" "$WORK_DIR/uat-kernel.json"; else : > "$WORK_DIR/uat-kernel.json"; fi
 mkdir -p "$OUTPUT_DIR"
@@ -421,9 +422,10 @@ RUN find /usr/share/doc -depth -type f ! -name copyright -delete 2>/dev/null || 
     find /usr/share/locale -maxdepth 1 -mindepth 1 ! -name 'en_US' ! -name 'locale.alias' -exec rm -rf {} + 2>/dev/null || true
 
 # Exact reviewed package artifacts; dependencies resolve only from build snapshots.
-COPY cosign /usr/local/bin/cosign
-COPY cosign.pub /etc/archipelago/cosign.pub
-RUN chmod 0755 /usr/local/bin/cosign && chmod 0644 /etc/archipelago/cosign.pub
+COPY cosign /opt/archipelago/scripts/cosign-native.sh
+COPY cosign.pub /opt/archipelago/scripts/cosign.pub
+COPY image_verifier_inputs.py /opt/archipelago/scripts/image_verifier_inputs.py
+RUN chmod 0755 /opt/archipelago/scripts/cosign-native.sh && chmod 0644 /opt/archipelago/scripts/cosign.pub
 COPY tailscale.deb fips.deb /tmp/
 RUN apt-get update && apt-get install -y --no-install-recommends /tmp/tailscale.deb /tmp/fips.deb && \
     apt-get clean && rm -rf /var/lib/apt/lists/* /tmp/tailscale.deb /tmp/fips.deb
@@ -3831,6 +3833,12 @@ DIAGSVC
 chroot /mnt/target systemctl enable archipelago-diag.service 2>/dev/null || true
 
 # Last policy step: service enables above must never undo these masks/dependencies.
+# Match the signed OTA scripts domain: executable code and the fleet verifier
+# remain root-owned after the legacy broad data ownership setup above.
+chown root:root /mnt/target/opt/archipelago || exit 1
+chmod go-w /mnt/target/opt/archipelago || exit 1
+chown -R root:root /mnt/target/opt/archipelago/scripts || exit 1
+chmod -R go-w /mnt/target/opt/archipelago/scripts || exit 1
 mkdir -p /mnt/target/usr/lib/archipelago/host-policy
 cp -a "$BOOT_MEDIA/archipelago/host-policy/." /mnt/target/usr/lib/archipelago/host-policy/
 python3 /mnt/target/usr/lib/archipelago/host-policy/provision.py --root /mnt/target || exit 1

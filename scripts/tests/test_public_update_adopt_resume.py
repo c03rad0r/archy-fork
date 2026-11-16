@@ -256,10 +256,10 @@ class ResumeAdoption(LegacyAdoption):
         template=tx/'new-frontend/archipelago-runtime/image-recipe/configs/nginx-archipelago.conf'
         template.parent.mkdir(parents=True,exist_ok=True)
         template.write_bytes(b'signed generic template\n')
-        binary=tx/'new-frontend/archipelago-runtime/bin/cosign'; binary.parent.mkdir(parents=True)
+        binary=tx/'new-frontend/archipelago-runtime/scripts/cosign-native.sh'; binary.parent.mkdir(parents=True,exist_ok=True)
         binary.write_bytes(elf_fixture(os.uname().machine))
         self.ns['RUNTIME_VERIFIER_SHA256'][os.uname().machine]=hashlib.sha256(binary.read_bytes()).hexdigest()
-        (template.parent/'cosign.pub').write_bytes((Path(__file__).resolve().parents[2]/'image-recipe/configs/cosign.pub').read_bytes())
+        (binary.parent/'cosign.pub').write_bytes((Path(__file__).resolve().parents[2]/'scripts/cosign.pub').read_bytes())
         self.ns['command']=lambda *args,**kwargs:''  # isolated nginx -t double only
         final=self.ns['runtime_prepare'](tx,state)
         self.assertEqual(template.read_bytes(),routing.read_bytes())

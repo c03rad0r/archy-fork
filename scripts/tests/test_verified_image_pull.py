@@ -23,13 +23,19 @@ class VerifiedImagePullTests(unittest.TestCase):
             path = self.root / name
             path.write_text(body)
             path.chmod(0o700)
+        self.helper=self.root/'verified-image-pull.sh'
+        # Explicit command fixtures; production fixed paths and custody checks
+        # are independently exercised with the real pinned native verifier.
+        raw=HELPER.read_text().replace('/opt/archipelago/scripts/cosign-native.sh', str(self.root/'cosign'))
+        raw=raw.replace('python3 /opt/archipelago/scripts/image_verifier_inputs.py --installed', 'true')
+        self.helper.write_text(raw)
         self.env = dict(os.environ, PATH=str(self.root) + ':/usr/bin:/bin',
                         ARCHIPELAGO_COSIGN_PUBKEY=str(self.key), DOCKER=str(self.root / 'podman'),
                         FIXTURE_VERIFY_LOG=str(self.root / 'verify'), FIXTURE_PULL_LOG=str(self.root / 'pull'))
 
     def run_gate(self, image=IMAGE):
         return subprocess.run(['/bin/bash', '-c', 'source "$1"; verified_image_pull "$2"',
-                               'fixture', str(HELPER), image], env=self.env, capture_output=True, text=True)
+                               'fixture', str(self.helper), image], env=self.env, capture_output=True, text=True)
 
     def test_digest_verified_then_pulled_with_tls(self):
         self.assertEqual(self.run_gate().returncode, 0)

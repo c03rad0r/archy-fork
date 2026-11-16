@@ -61,7 +61,7 @@ def validate(manifest, repo, source_ref, architecture):
         if path.is_symlink() or not path.is_file() or digest(path) != entry['sha256']:
             raise ValueError('artifact hash mismatch or unsafe file: ' + name)
         verified[name] = path
-    image_verifier_inputs.validate(verified['cosign'], repo/'image-recipe/configs/cosign.pub', architecture)
+    image_verifier_inputs.validate(verified['cosign'], repo/'scripts/cosign.pub', architecture)
     return data, verified
 
 def unpack_web(archive, dest):

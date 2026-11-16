@@ -403,7 +403,7 @@ def check_archive(root, archive, version, commit, architecture='x86_64'):
     radio = {'archipelago-runtime/radio-tools/' + name for name in
              ('archy-reticulum-daemon', 'archy-rnodeconf', 'archy-esptool')}
     checked_radio = set()
-    verifier_name = 'archipelago-runtime/bin/cosign'
+    verifier_name = 'archipelago-runtime/scripts/cosign-native.sh'
     verifier_checked = False
     expected = runtime_sources(root)
     vpn_ui = root / 'docker/nostr-vpn-ui/index.html'
@@ -435,7 +435,7 @@ def check_archive(root, archive, version, commit, architecture='x86_64'):
                     raise ValueError('oversize public app catalog')
                 check_member(name, package.extractfile(member).read())
             member_raw = None
-            if name == 'archipelago-runtime/image-recipe/configs/cosign.pub':
+            if name == 'archipelago-runtime/scripts/cosign.pub':
                 if not member.isreg() or member.size > 4096:
                     raise ValueError('invalid fleet public key member')
                 member_raw = package.extractfile(member).read()

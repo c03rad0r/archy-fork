@@ -8,8 +8,6 @@ installations are rejected by the common admission code.
 
 RUNTIME_RECORD = Path('/etc/archipelago/public-update-runtime.json')
 RUNTIME_OBJECTS = {
-    'image_verifier': ('/usr/local/bin/cosign', 'bin/cosign', 'executable', True),
-    'image_trust_root': ('/etc/archipelago/cosign.pub', 'image-recipe/configs/cosign.pub', 'file', True),
     'apps': ('/opt/archipelago/apps', 'apps', 'directory', True),
     'scripts': ('/opt/archipelago/scripts', 'scripts', 'directory', True),
     'docker': ('/opt/archipelago/docker', 'docker', 'directory', True),
@@ -153,8 +151,8 @@ RUNTIME_VERIFIER_SHA256 = {
 
 def runtime_validate_image_verifier(payload):
     # Fixed reviewed pins, independent of metadata supplied by the candidate.
-    binary = payload / 'bin/cosign'
-    public_key = payload / 'image-recipe/configs/cosign.pub'
+    binary = payload / 'scripts/cosign-native.sh'
+    public_key = payload / 'scripts/cosign.pub'
     require_backend_architecture(binary)
     if digest_file(binary) != RUNTIME_VERIFIER_SHA256.get(os.uname().machine):
         raise ValueError('unapproved native image verifier')
