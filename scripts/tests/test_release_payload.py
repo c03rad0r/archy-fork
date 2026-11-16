@@ -311,8 +311,13 @@ class ManifestIntegrationTests(unittest.TestCase):
         from test_os_update import candidate
         plan = self.root / 'os-update-plan.json'
         plan.write_text(json.dumps(candidate()))
+        # This fixture exercises the legacy x86 OS plan on any test host.
+        # The backend is inspected as bytes, never executed.
+        from elf_fixture import elf_fixture
+        backend = self.root / 'archipelago-x86-fixture'
+        backend.write_bytes(elf_fixture('x86_64'))
         command = ['bash', str(scripts / 'create-release-manifest.sh'), '--version', VERSION,
-                   '--backend', '/bin/true', '--frontend', str(archive), '--output', str(output),
+                   '--backend', str(backend), '--frontend', str(archive), '--output', str(output),
                    '--os-plan', str(plan)]
         env = dict(os.environ, AAPT=str(aapt), APKSIGNER=str(signer), PYTHONDONTWRITEBYTECODE='1')
         result = subprocess.run(command, env=env, capture_output=True, text=True)
