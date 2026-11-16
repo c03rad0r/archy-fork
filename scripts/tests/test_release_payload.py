@@ -62,6 +62,12 @@ class PayloadTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'native aarch64 ELF'):
             payload.check_archive(self.source, self.archive(), VERSION, COMMIT, 'aarch64')
 
+    def test_arm_catalog_filename_cannot_hide_private_apps(self):
+        raw = json.dumps({'architecture': 'aarch64', 'apps': {'node-demo-v4v': {'version': '1'}}}).encode()
+        with self.assertRaisesRegex(ValueError, 'private test app'):
+            payload.check_member('releases/app-catalog-arm64.json', raw)
+        payload.check_member('releases/app-catalog-arm64.json', json.dumps({'architecture': 'aarch64', 'apps': {'public-native': {'version': '1'}}}).encode())
+
     def archive(self, omit=None, duplicate=None, prefix='', link=None):
         path = self.root / 'frontend.tar.gz'
         with tarfile.open(path, 'w:gz') as tar:

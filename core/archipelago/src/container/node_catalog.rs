@@ -31,6 +31,7 @@ fn validate(raw: &Value, node_did: &str) -> Result<AppCatalog> {
         ),
         "Node catalog requires the pinned release-root signature"
     );
+    super::app_catalog::validate_catalog_architecture(raw, std::env::consts::ARCH)?;
     let catalog: AppCatalog = serde_json::from_value(raw.clone())?;
     anyhow::ensure!(
         !catalog.apps.is_empty() && catalog.apps.len() <= 16,
@@ -103,6 +104,9 @@ pub fn entries(data_dir: &Path) -> HashMap<String, AppCatalogEntry> {
 mod tests {
     use super::*;
     fn signed(mut raw: Value, byte: u8) -> Value {
+        if raw.get("architecture").is_none() {
+            raw["architecture"] = std::env::consts::ARCH.into();
+        }
         let anchor = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
         std::env::set_var(
             "ARCHY_RELEASE_ROOT_PUBKEY",
@@ -127,6 +131,14 @@ mod tests {
         assert!(validate(&signed(fixture(), 7), "did:key:another").is_err());
         assert!(validate(&fixture(), "did:key:fixture").is_err());
         assert!(validate(&signed(fixture(), 11), "did:key:fixture").is_err());
+        let mut wrong_arch = fixture();
+        wrong_arch["architecture"] = if std::env::consts::ARCH == "aarch64" {
+            "x86_64"
+        } else {
+            "aarch64"
+        }
+        .into();
+        assert!(validate(&signed(wrong_arch, 7), "did:key:fixture").is_err());
         let mut tampered = signed(fixture(), 7);
         tampered["apps"]["node-demo-v4v"]["version"] = "tampered".into();
         assert!(validate(&tampered, "did:key:fixture").is_err());

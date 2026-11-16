@@ -76,7 +76,7 @@ def check_member(name, raw=None):
     for index, part in enumerate(parts[:-1]):
         if part in ('apps', 'docker') and excluded(parts[index + 1]):
             raise ValueError(f'private test app in public payload: {name}')
-    if raw is not None and Path(name).name in ('catalog.json', 'app-catalog.json', 'node-app-catalog.json'):
+    if raw is not None and Path(name).name in ('catalog.json', 'app-catalog.json', 'app-catalog-arm64.json', 'node-app-catalog.json'):
         check_catalog(json.loads(raw))
 
 
@@ -361,7 +361,7 @@ def stage(root, dest, version, commit):
                     else:
                         shutil.rmtree(child)
     for path in dest.rglob('*.json'):
-        if path.name in ('catalog.json', 'app-catalog.json', 'node-app-catalog.json'):
+        if path.name in ('catalog.json', 'app-catalog.json', 'app-catalog-arm64.json', 'node-app-catalog.json'):
             before = json.loads(regular(path))
             after = public_catalog(before)
             if before != after:
@@ -423,7 +423,7 @@ def check_archive(root, archive, version, commit, architecture='x86_64'):
                 raise ValueError(f'archive links/special files forbidden: {name}')
             if member.mode != (0o755 if member.isdir() else 0o644):
                 raise ValueError(f'archive mode mismatch: {name}')
-            if member.isreg() and Path(name).name in ('catalog.json', 'app-catalog.json', 'node-app-catalog.json'):
+            if member.isreg() and Path(name).name in ('catalog.json', 'app-catalog.json', 'app-catalog-arm64.json', 'node-app-catalog.json'):
                 if member.size > 16 * 1024 * 1024:
                     raise ValueError('oversize public app catalog')
                 check_member(name, package.extractfile(member).read())

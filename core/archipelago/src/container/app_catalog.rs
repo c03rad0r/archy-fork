@@ -33,7 +33,10 @@ use std::time::SystemTime;
 use tracing::{debug, info, warn};
 
 /// Filename for both the published catalog and the on-node cache.
+#[cfg(not(target_arch = "aarch64"))]
 pub const APP_CATALOG_FILE: &str = "app-catalog.json";
+#[cfg(target_arch = "aarch64")]
+pub const APP_CATALOG_FILE: &str = "app-catalog-arm64.json";
 
 /// Cache of the parsed catalog, invalidated when the cache file mtime changes.
 static CACHE: Mutex<Option<CacheEntry>> = Mutex::new(None);
@@ -260,7 +263,30 @@ fn parse_verified_catalog(body: &str) -> anyhow::Result<AppCatalog> {
         ),
         "app catalog is unsigned or its signer is not anchored to the release root"
     );
+    validate_catalog_architecture(&raw, std::env::consts::ARCH)?;
     Ok(serde_json::from_value(raw)?)
+}
+
+/// The architecture is part of the authenticated catalog, including cache and
+/// candidate reads. Historical unmarked catalogs authorize x86 nodes only.
+pub(super) fn validate_catalog_architecture(
+    raw: &serde_json::Value,
+    target: &str,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        matches!(target, "x86_64" | "aarch64"),
+        "Unsupported catalog architecture"
+    );
+    let offered = match raw.get("architecture") {
+        None => "x86_64",
+        Some(serde_json::Value::String(value)) => value,
+        Some(_) => anyhow::bail!("Invalid signed catalog architecture"),
+    };
+    anyhow::ensure!(
+        offered == target,
+        "Catalog architecture {offered} does not match this node ({target})"
+    );
+    Ok(())
 }
 
 /// Primary image for an app per the remote catalog, if covered.
@@ -486,18 +512,30 @@ pub fn available_update_for_app(app_id: &str, running_image: &str) -> Option<Str
 /// manifest filename for the catalog filename. Falls back to the default
 /// manifest origin when no mirrors are configured.
 fn catalog_urls_from_mirrors(mirrors: &[crate::update::UpdateMirror]) -> Vec<String> {
-    let mut urls: Vec<String> = mirrors
-        .iter()
-        .filter_map(|m| {
-            // mirror.url ends with ".../releases/manifest.json"
-            if m.url.ends_with("manifest.json") {
-                Some(m.url.replace("manifest.json", APP_CATALOG_FILE))
-            } else {
-                None
+    catalog_urls_for_architecture(mirrors, std::env::consts::ARCH)
+}
+
+fn catalog_urls_for_architecture(
+    mirrors: &[crate::update::UpdateMirror],
+    target: &str,
+) -> Vec<String> {
+    let (manifest, catalog) = match target {
+        "x86_64" => ("manifest.json", "app-catalog.json"),
+        "aarch64" => ("manifest-arm64.json", "app-catalog-arm64.json"),
+        _ => return Vec::new(),
+    };
+    let mut urls = Vec::new();
+    for mirror in mirrors {
+        if let Some(prefix) = mirror.url.strip_suffix(manifest) {
+            // Replace the filename only, never text in an earlier path segment.
+            if prefix.ends_with('/') {
+                let url = format!("{prefix}{catalog}");
+                if !urls.contains(&url) {
+                    urls.push(url);
+                }
             }
-        })
-        .collect();
-    urls.dedup();
+        }
+    }
     urls
 }
 
@@ -652,7 +690,7 @@ mod tests {
             hex::encode(anchor.verifying_key().to_bytes()),
         );
         let key = ed25519_dalek::SigningKey::from_bytes(&[key_byte; 32]);
-        let mut value = serde_json::json!({"schema":1,"apps":{"demo":{"version":"2"}},"future_field":{"retain":true}});
+        let mut value = serde_json::json!({"schema":1,"architecture":std::env::consts::ARCH,"apps":{"demo":{"version":"2"}},"future_field":{"retain":true}});
         let (sig, did) = crate::trust::signed_doc::sign_detached(&key, &value).unwrap();
         value["signature"] = sig.into();
         value["signed_by"] = did.into();
@@ -932,7 +970,7 @@ mod tests {
                 .to_string(),
             label: "Server 1".to_string(),
         }];
-        let urls = catalog_urls_from_mirrors(&mirrors);
+        let urls = catalog_urls_for_architecture(&mirrors, "x86_64");
         assert_eq!(
             urls,
             vec![
@@ -940,6 +978,78 @@ mod tests {
                     .to_string()
             ]
         );
+    }
+
+    #[test]
+    fn arm_catalog_never_falls_back_to_x86_mirror_or_cache_authority() {
+        let mirrors = [
+            "https://example.test/releases/manifest.json",
+            "https://example.test/releases/manifest-arm64.json",
+            "https://example.test/releases/manifest-arm64.json",
+            "https://example.test/manifest.json/archive/manifest-arm64.json",
+            "https://example.test/releases/not-manifest-arm64.json",
+        ]
+        .map(|url| crate::update::UpdateMirror {
+            url: url.into(),
+            label: "fixture".into(),
+        });
+        assert_eq!(
+            catalog_urls_for_architecture(&mirrors, "aarch64"),
+            vec![
+                "https://example.test/releases/app-catalog-arm64.json",
+                "https://example.test/manifest.json/archive/app-catalog-arm64.json"
+            ]
+        );
+        assert!(catalog_urls_for_architecture(&mirrors, "riscv64").is_empty());
+        assert!(validate_catalog_architecture(&serde_json::json!({}), "x86_64").is_ok());
+        assert!(validate_catalog_architecture(&serde_json::json!({}), "aarch64").is_err());
+        for offered in [
+            serde_json::json!("aarch64"),
+            serde_json::json!("x86_64"),
+            serde_json::Value::Null,
+            serde_json::json!("arm64"),
+        ] {
+            let raw = serde_json::json!({"architecture":offered});
+            for target in ["x86_64", "aarch64"] {
+                assert_eq!(
+                    validate_catalog_architecture(&raw, target).is_ok(),
+                    raw["architecture"] == target
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn correctly_signed_cross_arch_catalog_is_rejected_by_candidate_and_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut raw = signed_candidate(7);
+        raw.as_object_mut().unwrap().remove("signature");
+        raw.as_object_mut().unwrap().remove("signed_by");
+        raw["architecture"] = if std::env::consts::ARCH == "aarch64" {
+            "x86_64"
+        } else {
+            "aarch64"
+        }
+        .into();
+        let key = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
+        let (sig, did) = crate::trust::signed_doc::sign_detached(&key, &raw).unwrap();
+        raw["signature"] = sig.into();
+        raw["signed_by"] = did.into();
+        let body = raw.to_string();
+        assert!(parse_verified_catalog(&body)
+            .unwrap_err()
+            .to_string()
+            .contains("architecture"));
+        let candidate = dir.path().join("candidate.json");
+        std::fs::write(&candidate, &body).unwrap();
+        assert!(refresh_candidate_catalog(dir.path(), &candidate)
+            .await
+            .is_err());
+        std::fs::write(dir.path().join(APP_CATALOG_FILE), &body).unwrap();
+        assert!(verified_catalog_body(dir.path()).await.is_err());
+        let (url, server) = catalog_fixture_server(body).await;
+        assert!(refresh_from_urls(dir.path(), &[url]).await.is_err());
+        server.await.unwrap();
     }
 
     // The signed-catalog body served to the browser must be the anchored,
