@@ -1,10 +1,26 @@
 // In-memory AI setup for local UAT. Never calls a provider or spends funds.
 // The caller supplies its visitor-scoped state; no API key is retained.
-export function aiSetupRpc(method, params = {}, state) {
+export function aiSetupRpc(method, params = {}, state, wallet = {}) {
   const ai = state.aiSetup ??= {
     settings: { provider: 'auto', openai_model: '', routstr_peer: '' },
     claude_configured: false, openai_configured: false,
     allowance_sats: 0, spent_sats: 0,
+  }
+  if (method === 'wallet.ecash-lnaddress') {
+    ai.topUp ??= { started: Date.now(), claimed: false }
+    return { address: 'preview@node.invalid', demo: true }
+  }
+  if (method === 'wallet.ecash-lnaddress-claim') {
+    const topUp = ai.topUp
+    if (!topUp || Date.now() - topUp.started < 8000) return { received_sats: 0, failed_count: 0 }
+    const received = topUp.claimed ? 0 : 1000
+    if (!topUp.claimed) {
+      wallet.ecash_sats = (wallet.ecash_sats ?? 0) + received
+      wallet.ecash_tokens = (wallet.ecash_tokens ?? 0) + 1
+      topUp.claimed = true
+      topUp.receiptAt = Math.floor(Date.now() / 1000)
+    }
+    return { received_sats: received, failed_count: 0, receipt_id: topUp.started, receipt_sats: 1000, receipt_at: topUp.receiptAt }
   }
   const remaining = () => Math.max(0, ai.allowance_sats - ai.spent_sats)
   if (method === 'system.settings.get' && params.key === 'ai_provider_status') {

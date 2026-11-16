@@ -29,3 +29,13 @@ test('invalid allowance and provider writes leave existing state intact', () => 
  assert.equal(rpc('assistant.budget-get',{},state).allowance_sats,100)
  assert.equal(rpc('unrelated.method',{},state),undefined)
 })
+test('simulated top-up is explicit, visitor scoped and credited only once', () => {
+ const a={},b={},wallet={ecash_sats:0}
+ assert.equal(rpc('wallet.ecash-lnaddress-claim',{},a,wallet).received_sats,0)
+ assert.equal(rpc('wallet.ecash-lnaddress',{},a,wallet).demo,true)
+ a.aiSetup.topUp.started-=9000
+ assert.equal(rpc('wallet.ecash-lnaddress-claim',{},a,wallet).received_sats,1000)
+ assert.equal(rpc('wallet.ecash-lnaddress-claim',{},a,wallet).received_sats,0)
+ assert.equal(wallet.ecash_sats,1000)
+ assert.equal(rpc('wallet.ecash-lnaddress-claim',{},b,{}).received_sats,0)
+})

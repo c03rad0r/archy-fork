@@ -1897,7 +1897,7 @@ app.post('/rpc/v1', async (req, res) => {
 
   try {
     if (method.startsWith('cloud.sources.') || ['content.list-mine', 'content.configure', 'content.remove'].includes(method)) return res.json({ result: cloudSourcesMock.rpc(method, params, currentStore()) })
-    const aiSetup = aiSetupRpc(method, params, mockState)
+    const aiSetup = aiSetupRpc(method, params, mockState, walletState)
     if (aiSetup !== undefined) return res.json({ result: aiSetup })
     switch (method) {
       case 'publishing.status':
