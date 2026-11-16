@@ -46,6 +46,24 @@ class ArmInstallerSelection(unittest.TestCase):
                 self.assertIn('isolinux', result.stdout)
                 self.assertIn('BCJ=-Xbcj x86', result.stdout)
 
+    def test_arm_menu_has_native_serial_and_no_bios_chainloader(self):
+        original = block("<<'GRUBCFG'\n", '\nGRUBCFG')
+        customization = block('# ARM UEFI has no BIOS partition boot sector', '# The verified EFI tree')
+        customization = customization[customization.index('if ['):]
+        for arch in ('amd64', 'arm64'):
+            with tempfile.TemporaryDirectory() as tmp:
+                config = Path(tmp) / 'boot/grub/grub.cfg'
+                config.parent.mkdir(parents=True)
+                config.write_text(original)
+                result = self.run_shell(customization, DEB_ARCH=arch, INSTALLER_ISO=tmp)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                if arch == 'amd64':
+                    self.assertEqual(config.read_text(), original)
+                else:
+                    self.assertIn('Return to UEFI firmware', config.read_text())
+                    self.assertIn('console=ttyAMA0,115200', config.read_text())
+                    self.assertNotIn('chainloader +1', config.read_text())
+
     def test_arm_iso_requires_efi_and_does_not_advertise_bios(self):
         marker = 'if [ "$DEB_ARCH" = arm64 ]; then\n    # Generic ARM64 UEFI'
         invocation = marker + block(marker, '\n# Checksums:')

@@ -3988,6 +3988,23 @@ menuentry "Boot from local disk" --hotkey=b {
 }
 GRUBCFG
 
+# ARM UEFI has no BIOS partition boot sector to chainload. Preserve the x86
+# menu and offer a truthful firmware return on ARM; retain both serial types.
+if [ "$DEB_ARCH" = arm64 ]; then
+    python3 - "$INSTALLER_ISO/boot/grub/grub.cfg" <<'ARM_GRUB'
+from pathlib import Path
+import sys
+path = Path(sys.argv[1])
+config = path.read_text()
+legacy = 'menuentry "Boot from local disk" --hotkey=b {\n    set root=(hd0)\n    chainloader +1\n}'
+if legacy not in config:
+    raise SystemExit('Expected local-boot menu changed; review ARM firmware entry')
+config = config.replace(legacy, 'menuentry "Return to UEFI firmware" --hotkey=b {\n    exit\n}')
+config = config.replace('console=ttyS0,115200', 'console=ttyS0,115200 console=ttyAMA0,115200')
+path.write_text(config)
+ARM_GRUB
+fi
+
 # The verified EFI tree already contains a bootstrap grub.cfg in EFI/BOOT and
 # EFI/debian, on both the ISO and FAT image. Keep that label-based indirection;
 # the full themed menu above lives on the ISO at /boot/grub/grub.cfg.
