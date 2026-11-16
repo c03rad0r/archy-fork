@@ -103,3 +103,13 @@ For every change, including fixes and release preparation:
   local caches alone do not establish what users can see.
 - Ngit release listings start at 2.1.26. Keep later releases current and preserve
   historical OTA/recovery assets even when retiring older release listings.
+
+- Use a clearly labelled `Downloads:` section with descriptive Markdown links,
+  followed by a concise `Validation:` paragraph. Preserve this readable format
+  on both Gitea/source.archipelago and ngit/Git Workshop for every release.
+- List the versioned Android Companion, accepted ISO installer, signed OTA
+  manifest, backend and frontend there. Add the ISO link and its checksum when
+  the ISO is published; do not leave it only in prose elsewhere in the notes.
+- Add ARM downloads to the same section when qualified and published. Label
+  architecture and artifact type explicitly (for example ARM64 backend versus
+  a full installer/image), and keep x86 and ARM links clearly distinguishable.
