@@ -57,7 +57,17 @@ if [[ ${ARCHY_TEST_ISOLATOR:-systemd} == podman ]]; then
       --locked --no-run --message-format=json \
       --config 'profile.test.package.archipelago.opt-level=0' \
       --config 'profile.test.package.archipelago.debug=0' \
-      >"$artifacts/metadata"
+      >"$artifacts/metadata" || {
+    python3 - "$artifacts/metadata" <<'PYDIAG'
+import json, sys
+for line in open(sys.argv[1]):
+ try: item = json.loads(line)
+ except json.JSONDecodeError: continue
+ if item.get('reason') == 'compiler-message':
+  print(item.get('message', {}).get('rendered', ''), file=sys.stderr, end='')
+PYDIAG
+    exit 1
+  }
 
   executable=$(python3 - "$artifacts/metadata" <<'PY'
 import json,sys

@@ -3674,7 +3674,7 @@ mod tests {
     /// apply_update takes the global single-flight UPDATE_OP_LOCK, so tests
     /// that call it must not run concurrently — one would see the other's
     /// lock and fail with "another update operation is already running".
-    static APPLY_TEST_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    pub(super) static APPLY_TEST_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     #[tokio::test]
     async fn test_apply_refuses_unmarked_staging() {
