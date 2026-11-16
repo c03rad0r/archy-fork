@@ -19,6 +19,19 @@ try:
  ns=f.ns; ref='1e13f59e96532acd5719c03c05e79d88ad2569b3'
  old=subprocess.check_output(['git','-c','safe.directory='+str(root),'-C',str(root),'show',ref+':scripts/public_update_runtime.py'],text=True)
  exec(compile(old,'exact-26-runtime','exec'),ns)
+ worker=subprocess.check_output(['git','-c','safe.directory='+str(root),'-C',str(root),'show',ref+':scripts/public_update_worker.py'],text=True)
+ exec(compile(worker,'exact-26-worker','exec'),ns)
+ ns['FRONTEND']=f.dest/'web-ui'
+ import pwd
+ legacy_uid=pwd.getpwnam('archipelago').pw_uid
+ os.chown(f.dest,legacy_uid,legacy_uid)
+ sentinel=f.dest/'operator-data';sentinel.write_bytes(b'preserve operator ownership');os.chown(sentinel,legacy_uid,legacy_uid)
+ try: require_root_custody(f.dest)
+ except ValueError: pass
+ else: raise AssertionError('legacy app-owned prefix must be refused before custody')
+ # Exact .26 run_transaction invokes this before preparing/installing runtime.
+ ns['custody_frontend_parent']()
+ assert f.dest.stat().st_uid==0 and sentinel.stat().st_uid==legacy_uid
  mappings={}
  for name,(_,relative,kind,required) in ns['RUNTIME_OBJECTS'].items():
   target=f.dest/('old26-'+name);mappings[name]=(str(target),relative,kind,required)
@@ -43,6 +56,6 @@ try:
  ns['runtime_replace'](f.tx,state,'old')
  assert not installed.exists() and not pub.exists()
  assert (dest/'old-marker').read_bytes()==b'preserve previous scripts'
- print(json.dumps({'old_source':ref,'real_verifier_sha256':digest,'native_execution_as_unprivileged_account':json.loads(version),'root_custody_all_ancestors':True,'unprivileged_write_to_binary_key_and_directory':'denied','apply_and_rollback':'pass','rollback_restored_exact_old_directory_and_removed_new_trust_files':True,'production_host_paths_modified':False},indent=2))
+ print(json.dumps({'old_source':ref,'real_verifier_sha256':digest,'native_execution_as_unprivileged_account':json.loads(version),'initial_prefix_owned_by_legacy_service_uid':legacy_uid,'pre_custody_verifier_check':'refused','exact26_existing_custody_operation':'passed; only code prefix ownership changed','operator_data_ownership_preserved':sentinel.stat().st_uid==legacy_uid,'root_custody_all_ancestors':True,'unprivileged_write_to_binary_key_and_directory':'denied','apply_and_rollback':'pass','rollback_restored_exact_old_directory_and_removed_new_trust_files':True,'production_host_paths_modified':False},indent=2))
 finally:
  f.doCleanups();tempfile.tempdir=original_tempdir
