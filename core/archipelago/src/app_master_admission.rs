@@ -245,7 +245,8 @@ pub(crate) fn request(
     now: u64,
 ) -> Result<(Vec<u8>, String)> {
     let mut nonce = [0u8; 32];
-    rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut nonce);
+    crate::entropy::draw_key_bytes(&mut rand::rngs::OsRng, &mut nonce)
+        .context("app-master request nonce unavailable")?;
     let mut r = Request {
         version: 2,
         action: if binding.is_some() {
