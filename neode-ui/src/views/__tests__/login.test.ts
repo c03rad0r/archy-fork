@@ -102,6 +102,7 @@ describe('Login View', () => {
       global: {
         plugins: [createPinia(), i18n],
         stubs: {
+          PasswordRevealInput: false,
           AnimatedLogo: defineComponent({ render: () => h('div') }),
           Transition: true,
         },

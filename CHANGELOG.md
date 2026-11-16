@@ -1,13 +1,17 @@
 # Changelog
 
-## v2.1.27 (2026-11-15)
+## v2.1.27 (2026-11-16)
 
-- Bring AIUI into native Chat with saved provider and model selection, a priced Routstr catalog, and clear setup states for funding and allowances.
-- Keep failed chat drafts available, scope node and web results to their prompts, and show permitted app, wallet, file, network, and film information.
-- Improve website, image, and video content views, label real Routstr spending in wallet history, and keep Modify OS and Build Apps planning only.
-- Include the private 2.1.26 candidate's updater retention, fresh-install, FIPS, and dashboard fixes for Framework qualification.
+- Bring AIUI into native Chat with saved provider/model selection, prompt-scoped node content, failed-draft recovery, and explicit web fallback.
+- Guide AI setup through Lightning-to-ecash funding, spending limits and provider selection; keep Modify OS and Build Apps planning only.
+- Add Bitcoin and Lightning setup inside wallet tabs, channel-readiness guidance, and the shared intro video across splash, onboarding and login.
+- Add password reveal controls and setup mismatch feedback, owner SSH password/key settings, a mobile account icon, and narrower scrolling App Store categories.
+- Suppress kiosk install/password-manager prompts, preserve private Tor identity-directory permissions, correct the console banner, and repair first-boot Fedimint health checks.
+- Carry pinned FIPS 0.5.3 packages for older public-profile nodes and keep ARM OTA feeds, architecture checks and assets separate. Protected OS upgrades and ARM device acceptance remain separate gates.
+- Add the listings relay and relay defaults, seller-scoped hardware searches, clearer mesh sender labels, and concurrent FIPS-first delivery with Tor fallback.
+- Treat automatic LND Tor transport as a supporting service and normalize nginx routing ownership during future legacy adoptions. Already-adopted affected nodes still require repair qualification.
 
-This candidate is for private Framework UAT. Maintainer UI/UX approval and signed installed-node acceptance are required before any merge or general release.
+Private candidate: test the exact ISO through installation, reboot, login and kiosk acceptance, then qualify the signed OTA on installed nodes. Maintainer UI approval, catalog qualification and mirror checks are required before publication. Publish the accepted ISO bytes without rebuilding.
 
 ## v2.1.26 (2026-11-15)
 

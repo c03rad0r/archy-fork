@@ -41,7 +41,7 @@ beforeEach(() => {
 afterEach(() => { disposePinia(pinia); vi.unstubAllGlobals(); vi.useRealTimers() })
 
 it('shows installer login, claims the existing password, and offers signer setup', async () => {
-  const wrapper = shallowMount(Login, { global: { plugins: [pinia] } })
+  const wrapper = shallowMount(Login, { global: { plugins: [pinia], stubs: { PasswordRevealInput: false } } })
   await flushPromises()
   expect(wrapper.find('#setup-password').exists()).toBe(false)
   expect(wrapper.find('#login-password').exists()).toBe(true)
@@ -61,7 +61,7 @@ it('keeps ordinary fresh-node setup when no installer verifier exists', async ()
     if (method === 'auth.isSetup' || method === 'auth.isInstallerPasswordPending') return false
     return true
   })
-  const wrapper = shallowMount(Login, { global: { plugins: [pinia] } })
+  const wrapper = shallowMount(Login, { global: { plugins: [pinia], stubs: { PasswordRevealInput: false } } })
   await flushPromises()
   expect(wrapper.find('#setup-password').exists()).toBe(true)
   expect(wrapper.find('#login-password').exists()).toBe(false)
@@ -75,7 +75,7 @@ it('keeps existing configured nodes on normal login without probing installer st
     if (method === 'auth.isInstallerPasswordPending') throw new Error('unexpected installer probe')
     return true
   })
-  const wrapper = shallowMount(Login, { global: { plugins: [pinia] } })
+  const wrapper = shallowMount(Login, { global: { plugins: [pinia], stubs: { PasswordRevealInput: false } } })
   await flushPromises()
   expect(wrapper.find('#login-password').exists()).toBe(true)
   expect(wrapper.find('#setup-password').exists()).toBe(false)
@@ -90,7 +90,7 @@ it('does not show the setup form when the pending-state probe fails', async () =
     if (method === 'auth.isInstallerPasswordPending') throw new Error('backend unavailable')
     return true
   })
-  const wrapper = shallowMount(Login, { global: { plugins: [pinia] } })
+  const wrapper = shallowMount(Login, { global: { plugins: [pinia], stubs: { PasswordRevealInput: false } } })
   await flushPromises()
   expect(wrapper.find('#setup-password').exists()).toBe(false)
   expect(wrapper.find('#login-password').exists()).toBe(true)

@@ -258,13 +258,17 @@ init()
               <div>
                 <div class="flex items-center gap-2 mb-3">
                   <span class="text-xs font-mono px-2 py-0.5 rounded bg-orange-500/20 text-orange-300">v2.1.27</span>
-                  <span class="text-xs text-white/40">November 15, 2026</span>
+                  <span class="text-xs text-white/40">November 16, 2026</span>
                 </div>
                 <div class="space-y-3 text-sm text-white/80 pl-3 border-l border-white/10">
-                  <p>Bring AIUI into native Chat with saved provider and model selection, a priced Routstr catalog, and clear setup states for funding and allowances.</p>
-                  <p>Keep failed chat drafts available, scope node and web results to their prompts, and show permitted app, wallet, file, network, and film information.</p>
-                  <p>Improve website, image, and video content views, label real Routstr spending in wallet history, and keep Modify OS and Build Apps planning only.</p>
-                  <p>Include the private 2.1.26 candidate's updater retention, fresh-install, FIPS, and dashboard fixes for Framework qualification.</p>
+                  <p>Bring AIUI into native Chat with saved provider/model selection, prompt-scoped node content, failed-draft recovery, and explicit web fallback.</p>
+                  <p>Guide AI setup through Lightning-to-ecash funding, spending limits and provider selection; keep Modify OS and Build Apps planning only.</p>
+                  <p>Add Bitcoin and Lightning setup inside wallet tabs, channel-readiness guidance, and the shared intro video across splash, onboarding and login.</p>
+                  <p>Add password reveal controls and setup mismatch feedback, owner SSH password/key settings, a mobile account icon, and narrower scrolling App Store categories.</p>
+                  <p>Suppress kiosk install/password-manager prompts, preserve private Tor identity-directory permissions, correct the console banner, and repair first-boot Fedimint health checks.</p>
+                  <p>Carry pinned FIPS 0.5.3 packages for older public-profile nodes and keep ARM OTA feeds, architecture checks and assets separate. Protected OS upgrades and ARM device acceptance remain separate gates.</p>
+                  <p>Add the listings relay and relay defaults, seller-scoped hardware searches, clearer mesh sender labels, and concurrent FIPS-first delivery with Tor fallback.</p>
+                  <p>Treat automatic LND Tor transport as a supporting service and normalize nginx routing ownership during future legacy adoptions. Already-adopted affected nodes still require repair qualification.</p>
                 </div>
               </div>
               <!-- v2.1.26 -->
