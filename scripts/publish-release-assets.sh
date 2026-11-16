@@ -6,20 +6,32 @@ set -euo pipefail
 VERSION="${1:-}"
 REMOTE="${2:-gitea-vps2}"
 TARGET_PLAN="${3:-}"
+ARCHITECTURE="${4:-x86_64}"
+case "$ARCHITECTURE" in x86_64|aarch64) ;; *) echo 'Invalid release architecture' >&2; exit 2 ;; esac
+# ARM application OTA is separate from bootable-image publication.
+[ "$ARCHITECTURE" != aarch64 ] || [ -z "$TARGET_PLAN" ] || { echo 'ARM OS-plan publication is not qualified' >&2; exit 2; }
 [[ "$TARGET_PLAN" = '' || "$TARGET_PLAN" =~ ^[0-9a-f]{64}$ ]] || { echo 'Invalid target OS-plan digest' >&2; exit 2; }
 
 if [ -z "$VERSION" ]; then
-    echo "Usage: $0 VERSION [remote] [target OS-plan SHA256]"
+    echo "Usage: $0 VERSION [remote] [target OS-plan SHA256] [x86_64|aarch64]"
     exit 1
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 VERSION_DIR="$PROJECT_ROOT/releases/v${VERSION}"
-BACKEND="$VERSION_DIR/archipelago"
-FRONTEND="$VERSION_DIR/archipelago-frontend-${VERSION}.tar.gz"
-PENDING_MANIFEST="$PROJECT_ROOT/releases/pending/v${VERSION}/manifest.json"
-LIVE_MANIFEST="$PROJECT_ROOT/releases/manifest.json"
+BACKEND_ASSET=archipelago
+FRONTEND_ASSET="archipelago-frontend-${VERSION}.tar.gz"
+MANIFEST_ASSET=manifest.json
+if [ "$ARCHITECTURE" = aarch64 ]; then
+    BACKEND_ASSET=archipelago-aarch64
+    FRONTEND_ASSET="archipelago-frontend-${VERSION}-aarch64.tar.gz"
+    MANIFEST_ASSET=manifest-arm64.json
+fi
+BACKEND="$VERSION_DIR/$BACKEND_ASSET"
+FRONTEND="$VERSION_DIR/$FRONTEND_ASSET"
+PENDING_MANIFEST="$PROJECT_ROOT/releases/pending/v${VERSION}/$MANIFEST_ASSET"
+LIVE_MANIFEST="$PROJECT_ROOT/releases/$MANIFEST_ASSET"
 if [ -n "$TARGET_PLAN" ]; then
     MANIFEST="$PROJECT_ROOT/releases/pending/v${VERSION}/targets/$TARGET_PLAN/manifest.json"
 elif [ -f "$PENDING_MANIFEST" ]; then
@@ -39,6 +51,13 @@ python3 "$SCRIPT_DIR/check-git-mirrors.py" --local --ref "refs/tags/v$VERSION"
 
 [ -f "$MANIFEST" ] || fail "release manifest missing: $MANIFEST"
 MANIFEST_VERSION=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$MANIFEST")
+[ "$ARCHITECTURE" = "$(python3 - "$MANIFEST" "$SCRIPT_DIR" <<'PYARCH'
+import json, sys
+sys.path.insert(0, sys.argv[2])
+from release_payload import release_architecture
+print(release_architecture(json.load(open(sys.argv[1]))))
+PYARCH
+)" ] || fail 'requested architecture differs from signed manifest'
 [ "$MANIFEST_VERSION" = "$VERSION" ] || fail "requested v$VERSION but $MANIFEST describes v$MANIFEST_VERSION"
 [ "$SOURCE_COMMIT" = "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["source_commit"])' "$MANIFEST")" ] || fail 'manifest source differs from tagged checkout'
 [ -f "$BACKEND" ] || fail "backend artifact missing: $BACKEND"
@@ -71,6 +90,7 @@ python3 "$SCRIPT_DIR/release_payload.py" production "$MANIFEST" \
 current=$(sha256sum "$MANIFEST")
 [ "${current%% *}" = "$VERIFIED_MANIFEST_SHA" ] || fail 'manifest changed during verification'
 
+if [ "$ARCHITECTURE" = x86_64 ]; then
 # Complete local ISO authentication before the first publisher API operation.
 [ "${SKIP_ISO:-0}" = 0 ] || fail 'full release requires ISO verification'
 ISO=$(ls -t "$PROJECT_ROOT"/image-recipe/results/archipelago-installer-"$VERSION"*-x86_64_RC*.iso 2>/dev/null | head -1 || true)
@@ -91,6 +111,7 @@ assert (m['artifact'], m['size_bytes'], m['sha256']) == (p.name, p.stat().st_siz
 PY
 (cd "$(dirname "$ISO")" && sha256sum --check --status "$(basename "$ISO_SHA_FILE")") \
     || fail 'ISO checksum mismatch'
+fi
 
 remote_url=$(git -C "$PROJECT_ROOT" remote get-url "$REMOTE")
 # Remote URLs are public metadata: ngit can include them in repository
@@ -173,9 +194,9 @@ upload_asset() {
     asset_names=$(printf '%s\n%s\n' "$asset_names" "$name")
 }
 
-upload_asset "$BACKEND" "archipelago"
-upload_asset "$FRONTEND" "archipelago-frontend-${VERSION}.tar.gz"
-COMPONENT_ASSETS=("archipelago" "archipelago-frontend-${VERSION}.tar.gz")
+upload_asset "$BACKEND" "$BACKEND_ASSET"
+upload_asset "$FRONTEND" "$FRONTEND_ASSET"
+COMPONENT_ASSETS=("$BACKEND_ASSET" "$FRONTEND_ASSET")
 if [ -n "$OS_ASSET" ]; then
     upload_asset "$VERSION_DIR/$OS_ASSET" "$OS_ASSET"
     COMPONENT_ASSETS+=("$OS_ASSET")
@@ -195,6 +216,8 @@ echo "Verifying public download URLs (full GET + size + sha256)..."
 
 echo "OTA uploads verified on $REMOTE. Public feed remains unchanged."
 
+BASE_URL=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["components"][0]["download_url"].rsplit("/",1)[0])' "$MANIFEST")
+if [ "$ARCHITECTURE" = x86_64 ]; then
 # ISO was independently authenticated before any publisher API operation.
 
 ISO_NAME=$(basename "$ISO")
@@ -247,10 +270,9 @@ for asset in "$ISO" "$ISO_SHA_FILE" "$ISO_SIG_FILE"; do
 done
 
 echo "ISO for v${VERSION} published and verified on $REMOTE."
+fi
 if [ -n "$TARGET_PLAN" ]; then
     MANIFEST_ASSET="manifest-$TARGET_PLAN.json"
-else
-    MANIFEST_ASSET="manifest.json"
 fi
 current=$(sha256sum "$MANIFEST")
 [ "${current%% *}" = "$VERIFIED_MANIFEST_SHA" ] || fail 'verified manifest changed before upload'

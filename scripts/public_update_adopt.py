@@ -364,6 +364,7 @@ def adopt_legacy_pair(bundle):
         old_raw, _ = adoption_manifest(previous_doc,
             f'{PUBLIC_RELEASE_BASE}/v{new_version}/legacy-manifest-{old_version}.json')
         old = json.loads(old_raw, object_pairs_hook=pairs)
+        validate_manifest_architecture(old)
         if old.get('version') != old_version or old.get('signed_by') != RELEASE_ROOT or 'os_update' in old:
             raise ValueError('previous release is not an authenticated application baseline')
         old_binary = [c for c in old['components'] if c['name'] == 'archipelago']
@@ -372,6 +373,8 @@ def adopt_legacy_pair(bundle):
             raise ValueError('previous signed code pair missing')
         if LEGACY_BINARY.stat().st_size != old_binary[0]['size_bytes'] or digest_file(LEGACY_BINARY) != old_binary[0]['sha256']:
             raise ValueError('untrusted historical backend backup; refusing executable recovery')
+        require_backend_architecture(LEGACY_BINARY)
+        require_backend_architecture(BINARY)
         component = old_frontend[0]
         if (not re.fullmatch('[0-9a-f]{64}', component['sha256'])
                 or type(component['size_bytes']) is not int or not 0 < component['size_bytes'] <= MAX_COMPONENT):

@@ -299,3 +299,24 @@ class Store:
         os.close(self.head_fd)
         self.head_fd = secure(self.root / 'ledger.json')
         self.head_identity = identity(self.head_fd)
+
+
+def validate_backend_fd(fd, target=None):
+    target = os.uname().machine if target is None else target
+    machine = {'x86_64': 62, 'aarch64': 183}.get(target)
+    header = os.pread(fd, 64, 0)
+    if (machine is None or not stat.S_ISREG(os.fstat(fd).st_mode) or
+            len(header) != 64 or header[:7] != b'\x7fELF\x02\x01\x01' or
+            int.from_bytes(header[16:18], 'little') not in (2, 3) or
+            int.from_bytes(header[18:20], 'little') != machine or
+            header[20:24] != b'\x01\x00\x00\x00' or
+            int.from_bytes(header[52:54], 'little') != 64):
+        raise ValueError('update backend is not a compatible ELF64 executable')
+
+
+def require_backend_architecture(path):
+    fd = secure(path)
+    try:
+        validate_backend_fd(fd)
+    finally:
+        os.close(fd)

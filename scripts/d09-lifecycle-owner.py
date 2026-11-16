@@ -26,7 +26,7 @@ import traceback
 # -I excludes caller PYTHONPATH and cwd. This directory is installed root-owned.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from d09_wire import MAX, canonical, decode, digest, parse, validate, release_digest
-from d09_store import Store, ContinuityError, atomic, read, secure, sync_dir
+from d09_store import require_backend_architecture, Store, ContinuityError, atomic, read, secure, sync_dir
 
 ROOT = pathlib.Path('/var/lib/archipelago-d09')
 RUN = pathlib.Path('/run/archipelago-d09')
@@ -466,6 +466,8 @@ class Owner:
                 staged = snapshot(self.binding,name,suffix)
                 if object_digest(staged) != obj[generation]:
                     raise ValueError('admitted snapshot changed')
+                if name == 'backend':
+                    require_backend_architecture(staged)
         if digest(read(pathlib.Path('/usr/libexec/archipelago-d09-prepare-workspace'))) != self.binding['helper_digest']:
             raise ValueError('helper changed')
         if 'os_update' in self.binding:

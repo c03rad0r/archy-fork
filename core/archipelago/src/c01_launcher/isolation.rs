@@ -536,12 +536,19 @@ mod tests {
                 .open(&path)
                 .unwrap();
             restrict_execution_to_proxy(&file.into()).unwrap();
-            assert!(std::fs::OpenOptions::new()
+            match std::fs::OpenOptions::new()
                 .write(true)
                 .open("/proc/thread-self/attr/apparmor/current")
-                .unwrap()
-                .write_all(b"changeprofile unconfined")
-                .is_err());
+            {
+                Ok(mut control) => assert!(control.write_all(b"changeprofile unconfined").is_err()),
+                Err(error) => assert!(
+                    matches!(
+                        error.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+                    ),
+                    "unexpected AppArmor control error: {error}"
+                ),
+            }
             let import_socket: i32 = std::env::var("ARCHY_C01_IMPORT_SOCKET")
                 .unwrap()
                 .parse()

@@ -386,6 +386,7 @@ def custody_frontend_parent():
 
 
 def replace_pair(tx, state, label, *, unprepared_adoption=False):
+    require_backend_architecture(tx / (label + '-binary'))
     if unprepared_adoption:
         if (not state.get('adoption') or label != 'old' or state['phase'] not in ('queued', 'preparing')
                 or pair_identity(tx / 'old-binary', tx / 'old-frontend') != state['old']):
