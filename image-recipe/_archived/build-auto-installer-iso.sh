@@ -97,6 +97,7 @@ case "$ARCH" in
         GRUB_BIOS_TARGET="i386-pc"
         CONTAINER_PLATFORM="linux/amd64"
         LIB_DIR="x86_64-linux-gnu"
+        ARCH_PACKAGES=(intel-microcode amd64-microcode intel-media-va-driver i965-va-driver)
         ;;
     arm64|aarch64)
         ARCH="arm64"
@@ -110,6 +111,7 @@ case "$ARCH" in
         GRUB_BIOS_TARGET=""
         CONTAINER_PLATFORM="linux/arm64"
         LIB_DIR="aarch64-linux-gnu"
+        ARCH_PACKAGES=()
         ;;
     *)
         echo "❌ Unsupported architecture: $ARCH (use x86_64 or arm64)"
@@ -181,7 +183,7 @@ check_tools() {
         fi
     done
     # Check for isolinux MBR (needed for hybrid USB boot)
-    if [ ! -f /usr/lib/ISOLINUX/isohdpfx.bin ] && [ ! -f /usr/share/syslinux/isohdpfx.bin ]; then
+    if [ "$DEB_ARCH" = amd64 ] && [ ! -f /usr/lib/ISOLINUX/isohdpfx.bin ] && [ ! -f /usr/share/syslinux/isohdpfx.bin ]; then
         missing="$missing isolinux"
     fi
 
@@ -311,7 +313,7 @@ DOCKERFILE_HEAD
     # The ONLY build-time interpolation in the entire Dockerfile: the kernel and
     # GRUB package names, which vary by architecture and Debian suite.
     printf '    %s \\\n' \
-        "$LINUX_IMAGE_PKG" "$GRUB_EFI_PKG" "$GRUB_EFI_SIGNED_PKG" "$SHIM_HELPERS_PKG" "$GRUB_PC_PKG" \
+        "$LINUX_IMAGE_PKG" "$GRUB_EFI_PKG" "$GRUB_EFI_SIGNED_PKG" "$SHIM_HELPERS_PKG" ${GRUB_PC_PKG:+"$GRUB_PC_PKG"} "${ARCH_PACKAGES[@]}" \
         >> "$WORK_DIR/Dockerfile.rootfs"
 
     cat >> "$WORK_DIR/Dockerfile.rootfs" <<'DOCKERFILE_TAIL'
@@ -370,14 +372,10 @@ DOCKERFILE_HEAD
     firmware-linux-nonfree \
     firmware-intel-graphics \
     firmware-amd-graphics \
-    intel-microcode \
-    amd64-microcode \
     xorg \
     xdotool \
     chromium \
     mesa-va-drivers \
-    intel-media-va-driver \
-    i965-va-driver \
     vainfo \
     pipewire \
     pipewire-pulse \
@@ -922,8 +920,16 @@ APT_V4='-o Acquire::ForceIPv4=true'
 sh /output/build-snapshot-sources.sh /
 
 apt-get $APT_V4 update -qq
+BIOS_PACKAGES=()
+BIOS_INCLUDE=""
+BCJ=()
+case "$DEB_ARCH" in
+    amd64) BIOS_PACKAGES=(grub-pc-bin isolinux syslinux-common); BIOS_INCLUDE="grub-pc-bin,"; BCJ=(-Xbcj x86) ;;
+    arm64) ;; # UEFI only; no x86 BIOS code or x86 compression filter.
+    *) echo 'Unsupported installer architecture' >&2; exit 2 ;;
+esac
 apt-get $APT_V4 install -y -qq debootstrap squashfs-tools initramfs-tools dosfstools mtools python3 \
-    grub-efi-amd64-bin grub-pc-bin grub-common isolinux syslinux-common sbsigntool
+    "grub-efi-${DEB_ARCH}-bin" grub-common sbsigntool "${BIOS_PACKAGES[@]}"
 
 # wget gets its v4 pin AFTER its package is installed — editing /etc/wgetrc
 # beforehand makes dpkg's conffile prompt fatal on a non-interactive shell
@@ -946,7 +952,7 @@ debootstrap --variant=minbase --arch=${DEB_ARCH} \
     --include=systemd,systemd-sysv,udev,dbus,bash,coreutils,mount,util-linux,\
 kmod,procps,iproute2,ca-certificates,gdisk,python3,\
 cryptsetup,cryptsetup-initramfs,parted,dosfstools,e2fsprogs,\
-${KERNEL_INCLUDE}grub-efi-${DEB_ARCH},grub-efi-${DEB_ARCH}-signed,shim-signed,shim-helpers-${DEB_ARCH}-signed,sbsigntool,grub-pc-bin,\
+${KERNEL_INCLUDE}grub-efi-${DEB_ARCH},grub-efi-${DEB_ARCH}-signed,shim-signed,shim-helpers-${DEB_ARCH}-signed,sbsigntool,${BIOS_INCLUDE}\
 ifupdown,isc-dhcp-client,\
 network-manager,wpasupplicant,wireless-regdb,iw,rfkill,\
 pciutils,usbutils,less,nano \
@@ -1164,7 +1170,7 @@ if findmnt -rn -o TARGET | grep -q '^/installer/'; then
     echo 'Unexpected nested mount remains before installer compression' >&2
     exit 1
 fi
-mksquashfs /installer /output/filesystem.squashfs -comp xz -Xbcj x86 -noappend -quiet
+mksquashfs /installer /output/filesystem.squashfs -comp xz "${BCJ[@]}" -noappend -quiet
 
 # Preserve the Debian shim -> signed GRUB -> signed kernel chain on the media.
 # Authentication was recorded from APT before its indexes were removed. The
@@ -1178,7 +1184,8 @@ dd if=/dev/zero of=/output/efi.img bs=1M count=20 2>/dev/null
 mkfs.vfat /output/efi.img >/dev/null
 mcopy -s -i /output/efi.img /output/efi-tree/EFI ::/
 
-# Copy ISOLINUX files for legacy BIOS boot
+# Copy ISOLINUX files only for x86 legacy BIOS boot.
+if [ "$DEB_ARCH" = amd64 ]; then
 cp /usr/lib/ISOLINUX/isolinux.bin /output/isolinux.bin
 cp /usr/lib/syslinux/modules/bios/ldlinux.c32 /output/ldlinux.c32
 cp /usr/lib/syslinux/modules/bios/menu.c32 /output/menu.c32 2>/dev/null || true
@@ -1186,6 +1193,7 @@ cp /usr/lib/syslinux/modules/bios/vesamenu.c32 /output/vesamenu.c32 2>/dev/null 
 cp /usr/lib/syslinux/modules/bios/libutil.c32 /output/libutil.c32 2>/dev/null || true
 cp /usr/lib/syslinux/modules/bios/libcom32.c32 /output/libcom32.c32 2>/dev/null || true
 cp /usr/lib/ISOLINUX/isohdpfx.bin /output/isohdpfx.bin
+fi
 
 # Generate GRUB fonts for theme
 echo "   [container] Generating GRUB fonts..."
@@ -1208,7 +1216,9 @@ $CONTAINER_CMD run --rm --privileged --platform $CONTAINER_PLATFORM \
     docker.io/library/debian:trixie@sha256:9c6e381421d0f48d1b8133e573f33c185ee16cbf505eda9c4a8a4791b25ea8a6 bash /installer-env.sh
 
 # Verify artifacts
-for artifact in vmlinuz initrd.img filesystem.squashfs efi.img isolinux.bin isohdpfx.bin; do
+artifacts=(vmlinuz initrd.img filesystem.squashfs efi.img)
+if [ "$DEB_ARCH" = amd64 ]; then artifacts+=(isolinux.bin isohdpfx.bin); fi
+for artifact in "${artifacts[@]}"; do
     if [ ! -f "$WORK_DIR/$artifact" ]; then
         echo "   FATAL: Missing build artifact: $artifact"
         exit 1
@@ -1221,12 +1231,14 @@ cp "$WORK_DIR/initrd.img" "$INSTALLER_ISO/live/initrd.img"
 cp "$WORK_DIR/filesystem.squashfs" "$INSTALLER_ISO/live/filesystem.squashfs"
 cp -a "$WORK_DIR/efi-tree/EFI/." "$INSTALLER_ISO/EFI/"
 cp "$WORK_DIR/efi.img" "$INSTALLER_ISO/boot/grub/efi.img"
+if [ "$DEB_ARCH" = amd64 ]; then
 cp "$WORK_DIR/isolinux.bin" "$INSTALLER_ISO/isolinux/isolinux.bin"
 cp "$WORK_DIR/ldlinux.c32" "$INSTALLER_ISO/isolinux/ldlinux.c32"
 cp "$WORK_DIR/menu.c32" "$INSTALLER_ISO/isolinux/menu.c32" 2>/dev/null || true
 cp "$WORK_DIR/vesamenu.c32" "$INSTALLER_ISO/isolinux/vesamenu.c32" 2>/dev/null || true
 cp "$WORK_DIR/libutil.c32" "$INSTALLER_ISO/isolinux/libutil.c32" 2>/dev/null || true
 cp "$WORK_DIR/libcom32.c32" "$INSTALLER_ISO/isolinux/libcom32.c32" 2>/dev/null || true
+fi
 
 # Install GRUB theme
 THEME_SRC="$SCRIPT_DIR/branding/grub-theme"
@@ -3980,7 +3992,8 @@ GRUBCFG
 # EFI/debian, on both the ISO and FAT image. Keep that label-based indirection;
 # the full themed menu above lives on the ISO at /boot/grub/grub.cfg.
 
-# Create ISOLINUX configuration (legacy BIOS boot)
+# Create ISOLINUX configuration (x86 legacy BIOS boot only)
+if [ "$DEB_ARCH" = amd64 ]; then
 echo "   Writing ISOLINUX config..."
 # Copy vesamenu.c32 for the legacy BIOS menu.
 if [ -f "$WORK_DIR/vesamenu.c32" ]; then
@@ -4031,6 +4044,7 @@ LABEL local
     MENU LABEL Boot from local disk
     LOCALBOOT 0x80
 ISOCFG
+fi
 
 echo "   Step 5 complete (GRUB + ISOLINUX configured)"
 
@@ -4100,7 +4114,16 @@ normalize_public_iso_tree() {
 }
 normalize_public_iso_tree "$INSTALLER_ISO"
 
-if [ ! -f "$EFI_IMG" ]; then
+if [ "$DEB_ARCH" = arm64 ]; then
+    # Generic ARM64 UEFI media; not a Raspberry Pi firmware-boot image.
+    [ -f "$EFI_IMG" ] || { echo 'ARM64 requires the verified EFI boot image' >&2; exit 1; }
+    xorriso -as mkisofs -o "$OUTPUT_ISO" \
+        -volid "ARCHIPELAGO" -iso-level 3 -J -joliet-long -R \
+        -e --interval:appended_partition_2:all:: -no-emul-boot \
+        -appended_part_as_gpt \
+        -append_partition 2 C12A7328-F81F-11D2-BA4B-00A0C93EC93B "$EFI_IMG" \
+        -partition_offset 16 "$INSTALLER_ISO"
+elif [ ! -f "$EFI_IMG" ]; then
     echo "   WARNING: No EFI boot image — ISO will only support Legacy BIOS boot"
     xorriso -as mkisofs -o "$OUTPUT_ISO" \
         -volid "ARCHIPELAGO" \
