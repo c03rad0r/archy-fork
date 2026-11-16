@@ -94,6 +94,10 @@ def stage(manifest, repo, source_ref, architecture, dest):
         entry = data['container_archives'].get(name, data['artifacts'].get(name))
         if digest(target) != entry['sha256']: raise ValueError('input changed during copy: ' + name)
     unpack_web(dest/'artifacts/web-ui.tar', dest/'web-ui')
+    # The retained OTA runtime is architecture-specific too; it must never
+    # replace the native rootfs verifier with another architecture later.
+    runtime = dest/'web-ui/archipelago-runtime/scripts'
+    image_verifier_inputs.validate(runtime/'cosign-native.sh', runtime/'cosign.pub', architecture)
     subprocess.run(['git', '-C', str(repo), 'archive', '--format=tar', '-o', str(dest/'source.tar'), source_ref], check=True)
     (dest/'inputs.json').write_text(json.dumps(data, indent=2)+'\n')
     (dest/'build-number').write_text(str(data['build_number']))

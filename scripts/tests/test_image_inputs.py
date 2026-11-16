@@ -27,6 +27,9 @@ class ImageInputsTests(unittest.TestCase):
                 with tarfile.open(path,'w') as tar:
                     for member_name in ('index.html','packages/archipelago-companion.apk','packages/archipelago-companion.json','archipelago-runtime/scripts/c01_network_owner.py'):
                         item=tarfile.TarInfo(member_name); item.size=6; tar.addfile(item,io.BytesIO(b'native'))
+                    header=bytearray(64); header[:6]=b'\x7fELF\x02\x01'; header[18:20]=(62).to_bytes(2,'little')
+                    for member_name,raw in [('archipelago-runtime/scripts/cosign-native.sh',bytes(header)),('archipelago-runtime/scripts/cosign.pub',key.read_bytes())]:
+                        item=tarfile.TarInfo(member_name);item.size=len(raw);tar.addfile(item,io.BytesIO(raw))
             elif name == 'cosign':
                 header=bytearray(64); header[:6]=b'\x7fELF\x02\x01'; header[18:20]=(62).to_bytes(2,'little'); path.write_bytes(header)
             else: path.write_bytes(b'qualified fixture')
@@ -56,6 +59,18 @@ class ImageInputsTests(unittest.TestCase):
         key=self.root/'bad.pub'; key.write_text('-----BEGIN PRIVATE KEY-----\ninvalid')
         with self.assertRaisesRegex(ValueError,'approved trust root'):
             image_verifier_inputs.validate(self.root/'cosign',key,'amd64')
+    def test_wrong_architecture_retained_runtime_is_refused(self):
+        path=self.root/'web-ui.tar'
+        with tarfile.open(path,'r') as tar:
+            members=[(member.name,tar.extractfile(member).read()) for member in tar]
+        with tarfile.open(path,'w') as tar:
+            for name,raw in members:
+                if name.endswith('/cosign-native.sh'):
+                    value=bytearray(raw);value[18:20]=(183).to_bytes(2,'little');raw=bytes(value)
+                item=tarfile.TarInfo(name);item.size=len(raw);tar.addfile(item,io.BytesIO(raw))
+        self.data['artifacts']['web-ui.tar']['sha256']=inputs.digest(path);self.save()
+        with self.assertRaisesRegex(ValueError,'native ELF'):
+            inputs.stage(self.manifest,self.repo,self.ref,'amd64',self.root/'bad-stage')
     def test_modified_artifact_refused(self):
         (self.root/'archipelago').write_bytes(b'stale')
         with self.assertRaisesRegex(ValueError,'hash mismatch'): self.validate()
