@@ -80,7 +80,13 @@
 
         <WalletNodeSetup v-if="['onchain', 'lightning'].includes(sendMethod) && !onchainReady" :lightning="sendMethod === 'lightning'" />
         <div v-show="!['onchain', 'lightning'].includes(sendMethod) || onchainReady">
-        <LightningChannelsPanel v-if="sendAllowed && sendMethod === 'lightning' && onchainReady" setup-only compact />
+        <div v-if="sendMethod === 'lightning' && onchainReady && !channelStatus.ready.value" class="space-y-3 mb-4">
+          <p class="text-sm text-white/70" role="status">{{ channelStatus.message.value }}</p>
+          <button class="glass-button rounded-lg px-3 py-2 w-full text-sm" :disabled="channelStatus.checking.value" @click="channelStatus.refresh">{{ channelStatus.checking.value ? 'Checking channels…' : 'Check again' }}</button>
+          <LightningChannelsPanel v-if="sendAllowed" setup-only compact />
+        </div>
+        <p v-if="sendMethod === 'lightning' && channelStatus.ready.value && channelStatus.error.value" class="text-sm text-amber-200 mb-3" role="status">{{ channelStatus.error.value }}</p>
+        <div v-show="sendMethod !== 'lightning' || channelStatus.ready.value">
         <div v-if="sendMethod === 'auto'" class="mb-3 p-2 bg-white/5 rounded-lg">
           <p class="text-xs text-white/50">{{ t('sendBitcoin.autoMethodDesc') }}</p>
         </div>
@@ -192,17 +198,18 @@
         </div>
 
         </div>
+        </div>
         <div v-if="error" class="mb-3 alert-error">{{ error }}</div>
 
         <div class="flex gap-3">
           <button @click="close" class="flex-1 glass-button px-4 py-2 rounded-lg text-sm">{{ t('common.close') }}</button>
-          <button @click="$emit('scan')" class="flex-1 glass-button px-4 py-2 rounded-lg text-sm font-medium flex items-center justify-center gap-2">
+          <button v-if="sendMethod !== 'lightning' || (onchainReady && channelStatus.ready.value)" @click="$emit('scan')" class="flex-1 glass-button px-4 py-2 rounded-lg text-sm font-medium flex items-center justify-center gap-2">
             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 8V6a2 2 0 012-2h2M3 16v2a2 2 0 002 2h2m10-16h2a2 2 0 012 2v2m-4 12h2a2 2 0 002-2v-2M7 12h10" />
             </svg>
             Scan
           </button>
-          <button @click="review" :disabled="processing || (['onchain', 'lightning'].includes(sendMethod) && !onchainReady)" class="flex-1 glass-button glass-button-warning px-4 py-2 rounded-lg text-sm font-medium disabled:opacity-50">
+          <button v-if="sendMethod !== 'lightning' || (onchainReady && channelStatus.ready.value)" @click="review" :disabled="processing || (['onchain', 'lightning'].includes(sendMethod) && !onchainReady) || (sendMethod === 'lightning' && !channelStatus.ready.value)" class="flex-1 glass-button glass-button-warning px-4 py-2 rounded-lg text-sm font-medium disabled:opacity-50">
             {{ t('common.send') }}
           </button>
         </div>
@@ -212,6 +219,7 @@
 </template>
 
 <script setup lang="ts">
+import { useLightningSendStatus } from '@/composables/useLightningSendStatus'
 import LightningChannelsPanel from '@/components/LightningChannelsPanel.vue'
 import WalletNodeSetup from '@/components/WalletNodeSetup.vue'
 import { useOnchainSetup } from '@/composables/useOnchainSetup'
@@ -237,6 +245,7 @@ const emit = defineEmits<{ close: []; sent: []; scan: [] }>()
 // 'auto' remains in the type for the effectiveMethod logic but is no longer
 // offered as a tab (hidden per operator request 2026-07-22).
 const sendMethod = ref<'auto' | 'lightning' | 'onchain' | 'ecash' | 'fedimint' | 'ark'>('lightning')
+const channelStatus = useLightningSendStatus(computed(() => sendAllowed.value && sendMethod.value === 'lightning' && onchainReady.value))
 
 // --- Amount entry with a sats/BTC unit toggle (on-chain). `amountEntry` is
 // --- what the user types in the chosen unit; `amount` stays the canonical

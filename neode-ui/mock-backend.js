@@ -4094,6 +4094,11 @@ app.post('/rpc/v1', async (req, res) => {
       }
 
       case 'lnd.listchannels': {
+        if (process.env.MOCK_WALLET_SETUP === '1') {
+          const channel = walletState.preview_channel
+          if (channel && Date.now() - channel.opened_at >= 8000) { channel.active = true; channel.status = 'active' }
+          return res.json({ result: { channels: channel ? [channel] : [], total_outbound: channel?.active ? channel.local_balance : 0, total_inbound: 0 } })
+        }
         // Shape matches the real backend: status + channel_point are required
         // by the channels panel; totals feed the liquidity summary tiles.
         const channels = [
@@ -4204,6 +4209,10 @@ app.post('/rpc/v1', async (req, res) => {
         return res.json({ error: { code: -32000, message: 'Demo node: live peer connections and channel purchases are disabled. Use the isolated Lightning preview to explore the purchase dialog.' } })
       }
       case 'lnd.openchannel': {
+        if (process.env.MOCK_WALLET_SETUP === '1') {
+          walletState.preview_channel ??= { chan_id: 'preview-channel', remote_pubkey: params.pubkey || params.node_pubkey || params.peer_pubkey || '02' + 'a'.repeat(64), capacity: Number(params.amount || params.local_funding_amount || params.amount_sats || 150000), local_balance: Number(params.amount || params.local_funding_amount || params.amount_sats || 150000), remote_balance: 0, active: false, status: 'pending_open', channel_point: randomHex(32) + ':0', opened_at: Date.now() }
+          return res.json({ result: { funding_txid: walletState.preview_channel.channel_point.split(':')[0], output_index: 0 } })
+        }
         return res.json({
           result: {
             funding_txid: Array.from({length: 32}, () => Math.floor(Math.random()*256).toString(16).padStart(2,'0')).join(''),

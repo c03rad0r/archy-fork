@@ -23,7 +23,7 @@
         "id": "archipelago-source",
         "banner": "/assets/img/featured/archipelago-source-banner.webp",
         "eyebrow": "open source",
-        "headline": "Your node. Your source.",
+        "headline": "Your Node. Your Code",
         "description": "Install GitWorkshop to browse Archipelago's code from your own node, clone it with ngit, and contribute issues, patches, and reviews over Nostr.",
         "tag": "NGIT // NOSTR // NO SILO",
         "path": "/npub1w3sqdkrhn0gyuvsex32effzgnfpyde6qrrc4u467flg5e9txh4wsfn5vjg/relay.ngit.dev/archy",
