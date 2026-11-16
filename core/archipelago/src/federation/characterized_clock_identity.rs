@@ -202,6 +202,10 @@ mod tests {
     #[test]
     fn arm_identity_pins_all_cores_features_board_and_clocksource() {
         let identity = platform_identity_with("aarch64", fixture).unwrap();
+        assert_eq!(
+            hex::encode(identity.hardware),
+            "630d4721b0f9b1ec2d24f91d68294f701b3917ca2c5dfa46a076a36007559f59"
+        );
         for (path, value) in [
             ("/proc/cpuinfo", ARM.replace("0xd08", "0xd0b")),
             ("/proc/cpuinfo", ARM.replace(" aes", "")),
