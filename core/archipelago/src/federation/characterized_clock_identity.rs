@@ -53,6 +53,7 @@ fn arm_cpus(cpu: &str) -> Result<Vec<String>> {
             }
         }
         if !values.contains_key("processor") {
+            ensure!(values.is_empty(), "ARM clock CPU identity incomplete");
             continue;
         }
         ensure!(
@@ -256,6 +257,7 @@ mod tests {
             assert!(arm_cpus(&missing).is_err());
         }
         assert!(arm_cpus(&format!("{ARM}\n{ARM}")).is_err());
+        assert!(arm_cpus(&format!("{ARM}\n{}", ARM.replace("processor: 0\n", ""))).is_err());
     }
     #[test]
     fn x86_identity_stays_byte_compatible_and_arm_requires_board_identity() {

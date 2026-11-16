@@ -343,6 +343,7 @@ def arm_clock_hardware(text):
                     require(key not in values, 'duplicate ARM clock CPU identity field')
                     values[key] = value
         if 'processor' not in values:
+            require(not values, 'ARM clock CPU identity incomplete')
             continue
         require(all(values.get(key) for key in keys), 'ARM clock CPU identity incomplete')
         identity = number(values['processor'])

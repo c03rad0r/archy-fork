@@ -22,8 +22,9 @@ class ArmIdentity(unittest.TestCase):
             changed = '\n'.join(line for line in ARM.splitlines() if not line.startswith(key))
             with self.assertRaises(n.Unavailable):
                 n.platform_identity_from('aarch64', lambda p, l: changed if p == '/proc/cpuinfo' else fixture(p, l))
-        with self.assertRaises(n.Unavailable):
-            n.platform_identity_from('aarch64', lambda p, l: ARM + '\n' + ARM if p == '/proc/cpuinfo' else fixture(p, l))
+        for second in (ARM, ARM.replace('processor: 0\n', '')):
+            with self.assertRaises(n.Unavailable):
+                n.platform_identity_from('aarch64', lambda p, l: ARM + '\n' + second if p == '/proc/cpuinfo' else fixture(p, l))
 
     def test_board_fallback_is_only_for_absence(self):
         def absent(path, limit):
