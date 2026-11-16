@@ -36,3 +36,8 @@ it('keeps a retryable outage distinct from an unpaid invoice',async()=>{
  const w=modal();await start(w);vi.mocked(rpcClient.call).mockRejectedValueOnce(new Error('offline'))
  await vi.advanceTimersByTimeAsync(3000);await flushPromises();expect(w.text()).toContain('do not pay again if you already paid');expect(w.emitted('received')).toBeUndefined()
 })
+it('prepares the QR automatically when requested without sending funds', async()=>{
+ const w=mount(AISetupTopUp,{props:{active:true,autoStart:true}});wrappers.push(w);await flushPromises()
+ expect(w.text()).toContain('preview@node.invalid')
+ expect(vi.mocked(rpcClient.call).mock.calls.map(([r])=>r.method)).toEqual(['wallet.ecash-lnaddress','wallet.ecash-lnaddress-claim'])
+})

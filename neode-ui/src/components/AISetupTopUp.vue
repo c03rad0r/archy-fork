@@ -17,7 +17,7 @@
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { rpcClient } from '@/api/rpc-client'
 import CopyButton from './CopyButton.vue'
-const props = defineProps<{ active: boolean }>()
+const props = defineProps<{ active: boolean; autoStart?: boolean }>()
 const emit = defineEmits<{ received: [] }>()
 const address = ref('')
 const demo = ref(false)
@@ -56,7 +56,10 @@ async function loadAddress() {
     void checkPayment()
   } catch {
     if (run === generation) error.value = 'Could not prepare the Lightning address. Check the node connection and ecash wallet setup, then retry.'
-  } finally { loading.value = false }
+  } finally {
+    loading.value = false
+    if (!disposed && props.active && props.autoStart && !address.value && run !== generation) void loadAddress()
+  }
 }
 async function checkPayment() {
   if (checking.value || !props.active || !address.value || received.value) return
@@ -84,9 +87,10 @@ async function checkPayment() {
     schedule()
   }
 }
-watch(() => props.active, active => {
+watch(() => [props.active, props.autoStart], ([active, autoStart]) => {
   if (!active) stop()
+  else if (autoStart && !address.value) void loadAddress()
   else if (address.value && !received.value) { watchStartedAt = Math.floor(Date.now() / 1000); schedule() }
-})
+}, { immediate: true })
 onBeforeUnmount(() => { disposed = true; stop() })
 </script>

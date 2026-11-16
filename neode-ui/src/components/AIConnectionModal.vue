@@ -10,22 +10,30 @@
     </template>
     <p v-if="loading" role="status" class="text-sm text-white/60 mb-3">Checking this node…</p>
     <p v-if="error" role="alert" class="text-sm text-amber-200 mb-3">{{ error }}</p>
+    <section v-if="mode === null" aria-label="AI providers" class="space-y-3">
+      <p class="text-sm text-white/60">Choose how to connect your AI.</p>
+      <button v-for="choice in choices" :key="choice.id" class="glass-button w-full rounded-xl px-4 py-3 text-left text-sm text-white" :disabled="loading || saving" @click="choose(choice.id)">{{ choice.label }}</button>
+      <button class="glass-button w-full rounded-xl px-4 py-3 text-left text-sm text-white disabled:opacity-50" :disabled="loading || saving || !status?.local_ready" @click="useLocal">Local AI{{ status?.local_ready ? '' : ' · not available on this node' }}</button>
+    </section>
     <div v-if="mode === 'routstr'" class="space-y-4">
       <section v-if="step === 1" aria-labelledby="ai-fund-title" class="space-y-4">
         <div><p class="sr-only">Step 1 of 3</p><h4 id="ai-fund-title" ref="stepHeading" tabindex="-1" class="text-xl font-medium text-white outline-none">Add funds for AI</h4><p class="text-sm text-white/60 mt-2">Routstr uses ecash to pay for AI.</p></div>
         <p class="text-sm text-white/80">Ecash balance: {{ balance === null ? 'Unavailable' : balance.toLocaleString() + ' sats' }}</p>
-        <AISetupTopUp :active="show && step === 1 && mode === 'routstr'" @received="refreshBalance" />
+        <AISetupTopUp :auto-start="balance === 0 || fundingRequested" :active="show && step === 1 && mode === 'routstr'" @received="refreshBalance" />
         <details v-if="visibleChoices.length > 1 || status?.local_ready" class="text-sm text-white/60">
           <summary class="cursor-pointer py-2">Use an existing AI connection</summary>
           <div class="flex flex-wrap gap-2 mt-2">
-            <button v-for="choice in visibleChoices.filter(c => c.id !== 'routstr')" :key="choice.id" class="glass-button rounded-lg px-3 py-2 text-white" @click="choose(choice.id)">{{ choice.label }}</button>
-            <button v-if="status?.local_ready" class="glass-button rounded-lg px-3 py-2 text-white" :disabled="saving" @click="useLocal">Use local AI</button>
+            <button v-for="choice in visibleChoices.filter(c => c.id !== 'routstr')" :key="choice.id" class="glass-button flex-1 rounded-lg px-3 py-2 text-white" @click="choose(choice.id)">{{ choice.label }}</button>
+            <button v-if="status?.local_ready" class="glass-button flex-1 rounded-lg px-3 py-2 text-white" :disabled="saving" @click="useLocal">Use local AI</button>
           </div>
         </details>
       </section>
       <section v-else-if="step === 2" aria-labelledby="ai-limit-title" class="space-y-4">
         <div><p class="sr-only">Step 2 of 3</p><h4 id="ai-limit-title" ref="stepHeading" tabindex="-1" class="text-xl font-medium text-white outline-none">Set a spending limit</h4><p class="text-sm text-white/60 mt-2">Choose the maximum total sats AI can spend. You can change this in Settings.</p></div>
         <label for="ai-setup-allowance" class="block text-sm text-white/80">Spending limit (sats)</label>
+        <div class="flex gap-2" aria-label="Spending limit presets">
+          <button v-for="amount in [5000, 10000, 100000]" :key="amount" type="button" class="glass-button flex-1 rounded-lg px-2 py-2 text-sm text-white" :aria-pressed="allowanceDraft === String(amount)" :disabled="saving || budgetLoading" @click="allowanceDraft = String(amount)">{{ amount.toLocaleString() }}</button>
+        </div>
         <input id="ai-setup-allowance" v-model="allowanceDraft" inputmode="numeric" type="text" placeholder="e.g. 1000" class="input-glass w-full" :disabled="saving || budgetLoading" @keydown.enter="saveAllowance" />
         <p v-if="budgetLoading" role="status" class="text-sm text-white/50">Checking your allowance…</p>
         <p v-if="spent > 0" class="text-sm text-white/60">{{ spent.toLocaleString() }} sats already spent. This history is kept.</p>
@@ -44,7 +52,7 @@
     <form v-if="mode === 'claude' || mode === 'openai'" class="space-y-3" @submit.prevent="save">
       <p class="text-xs text-white/60">{{ mode === 'openai' ? 'Use an OpenAI API key with API billing. Choose a chat model your project can access.' : 'Use your Anthropic API key. Usage is billed to that API account.' }}</p>
       <p v-if="configured" class="text-sm text-white/70" role="status">Your {{ mode === 'claude' ? 'Claude' : 'OpenAI' }} API key from Settings is ready to use.</p>
-      <button v-if="configured && !replacingKey" type="button" class="glass-button rounded-lg px-4 py-2 text-sm text-white" @click="replacingKey = true">Change API key</button>
+      <button v-if="configured && !replacingKey" type="button" class="glass-button rounded-lg px-4 py-2 text-sm text-white w-full" @click="replacingKey = true">Change API key</button>
       <template v-if="status && (!configured || replacingKey)">
         <label class="block text-sm text-white/80" for="ai-connection-key">{{ mode === 'openai' ? 'OpenAI' : 'Claude' }} API key</label>
         <input id="ai-connection-key" v-model="key" type="password" autocomplete="off" spellcheck="false" class="input-glass w-full" placeholder="Paste API key" :disabled="saving" />
@@ -56,14 +64,14 @@
       <button class="glass-button rounded-lg px-4 py-2 text-sm text-white w-full" :disabled="saving || loading || (!key.trim() && !configured) || (mode === 'openai' && !model.trim())">{{ saving ? 'Saving…' : configured && !key.trim() ? (mode === 'claude' ? 'Use Claude' : 'Use OpenAI') : 'Save and continue' }}</button>
     </form>
 
-    <template #footer>
+    <template v-if="mode !== null" #footer>
       <div v-if="mode === 'routstr'" class="flex items-center justify-between gap-3">
         <button class="rounded-lg px-3 py-2 text-sm text-white/70 hover:bg-white/10" :disabled="saving" @click="step === 1 ? close() : back()">{{ step === 1 ? 'Not now' : 'Back' }}</button>
         <button v-if="step === 1" class="glass-button rounded-lg px-5 py-3 text-sm text-white" :disabled="loading || saving" @click="nextFromFunds">Next</button>
         <button v-else-if="step === 2" class="glass-button rounded-lg px-5 py-3 text-sm text-white" :disabled="saving || budgetLoading" @click="saveAllowance">{{ saving ? 'Saving…' : 'Save and continue' }}</button>
         <button v-else class="glass-button rounded-lg px-5 py-3 text-sm text-white" :disabled="saving || loading" @click="continueRoutstr">{{ saving ? 'Connecting…' : 'Use Routstr' }}</button>
       </div>
-      <button v-else class="rounded-lg px-3 py-2 text-sm text-white/70 hover:bg-white/10" :disabled="saving" @click="choose('routstr')">Back</button>
+      <button v-else class="w-full rounded-lg px-3 py-2 text-sm text-white/70 hover:bg-white/10" :disabled="saving" @click="providerPicker ? showProviders() : choose('routstr')">Back</button>
     </template>
   </BaseModal>
 </template>
@@ -90,6 +98,9 @@ const visibleChoices = computed(() => choices.filter(choice => choice.id === 'ro
 // Keep one browser Back entry while switching between connection, funding and scan.
 useModalHistory(computed(() => props.show), close)
 const mode = ref<Choice | null>('routstr')
+const providerPicker = ref(false)
+const fundingRequested = ref(false)
+function showProviders() { providerPicker.value = true; fundingRequested.value = false; key.value = ''; replacingKey.value = false; error.value = ''; mode.value = null }
 const key = ref('')
 const replacingKey = ref(false)
 const model = ref('')
@@ -254,5 +265,5 @@ watch(() => props.show, open => {
   else { key.value = ''; replacingKey.value = false }
 })
 async function syncSelection() { const state = await refresh(); if (state) emit('configured', state.settings.provider, state.settings.provider === 'openai' ? state.settings.openai_model : undefined, availableProviders()) }
-defineExpose({ checkNeeded, syncSelection, showRoutstr: () => choose('routstr') })
+defineExpose({ checkNeeded, syncSelection, showProviders, showRoutstr: () => { providerPicker.value = false; fundingRequested.value = true; choose('routstr') } })
 </script>

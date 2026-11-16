@@ -62,3 +62,21 @@ describe('three-step AI connection',()=>{
  })
 
 })
+it('offers presets without saving until confirmed', async()=>{
+ const w=await modal();await button(w,'Next').trigger('click');await flushPromises()
+ for(const [label,value] of [['5,000','5000'],['10,000','10000'],['100,000','100000']]) {
+  await button(w,label!).trigger('click');expect((w.get('#ai-setup-allowance').element as HTMLInputElement).value).toBe(value)
+ }
+ expect(writes()).toHaveLength(0)
+ await w.get('#ai-setup-allowance').setValue('7500');await button(w,'Save and continue').trigger('click');await flushPromises()
+ expect(writes()[0]!.params).toEqual({allowance_sats:7500})
+})
+it('offers every provider on manual reopen, including unconfigured API providers', async()=>{
+ const w=await modal();(w.vm as any).showProviders();await flushPromises()
+ expect(button(w,'Claude API')).toBeDefined();expect(button(w,'OpenAI API')).toBeDefined();expect(button(w,'Routstr · sats')).toBeDefined()
+ expect(w.text()).not.toContain('Step 1 of 3');expect(button(w,'Close')).toBeUndefined()
+ await button(w,'OpenAI API').trigger('click');expect(w.find('#ai-connection-key').exists()).toBe(true)
+ await w.get('#ai-connection-key').setValue('discard-on-back');await button(w,'Back').trigger('click')
+ await button(w,'OpenAI API').trigger('click');expect((w.get('#ai-connection-key').element as HTMLInputElement).value).toBe('')
+ expect(writes()).toHaveLength(0)
+})
