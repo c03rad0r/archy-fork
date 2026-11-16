@@ -6,13 +6,12 @@
         <div class="glass-card p-6 max-w-md w-full relative z-10">
           <h3 class="text-lg font-semibold text-white mb-2">Confirm Trusted Access</h3>
           <p class="text-sm text-white/60 mb-4">{{ context }}</p>
-          <input
+          <PasswordRevealInput wrapper-class="mb-4"
             ref="passwordInput"
             v-model="password"
-            type="password"
             autocomplete="current-password"
             placeholder="Enter your node password to confirm"
-            class="w-full bg-black/30 border border-white/10 rounded-lg px-3 py-2 text-sm text-white placeholder-white/30 focus:outline-none focus:border-orange-500/50 mb-4"
+            input-class="pr-12 w-full bg-black/30 border border-white/10 rounded-lg px-3 py-2 text-sm text-white placeholder-white/30 focus:outline-none focus:border-orange-500/50"
             @keyup.enter="submit"
           />
           <p v-if="error" class="text-red-400 text-xs mb-3">{{ error }}</p>
@@ -33,6 +32,7 @@
 </template>
 
 <script setup lang="ts">
+import PasswordRevealInput from '@/components/PasswordRevealInput.vue'
 import { ref, nextTick, watch } from 'vue'
 
 const props = defineProps<{
@@ -49,7 +49,7 @@ const emit = defineEmits<{
 }>()
 
 const password = ref('')
-const passwordInput = ref<HTMLInputElement | null>(null)
+const passwordInput = ref<InstanceType<typeof PasswordRevealInput> | null>(null)
 
 function submit() {
   if (!password.value || props.busy) return

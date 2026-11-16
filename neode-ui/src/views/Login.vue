@@ -61,14 +61,13 @@
             <label for="setup-password" class="block text-sm font-medium text-white/80 mb-2">
               {{ t('login.password') }}
             </label>
-            <input
+            <PasswordRevealInput
               id="setup-password"
               v-model="password"
-              type="password"
               autocomplete="new-password"
               data-form-type="other"
               data-controller-no-submit
-              class="w-full px-4 py-3 bg-transparent border border-white/20 rounded-lg text-white placeholder-white/40 focus:outline-none focus:border-white/40 focus:ring-1 focus:ring-white/20 transition-colors"
+              input-class="w-full px-4 py-3 pr-12 bg-transparent border border-white/20 rounded-lg text-white placeholder-white/40 focus:outline-none focus:border-white/40 focus:ring-1 focus:ring-white/20 transition-colors"
               :placeholder="t('login.enterPasswordSetup')"
               @keydown.enter="confirmPasswordInputRef?.focus()"
               @input="error = null"
@@ -80,20 +79,22 @@
             <label for="setup-confirm-password" class="block text-sm font-medium text-white/80 mb-2">
               {{ t('login.confirmPassword') }}
             </label>
-            <input
+            <PasswordRevealInput
               id="setup-confirm-password"
               ref="confirmPasswordInputRef"
+              :aria-invalid="!!confirmPassword && password !== confirmPassword"
+              :aria-describedby="confirmPassword && password !== confirmPassword ? 'setup-password-mismatch' : undefined"
               v-model="confirmPassword"
-              type="password"
               autocomplete="new-password"
               data-form-type="other"
               data-controller-no-submit
-              class="w-full px-4 py-3 bg-transparent border border-white/20 rounded-lg text-white placeholder-white/40 focus:outline-none focus:border-white/40 focus:ring-1 focus:ring-white/20 transition-colors"
+              input-class="w-full px-4 py-3 pr-12 bg-transparent border border-white/20 rounded-lg text-white placeholder-white/40 focus:outline-none focus:border-white/40 focus:ring-1 focus:ring-white/20 transition-colors"
               :placeholder="t('login.confirmPasswordPlaceholder')"
               @keydown.enter="handleSetupWithSound"
               @input="error = null"
               :disabled="loading || formDisabled"
             />
+            <p v-if="confirmPassword && password !== confirmPassword" id="setup-password-mismatch" role="status" class="mt-2 text-sm text-red-300">{{ t('login.errorMismatch') }}</p>
           </div>
 
           <button
@@ -196,14 +197,13 @@
             <label for="login-password" class="block text-sm font-medium text-white/80 mb-2">
               {{ t('login.password') }}
             </label>
-            <input
+            <PasswordRevealInput
               id="login-password"
               v-model="password"
-              type="password"
               autocomplete="current-password"
               data-form-type="other"
               data-controller-no-submit
-              class="w-full px-4 py-3 bg-transparent border border-white/20 rounded-lg text-white placeholder-white/40 focus:outline-none focus:border-white/40 focus:ring-1 focus:ring-white/20 transition-colors"
+              input-class="w-full px-4 py-3 pr-12 bg-transparent border border-white/20 rounded-lg text-white placeholder-white/40 focus:outline-none focus:border-white/40 focus:ring-1 focus:ring-white/20 transition-colors"
               :placeholder="t('login.enterPasswordPlaceholder')"
               @keydown.enter="handleLoginWithSound"
               :disabled="loading || formDisabled"
@@ -274,6 +274,7 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
+import PasswordRevealInput from '@/components/PasswordRevealInput.vue'
 const showDevelopmentControls = import.meta.env.DEV
 import { useRouter, useRoute } from 'vue-router'
 import { isLocalRedirect } from '../router'
@@ -317,7 +318,7 @@ const requiresTotp = ref(false)
 const totpCode = ref('')
 const useBackupCode = ref(false)
 const totpInputRef = ref<HTMLInputElement | null>(null)
-const confirmPasswordInputRef = ref<HTMLInputElement | null>(null)
+const confirmPasswordInputRef = ref<InstanceType<typeof PasswordRevealInput> | null>(null)
 
 // Signer login. `signerAvailable` is the public "a signer is enrolled and there
 // is no 2FA" answer; `totpSigner` is set by the password step on a 2FA node.
