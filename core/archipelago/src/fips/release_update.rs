@@ -11,12 +11,21 @@ use tokio::process::Command;
 
 const TARGET: &str = "0.5.3+archy.handoff1";
 const JOURNAL: &str = "fips-0.5.3-handoff1-ota.json";
-const AMD64_SHA256: &str = "69a029196555a5d729a4c9e4448e319bc5b927cbb33859acff20fa651ea047d7";
+#[cfg(target_arch = "x86_64")]
+const PACKAGE_SHA256: &str = "69a029196555a5d729a4c9e4448e319bc5b927cbb33859acff20fa651ea047d7";
+#[cfg(target_arch = "aarch64")]
+const PACKAGE_SHA256: &str = "15cfd6d1d16f0ac63e66f16e20fed83f679931987f2240d1395108a17c248f35";
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+const PACKAGE_SHA256: &str = "unsupported-architecture";
 
 #[cfg(target_arch = "x86_64")]
 const PACKAGE: &[u8] = include_bytes!("../../assets/fips/fips_0.5.3+archy.handoff1_amd64.deb");
 #[cfg(target_arch = "x86_64")]
 const PACKAGE_NAME: &str = "fips_0.5.3+archy.handoff1_amd64.deb";
+#[cfg(target_arch = "aarch64")]
+const PACKAGE: &[u8] = include_bytes!("../../assets/fips/fips_0.5.3+archy.handoff1_arm64.deb");
+#[cfg(target_arch = "aarch64")]
+const PACKAGE_NAME: &str = "fips_0.5.3+archy.handoff1_arm64.deb";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Installed {
@@ -88,7 +97,7 @@ async fn read_intent(path: &Path) -> Result<Option<Intent>> {
     let intent: Intent = serde_json::from_slice(&tokio::fs::read(path).await?)
         .context("Parse FIPS update intent")?;
     anyhow::ensure!(
-        intent.target == TARGET && intent.package_sha256 == AMD64_SHA256,
+        intent.target == TARGET && intent.package_sha256 == PACKAGE_SHA256,
         "FIPS update intent differs from signed release"
     );
     Ok(Some(intent))
@@ -97,7 +106,7 @@ async fn read_intent(path: &Path) -> Result<Option<Intent>> {
 async fn write_intent(path: &Path, state: &str) -> Result<()> {
     let intent = Intent {
         target: TARGET.to_string(),
-        package_sha256: AMD64_SHA256.to_string(),
+        package_sha256: PACKAGE_SHA256.to_string(),
         state: state.to_string(),
     };
     let staging = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
@@ -136,12 +145,12 @@ pub async fn ensure(data_dir: &Path) -> Result<bool> {
         !crate::host_access::installed(),
         "Protected OS update owner must handle FIPS"
     );
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     {
         let _ = data_dir;
         anyhow::bail!("No qualified FIPS {TARGET} package for this architecture");
     }
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     {
         let path = data_dir.join(JOURNAL);
         let current = installed().await?;
@@ -166,7 +175,7 @@ pub async fn ensure(data_dir: &Path) -> Result<bool> {
         preflight().await?;
         let actual = hex::encode(Sha256::digest(PACKAGE));
         anyhow::ensure!(
-            actual == AMD64_SHA256,
+            actual == PACKAGE_SHA256,
             "Embedded FIPS package digest differs from reviewed package"
         );
         write_intent(&path, "attempting").await?;
@@ -196,7 +205,7 @@ mod tests {
 
     #[test]
     fn embedded_package_is_exact_reviewed_artifact() {
-        #[cfg(target_arch = "x86_64")]
-        assert_eq!(hex::encode(Sha256::digest(PACKAGE)), AMD64_SHA256);
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        assert_eq!(hex::encode(Sha256::digest(PACKAGE)), PACKAGE_SHA256);
     }
 }
