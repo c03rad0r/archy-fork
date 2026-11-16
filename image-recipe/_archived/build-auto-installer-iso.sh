@@ -2054,15 +2054,16 @@ else
     fi
 fi
 
-# Wait for Tor to create hostname files (~30-60s), then chmod so archipelago user can read
+# Wait for Tor to create public hostnames. Keep identity directories private;
+# the separate tor-hostnames copies below provide backend read access.
 for i in 1 2 3 4 5 6 7 8 9 10; do
     sleep 6
     if [ -f "$TOR_DIR/hidden_service_archipelago/hostname" ]; then
-        chmod 750 "$TOR_DIR"/hidden_service_*/ 2>/dev/null || true
+        chmod 700 "$TOR_DIR"/hidden_service_*/ 2>/dev/null || true
         for f in "$TOR_DIR"/hidden_service_*/hostname; do
-            [ -f "$f" ] && chmod 640 "$f" && echo "$(date): chmod hostname $f" >> "$LOG"
+            [ -f "$f" ] && chmod 600 "$f" && echo "$(date): protected hostname $f" >> "$LOG"
         done
-        echo "$(date): Tor hostname files readable by archipelago" >> "$LOG"
+        echo "$(date): Tor identity directories remain private" >> "$LOG"
         break
     fi
 done
