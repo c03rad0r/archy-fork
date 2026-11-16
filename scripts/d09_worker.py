@@ -8,7 +8,7 @@ import socket
 import struct
 import time
 
-from d09_store import atomic, read, secure, sync_dir
+from d09_store import atomic, read, secure, sync_dir, require_backend_architecture
 from d09_wire import MAX, canonical, parse
 
 # Same implementation as the authority, loaded only from the protected package.
@@ -99,6 +99,8 @@ class Worker:
         # Recovery may legitimately find the exact original preimage (including
         # absent config), but still journals/restores/reloads before activation.
         if current == wanted:
+            if name == 'backend':
+                require_backend_architecture(dest)
             if action == 'APPLY' and wanted != spec['old'] and not (old_intent and old_intent.get('object') == name):
                 if self.value['receipt']['phase'] not in ('CONFIG_COMMITTED', 'PAYLOAD_COMMITTED', 'RELOAD_INTENT', 'RELOADED', 'START_INTENT', 'AWAITING_OBSERVATION'):
                     raise ValueError('unattributed postimage')
@@ -108,6 +110,8 @@ class Worker:
             raise ValueError('foreign payload/config')
         if wanted != absent and owner.object_digest(staged) != wanted:
             raise ValueError('missing/foreign staged payload')
+        if name == 'backend':
+            require_backend_architecture(staged)
         self.transition(phase, intent=intent)
         fd = secure(dest.parent, True)
         stage_fd = None

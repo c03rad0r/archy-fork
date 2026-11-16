@@ -57,7 +57,17 @@ if [[ ${ARCHY_TEST_ISOLATOR:-systemd} == podman ]]; then
       --locked --no-run --message-format=json \
       --config 'profile.test.package.archipelago.opt-level=0' \
       --config 'profile.test.package.archipelago.debug=0' \
-      >"$artifacts/metadata"
+      >"$artifacts/metadata" || {
+    python3 - "$artifacts/metadata" <<'PYDIAG'
+import json, sys
+for line in open(sys.argv[1]):
+ try: item = json.loads(line)
+ except json.JSONDecodeError: continue
+ if item.get('reason') == 'compiler-message':
+  print(item.get('message', {}).get('rendered', ''), file=sys.stderr, end='')
+PYDIAG
+    exit 1
+  }
 
   executable=$(python3 - "$artifacts/metadata" <<'PY'
 import json,sys
@@ -78,11 +88,11 @@ PY
 
   podman run --rm \
     --cpus="${ARCHY_TEST_CPUS:-4}" --memory="${ARCHY_TEST_MEMORY:-4g}" --pids-limit=1024 \
-    --cap-drop=all --cap-add=chown --cap-add=fowner --cap-add=setuid --cap-add=setgid \
+    --cap-drop=all --cap-add=chown --cap-add=dac_override --cap-add=fowner --cap-add=setuid --cap-add=setgid --cap-add=kill \
     --security-opt=no-new-privileges --read-only \
     --tmpfs /run:rw,size=64m --tmpfs /root:rw,size=64m \
     --tmpfs /var/lib/tor:rw,size=64m --tmpfs /tmp:rw,size=2g --network=none \
-    --tmpfs /var/lib/archipelago-public-updates:rw --tmpfs /var/lib/archipelago-public-transactions:rw \
+    --tmpfs /var/lib/archipelago-public-updates:rw,mode=0755 --tmpfs /var/lib/archipelago-public-transactions:rw,mode=0755 \
     --volume "$artifacts/runtime/archipelago:/var/lib/archipelago:rw,Z" \
     --volume "$artifacts/runtime/containers:/var/lib/containers:rw,Z" \
     --volume "$REPO:/workspace:ro,Z" --workdir /workspace/core \

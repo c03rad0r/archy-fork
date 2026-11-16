@@ -8,6 +8,7 @@ import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
+from elf_fixture import elf_fixture
 
 spec = importlib.util.spec_from_file_location('public_update_prepare', Path(__file__).resolve().parents[1] / 'public_update_prepare.py')
 prepare = importlib.util.module_from_spec(spec)
@@ -15,14 +16,14 @@ spec.loader.exec_module(prepare)
 
 
 class PublicUpdatePreparationTests(unittest.TestCase):
-    def component(self, raw=b'qualified fixture bytes'):
+    def component(self, raw=elf_fixture() + b'qualified fixture bytes'):
         return {'name': 'archipelago', 'new_version': '2.0.4-alpha',
                 'size_bytes': len(raw), 'sha256': hashlib.sha256(raw).hexdigest()}
 
     def test_copy_matches_signed_size_and_hash_and_makes_read_only_snapshot(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            raw = b'qualified fixture bytes'
+            raw = elf_fixture() + b'qualified fixture bytes'
             (root / 'archipelago').write_bytes(raw)
             fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
             try:
@@ -35,7 +36,7 @@ class PublicUpdatePreparationTests(unittest.TestCase):
     def test_source_symlink_is_refused_before_copy(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / 'outside').write_bytes(b'qualified fixture bytes')
+            (root / 'outside').write_bytes(elf_fixture() + b'qualified fixture bytes')
             (root / 'archipelago').symlink_to(root / 'outside')
             fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
             try:
@@ -48,7 +49,7 @@ class PublicUpdatePreparationTests(unittest.TestCase):
     def test_corrupt_copy_is_not_published_read_only(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / 'archipelago').write_bytes(b'X' * self.component()['size_bytes'])
+            (root / 'archipelago').write_bytes(elf_fixture() + b'X' * (self.component()['size_bytes'] - 64))
             fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
             try:
                 with self.assertRaises(ValueError):
@@ -160,7 +161,7 @@ class PublicUpdatePreparationTests(unittest.TestCase):
     def test_document_shape_refuses_os_policy_unsigned_and_boolean_version(self):
         raw = self.component()
         frontend = dict(raw, name='archipelago-frontend-2.0.4-alpha.tar.gz')
-        document = {'version': '2.0.4-alpha', 'application_update': dict(prepare.POLICY),
+        document = {'architecture': os.uname().machine, 'version': '2.0.4-alpha', 'application_update': dict(prepare.POLICY),
                     'signed_by': prepare.RELEASE_ROOT, 'signature': '0' * 128,
                     'components': [raw, frontend]}
         # Shape validation only. authenticate() separately performs real signature verification.

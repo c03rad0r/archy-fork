@@ -19,6 +19,24 @@ from contextlib import contextmanager
 RELEASE_ROOT = 'did:key:z6Mkfu5LT8d4DjETtrkATvHh9Dvcbnr7zBCUwfau8Sw7DLWT'
 APPOINTMENT = Path('/etc/archipelago/release-publication/appointment.json')
 TARGET = 'x86_64-unknown-linux-gnu'
+TARGETS = {'x86_64': TARGET, 'aarch64': 'aarch64-unknown-linux-gnu'}
+
+def release_architecture(document):
+    architecture = document.get('architecture', 'x86_64')
+    if not isinstance(architecture, str) or architecture not in TARGETS:
+        raise ValueError('unsupported signed release architecture')
+    return architecture
+
+def release_asset(name, version, architecture='x86_64'):
+    if architecture not in TARGETS:
+        raise ValueError('unsupported release architecture')
+    if architecture == 'aarch64':
+        if name == 'archipelago':
+            return 'archipelago-aarch64'
+        if name == f'archipelago-frontend-{version}.tar.gz':
+            return f'archipelago-frontend-{version}-aarch64.tar.gz'
+    return name
+
 
 # Keep publication checks self-contained: the appointed verifier is installed
 # as a single pinned file, independently of candidate source/modules.
@@ -106,11 +124,11 @@ def pinned_record(reference):
     return strict_json(raw)
 
 
-def production_receipt(receipt):
+def production_receipt(receipt, architecture='x86_64'):
     if (receipt.get('schema') != 'archipelago-production-build-v1'
             or receipt.get('clean') is not True
             or receipt.get('release_root') != RELEASE_ROOT
-            or receipt.get('target') != TARGET
+            or receipt.get('target') != TARGETS[architecture]
             or receipt.get('build_profile') != 'release'
             or receipt.get('test_root_override') is not False):
         raise ValueError('not a clean production-root build receipt')
@@ -133,24 +151,25 @@ def appointed_verifier():
         raise ValueError('wrong production root appointment')
     verifier = appointment['verifier']
     receipt = pinned_record(verifier['build_receipt'])
-    production_receipt(receipt)
+    production_receipt(receipt, os.uname().machine)
     raw = protected_bytes(verifier['path'])
     if digest(raw) != verifier['sha256'] or digest(raw) != receipt['backend_sha256']:
         raise ValueError('appointed verifier hash mismatch')
     return appointment, raw
 
 
-def check_build(root, backend, version, appointment):
+def check_build(root, backend, version, appointment, architecture='x86_64'):
     commit = check_source(root, version)
-    receipt = pinned_record(appointment['releases'][version])
-    production_receipt(receipt)
+    key = version if architecture == 'x86_64' else version + '/' + architecture
+    receipt = pinned_record(appointment['releases'][key])
+    production_receipt(receipt, architecture)
     tree = subprocess.check_output(['git', '-C', str(root), 'rev-parse', 'HEAD^{tree}'], text=True).strip()
     expected = dict(source_commit=commit, source_tree=tree, version=version,
                     cargo_lock_sha256=digest(regular(root / 'core/Cargo.lock')),
                     backend_sha256=digest(regular(backend)))
     if any(receipt.get(key) != value for key, value in expected.items()):
         raise ValueError('candidate differs from appointed clean build receipt')
-    check_native(backend)
+    check_native(backend, architecture)
     return expected
 
 
@@ -170,15 +189,16 @@ def sealed_bytes(name, raw):
 
 
 def verify_production(root, backend, version, document, *, iso=False):
-    appointment, verifier = appointed_verifier()
-    build = check_build(root, backend, version, appointment)
-    if digest(verifier) == build['backend_sha256']:
-        raise ValueError('candidate cannot be its own appointed verifier')
-    verify_release_catalog(root, verifier)
     raw = regular(document)
     value = strict_json(raw)
+    architecture = release_architecture(value)
+    appointment, verifier = appointed_verifier()
+    build = check_build(root, backend, version, appointment, architecture)
+    if digest(verifier) == build['backend_sha256']:
+        raise ValueError('candidate cannot be its own appointed verifier')
     if value.get('signed_by') != RELEASE_ROOT or not value.get('signature'):
         raise ValueError('unsigned or wrong-root document; UAT cannot publish')
+    verify_release_catalog(root, verifier)
     if not iso:
         validate_release_components(value)
         components = [c for c in value['components'] if c['name'] == 'archipelago']
@@ -238,7 +258,7 @@ def os_component(path, version, base_url, *, content_addressed=False):
     return component
 
 
-def component_asset_name(component, version):
+def component_asset_name(component, version, architecture='x86_64'):
     """Map signed logical components to finite public filenames, never arbitrary paths."""
     if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.]+)?', version):
         raise ValueError('invalid release version')
@@ -247,7 +267,7 @@ def component_asset_name(component, version):
     name = component['name']
     if name not in ('archipelago', f'archipelago-frontend-{version}.tar.gz', 'os-update-plan.json'):
         raise ValueError('unknown release component')
-    allowed = {name}
+    allowed = {release_asset(name, version, architecture)}
     if name == 'os-update-plan.json':
         allowed.add('os-update-plan-' + component['sha256'] + '.json')
     url = urlsplit(component['download_url'])
@@ -262,6 +282,7 @@ def component_asset_name(component, version):
 def validate_release_components(manifest):
     """Explicit public application releases or exact target-bound OS releases."""
     version = manifest['version']
+    architecture = release_architecture(manifest)
     expected = ['archipelago', f'archipelago-frontend-{version}.tar.gz']
     components = manifest['components']
     if not isinstance(components, list) or not components:
@@ -287,7 +308,7 @@ def validate_release_components(manifest):
         if (component['new_version'] != version or type(component['size_bytes']) is not int
                 or component['size_bytes'] <= 0):
             raise ValueError('invalid release component version/size')
-        component_asset_name(component, version)
+        component_asset_name(component, version, architecture)
     return manifest
 
 
@@ -373,7 +394,10 @@ def check_ui(root, dest, commit):
             raise ValueError('AIUI source/base-path mismatch')
 
 
-def check_archive(root, archive, version, commit):
+def check_archive(root, archive, version, commit, architecture='x86_64'):
+    radio = {'archipelago-runtime/radio-tools/' + name for name in
+             ('archy-reticulum-daemon', 'archy-rnodeconf', 'archy-esptool')}
+    checked_radio = set()
     expected = runtime_sources(root)
     vpn_ui = root / 'docker/nostr-vpn-ui/index.html'
     if vpn_ui.exists():
@@ -403,6 +427,11 @@ def check_archive(root, archive, version, commit):
                 if member.size > 16 * 1024 * 1024:
                     raise ValueError('oversize public app catalog')
                 check_member(name, package.extractfile(member).read())
+            if name in radio:
+                if not member.isreg():
+                    raise ValueError('native runtime tool must be a regular file')
+                check_native_header(package.extractfile(member).read(64), architecture)
+                checked_radio.add(name)
             if native and name == 'aiui/index.html':
                 raise ValueError('standalone AIUI cannot accompany native Chat')
             member_raw = None
@@ -418,6 +447,8 @@ def check_archive(root, archive, version, commit):
                 found[name] = member_raw if member_raw is not None else package.extractfile(member).read()
                 if name in expected and found[name] != expected[name]:
                     raise ValueError(f'archive source mismatch: {name}')
+    if architecture == 'aarch64' and checked_radio != radio:
+        raise ValueError('ARM archive missing native runtime tools')
     if required - found.keys():
         raise ValueError(f'archive missing payload: {sorted(required - found.keys())}')
     if json.loads(found['archipelago-runtime/RELEASE-PAYLOAD.json']) != declaration(root, version, commit):
@@ -433,6 +464,10 @@ def check_archive(root, archive, version, commit):
 def check_native(path, architecture='x86_64'):
     with path.open('rb') as stream:
         header = stream.read(64)
+    check_native_header(header, architecture)
+
+
+def check_native_header(header, architecture='x86_64'):
     machine = {'x86_64': 62, 'aarch64': 183}[architecture]
     if (len(header) != 64 or header[:6] != b'\x7fELF\x02\x01'
             or struct.unpack_from('<H', header, 18)[0] != machine
@@ -488,6 +523,7 @@ def main():
     parser.add_argument('--version')
     parser.add_argument('--commit')
     parser.add_argument('--backend', type=Path)
+    parser.add_argument('--architecture', choices=tuple(TARGETS), default='x86_64')
     args = parser.parse_args()
     try:
         if args.action in ('production', 'production-iso', 'build'):
@@ -495,14 +531,17 @@ def main():
                 parser.error('production/build require --backend and --version')
             if args.action == 'build':
                 appointment, _ = appointed_verifier()
-                check_build(args.root, args.backend, args.version, appointment)
+                check_build(args.root, args.backend, args.version, appointment, args.architecture)
             else:
                 verify_production(args.root, args.backend, args.version, args.path,
                                   iso=args.action == 'production-iso')
         elif args.action in ('stage', 'archive'):
             if not args.path or not args.version or not args.commit:
                 parser.error('stage/archive require path, --version and --commit')
-            (stage if args.action == 'stage' else check_archive)(args.root, args.path, args.version, args.commit)
+            if args.action == 'stage':
+                stage(args.root, args.path, args.version, args.commit)
+            else:
+                check_archive(args.root, args.path, args.version, args.commit, args.architecture)
         elif args.action == 'ui':
             if not args.path or not args.commit:
                 parser.error('ui requires path and --commit')
@@ -510,7 +549,7 @@ def main():
         elif args.action == 'source':
             print(check_source(args.root, args.version))
         elif args.action == 'native':
-            check_native(args.path)
+            check_native(args.path, args.architecture)
         else:
             print(json.dumps(check_companion(args.root), sort_keys=True))
     except (OSError, ValueError, KeyError, tarfile.TarError, subprocess.CalledProcessError) as error:

@@ -182,7 +182,7 @@ class Corrections(unittest.TestCase):
         self.o.store = store.Store(self.root, self.binding, admitted=True)
         self.o.incarnation = '6' * 32
         paths = {name: self.root / 'payloads' / name for name in ('backend', 'frontend', 'config')}
-        paths['backend'].write_bytes(b'prerequisite backend')
+        paths['backend'].write_bytes(fixture.elf_fixture() + b'prerequisite backend')
         paths['backend'].chmod(0o755)
         paths['frontend'].mkdir(mode=0o755)
         (paths['frontend'] / 'index.html').write_bytes(b'prerequisite frontend')
@@ -202,7 +202,7 @@ class Corrections(unittest.TestCase):
                 obj[generation] = owner.object_digest(stage)
             objects[name] = obj
         self.binding.update(objects=objects, helper_digest=wire.digest(b'helper'), prerequisite=dict(
-            grant_digest='0' * 64, backend_sha256=wire.digest(b'prerequisite backend'),
+            grant_digest='0' * 64, backend_sha256=wire.digest(fixture.elf_fixture() + b'prerequisite backend'),
             effective_config_digest=wire.digest(b'prereq-effective')))
         self.o.preflight = types.MethodType(owner.Owner.preflight, self.o)
         self.state = dict(ActiveState='inactive', MainPID='0', InvocationID='', Job='0 /')
@@ -230,7 +230,7 @@ class Corrections(unittest.TestCase):
                patch.object(owner, 'command', side_effect=command),
                patch.object(owner, 'process', side_effect=process),
                patch.object(owner, 'read', side_effect=lambda p: b'helper' if str(p) == '/usr/libexec/archipelago-d09-prepare-workspace' else original_read(p)),
-               patch('builtins.open', side_effect=lambda p, *a, **kw: io.BytesIO(b'prerequisite backend') if str(p) == '/proc/4242/exe' else original_open(p, *a, **kw))]
+               patch('builtins.open', side_effect=lambda p, *a, **kw: io.BytesIO(fixture.elf_fixture() + b'prerequisite backend') if str(p) == '/proc/4242/exe' else original_open(p, *a, **kw))]
         for p in new:
             p.start()
             self.patches.append(p)

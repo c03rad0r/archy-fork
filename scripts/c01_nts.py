@@ -309,29 +309,93 @@ def daemon_identity(owners, group):
     return pid, int(raw_stat[raw_stat.rindex(')') + 2:].split()[19])
 
 
+def arm_clock_hardware(text):
+    hardware = hashlib.sha256(b'C01 hardware aarch64 v1\0')
+    def field(name, value):
+        require(bool(value), 'clock hardware identity incomplete')
+        hardware.update(name.encode() + b'\0' + value.encode() + b'\0')
+    try:
+        model = text('/sys/firmware/devicetree/base/model', 1024)
+    except FileNotFoundError:
+        for name in ('sys_vendor', 'product_name', 'board_name', 'bios_version', 'bios_date'):
+            field(name, text('/sys/class/dmi/id/' + name, 1024))
+    else:
+        model = model.rstrip('\0')
+        require('\0' not in model, 'invalid ARM board model')
+        field('device-tree-model', model)
+        compatible = text('/sys/firmware/devicetree/base/compatible', 4096).rstrip('\0')
+        require(all(item and all(c.isascii() and (c.isalnum() or c in ',._+-') for c in item)
+                    for item in compatible.split('\0')), 'invalid ARM board compatibility identity')
+        field('device-tree-compatible', compatible)
+    keys = ('processor', 'CPU implementer', 'CPU architecture', 'CPU variant', 'CPU part', 'CPU revision', 'Features')
+    ids, rows = set(), []
+    def number(value, base=10):
+        require(bool(value) and all(c in ('0123456789abcdefABCDEF' if base == 16 else '0123456789') for c in value), 'invalid ARM clock CPU identity')
+        result = int(value, base)
+        require(result <= 0xffffffff, 'invalid ARM clock CPU identity')
+        return result
+    for block in text('/proc/cpuinfo', 262144).split('\n\n'):
+        values = {}
+        for line in block.splitlines():
+            if ':' in line:
+                key, value = (v.strip() for v in line.split(':', 1))
+                if key in keys:
+                    require(key not in values, 'duplicate ARM clock CPU identity field')
+                    values[key] = value
+        if 'processor' not in values:
+            require(not values, 'ARM clock CPU identity incomplete')
+            continue
+        require(all(values.get(key) for key in keys), 'ARM clock CPU identity incomplete')
+        identity = number(values['processor'])
+        require(identity not in ids, 'duplicate ARM clock CPU identity')
+        ids.add(identity)
+        require(number(values['CPU architecture']) >= 8, 'unsupported ARM clock CPU identity')
+        for key in ('CPU implementer', 'CPU variant', 'CPU part'):
+            require(values[key].startswith('0x'), 'invalid ARM clock CPU identity')
+            number(values[key][2:], 16)
+        number(values['CPU revision'])
+        features = set(values['Features'].split())
+        require(features and all(all(c.isascii() and (c.isalnum() or c == '_') for c in value)
+                                 for value in features), 'invalid ARM clock CPU features')
+        values['Features'] = ' '.join(sorted(features))
+        rows.append(''.join(key + '=' + values[key] + '\0' for key in keys))
+    require(bool(rows), 'ARM clock CPU identity incomplete')
+    for row in sorted(rows):
+        hardware.update(row.encode() + b'\0')
+    return hardware
+
+
 def platform_identity():
     def text(path, limit):
         with Path(path).open('rb') as stream:
             data = stream.read(limit + 1)
         require(0 < len(data) <= limit, 'clock identity input missing/oversized')
         return data.decode('utf-8').strip()
+    return platform_identity_from(os.uname().machine, text)
+
+
+def platform_identity_from(architecture, text):
+    require(architecture in ('x86_64', 'aarch64'), 'unsupported clock hardware architecture')
     release = text('/proc/sys/kernel/osrelease', 256)
     version = text('/proc/sys/kernel/version', 1024)
     source = text('/sys/devices/system/clocksource/clocksource0/current_clocksource', 128)
-    hardware = hashlib.sha256(b'C01 hardware v1\0')
-    for name in ('sys_vendor', 'product_name', 'board_name', 'bios_version', 'bios_date'):
-        value = text('/sys/class/dmi/id/' + name, 1024)
-        hardware.update(name.encode() + b'\0' + value.encode() + b'\0')
-    keys = ('vendor_id', 'cpu family', 'model', 'model name', 'stepping', 'microcode')
-    rows = set()
-    for line in text('/proc/cpuinfo', 262144).splitlines():
-        if ':' in line:
-            key, value = line.split(':', 1)
-            if key.strip() in keys:
-                rows.add(key.strip() + '=' + value.strip())
-    require(all(any(row.startswith(key + '=') for row in rows) for key in keys), 'clock CPU identity incomplete')
-    for row in sorted(rows):
-        hardware.update(row.encode() + b'\0')
+    if architecture == 'aarch64':
+        hardware = arm_clock_hardware(text)
+    else:
+        hardware = hashlib.sha256(b'C01 hardware v1\0')
+        for name in ('sys_vendor', 'product_name', 'board_name', 'bios_version', 'bios_date'):
+            value = text('/sys/class/dmi/id/' + name, 1024)
+            hardware.update(name.encode() + b'\0' + value.encode() + b'\0')
+        keys = ('vendor_id', 'cpu family', 'model', 'model name', 'stepping', 'microcode')
+        rows = set()
+        for line in text('/proc/cpuinfo', 262144).splitlines():
+            if ':' in line:
+                key, value = line.split(':', 1)
+                if key.strip() in keys and value.strip():
+                    rows.add(key.strip() + '=' + value.strip())
+        require(all(any(row.startswith(key + '=') for row in rows) for key in keys), 'clock CPU identity incomplete')
+        for row in sorted(rows):
+            hardware.update(row.encode() + b'\0')
     return dict(kernel=list(hashlib.sha256((release + '\0' + version).encode()).digest()),
                 clocksource=list(hashlib.sha256(source.encode()).digest()), hardware=list(hardware.digest()))
 

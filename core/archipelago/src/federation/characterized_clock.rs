@@ -4,7 +4,6 @@ use super::{Observation, RawWitness};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
 use std::io::Read;
 use std::time::Duration;
 
@@ -247,57 +246,9 @@ fn text(path: &str, limit: u64) -> Result<String> {
 /// Public immutable hardware/build fingerprint plus per-sample clocksource. The
 /// protected Binding separately pins the exact node; this is not a class-wide
 /// oscillator certificate. Artifact hash provenance remains a provisioning duty.
+#[path = "characterized_clock_identity.rs"]
+mod identity;
+
 pub(crate) fn platform_identity() -> Result<PlatformIdentity> {
-    let release = text("/proc/sys/kernel/osrelease", 256)?;
-    let version = text("/proc/sys/kernel/version", 1024)?;
-    let source = text(
-        "/sys/devices/system/clocksource/clocksource0/current_clocksource",
-        128,
-    )?;
-    let mut hardware = Sha256::new();
-    hardware.update(b"C01 hardware v1\0");
-    for name in [
-        "sys_vendor",
-        "product_name",
-        "board_name",
-        "bios_version",
-        "bios_date",
-    ] {
-        let value = text(&format!("/sys/class/dmi/id/{name}"), 1024)?;
-        hardware.update(name.as_bytes());
-        hardware.update([0]);
-        hardware.update(value.as_bytes());
-        hardware.update([0]);
-    }
-    let cpu = text("/proc/cpuinfo", 262144)?;
-    let keys = [
-        "vendor_id",
-        "cpu family",
-        "model",
-        "model name",
-        "stepping",
-        "microcode",
-    ];
-    let rows: BTreeSet<String> = cpu
-        .lines()
-        .filter_map(|line| {
-            let (key, value) = line.split_once(':')?;
-            keys.contains(&key.trim())
-                .then(|| format!("{}={}", key.trim(), value.trim()))
-        })
-        .collect();
-    ensure!(
-        keys.iter()
-            .all(|key| rows.iter().any(|row| row.starts_with(&format!("{key}=")))),
-        "clock CPU identity incomplete"
-    );
-    for row in rows {
-        hardware.update(row.as_bytes());
-        hardware.update([0]);
-    }
-    Ok(PlatformIdentity {
-        kernel: Sha256::digest(format!("{release}\0{version}").as_bytes()).into(),
-        clocksource: Sha256::digest(source.as_bytes()).into(),
-        hardware: hardware.finalize().into(),
-    })
+    identity::platform_identity_with(std::env::consts::ARCH, text)
 }
