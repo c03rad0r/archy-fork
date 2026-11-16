@@ -6,6 +6,7 @@ import subprocess
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 from scripts import image_inputs as inputs
 
 class ImageInputsTests(unittest.TestCase):
@@ -14,6 +15,8 @@ class ImageInputsTests(unittest.TestCase):
         self.root = Path(self.temp.name); self.repo = self.root/'repo'; self.repo.mkdir()
         subprocess.run(['git','init','-q',str(self.repo)],check=True)
         (self.repo/'source').write_text('reviewed')
+        key = self.repo/'image-recipe/configs/cosign.pub'; key.parent.mkdir(parents=True)
+        key.write_bytes((Path(__file__).resolve().parents[2]/'image-recipe/configs/cosign.pub').read_bytes())
         subprocess.run(['git','-C',str(self.repo),'add','.'],check=True)
         subprocess.run(['git','-C',str(self.repo),'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','fixture'],check=True)
         self.ref = subprocess.check_output(['git','-C',str(self.repo),'rev-parse','HEAD'],text=True).strip()
@@ -24,9 +27,12 @@ class ImageInputsTests(unittest.TestCase):
                 with tarfile.open(path,'w') as tar:
                     for member_name in ('index.html','packages/archipelago-companion.apk','packages/archipelago-companion.json','archipelago-runtime/scripts/c01_network_owner.py'):
                         item=tarfile.TarInfo(member_name); item.size=6; tar.addfile(item,io.BytesIO(b'native'))
+            elif name == 'cosign':
+                header=bytearray(64); header[:6]=b'\x7fELF\x02\x01'; header[18:20]=(62).to_bytes(2,'little'); path.write_bytes(header)
             else: path.write_bytes(b'qualified fixture')
             group = 'artifacts' if name in inputs.REQUIRED else 'container_archives'
             self.data[group][name] = dict(path=str(path),sha256=inputs.digest(path),provenance='fixture only')
+        pins=patch.dict(inputs.image_verifier_inputs.VERIFIER_SHA256, amd64=inputs.digest(self.root/'cosign')); pins.start(); self.addCleanup(pins.stop)
         self.manifest=self.root/'inputs.json'
         self.save()
     def save(self): self.manifest.write_text(json.dumps(self.data))
@@ -37,6 +43,19 @@ class ImageInputsTests(unittest.TestCase):
         with tarfile.open(out/'source.tar') as tar:
             self.assertEqual(tar.extractfile('source').read(),b'reviewed')
         with self.assertRaises(FileExistsError): inputs.stage(self.manifest,self.repo,self.ref,'amd64',out)
+    def test_cross_arch_verifier_refused_even_with_matching_input_hash(self):
+        path=self.root/'cosign'; raw=bytearray(path.read_bytes()); raw[18:20]=(183).to_bytes(2,'little'); path.write_bytes(raw)
+        self.data['artifacts']['cosign']['sha256']=inputs.digest(path); self.save()
+        with self.assertRaisesRegex(ValueError,'native ELF'): self.validate()
+    def test_unapproved_verifier_refused_even_with_matching_input_hash(self):
+        path=self.root/'cosign'; path.write_bytes(path.read_bytes()+b'altered')
+        self.data['artifacts']['cosign']['sha256']=inputs.digest(path); self.save()
+        with self.assertRaisesRegex(ValueError,'qualified Debian'): self.validate()
+    def test_public_key_pin_rejects_private_or_unapproved_key(self):
+        from scripts import image_verifier_inputs
+        key=self.root/'bad.pub'; key.write_text('-----BEGIN PRIVATE KEY-----\ninvalid')
+        with self.assertRaisesRegex(ValueError,'approved trust root'):
+            image_verifier_inputs.validate(self.root/'cosign',key,'amd64')
     def test_modified_artifact_refused(self):
         (self.root/'archipelago').write_bytes(b'stale')
         with self.assertRaisesRegex(ValueError,'hash mismatch'): self.validate()

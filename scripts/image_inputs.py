@@ -10,7 +10,12 @@ import shutil
 import subprocess
 import tarfile
 
-REQUIRED = {'archipelago', 'archy-reticulum-daemon', 'archy-rnodeconf', 'archy-esptool',
+try:
+    from . import image_verifier_inputs
+except ImportError:
+    import image_verifier_inputs
+
+REQUIRED = {'cosign', 'archipelago', 'archy-reticulum-daemon', 'archy-rnodeconf', 'archy-esptool',
             'nostr-rs-relay', 'fips.deb', 'tailscale.deb', 'web-ui.tar'}
 SHA = re.compile(r'[0-9a-f]{64}')
 REF = re.compile(r'[0-9a-f]{40}')
@@ -56,6 +61,7 @@ def validate(manifest, repo, source_ref, architecture):
         if path.is_symlink() or not path.is_file() or digest(path) != entry['sha256']:
             raise ValueError('artifact hash mismatch or unsafe file: ' + name)
         verified[name] = path
+    image_verifier_inputs.validate(verified['cosign'], repo/'image-recipe/configs/cosign.pub', architecture)
     return data, verified
 
 def unpack_web(archive, dest):

@@ -227,6 +227,8 @@ cp "$SCRIPT_DIR/../../scripts/secure_boot.py" "$WORK_DIR/secure_boot.py"
 cp "$SCRIPT_DIR/../../scripts/uat_kernel.py" "$WORK_DIR/uat_kernel.py"
 cp "$SCRIPT_DIR/../configs/build-snapshot-sources.sh" "$WORK_DIR/build-snapshot-sources.sh"
 cp "$INPUT_STAGE/artifacts/fips.deb" "$INPUT_STAGE/artifacts/tailscale.deb" "$WORK_DIR/"
+cp "$INPUT_STAGE/artifacts/cosign" "$WORK_DIR/cosign"
+cp "$SCRIPT_DIR/../configs/cosign.pub" "$WORK_DIR/cosign.pub"
 
 if [ -n "$UAT_KERNEL" ]; then cp "$UAT_KERNEL" "$WORK_DIR/uat-kernel.json"; else : > "$WORK_DIR/uat-kernel.json"; fi
 mkdir -p "$OUTPUT_DIR"
@@ -419,6 +421,9 @@ RUN find /usr/share/doc -depth -type f ! -name copyright -delete 2>/dev/null || 
     find /usr/share/locale -maxdepth 1 -mindepth 1 ! -name 'en_US' ! -name 'locale.alias' -exec rm -rf {} + 2>/dev/null || true
 
 # Exact reviewed package artifacts; dependencies resolve only from build snapshots.
+COPY cosign /usr/local/bin/cosign
+COPY cosign.pub /etc/archipelago/cosign.pub
+RUN chmod 0755 /usr/local/bin/cosign && chmod 0644 /etc/archipelago/cosign.pub
 COPY tailscale.deb fips.deb /tmp/
 RUN apt-get update && apt-get install -y --no-install-recommends /tmp/tailscale.deb /tmp/fips.deb && \
     apt-get clean && rm -rf /var/lib/apt/lists/* /tmp/tailscale.deb /tmp/fips.deb
