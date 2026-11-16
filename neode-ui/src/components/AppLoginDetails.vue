@@ -1,13 +1,13 @@
 <template>
   <section v-if="eligible" :class="toolbar ? 'shrink-0 z-30' : compact ? 'shrink-0 border-b border-white/10 px-3 py-2' : 'glass-card p-6'">
     <div v-if="!initiallyOpen" class="flex items-center justify-between gap-3">
-      <button v-if="!open" type="button" class="glass-button px-3 py-2 text-sm" @click="reveal">{{ toolbar ? 'Login details' : 'Show login details' }}</button>
-      <template v-else>
-        <span v-if="!toolbar" class="text-sm font-medium text-white/80">Login details</span>
-        <button type="button" class="glass-button px-3 py-2 text-sm" @click="hide">Hide login details</button>
-      </template>
+      <span v-if="open && !toolbar" class="text-sm font-medium text-white/80">Login details</span>
+      <button type="button" class="glass-button inline-flex items-center justify-center px-3 py-2 text-sm" :class="toolbar ? 'min-h-11 min-w-11 md:min-h-0 md:min-w-0' : ''" :aria-label="open ? 'Hide login details' : toolbar ? 'Login details' : 'Show login details'" :aria-expanded="open" @click="open ? hide() : reveal()">
+        <svg v-if="toolbar" class="h-6 w-6 md:hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="8" r="3" /><path d="M5 21v-2a7 7 0 0 1 14 0v2" stroke-linecap="round" /></svg>
+        <span :class="toolbar ? 'sr-only md:not-sr-only' : ''">{{ open ? 'Hide login details' : toolbar ? 'Login details' : 'Show login details' }}</span>
+      </button>
     </div>
-    <div v-if="open" :class="toolbar ? 'absolute right-3 top-full mt-2 w-[calc(100%-1.5rem)] max-w-lg rounded-xl border border-white/20 bg-[#171521] p-4 pt-12 shadow-2xl' : initiallyOpen ? 'relative' : 'relative mt-3 pt-10'" aria-live="polite">
+    <div v-if="open" :class="toolbar ? ['absolute right-3 w-[calc(100%-1.5rem)] max-w-lg max-h-[calc(100dvh-120px)] overflow-y-auto rounded-xl border border-white/20 bg-[#171521] p-4 pt-12 shadow-2xl', placement === 'above' ? 'bottom-full mb-2' : 'top-full mt-2'] : initiallyOpen ? 'relative' : 'relative mt-3 pt-10'" aria-live="polite">
       <button v-if="!initiallyOpen" type="button" aria-label="Close login details" class="absolute right-2 top-2 flex h-9 w-9 items-center justify-center rounded-lg text-white/70 hover:bg-white/10" @click="hide">
         <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" stroke-linecap="round" /></svg>
       </button>
@@ -42,7 +42,7 @@ import { fetchPackageCredentials } from '@/api/packageCredentials'
 import { useAuthStore } from '@/stores/auth'
 import type { AppCredential } from '@/types/api'
 
-const props = defineProps<{ appId: string; compact?: boolean; toolbar?: boolean; initiallyOpen?: boolean }>()
+const props = defineProps<{ appId: string; compact?: boolean; toolbar?: boolean; initiallyOpen?: boolean; placement?: 'above' | 'below' }>()
 const emit = defineEmits<{ empty: [] }>()
 const auth = useAuthStore()
 const eligible = computed(() => hasAppCredentialDetails(props.appId, props.toolbar))
