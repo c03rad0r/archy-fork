@@ -65,7 +65,7 @@ kernel.hardlockup_panic = 1
 const KEEP_DUMPS: usize = 2;
 
 /// Entry point, spawned from main.rs at startup like the other ensure_* heals.
-pub async fn ensure_host_fixups() {
+pub async fn ensure_host_fixups(data_dir: &std::path::Path) {
     // Dev-box guard (same rationale as bootstrap::run): on contributor
     // machines /home/archipelago/archy is a symlink into a git checkout and
     // the host is the contributor's own OS — never touch it.
@@ -84,16 +84,24 @@ pub async fn ensure_host_fixups() {
         return;
     }
 
-    if let Err(e) = run_host_fixups().await {
+    if let Err(e) = run_host_fixups(data_dir).await {
         warn!("host fixups failed (non-fatal): {:#}", e);
     }
 }
 
-async fn run_host_fixups() -> Result<()> {
+async fn run_host_fixups(data_dir: &std::path::Path) -> Result<()> {
     anyhow::ensure!(
         !crate::host_access::installed(),
         "protected OS package, kernel and service fixups belong to externally admitted deployment"
     );
+    // The signed, exact FIPS package is the release handoff. Run it before
+    // unrelated host packages so a slow APT mirror cannot defer its attempt.
+    match crate::fips::release_update::ensure(data_dir).await {
+        Ok(true) => info!("host fixups: qualified FIPS package 0.5.3 applied"),
+        Ok(false) => debug!("host fixups: FIPS package already current"),
+        Err(e) => warn!("host fixups: FIPS package handoff needs attention: {:#}", e),
+    }
+
     // 1. Packages — install only what's missing; a locked/offline apt must
     //    never block anything downstream (steps below degrade to no-ops).
     match ensure_packages().await {
