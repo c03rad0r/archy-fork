@@ -85,7 +85,8 @@ app:
       description: Public read and seller-restricted publish over Nostr WebSocket.
       type: api
       port: 18181
-      protocol: ws
+      # WebSocket connections upgrade the HTTP transport on this endpoint.
+      protocol: http
       path: /
 
   metadata:
