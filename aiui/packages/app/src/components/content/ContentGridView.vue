@@ -149,7 +149,10 @@ const searchingWeb = ref(false)
 const webSearchError = ref('')
 const panelState = useContentPanel()
 const showWebAlternative = computed(() => archyBridge.isInArchy() && !!props.panelQuery &&
-  ((props.activeTab === 'film' && props.panelFilms.length === 0) ||
+  ((props.activeTab === 'prompt' && (/\b(film|films|movie|movies|song|songs|music|podcast|podcasts|image|images|photo|photos)\b/i.test(props.panelQuery) ||
+    (/\b(app|apps|app store)\b/i.test(props.panelQuery) && /\b(no|none|unavailable|not available|couldn.t find)\b/i.test(props.panelResponseText ?? ''))) &&
+    !props.panelFilms.length && !props.panelSongs.length && !props.panelPodcasts.length && !props.panelImages.length && !props.panelApps.length) ||
+   (props.activeTab === 'film' && props.panelFilms.length === 0) ||
    (props.activeTab === 'song' && props.panelSongs.length === 0) ||
    (props.activeTab === 'podcast' && props.panelPodcasts.length === 0) ||
    (props.activeTab === 'image' && props.panelImages.length === 0) ||
@@ -176,6 +179,8 @@ async function searchWebInstead() {
     if (turnId && chat.activeConversationId) chat.setMessageWebResults(chat.activeConversationId, turnId, results)
     panelState.availableTabs.value = [...new Set([...panelState.availableTabs.value, 'news' as const])]
     panelState.setActiveTab('news')
+    panelState.panelOpen.value = true
+    panelState.panelTitle.value = `Web results for “${query}”`
     if (results.length === 0) webSearchError.value = 'No web results found.'
   } catch (error) {
     webSearchError.value = error instanceof Error ? error.message : 'Search unavailable'

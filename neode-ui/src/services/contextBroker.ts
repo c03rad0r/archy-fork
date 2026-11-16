@@ -817,7 +817,7 @@ export class ContextBroker {
         id,
         success: true,
         data: results,
-      } as ArchyActionResponse & { data: unknown })
+      } satisfies ArchyActionResponse)
     } catch (err) {
       this.postToIframe({
         type: 'action:response',

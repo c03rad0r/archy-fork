@@ -1,5 +1,13 @@
 # AIUI next-build working checkpoint
 
+## Resume 2026-11-15
+
+The account handoff has ended and work resumed in this isolated checkout.
+The concise review/UAT guide is `docs/aiui-next-build-review.md`. The
+chronological notes below remain as the audit trail for earlier failures and
+decisions. Current verification and ngit PR disposition will be recorded in
+the review guide and PR; no merge or release action is authorized here.
+
 ## Handoff 2026-11-15 (user requested account switch)
 
 This is an intentional pause, **not completion**. The independent checkout and

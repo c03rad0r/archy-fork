@@ -57,7 +57,7 @@ interface ThemeInfo {
 type PermissionsCallback = (categories: AIContextCategory[]) => void
 type ThemeCallback = (theme: ThemeInfo) => void
 
-export interface AIProviderSelection { provider: 'auto' | 'local' | 'claude' | 'openai' | 'routstr'; model: string }
+export interface AIProviderSelection { provider: 'auto' | 'local' | 'claude' | 'openai' | 'routstr'; model: string; configured?: ('claude' | 'openai' | 'local')[] }
 const providerCallbacks = new Set<(selection: AIProviderSelection) => void>()
 let currentProvider: AIProviderSelection | null = null
 
@@ -100,7 +100,11 @@ function handleResponse(msg: NativeResponse) {
   switch (msg.type) {
     case 'ai:provider-configured': {
       if (!['auto', 'local', 'claude', 'openai', 'routstr'].includes(msg.provider)) break
-      const selection = { provider: msg.provider as AIProviderSelection['provider'], model: typeof msg.model === 'string' ? msg.model : '' }
+      const configured = Array.isArray(msg.configured)
+        ? msg.configured.filter((p): p is 'claude' | 'openai' | 'local' => p === 'claude' || p === 'openai' || p === 'local')
+        : undefined
+      const selection: AIProviderSelection = { provider: msg.provider as AIProviderSelection['provider'], model: typeof msg.model === 'string' ? msg.model : '' }
+      if (configured) selection.configured = configured
       currentProvider = selection
       for (const callback of providerCallbacks) callback(selection)
       break
@@ -118,7 +122,7 @@ function handleResponse(msg: NativeResponse) {
       const pending = pendingRequests.get(msg.id)
       if (pending) {
         pendingRequests.delete(msg.id)
-        pending.resolve({ success: msg.success, error: msg.error })
+        pending.resolve({ success: msg.success, error: msg.error, data: msg.data })
       }
       break
     }

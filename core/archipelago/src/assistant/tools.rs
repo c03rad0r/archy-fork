@@ -331,6 +331,61 @@ pub fn app_catalog_tool() -> ToolDef {
     }
 }
 
+// Match the dashboard App Store's serviceNames.isStoreListedApp filter. The
+// signed catalog contains infrastructure manifests for installation too, but
+// those must not be presented as standalone apps to the assistant.
+fn is_store_listed_app(id: &str) -> bool {
+    if id.starts_with("archy-")
+        || id.starts_with("indeedhub-build_")
+        || id.ends_with("_db")
+        || [
+            "-db",
+            "-postgres",
+            "-postgresql",
+            "-redis",
+            "-valkey",
+            "-mariadb",
+            "-mysql",
+            "-cache",
+        ]
+        .iter()
+        .any(|suffix| id.ends_with(suffix))
+    {
+        return false;
+    }
+    !matches!(
+        id,
+        "dwn"
+            | "fedimint-clientd"
+            | "nostr-rs-relay"
+            | "meshtastic"
+            | "immich_postgres"
+            | "immich_redis"
+            | "mysql-mempool"
+            | "mempool-api"
+            | "bitcoin-ui"
+            | "lnd-ui"
+            | "electrs-ui"
+            | "cuprate-ui"
+            | "netbird-dashboard"
+            | "netbird-server"
+            | "indeedhub-api"
+            | "indeedhub-ffmpeg"
+            | "indeedhub-relay"
+            | "pine-whisper"
+            | "pine-piper"
+            | "pine-openwakeword"
+            | "podsteadr-blossom"
+            | "podsteadr-mediamtx"
+            | "aiui"
+            | "fips-ui"
+            | "strfry"
+            | "web5-dwn"
+            | "router"
+            | "core-lightning"
+    )
+}
+
 /// `app_logs` — category `Apps`, read-only. Recent log lines for one app.
 pub fn app_logs_tool() -> ToolDef {
     ToolDef {
@@ -852,6 +907,7 @@ pub async fn dispatch(
         "app_catalog" => {
             let items: Vec<Value> = crate::container::app_catalog::catalog_manifest_values()
                 .into_iter()
+                .filter(|(id, _)| is_store_listed_app(id))
                 .map(|(id, manifest)| json!({
                     "id": id,
                     "name": manifest.pointer("/app/name").and_then(Value::as_str).unwrap_or(&id),
@@ -1120,6 +1176,25 @@ mod tests {
     use crate::assistant::loop_::{execute_tool, run_loop, MAX_TURNS};
     use crate::assistant::{CallerScope, ToolExecCtx};
     use std::sync::Arc;
+
+    #[test]
+    fn app_catalog_lists_store_apps_without_node_components() {
+        for id in ["mempool", "indeedhub", "podsteadr", "cuprate"] {
+            assert!(is_store_listed_app(id), "{id} should be listed");
+        }
+        for id in [
+            "aiui",
+            "mempool-api",
+            "indeedhub-redis",
+            "archy-lnd-ui",
+            "pine-piper",
+            "web5-dwn",
+        ] {
+            assert!(!is_store_listed_app(id), "{id} is a component");
+        }
+        assert_eq!(app_catalog_tool().category, PermissionCategory::Apps);
+        assert!(app_catalog_tool().validate(&json!({})).is_ok());
+    }
 
     /// A minimal but real `RpcHandler` for tests, matching
     /// `loop_::tests::test_rpc_handler` — a fresh temp `data_dir`, no
@@ -1510,8 +1585,8 @@ mod tests {
         let all = reg.all();
         assert_eq!(
             all.len(),
-            15,
-            "expected exactly 15 hand-written tools in the curated registry"
+            16,
+            "expected exactly 16 hand-written tools in the curated registry"
         );
         let destructive_count = all.iter().filter(|t| t.destructive).count();
         assert_eq!(

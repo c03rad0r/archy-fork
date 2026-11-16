@@ -354,7 +354,8 @@ export function useContentPanel() {
     // match no extraction pattern (a plain markdown list of purchased
     // files) used to CLOSE the panel setArchyContent had just opened —
     // the probe showed surfaces=1 images=3 arriving and the user saw prose.
-    panelOpen.value = orderedTabs.length > 0
+    const nodeEmptyDiscovery = nodeOnly && /\b(film|films|movie|movies|song|songs|music|podcast|podcasts|image|images|photo|photos|app|apps|app store)\b/i.test(userQuery)
+    panelOpen.value = orderedTabs.length > 0 || nodeEmptyDiscovery
   }
 
   /**

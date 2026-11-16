@@ -105,6 +105,19 @@ describe('ContextBroker', () => {
     }, 'http://localhost:8100')
   })
 
+  it('refuses web search before contacting SearXNG when Search is off', async () => {
+    useAIPermissionsStore().disableAll()
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+    await (broker as unknown as { handleSearchAction(id: string, query: string): Promise<void> })
+      .handleSearchAction('search-denied', 'private query')
+    expect(fetchSpy).not.toHaveBeenCalled()
+    expect(mockPostMessage).toHaveBeenCalledWith({
+      type: 'action:response', id: 'search-denied', success: false,
+      error: 'Web Search permission is off in AI Data Access',
+    }, 'http://localhost:8100')
+    fetchSpy.mockRestore()
+  })
+
   it('creates with correct allowed origin', () => {
     expect(broker).toBeDefined()
   })

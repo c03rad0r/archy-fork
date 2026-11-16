@@ -77,7 +77,6 @@ const pendingProfiles = new Set<string>()
 
 let relays: RelayState[] = []
 let subscriptionId: string | null = null
-let profileSubId: string | null = null
 let initialized = false
 
 function generateSubId(): string {

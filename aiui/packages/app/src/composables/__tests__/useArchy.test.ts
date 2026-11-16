@@ -1,17 +1,14 @@
 /**
  * 13-11: requestArchyLibrary (sibling of 13-06's requestArchyContent) and
- * the init-time auto-trigger that fires both over the real bridge — the
- * GAP-FOUND fix. 13-06 built requestArchyContent/content:request/
- * content:push and unit-tested all of it, but nothing in the live UI ever
- * called it (see 13-06-SUMMARY.md's Known Limitations); this pins that the
- * fetch now fires from a real init-time event, not merely from a direct
- * unit-test call.
+ * request-scoped content loading over the real bridge. Permission hydration
+ * may fetch context, but it must not paint every node media item before a
+ * prompt selects a content scope.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 type PostedMessage = { type: string; kind?: string; scope?: string; [key: string]: unknown }
 
-describe('useArchy: requestArchyLibrary + init-time auto-trigger (13-11)', () => {
+describe('useArchy: request-scoped native content', () => {
   let originalParent: Window
 
   beforeEach(() => {
@@ -49,7 +46,7 @@ describe('useArchy: requestArchyLibrary + init-time auto-trigger (13-11)', () =>
     archy.destroy()
   })
 
-  it('hydrates content after known permissions, without duplicate fetches for the same grants', async () => {
+  it('does not fetch unrelated content after grants hydrate or repeat', async () => {
     const { useArchy } = await import('@aiui/app/composables/useArchy')
     const archy = useArchy()
 
@@ -65,8 +62,7 @@ describe('useArchy: requestArchyLibrary + init-time auto-trigger (13-11)', () =>
       .map(([msg]) => msg as PostedMessage)
       .filter((msg) => msg.type === 'content:request')
 
-    expect(contentRequests.some((msg) => msg.kind === 'all')).toBe(true)
-    expect(contentRequests.some((msg) => msg.kind === 'library')).toBe(true)
+    expect(contentRequests).toEqual([])
     const count = postMessage.mock.calls.length
     permissionMessage()
     expect(postMessage.mock.calls.length).toBe(count)
@@ -87,8 +83,7 @@ describe('useArchy: requestArchyLibrary + init-time auto-trigger (13-11)', () =>
     const request = calls.map(([message]) => message).find(message => message.type === 'context:request' && message.category === 'wallet')
     expect(request).toBeDefined()
     window.dispatchEvent(new MessageEvent('message', { source: window.parent, origin: window.location.origin, data: { type: 'context:response', id: request.id, permitted: true, data: { balance_sats: 12345 } } }))
-    await Promise.resolve()
-    expect(archy.walletInfo.value.balance_sats).toBe(12345)
+    await vi.waitFor(() => expect(archy.walletInfo.value.balance_sats).toBe(12345))
     archy.destroy()
     expect(archy.walletInfo.value).toEqual({})
     expect(archy.permissions.value).toEqual([])

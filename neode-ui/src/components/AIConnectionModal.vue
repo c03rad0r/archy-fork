@@ -55,7 +55,7 @@ interface ProviderStatus {
   routstr_remaining_sats: number
 }
 const props = defineProps<{ show: boolean }>()
-const emit = defineEmits<{ close: []; configured: [provider: Choice | 'auto' | 'local', model?: string] }>()
+const emit = defineEmits<{ close: []; configured: [provider: Choice | 'auto' | 'local', model?: string, available?: ('claude' | 'openai' | 'local')[]] }>()
 const choices: { id: Choice; label: string }[] = [{ id: 'routstr', label: 'Routstr · sats' }, { id: 'claude', label: 'Claude API' }, { id: 'openai', label: 'OpenAI API' }]
 const visibleChoices = computed(() => choices.filter(choice => choice.id === 'routstr' || (choice.id === 'claude' ? status.value?.claude_configured : status.value?.openai_configured)))
 // Keep one browser Back entry while switching between connection, funding and scan.
@@ -72,6 +72,13 @@ const saving = ref(false)
 const funding = ref(false)
 const scanning = ref(false)
 const configured = computed(() => mode.value === 'claude' ? status.value?.claude_configured : status.value?.openai_configured)
+function availableProviders(): ('claude' | 'openai' | 'local')[] {
+  const result: ('claude' | 'openai' | 'local')[] = []
+  if (status.value?.claude_configured) result.push('claude')
+  if (status.value?.openai_configured) result.push('openai')
+  if (status.value?.local_ready === true) result.push('local')
+  return result
+}
 let refreshPromise: Promise<ProviderStatus | null> | null = null
 async function refresh(): Promise<ProviderStatus | null> {
   if (refreshPromise) return refreshPromise
@@ -130,7 +137,7 @@ async function save() {
       if (status.value) status.value[provider === 'claude' ? 'claude_configured' : 'openai_configured'] = true
     } else if (!configured.value) return
     await rpcClient.call({ method: 'system.settings.set', params: { key: 'ai_provider', value: JSON.stringify({ provider, openai_model: model.value.trim(), routstr_peer: status.value?.settings.routstr_peer ?? '' }) } })
-    emit('configured', provider, provider === 'openai' ? model.value.trim() : undefined); close()
+    emit('configured', provider, provider === 'openai' ? model.value.trim() : undefined, availableProviders()); close()
   } catch { error.value = 'Could not save the connection. Check the key and model, then retry.' }
   finally { saving.value = false }
 }
@@ -138,7 +145,7 @@ async function useLocal() {
   error.value = ''
   try {
     await rpcClient.call({ method: 'system.settings.set', params: { key: 'ai_provider', value: JSON.stringify({ provider: 'local', openai_model: model.value, routstr_peer: status.value?.settings.routstr_peer ?? '' }) } })
-    emit('configured', 'local'); close()
+    emit('configured', 'local', undefined, availableProviders()); close()
   } catch { error.value = 'Could not select local AI. Try again.' }
 }
 async function continueRoutstr() {
@@ -149,12 +156,12 @@ async function continueRoutstr() {
   if (currentBalance <= 0) { error.value = 'Add ecash to this node before using Routstr.'; return }
   try {
     await rpcClient.call({ method: 'system.settings.set', params: { key: 'ai_provider', value: JSON.stringify({ provider: 'routstr', openai_model: model.value, routstr_peer: state.settings.routstr_peer ?? '' }) } })
-    emit('configured', 'routstr'); close()
+    emit('configured', 'routstr', undefined, availableProviders()); close()
   } catch { error.value = 'Could not select Routstr. Try again.' }
 }
 async function finishScan() { scanning.value = false; await refreshBalance() }
 async function finishFunding() { funding.value = false; await refreshBalance() }
 watch(() => props.show, open => { if (open) { error.value = ''; void refresh(); if (mode.value === 'routstr') void refreshBalance() } else { key.value = ''; replacingKey.value = false; funding.value = false; scanning.value = false } })
-async function syncSelection() { const state = await refresh(); if (state) emit('configured', state.settings.provider, state.settings.provider === 'openai' ? state.settings.openai_model : undefined) }
+async function syncSelection() { const state = await refresh(); if (state) emit('configured', state.settings.provider, state.settings.provider === 'openai' ? state.settings.openai_model : undefined, availableProviders()) }
 defineExpose({ checkNeeded, syncSelection, showRoutstr: () => choose('routstr') })
 </script>

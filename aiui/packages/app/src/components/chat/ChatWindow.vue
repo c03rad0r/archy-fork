@@ -491,12 +491,6 @@ async function handleSend(text: string, images: ImageAttachment[] = []) {
 function handlePromptSelect(_userMsg: Message, assistantMsg: Message | null) {
   clearTurnContent(assistantMsg?.id)
   if (assistantMsg?.nodeContent) setArchyContent(assistantMsg.nodeContent)
-  if (assistantMsg?.webResults?.length) {
-    const panel = useContentPanel()
-    panel.panelWebResults.value = assistantMsg.webResults
-    if (!panel.availableTabs.value.includes('news')) panel.availableTabs.value = [...panel.availableTabs.value, 'news']
-    panel.setActiveTab('news')
-  }
   const userText = _userMsg.content?.trim().toLowerCase() ?? ''
   if (userText === '/code') {
     codeContext.enterCodeMode()
@@ -512,6 +506,13 @@ function handlePromptSelect(_userMsg: Message, assistantMsg: Message | null) {
     updatePanelFromText(assistantMsg.content, _userMsg.content, assistantMsg.webResults ?? [])
   } else {
     panelOpen.value = true
+  }
+  if (assistantMsg?.webResults?.length) {
+    const panel = useContentPanel()
+    panel.panelWebResults.value = assistantMsg.webResults
+    if (!panel.availableTabs.value.includes('news')) panel.availableTabs.value = [...panel.availableTabs.value, 'news']
+    panel.setActiveTab('news')
+    panel.panelTitle.value = `Web results for “${_userMsg.content}”`
   }
   emit('showContent')
 }

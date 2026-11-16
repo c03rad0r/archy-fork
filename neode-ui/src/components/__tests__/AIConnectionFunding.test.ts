@@ -29,7 +29,7 @@ describe('AI setup funding refresh', () => {
     expect(w.emitted('configured')).toBeUndefined()
     await button(w, 'Use Routstr').trigger('click'); await flushPromises()
     expect(writes().map(r => r.params)).toEqual([{ key: 'ai_provider', value: JSON.stringify({ provider: 'routstr', openai_model: '', routstr_peer: '' }) }])
-    expect(w.emitted('configured')).toEqual([['routstr']])
+    expect(w.emitted('configured')).toEqual([['routstr', undefined, []]])
     expect(vi.mocked(rpcClient.call).mock.calls.every(([r]) => ['system.settings.get', 'wallet.ecash-balance', 'system.settings.set'].includes(r.method))).toBe(true)
   })
   it('does not mislabel an unavailable provider status as a missing allowance', async () => {
