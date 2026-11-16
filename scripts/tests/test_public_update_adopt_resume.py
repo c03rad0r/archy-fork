@@ -11,6 +11,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_public_update_adopt import LegacyAdoption
+from elf_fixture import elf_fixture
 
 
 class ResumeAdoption(LegacyAdoption):
@@ -102,7 +103,7 @@ class ResumeAdoption(LegacyAdoption):
         self.ns['public_download'] = missing_old
         with self.assertRaises(Exception): self.adopt()
         self.assertTrue(self.ns['LEGACY_MARKER'].exists())
-        self.assertEqual(self.ns['BINARY'].read_bytes(), b'new binary')
+        self.assertEqual(self.ns['BINARY'].read_bytes(), elf_fixture() + b'new binary')
 
     def test_old_frontend_digest_mismatch_never_uses_fallback(self):
         old_url = self.frontend_url('1.9.1-alpha')
@@ -155,7 +156,7 @@ class ResumeAdoption(LegacyAdoption):
     def test_authenticated_compressed_archive_needs_extracted_space_before_writes(self):
         # The manifest fixture authenticates the new archive, whose expanded
         # member is much larger than its compressed download.
-        self.install_release('2.0.4-alpha', b'new binary', {
+        self.install_release('2.0.4-alpha', elf_fixture() + b'new binary', {
             'index.html': b'new UI',
             'archipelago-runtime/RELEASE-PAYLOAD.json': b'{}',
             'zero-filled.bin': b'\0' * (8 * 1024 * 1024),
@@ -173,7 +174,7 @@ class ResumeAdoption(LegacyAdoption):
                 self.adopt()
         self.assertEqual(calls, [], 'space check must precede old and new extraction')
         self.assertTrue(self.ns['LEGACY_MARKER'].exists())
-        self.assertEqual(self.ns['BINARY'].read_bytes(), b'new binary')
+        self.assertEqual(self.ns['BINARY'].read_bytes(), elf_fixture() + b'new binary')
 
     def test_partial_discard_records_one_bounded_private_metadata_file(self):
         self.simulate_root_owned_incomplete_file()

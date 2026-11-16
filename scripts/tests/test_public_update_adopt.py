@@ -9,6 +9,7 @@ import shutil
 import tarfile
 import tempfile
 import unittest
+from elf_fixture import elf_fixture
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 
@@ -59,10 +60,10 @@ class LegacyAdoption(unittest.TestCase):
         self.ns['schedule_transaction'] = lambda tx, state, bundle: dict(state, transaction_path=str(tx))
         self.marker = {'previous_version': '1.9.1-alpha', 'new_version': '2.0.4-alpha'}
         self.ns['LEGACY_MARKER'].write_text(json.dumps(self.marker))
-        self.install_release('1.9.1-alpha', b'old binary', {'index.html': b'old UI', 'aiui/extra.html': b'accepted UI extra'})
-        self.install_release('2.0.4-alpha', b'new binary', {'index.html': b'new UI', 'archipelago-runtime/RELEASE-PAYLOAD.json': b'{}'})
-        self.ns['LEGACY_BINARY'].write_bytes(b'old binary')
-        self.ns['BINARY'].write_bytes(b'new binary')
+        self.install_release('1.9.1-alpha', elf_fixture() + b'old binary', {'index.html': b'old UI', 'aiui/extra.html': b'accepted UI extra'})
+        self.install_release('2.0.4-alpha', elf_fixture() + b'new binary', {'index.html': b'new UI', 'archipelago-runtime/RELEASE-PAYLOAD.json': b'{}'})
+        self.ns['LEGACY_BINARY'].write_bytes(elf_fixture() + b'old binary')
+        self.ns['BINARY'].write_bytes(elf_fixture() + b'new binary')
         for version, destination in [('1.9.1-alpha', self.ns['LEGACY_FRONTEND']), ('2.0.4-alpha', self.ns['FRONTEND'])]:
             archive = self.root / (version + '.tar.gz'); archive.write_bytes(self.bytes[self.frontend_url(version)])
             self.ns['extract'](archive, destination, version != '1.9.1-alpha')
@@ -101,7 +102,7 @@ class LegacyAdoption(unittest.TestCase):
         state = self.adopt()
         self.assertTrue(state['adoption'] and state['runtime_requested'])
         tx = Path(state['transaction_path'])
-        self.assertEqual((tx / 'old-binary').read_bytes(), b'old binary')
+        self.assertEqual((tx / 'old-binary').read_bytes(), elf_fixture() + b'old binary')
         self.assertEqual((tx / 'new-frontend/aiui/extra.html').read_bytes(), b'accepted UI extra')
         self.assertEqual(self.ns['pair_identity'](self.ns['BINARY'], self.ns['FRONTEND']), state['initial'])
         self.assertEqual(len(self.downloads), 5)
@@ -109,7 +110,7 @@ class LegacyAdoption(unittest.TestCase):
     def test_rejects_unauthenticated_old_binary_before_scheduling(self):
         self.ns['LEGACY_BINARY'].write_bytes(b'evil binary')
         with self.assertRaisesRegex(ValueError, 'untrusted historical backend'): self.adopt()
-        self.assertEqual(self.ns['BINARY'].read_bytes(), b'new binary')
+        self.assertEqual(self.ns['BINARY'].read_bytes(), elf_fixture() + b'new binary')
 
     def test_rejects_unsigned_runtime_changes_in_old_frontend(self):
         path = self.ns['LEGACY_FRONTEND'] / 'index.html'; path.chmod(0o644); path.write_bytes(b'foreign mutation')
@@ -121,7 +122,7 @@ class LegacyAdoption(unittest.TestCase):
         # historical ISO could install the qualified UI dist directly.
         self.marker['previous_version'] = old_version
         self.ns['LEGACY_MARKER'].write_text(json.dumps(self.marker))
-        self.install_release(old_version, b'old binary', {
+        self.install_release(old_version, elf_fixture() + b'old binary', {
             'index.html': b'old UI', 'aiui/extra.html': b'accepted UI extra',
             'archipelago-runtime/apps/fixture/manifest.yml': b'signed app',
             'archipelago-runtime/scripts/fixture.sh': b'signed script',
@@ -273,12 +274,12 @@ class LegacyAdoption(unittest.TestCase):
         self.assertNotIn('1.9.2-alpha', allowed)
 
     def test_rejects_modified_incoming_pair(self):
-        self.ns['BINARY'].write_bytes(b'foreign current binary')
+        self.ns['BINARY'].write_bytes(elf_fixture() + b'foreign current binary')
         with self.assertRaisesRegex(ValueError, 'exact signed incoming pair'): self.adopt()
 
     def routing_fixture(self, retained):
         relative = 'archipelago-runtime/image-recipe/configs/nginx-archipelago.conf'
-        self.install_release('1.9.1-alpha', b'old binary', {
+        self.install_release('1.9.1-alpha', elf_fixture() + b'old binary', {
             'index.html': b'old UI', 'aiui/extra.html': b'accepted UI extra',
             relative: b'signed original routing\n'})
         path = self.ns['LEGACY_FRONTEND'] / relative
