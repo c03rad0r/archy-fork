@@ -958,7 +958,12 @@ echo "   [container] Installing live-boot for squashfs root support..."
 cp /etc/resolv.conf /installer/etc/resolv.conf 2>/dev/null || true
 mount --bind /proc /installer/proc
 mount --bind /sys /installer/sys
-mount --bind /dev /installer/dev
+# Rootless Podman bind-mounts devices beneath /dev. A nonrecursive bind
+# exposes empty placeholders instead, breaking sandboxed package downloads.
+mount --rbind /dev /installer/dev
+mount --make-rslave /installer/dev
+test -c /installer/dev/null && test -c /installer/dev/urandom
+chroot /installer /usr/sbin/runuser -u _apt -- /bin/sh -ec 'test -r /dev/urandom; test -w /dev/null'
 # Same v6-blackhole discipline inside the chroot (its apt reads the
 # chroot's own config, not the container's).
 sh /output/build-snapshot-sources.sh /installer
@@ -977,7 +982,7 @@ cp /output/secure_boot.py /installer/usr/local/lib/archipelago/secure_boot.py
 chroot /installer python3 /usr/local/lib/archipelago/secure_boot.py record --architecture "$DEB_ARCH"
 chroot /installer python3 /usr/local/lib/archipelago/kernel-security.py --installed --record-provenance
 chroot /installer apt-get clean
-umount /installer/dev 2>/dev/null || true
+umount -R /installer/dev
 umount /installer/sys 2>/dev/null || true
 umount /installer/proc 2>/dev/null || true
 
@@ -1134,7 +1139,12 @@ cp /installer/boot/vmlinuz-$KVER /output/vmlinuz
 # Mount virtual filesystems for proper initramfs generation
 mount --bind /proc /installer/proc
 mount --bind /sys /installer/sys
-mount --bind /dev /installer/dev
+# Rootless Podman bind-mounts devices beneath /dev. A nonrecursive bind
+# exposes empty placeholders instead, breaking sandboxed package downloads.
+mount --rbind /dev /installer/dev
+mount --make-rslave /installer/dev
+test -c /installer/dev/null && test -c /installer/dev/urandom
+chroot /installer /usr/sbin/runuser -u _apt -- /bin/sh -ec 'test -r /dev/urandom; test -w /dev/null'
 
 # Build initramfs with live-boot hooks + our custom hooks
 chroot /installer update-initramfs -c -k $KVER
@@ -1144,12 +1154,16 @@ if [ -s /output/uat-kernel.json ]; then
 fi
 
 # Cleanup mounts
-umount /installer/dev 2>/dev/null || true
+umount -R /installer/dev
 umount /installer/sys 2>/dev/null || true
 umount /installer/proc 2>/dev/null || true
 
 # Create squashfs
 echo "   [container] Creating installer squashfs..."
+if findmnt -rn -o TARGET | grep -q '^/installer/'; then
+    echo 'Unexpected nested mount remains before installer compression' >&2
+    exit 1
+fi
 mksquashfs /installer /output/filesystem.squashfs -comp xz -Xbcj x86 -noappend -quiet
 
 # Preserve the Debian shim -> signed GRUB -> signed kernel chain on the media.
