@@ -1185,7 +1185,9 @@ const staticDevApps = {
 }
 
 function mergePackageData(dockerApps) {
-  return { ...dockerApps, ...staticDevApps }
+  const packages = { ...dockerApps, ...staticDevApps }
+  if (process.env.MOCK_WALLET_SETUP === '1') for (const id of ['bitcoin', 'bitcoin-core', 'bitcoin-knots', 'lnd']) delete packages[id]
+  return packages
 }
 
 // Initialize package data from Docker on startup
@@ -2311,6 +2313,19 @@ app.post('/rpc/v1', async (req, res) => {
 
       case 'package.install': {
         const { id, url, dockerImage, version } = params
+        // Explicit wallet preview: never invoke a real container runtime.
+        if (process.env.MOCK_WALLET_SETUP === '1' && ['bitcoin-knots', 'bitcoin-core', 'lnd'].includes(id)) {
+          if (mockData['package-data'][id]) return res.json({ result: 'already-requested' })
+          const pkg = { id, title: id === 'lnd' ? 'LND' : id === 'bitcoin-core' ? 'Bitcoin Core' : 'Bitcoin Knots', state: 'installing', version: 'latest', manifest: { id, title: id } }
+          mockData['package-data'][id] = pkg
+          broadcastUpdate([{ op: 'add', path: `/package-data/${id}`, value: pkg }])
+          setTimeout(() => {
+            pkg.state = 'running'
+            if (id !== 'lnd') walletState.ibd_started_at = Date.now()
+            broadcastUpdate([{ op: 'replace', path: `/package-data/${id}`, value: pkg }])
+          }, 8000)
+          return res.json({ result: `mock-install-${id}` })
+        }
 
         installPackage(id, url, { dockerImage, version }).catch(err => {
           console.error(`[RPC] Installation failed:`, err.message)
@@ -4367,6 +4382,7 @@ app.post('/rpc/v1', async (req, res) => {
         // (The real backend returns { block_height, sync_progress } — a 0–1
         // fraction — which is what the frontend reads; the bitcoin-core-style
         // fields are kept for any legacy consumers.)
+        if (process.env.MOCK_WALLET_SETUP === '1' && !['bitcoin-knots', 'bitcoin-core'].some(id => mockData['package-data'][id]?.state === 'running')) return res.json({ error: { code: -32603, message: 'Bitcoin node is not running' } })
         if (!walletState.ibd_started_at) walletState.ibd_started_at = Date.now()
         const IBD_RAMP_MS = 90_000
         const elapsed = Date.now() - walletState.ibd_started_at
@@ -6407,7 +6423,7 @@ const stateContext = new AsyncLocalStorage()
 function makeSessionStore() {
   const md = structuredClone(SEED_MOCKDATA)
   // No real runtime in DEMO → package list is the curated static app set.
-  md['package-data'] = structuredClone(staticDevApps)
+  md['package-data'] = structuredClone(mergePackageData({}))
   return {
     mockData: md,
     publishingState: { schema: 1, version: 0, connections: [], projects: {} },
@@ -6824,7 +6840,7 @@ server.listen(PORT, process.env.MOCK_BACKEND_HOST || '0.0.0.0', async () => {
   
   // Periodically update package data from Docker (merge with static dev apps)
   // Only poll if container runtime is available (avoids log spam in demo/Docker deployments)
-  if (runtime.available) {
+  if (runtime.available && process.env.MOCK_WALLET_SETUP !== '1') {
     setInterval(async () => {
       const dockerApps = await getDockerContainers()
       mockData['package-data'] = mergePackageData(dockerApps)
