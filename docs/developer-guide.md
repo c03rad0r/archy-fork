@@ -61,7 +61,10 @@ node and physical surfaces.
 1. Start from a current canonical ngit ref in a clean branch or isolated
    worktree. Preserve dirty work in other checkouts.
 2. Change the smallest relevant source and contract. For app packages, follow
-   the [app developer guide](app-developer-guide.md), including launch,
+   the [app developer guide](app-developer-guide.md), especially the required
+   [app/OS independence rule](app-developer-guide.md#app-and-os-independence-required-integration-rule).
+   Use supported manifest capabilities; app-specific backend handlers and
+   frontend/registry allowlists are not the integration path. Include launch,
    credentials, signer and HTTP-node acceptance.
 3. Run focused checks appropriate to the change. Keep compile, unit,
    disposable integration, immutable artifact and installed-node evidence

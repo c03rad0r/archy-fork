@@ -1,6 +1,6 @@
 import { appHasMediaBridge, appHasVideoPip, appRequiresHostFrame, appLaunchPolicyLoaded, ensureAppLaunchPolicy, ensureNodeAppAvailable, nodeAppIsAvailable } from '@/views/discover/curatedApps'
 import { defineStore } from 'pinia'
-import { CREDENTIAL_INTERSTITIAL_APPS } from '@/views/apps/appCredentials'
+import { appNeedsCredentialPrompt } from '@/views/apps/appCredentials'
 import { ref, watch, onScopeDispose } from 'vue'
 import { recordAppLaunch } from '@/utils/appUsage'
 import { requestExternalOpen } from '@/api/remote-relay'
@@ -339,7 +339,7 @@ export const useAppLauncherStore = defineStore('appLauncher', () => {
       useToast().info(`${pkg.manifest?.title || appId} is still starting — try again in a moment`)
       return
     }
-    if (!IS_DEMO && CREDENTIAL_INTERSTITIAL_APPS.has(appId)) {
+    if (!IS_DEMO && appNeedsCredentialPrompt(appId)) {
       pendingCredentialLaunch = {appId, opts}
       credentialPrompt.value = {show:true, appId, title:`${pkg?.manifest?.title || appId} login`}
       return
@@ -393,7 +393,7 @@ export const useAppLauncherStore = defineStore('appLauncher', () => {
     // Details pages can request an explicit tab, and some apps always need
     // one. Keep their normal login interstitial without losing the exact URL
     // or the Continue click’s synchronous browser-opening gesture.
-    if (!IS_DEMO && !isMobileViewport() && resolvedId && CREDENTIAL_INTERSTITIAL_APPS.has(resolvedId)
+    if (!IS_DEMO && !isMobileViewport() && resolvedId && appNeedsCredentialPrompt(resolvedId)
       && (payload.openInNewTab || NEW_TAB_APP_IDS.has(resolvedId))) {
       openSession(resolvedId, { desktopExternalUrl: launchUrl })
       return

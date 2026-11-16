@@ -15,6 +15,104 @@ Follow the current catalog and release gates before claiming delivery. The
 older marketplace-publish design is a separate proposal, not a substitute for
 this packaging contract.
 
+## App and OS independence: required integration rule
+
+An app release must use the supported manifest contract. Adding an app, updating
+its image, moving it to another registry or changing its catalog presentation
+must not require a new app-specific backend handler, dashboard allowlist, image
+repository allowlist or custom OS image. Keep `app.id` stable across updates and
+registry moves; an image location is not the app's identity or secret authority.
+Existing hardcoded integrations are compatibility paths, not examples to copy.
+
+| Change | Where it belongs |
+| --- | --- |
+| Image version or registry location | Versioned image and reviewed signed catalog manifest |
+| Name, creator, version, icon or description | App manifest metadata and generated catalog surfaces |
+| Login/API-key card and optional launch prompt | `app.credentials` and the app's own `container.generated_secrets` |
+| Ports, storage, ownership, dependencies, readiness and launch mode | The corresponding supported manifest fields |
+| Supported signer/media integration | The documented bridge protocol and manifest capability declaration |
+| A genuinely missing host capability | A separately reviewed, reusable platform primitive and its OS release |
+
+Do not implement missing platform support by adding `if app_id == ...` branches,
+frontend app-ID lists, publisher/repository checks or host-shell installation
+steps. Describe the capability gap, propose a generic contract with permission
+boundaries and tests, and keep the dependent app release pending until its target
+nodes support it. Supporting a new host capability can require an OS update;
+subsequent apps using that capability must not each need another one.
+
+**Compatibility boundary:** generic credential admission and dashboard discovery
+are next-release work, not evidence that every deployed node already supports
+them. In particular, do not treat the frozen 2.1.25 release as qualified for the
+new credential behaviour. Record the OS versions/capabilities actually tested in
+the app's release notes and qualification evidence. Do not invent an unenforced
+minimum-OS manifest field or assume unknown fields work because parsing succeeds.
+Withhold incompatible catalog activation until a supported rollout is available;
+do not work around it with another app-specific OS patch.
+
+### Manifest-declared credentials
+
+Add these blocks under `app` alongside the rest of the manifest:
+
+```yaml
+container:
+  image: registry.example/myorg/my-app:1.0.0
+  generated_secrets:
+    - name: my-app-api-key
+      kind: hex32
+  secret_env:
+    - key: APP_API_KEY
+      secret_file: my-app-api-key
+credentials:
+  title: Connect My App
+  description: Enter this key in clients you control.
+  prompt_before_launch: false
+  items:
+    - label: API key
+      secret_file: my-app-api-key
+```
+
+Use `prompt_before_launch: true` for credentials the app asks for at login;
+leave it false for keys used in external clients. This declaration supplies the
+card and prompt eligibility without registering a new app ID in the dashboard.
+Secret filenames must have the app's `<app-id>-` prefix and belong to its own
+generated-secret set. Static `value` entries are only for non-secret text such
+as a username; catalog manifests are public, even if `sensitive: true` masks a
+field in the UI.
+
+The backend, not the catalog or browser, authorizes secret access through the
+existing dashboard consent flow and verified installed-runtime binding. A newer
+catalog card cannot grant itself another app's secret or a secret absent from
+the installed recipe. Preserve existing keys and operator settings through
+updates, recreation and registry moves. Keep service keys inside their owning
+app; sharing a public key with a dependency needs an explicit, qualified binding
+and startup contract. Never solve a dependency cycle by exporting private keys.
+See the [credential schema and boundaries](app-manifest-spec.md#credentials).
+
+### Submission gate: prove app-only changes stay app-only
+
+Before submitting an app or catalog update:
+
+- Identify the supported manifest fields and platform capabilities used. Explain
+  any core/dashboard change; an app-ID or image-repository special case fails
+  this rule and must be replaced with a reusable primitive.
+- On a supported, unchanged OS build, install a new app ID from a verified test
+  catalog and exercise its declared card, prompt and launch behaviour. Merely
+  editing a bundled manifest or passing source tests does not prove discovery.
+- Upgrade and recreate with nonempty data, then test an approved registry move
+  with the same app ID. Verify the image identity, credentials, operator settings
+  and data survive; a different or unapproved runtime must not gain secret access.
+- Test missing secrets, unauthorized requests and a declaration requesting an
+  unowned secret. Missing metadata must not expose a fallback password or mint a
+  new identity beside existing data.
+- Publish accurate human-readable versions and creator attribution. Credit the
+  upstream creator; use `<main creator> / Archipelago` for an Archipelago-modified
+  package. Do not substitute image digests for product versions or default all
+  third-party apps to “Archipelago.”
+- Record source, image and signed-catalog identities, supported OS versions and
+  remaining acceptance gates. Keep source/unit, disposable integration and
+  installed-node results distinct. Follow the lifecycle requirements below;
+  this rule does not waive review, signing or publication approval.
+
 ## App Manifest
 
 Every app needs a manifest at `apps/<app-id>/manifest.yml`. The root key is `app`; runtime, catalog, and integration fields live below that key.
@@ -36,6 +134,9 @@ app:
     entrypoint: ["sh", "-lc"]
     custom_args:
       - /app/start.sh
+    generated_secrets:
+      - name: my-app-password
+        kind: hex32
     secret_env:
       - key: APP_PASSWORD
         secret_file: my-app-password
@@ -805,16 +906,14 @@ verify its first launch from My Apps, app details, a browser tab and Companion:
 - Declare a real UI interface and stage the app icon in the web UI assets. Check
   the installing tile as well as the completed installation: a UI app belongs
   in My Apps and must not appear as an iconless service.
-- If the app needs a password or first-run token, provide the shared credential
-  interstitial **before** launch, with copy controls and setup instructions.
-  Generating a secret in the manifest does not register this screen. Implement
-  `package.credentials` in `core/archipelago/src/api/rpc/package/install.rs`
-  and register the app in `CREDENTIAL_INTERSTITIAL_APPS` in
-  `neode-ui/src/stores/appLauncher.ts`. Both changes require a platform update;
-  app-only sideloads cannot add this RPC integration. File Browser and DATUM
-  are examples. Read generated secrets from the node's configured data directory;
-  never put them in a manifest, static browser bundle, default-password fallback,
-  logs, screenshots, or test reports. Keep the RPC dashboard-authenticated.
+- If the app needs login credentials, declare `app.credentials` and set
+  `prompt_before_launch: true`; for an external-client API key, leave it false.
+  Follow the [manifest-declared credentials contract](#manifest-declared-credentials)
+  and its compatibility boundary. Do not add a custom `package.credentials`
+  branch or register the app in a frontend interstitial list. A dynamic first-run
+  token not expressible by the supported contract is a reusable capability gap,
+  not permission for an app-specific reader. Keep real secrets out of manifests,
+  browser bundles, default-password fallbacks, logs, screenshots and reports.
 - Explain initial configuration and client connection details. For DATUM this
   includes its administrator password, Bitcoin payout address, and the node's
   Stratum address on port 23334. App-to-app connections use container DNS

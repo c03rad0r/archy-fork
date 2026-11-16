@@ -250,6 +250,7 @@ fn csrf_exempt_method(method: &str) -> bool {
             | "server.echo"
             | "server.get-state"
             | "system.stats"
+            | "system.os-info"
             | "tor.status"
             | "tor.onion-addresses"
             | "bitcoin.relay-status"

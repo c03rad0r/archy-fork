@@ -36,6 +36,8 @@ spec = importlib.util.spec_from_file_location(
     'public_update_prepare', Path(__file__).resolve().parents[1] / 'public_update_prepare.py')
 prepare = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(prepare)
+# The quota inspector must not see the host's real transaction store.
+prepare.TRANSACTIONS = Path('/var/lib/archipelago/transaction-fixture')
 
 
 class RootPreparationTests(unittest.TestCase):

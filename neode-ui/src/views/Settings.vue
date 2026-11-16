@@ -23,6 +23,7 @@ import BackupSection from '@/views/settings/BackupSection.vue'
 import SshOverMeshCard from '@/views/settings/SshOverMeshCard.vue'
 import WebhookSection from '@/views/settings/WebhookSection.vue'
 import SystemDangerZone from '@/views/settings/SystemDangerZone.vue'
+import SignalHelp from '@/views/settings/SignalHelp.vue'
 import BetaFeedbackReview from '@/components/BetaFeedbackReview.vue'
 import BetaFundsWarningModal from '@/components/BetaFundsWarningModal.vue'
 import { useBetaFundsNotice } from '@/composables/useBetaFundsNotice'
@@ -39,7 +40,8 @@ const activeTab = computed(() => {
   return isMobile.value && tab === 'help' ? 'general' : tab
 })
 const searchQuery = ref('')
-const searchResults = computed(() => searchSettings(searchQuery.value))
+const hasRoutstrProvider = computed(() => Boolean(store.packages.routstr?.installed))
+const searchResults = computed(() => searchSettings(searchQuery.value).filter(entry => entry.id !== 'ai-mesh' || hasRoutstrProvider.value))
 const feedbackOpen = ref(false)
 const fundsNoticeOpen = ref(false)
 const fundsNotice = useBetaFundsNotice()
@@ -131,6 +133,7 @@ async function logout() {
           <h2 class="text-lg font-semibold">Help &amp; Feedback</h2>
           <p class="mt-2 text-sm text-white/70">Describe a beta issue and review the private report before sharing it. Diagnostics and screenshots are never sent automatically.</p>
           <button ref="feedbackTrigger" data-testid="settings-send-beta-feedback" type="button" class="glass-button mt-4 rounded-lg px-5 py-3" @click="openFeedback">Send beta feedback</button>
+        <SignalHelp />
         </div>
         <div id="settings-beta-funds" tabindex="-1" class="settings-search-target glass-card p-5 sm:p-6">
           <h2 class="text-lg font-semibold">Beta funds notice</h2>
@@ -151,7 +154,7 @@ async function logout() {
     <section v-else-if="activeTab === 'ai'" :aria-label="'Ai settings'">
       <div id="settings-claude" tabindex="-1" class="settings-search-target"><ClaudeAuthSection /></div>
       <div id="settings-budget" tabindex="-1" class="settings-search-target"><RoutstrBudgetSection /></div>
-      <div id="settings-ai-mesh" tabindex="-1" class="settings-search-target"><RoutstrMeshSection /></div>
+      <div v-if="hasRoutstrProvider" id="settings-ai-mesh" tabindex="-1" class="settings-search-target"><RoutstrMeshSection /></div>
       <div id="settings-ai-data" tabindex="-1" class="settings-search-target"><AIDataAccessSection /></div>
     </section>
     <section v-else-if="activeTab === 'system'" :aria-label="'System settings'">
@@ -167,6 +170,7 @@ async function logout() {
         <h2 class="text-lg font-semibold">Help &amp; Feedback</h2>
         <p class="mt-2 text-sm text-white/70">Describe a beta issue and review the private report before sharing it. Diagnostics and screenshots are never sent automatically.</p>
         <button ref="feedbackTrigger" data-testid="settings-send-beta-feedback" type="button" class="glass-button mt-4 rounded-lg px-5 py-3" @click="openFeedback">Send beta feedback</button>
+        <SignalHelp />
       </div>
       <div id="settings-beta-funds" tabindex="-1" class="settings-search-target glass-card p-5 sm:p-6">
         <h2 class="text-lg font-semibold">Beta funds notice</h2>

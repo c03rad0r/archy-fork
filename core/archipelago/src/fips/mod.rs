@@ -31,6 +31,7 @@ pub mod config;
 pub mod dial;
 pub mod endpoints;
 pub mod iface;
+pub(crate) mod legacy_owner;
 pub mod service;
 pub mod ssh_mesh;
 pub mod telemetry;

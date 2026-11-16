@@ -1250,6 +1250,46 @@ pub async fn download_update(data_dir: &Path) -> Result<DownloadProgress> {
     let authenticated = authenticated_state_manifest(&state)?;
     let manifest = &authenticated;
 
+    // Reserve space before writing staging or requesting component bytes. The
+    // fixed owner can inspect protected recovery storage and retire only
+    // verified successful history while preserving the current rollback pair.
+    if data_dir == Path::new("/var/lib/archipelago")
+        && public_admission::selected_runtime_mode()? == public_admission::RuntimeMode::Legacy
+    {
+        let bytes = manifest
+            .components
+            .iter()
+            .try_fold(0u64, |total, component| {
+                total
+                    .checked_add(component.size_bytes)
+                    .context("Update size overflow")
+            })?;
+        let reserved = bytes
+            .checked_mul(3)
+            .context("Update reservation overflow")?
+            .to_string();
+        let budget = host_sudo_output_with_input(
+            &[
+                "/usr/local/bin/archipelago",
+                "public-update-owner-v1",
+                "check-retention-budget",
+                &reserved,
+            ],
+            b"",
+        )
+        .await?;
+        anyhow::ensure!(
+            budget.status.success(),
+            "Update storage check refused; recovery copies were preserved. {}",
+            String::from_utf8_lossy(&budget.stderr).trim()
+        );
+        let reply: serde_json::Value = serde_json::from_slice(&budget.stdout)?;
+        anyhow::ensure!(
+            reply == serde_json::json!({"admitted": true}),
+            "Invalid update storage check response"
+        );
+    }
+
     let staging_dir = data_dir.join("update-staging");
     // A root-run bootstrap can leave its completed pair private to root.
     // Only the fixed owner can match and retain that pair. Do not widen its
@@ -2075,7 +2115,8 @@ pub(crate) fn public_update_owner(args: &[String]) -> Result<()> {
         "root public update owner required"
     );
     anyhow::ensure!(
-        matches!(args, [mode] if mode == "status" || mode == "request-recovery" || mode == "adopt" || mode == "retire-completed-staging")
+        matches!(args, [mode] if mode == "status" || mode == "request-recovery" || mode == "adopt" || mode == "retire-completed-staging" || mode == "maintain-retention")
+            || matches!(args, [mode, bytes] if mode == "check-retention-budget" && !bytes.is_empty() && bytes.len() <= 20 && bytes.bytes().all(|b| b.is_ascii_digit()))
             || matches!(args, [mode, identity] if mode == "submit" && identity.len() == 64
             && identity.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))),
         "invalid public update owner command"
@@ -2289,6 +2330,26 @@ pub async fn run_update_scheduler(
 
     loop {
         tick.tick().await;
+
+        // Housekeeping is independent of automatic update installation. The
+        // fixed root owner refuses pending/failed transactions and preserves
+        // the current rollback slot. This also handles the first upgrade from
+        // an older worker that did not yet perform post-commit retention.
+        if !crate::host_access::installed()
+            && Path::new("/var/lib/archipelago-public-transactions/current").exists()
+        {
+            match host_sudo(&[
+                "/usr/local/bin/archipelago",
+                "public-update-owner-v1",
+                "maintain-retention",
+            ])
+            .await
+            {
+                Ok(status) if status.success() => {}
+                Ok(_) => warn!("Automatic OTA retention refused; recovery evidence preserved"),
+                Err(error) => warn!("Automatic OTA retention deferred: {error}"),
+            }
+        }
 
         // App-catalog refresh is INDEPENDENT of the OTA schedule below: it only
         // populates per-app update availability (the "Update" button still has

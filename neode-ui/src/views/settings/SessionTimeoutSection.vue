@@ -141,7 +141,7 @@ onMounted(load)
 
       <button
         :disabled="saving"
-        class="w-full glass-button px-6 py-3 rounded-lg font-medium transition-all hover:bg-black/70 disabled:opacity-50"
+        class="w-full sm:w-auto sm:ml-auto block glass-button px-6 py-3 rounded-lg font-medium transition-all hover:bg-black/70 disabled:opacity-50"
         @click="save"
       >
         {{ saving ? 'Saving…' : (saved ? 'Saved' : 'Save session settings') }}

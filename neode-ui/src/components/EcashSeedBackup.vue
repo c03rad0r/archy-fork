@@ -258,7 +258,7 @@ async function restoreFromPhrase() {
 
       <button
         type="button"
-        class="w-full glass-button rounded-lg px-4 py-2 text-sm font-medium"
+        class="w-full sm:w-auto sm:self-end glass-button rounded-lg px-4 py-2 text-sm font-medium"
         :class="!status?.active ? 'bg-orange-500/20 border-orange-400/30' : ''"
         @click="openReveal"
       >{{ status?.active ? 'Reveal' : (setupOnly ? 'Set up address' : 'Set up backup') }}</button>
@@ -273,7 +273,7 @@ async function restoreFromPhrase() {
         </p>
         <button
           type="button"
-          class="w-full glass-button rounded-lg px-4 py-2 text-sm font-medium disabled:opacity-50"
+          class="w-full sm:w-auto sm:self-end glass-button rounded-lg px-4 py-2 text-sm font-medium disabled:opacity-50"
           :disabled="restoring"
           @click="restoreFromPhrase"
         >{{ restoring ? 'Scanning…' : 'Restore' }}</button>
@@ -291,7 +291,7 @@ async function restoreFromPhrase() {
         </p>
         <button
           type="button"
-          class="w-full glass-button rounded-lg px-4 py-2 text-sm font-medium"
+          class="w-full sm:w-auto sm:self-end glass-button rounded-lg px-4 py-2 text-sm font-medium"
           @click="openImport"
         >Import</button>
       </div>
@@ -313,7 +313,7 @@ async function restoreFromPhrase() {
             <span class="text-white/90 font-medium">Restore</span> to pull in the coins it
             owns at your mint.
           </p>
-          <button type="button" @click="showImportModal = false" class="w-full glass-button rounded-lg px-4 py-2 text-sm font-medium bg-orange-500/20 border-orange-400/30">Done</button>
+          <button type="button" @click="showImportModal = false" class="w-full sm:w-auto sm:self-end glass-button rounded-lg px-4 py-2 text-sm font-medium bg-orange-500/20 border-orange-400/30">Done</button>
         </template>
 
         <template v-else>

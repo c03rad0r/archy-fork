@@ -1,8 +1,10 @@
 <template>
-  <section v-if="open" class="feedback-review" role="dialog" aria-modal="true" aria-labelledby="feedback-title">
+  <section v-if="open" class="feedback-review glass-card" role="dialog" aria-modal="true" aria-labelledby="feedback-title">
     <header><h2 id="feedback-title">Beta feedback</h2><button type="button" aria-label="Close beta feedback" @click="close">×</button></header>
     <div class="content">
+      <template v-if="!published">
       <p>Reports are saved privately first. Nothing is shared until you review and publish it.</p>
+      <p>Publishing sends a public issue to Archipelago’s canonical ngit repository over Nostr, labelled “feedback from beta”. It uses the public profile you choose below. This is not a private support message.</p>
       <label v-if="reports.length">Saved private reports<select :value="draft?.id ?? ''" :disabled="busy" @change="resume(($event.target as HTMLSelectElement).value)"><option value="">Choose a saved report</option><option v-for="report in reports" :key="report.id" :value="report.id">{{ report.subject }} · {{ report.published ? 'Published' : 'Saved' }}</option></select></label>
       <p v-if="unreadableReports">{{ unreadableReports }} saved report(s) could not be opened. Their private files were preserved.</p>
       <label>Public author<select v-model="identityId" :disabled="!!draft || busy"><option value="">Choose a profile</option><option v-for="identity in identities" :key="identity.id" :value="identity.id">{{ identity.name }} · {{ identity.nostr_pubkey.slice(0, 12) }}</option></select></label>
@@ -46,7 +48,8 @@
       </div>
       <p v-if="busy" role="status">{{ progress }}</p>
       <p v-if="error" role="alert">{{ error }}</p>
-      <p v-if="published" role="status">Feedback published. Event: <code>{{ draft?.signed_event?.id }}</code></p>
+      </template>
+      <PaymentSuccessPane v-else :amount="0" verb="Feedback published" method-label="Archipelago · ngit" :rows="[{ label: 'Nostr event ID', value: draft?.signed_event?.id ?? '' }]" note="Your public report was acknowledged by the repository relays. This confirms delivery, not maintainer review." @done="close" />
       <details v-if="draft?.attempts.length"><summary>Delivery receipts</summary><pre>{{ JSON.stringify(draft.attempts, null, 2) }}</pre><p>These are browser-observed relay acknowledgements, retained on your node.</p></details>
     </div>
     <footer><button type="button" @click="close">Close</button></footer>
@@ -58,6 +61,7 @@ import type { NsiteIdentity } from '@/services/nsitePublishing'
 import { feedbackIdentities, listFeedback, collectFeedback, loadFeedback, feedbackDestinations, prepareFeedback, retainedScreenshot, stageScreenshot, removeScreenshot, publishFeedback, type FeedbackDraft, type FeedbackDescription, type FeedbackOperation, type FeedbackSummary } from '@/services/betaFeedback'
 import { captureFeedbackScreenshot } from '@/services/feedbackScreenshot'
 import FeedbackScreenshotEditor from './FeedbackScreenshotEditor.vue'
+import PaymentSuccessPane from './PaymentSuccessPane.vue'
 const props = defineProps<{ open: boolean; resumeId?: string; operation?: FeedbackOperation }>()
 const emit = defineEmits<{ close: []; saved: [id: string]; published: [eventId: string] }>()
 const identities = ref<NsiteIdentity[]>([]), identityId = ref(''), server = ref('')
@@ -144,5 +148,5 @@ async function publish() { await work('Publishing the reviewed report…', async
 function close() { editingImage.value = null; acknowledged.value = false; emit('close') }
 </script>
 <style scoped>
-.feedback-review{position:absolute;inset:0;z-index:50;display:flex;flex-direction:column;min-height:0;background:var(--color-bg-primary,#16181d);color:var(--color-text-primary,#fff);border-radius:1rem;box-shadow:0 8px 40px #0003}header,footer{display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:1rem;border-bottom:1px solid #8884;flex:none}header h2{font-size:1.2rem;font-weight:600}header button{font-size:1.5rem;line-height:1}footer{border-top:1px solid #8884;border-bottom:0;justify-content:flex-end}.content{min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:1rem}label{display:block;margin:.75rem 0}input:not([type=checkbox]),textarea,select{display:block;width:100%;margin-top:.3rem;padding:.6rem;border:1px solid #8887;border-radius:.5rem;background:transparent;color:inherit}textarea{resize:vertical}button{padding:.55rem .8rem;border:1px solid #8887;border-radius:.5rem;margin:.25rem}button:disabled{opacity:.45}fieldset{border:0;padding:0;margin:0}.ack{display:flex;gap:.6rem;align-items:flex-start}.ack input{margin-top:.25rem}.attachment img{max-width:100%;max-height:45vh;object-fit:contain}.attachment,.preview{margin-top:1rem;padding:1rem;border:1px solid #8884;border-radius:.7rem}p{margin:.65rem 0;font-size:.9rem}code,pre{overflow-wrap:anywhere;white-space:pre-wrap;font-size:.8rem}.file-label{font-size:.9rem}h3{font-weight:600}.preview textarea{font:12px monospace}.feedback-review :focus-visible{outline:2px solid #3b82f6;outline-offset:2px}
+.feedback-review{position:absolute;inset:0;z-index:50;display:flex;flex-direction:column;min-height:0;background:#000;color:#fff;border-radius:1rem;box-shadow:0 8px 40px #0003}header,footer{display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:1rem;border-bottom:1px solid #8884;flex:none}header h2{font-size:1.2rem;font-weight:600}header button{font-size:1.5rem;line-height:1}footer{border-top:1px solid #8884;border-bottom:0;justify-content:flex-end}.content{min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:1rem}label{display:block;margin:.75rem 0}input:not([type=checkbox]),textarea,select{display:block;width:100%;margin-top:.3rem;padding:.6rem;border:1px solid #8887;border-radius:.5rem;background:transparent;color:inherit}textarea{resize:vertical}button{padding:.55rem .8rem;border:1px solid #8887;border-radius:.5rem;margin:.25rem}button:disabled{opacity:.45}fieldset{border:0;padding:0;margin:0}.ack{display:flex;gap:.6rem;align-items:flex-start}.ack input{margin-top:.25rem}.attachment img{max-width:100%;max-height:45vh;object-fit:contain}.attachment,.preview{margin-top:1rem;padding:1rem;border:1px solid #8884;border-radius:.7rem}p{margin:.65rem 0;font-size:.9rem}code,pre{overflow-wrap:anywhere;white-space:pre-wrap;font-size:.8rem}.file-label{font-size:.9rem}h3{font-weight:600}.preview textarea{font:12px monospace}.feedback-review :focus-visible{outline:2px solid #3b82f6;outline-offset:2px}
 </style>

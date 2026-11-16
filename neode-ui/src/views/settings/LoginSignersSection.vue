@@ -215,7 +215,7 @@ load()
       <p v-if="!portOk" class="text-sm text-white/60" data-testid="signer-wrong-port">{{ t('signer.settings.wrongPort') }}</p>
       <button
         v-else
-        class="w-full flex items-center justify-center gap-2 px-4 py-2 rounded-lg glass-button glass-button-warning font-medium"
+        class="w-full sm:w-auto sm:ml-auto flex items-center justify-center gap-2 px-4 py-2 rounded-lg glass-button glass-button-warning font-medium"
         data-testid="add-login-signer"
         @click="openAdd"
       >{{ signers.length ? t('signer.settings.addAnother') : t('signer.settings.add') }}</button>

@@ -40,7 +40,7 @@
     <!-- Actions row -->
     <div class="glass-card p-6 mb-6">
       <h2 class="text-lg font-semibold text-white mb-4">{{ t('systemUpdate.actions') }}</h2>
-      <div class="flex flex-col gap-3 sm:flex-row sm:flex-wrap">
+      <div class="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:justify-end">
         <button
           @click="checkForUpdates"
           :disabled="loading"
@@ -56,18 +56,6 @@
           Recover application
         </button>
       </div>
-    </div>
-
-    <OsUpdateStatus :status="osUpdate" />
-
-    <!-- D09 lifecycle is deliberately separate from generic OTA success. -->
-    <div class="glass-card p-6 mb-6" data-testid="terminal-workspace-lifecycle">
-      <h2 class="text-lg font-semibold text-white mb-2">Terminal workspace activation</h2>
-      <div class="flex items-center gap-2">
-        <div class="w-2 h-2 rounded-full" :class="terminalWorkspaceColor"></div>
-        <p class="text-sm font-medium text-white">{{ terminalWorkspaceLabel }}</p>
-      </div>
-      <p class="text-xs text-white/60 mt-2">{{ terminalWorkspaceReason }}</p>
     </div>
 
     <!-- Available Update -->
@@ -144,7 +132,20 @@
         </svg>
         <h2 class="text-lg font-semibold text-white">No newer application release offered</h2>
       </div>
-      <p class="text-sm text-white/60">OS installation and running-kernel status are shown separately above.</p>
+      <p class="text-sm text-white/60">OS installation and running-kernel status are shown separately below.</p>
+    </div>
+
+    <OsUpdateStatus :status="osUpdate" :host="hostOs" show-host-info :checking="checkingHostOs" :error="hostOsError" @refresh="loadHostOs" />
+
+    <!-- D09 lifecycle is deliberately separate from generic OTA success. -->
+    <div class="glass-card p-6 mb-6" data-testid="terminal-workspace-lifecycle">
+      <h2 class="text-lg font-semibold text-white mb-2">Terminal workspace activation</h2>
+      <p class="text-sm text-white/70 mb-3">This checks whether an update’s terminal workspace configuration was activated by the running service. It is separate from opening a Terminal session and from installing Debian packages or rebooting.</p>
+      <div class="flex items-center gap-2">
+        <div class="w-2 h-2 rounded-full" :class="terminalWorkspaceColor"></div>
+        <p class="text-sm font-medium text-white">{{ terminalWorkspaceLabel }}</p>
+      </div>
+      <p class="text-xs text-white/60 mt-2">{{ terminalWorkspaceReason }}</p>
     </div>
 
     <!-- Download Progress -->
@@ -525,6 +526,7 @@ import { wsClient } from '@/api/websocket'
 import BitcoinFaceAscii from '@/views/discover/BitcoinFaceAscii.vue'
 import BackButton from '@/components/BackButton.vue'
 import OsUpdateStatus from '@/components/OsUpdateStatus.vue'
+import type { HostOsInfo } from '@/utils/osUpdateStatus'
 import ToggleSwitch from '@/components/ToggleSwitch.vue'
 
 interface UpdateDetail {
@@ -587,6 +589,24 @@ const updateMethod = ref<'git' | 'manifest' | null>(null)
 const rollbackAvailable = ref(false)
 const updateInProgress = ref(false)
 const osUpdate = ref<unknown>(null)
+const hostOs = ref<HostOsInfo | null>(null)
+const checkingHostOs = ref(false)
+const hostOsError = ref('')
+let hostOsRequest = 0
+async function loadHostOs() {
+  const request = ++hostOsRequest
+  checkingHostOs.value = true
+  hostOsError.value = ''
+  hostOs.value = null
+  try {
+    const facts = await rpcClient.call<HostOsInfo>({ method: 'system.os-info', timeout: 20_000 })
+    if (request === hostOsRequest) hostOs.value = facts
+  } catch (error) {
+    if (request === hostOsRequest) hostOsError.value = error instanceof Error ? error.message : 'Current OS information unavailable'
+  } finally {
+    if (request === hostOsRequest) checkingHostOs.value = false
+  }
+}
 const terminalWorkspace = ref<TerminalWorkspaceStatus>({
   schema_version: 1,
   state: 'UNKNOWN',
@@ -601,9 +621,12 @@ let workspaceRequest = 0
 let workspacePoll: ReturnType<typeof setInterval> | null = null
 const unsubscribeWorkspace = wsClient.onConnectionStateChange((state) => {
   workspaceRequest++
+  hostOsRequest++
+  hostOs.value = null
+  checkingHostOs.value = false
   osUpdate.value = null
   terminalWorkspace.value = { ...terminalWorkspace.value, state: 'UNKNOWN', reason: 'CONNECTION_CHANGED', observed_at: null }
-  if (state === 'connected') void loadStatus()
+  if (state === 'connected') { void loadStatus(); void loadHostOs() }
 })
 const terminalWorkspaceLabel = computed(() => {
   if (terminalWorkspace.value.state === 'NARROW_ACTIVATION_OBSERVED') return 'Activation observed'
@@ -612,7 +635,17 @@ const terminalWorkspaceLabel = computed(() => {
   if (terminalWorkspace.value.state === 'NO_D09_TRANSACTION') return 'No pending workspace transaction'
   return 'Pending verification'
 })
-const terminalWorkspaceReason = computed(() => terminalWorkspace.value.reason || 'UNKNOWN')
+const terminalWorkspaceReason = computed(() => {
+  const explanations: Record<string, string> = {
+    NO_D09_TRANSACTION: 'No workspace configuration change is pending. This does not indicate a Terminal error.',
+    NARROW_ACTIVATION_OBSERVED: 'The service reported activation of the selected workspace configuration.',
+    CONFIG_RESTORED_AWAITING_AUTHORIZED_INVOCATION: 'The prior configuration was restored. Service activation still needs verification.',
+    CONFLICT: 'The observed configuration conflicts with the expected update. Preserve the recovery records and ask the administrator to investigate.',
+    READMISSION_REQUIRED: 'The workspace change needs renewed authorization before activation can continue.',
+    PENDING: 'The workspace change has not yet been verified by the running service.',
+  }
+  return explanations[terminalWorkspace.value.state] ?? 'Workspace activation status is unavailable. Refresh status before drawing conclusions about the update.'
+})
 const terminalWorkspaceColor = computed(() => terminalWorkspace.value.state === 'NARROW_ACTIVATION_OBSERVED' ? 'bg-green-400' : terminalWorkspace.value.state === 'CONFLICT' || terminalWorkspace.value.state === 'READMISSION_REQUIRED' ? 'bg-red-400' : 'bg-amber-400')
 const statusMessage = ref('')
 const statusIsError = ref(false)
@@ -1253,7 +1286,7 @@ async function setSchedule(value: ScheduleValue) {
 
 onMounted(async () => {
   workspacePoll = setInterval(() => { void loadStatus() }, 10000)
-  await Promise.all([loadStatus(), loadSchedule(), loadMirrors(), loadSource(), checkForUpdates()])
+  await Promise.all([loadStatus(), loadHostOs(), loadSchedule(), loadMirrors(), loadSource(), checkForUpdates()])
   // If a download was already running when the user navigated here
   // (or refreshed), pick up the progress bar where it is and keep
   // polling until the backend reports done. No RPC call to start the

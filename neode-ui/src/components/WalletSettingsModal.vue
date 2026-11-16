@@ -10,7 +10,13 @@
           @click="activeTab = tab.key"
           class="flex-1 px-2 py-1.5 rounded text-xs font-medium transition-colors"
           :class="activeTab === tab.key ? 'bg-white/15 text-white' : 'text-white/50 hover:text-white/80'"
-        >{{ tab.label }}</button>
+        >
+          <template v-if="tab.key === 'onchain'">
+            <span class="sm:hidden">Chain</span>
+            <span class="hidden sm:inline">{{ tab.label }}</span>
+          </template>
+          <template v-else>{{ tab.label }}</template>
+        </button>
       </div>
     </template>
 

@@ -23,7 +23,6 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use tokio::process::Command;
 
 /// On-disk filename under `data_dir/`.
 const SEED_ANCHORS_FILE: &str = "seed-anchors.json";
@@ -254,44 +253,32 @@ pub async fn apply(anchors: &[SeedAnchor]) -> Vec<ApplyResult> {
     // stalled the whole apply — and the periodic anchor tick behind it,
     // which is exactly when a wedged daemon most needs the re-apply.
     let futs = anchors.iter().cloned().map(|anchor| async move {
-        let out = tokio::time::timeout(
-            std::time::Duration::from_secs(15),
-            Command::new("sudo")
-                .args([
-                    "-n",
-                    "fipsctl",
-                    "connect",
-                    &anchor.npub,
-                    &anchor.address,
-                    &anchor.transport,
-                ])
-                .output(),
-        )
+        let applied = async {
+            let address = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                tokio::net::lookup_host(&anchor.address),
+            )
+            .await??
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("FIPS anchor has no resolved address"))?;
+            super::legacy_owner::request(super::legacy_owner::Request::Connect {
+                public: anchor.npub.clone(),
+                address,
+                transport: anchor.transport.clone(),
+            })
+            .await
+        }
         .await;
-        let result = match out {
-            Ok(Ok(o)) if o.status.success() => ApplyResult {
+        let result = match applied {
+            Ok(bytes) => ApplyResult {
                 npub: anchor.npub.clone(),
                 ok: true,
-                message: String::from_utf8_lossy(&o.stdout).trim().to_string(),
+                message: String::from_utf8_lossy(&bytes).trim().to_string(),
             },
-            Ok(Ok(o)) => ApplyResult {
+            Err(error) => ApplyResult {
                 npub: anchor.npub.clone(),
                 ok: false,
-                message: format!(
-                    "sudo fipsctl connect exited {}: {}",
-                    o.status,
-                    String::from_utf8_lossy(&o.stderr).trim()
-                ),
-            },
-            Ok(Err(e)) => ApplyResult {
-                npub: anchor.npub.clone(),
-                ok: false,
-                message: format!("sudo fipsctl launch failed: {}", e),
-            },
-            Err(_) => ApplyResult {
-                npub: anchor.npub.clone(),
-                ok: false,
-                message: "sudo fipsctl connect timed out after 15s".to_string(),
+                message: format!("FIPS anchor connection failed: {error:#}"),
             },
         };
         if result.ok {

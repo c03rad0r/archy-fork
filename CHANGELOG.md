@@ -1,5 +1,16 @@
 # Changelog
 
+## v2.1.26 (2026-11-15)
+
+- Bound OTA backup storage with automatic retention and space checks while preserving rollback and unfinished recovery.
+- Restore fresh-install FIPS configuration, activation and peer connections through restricted privileged operations.
+- Respect Bitcoin UI stop and uninstall decisions during companion recovery.
+- Separate Display and Graphics settings, hide Language, improve mobile actions and shorten the mobile wallet tab to Chain.
+- Show current OS information and cached Debian package updates separately from application OTA and kernel activation.
+- Correct installer shutdown instructions and red GRUB lettering, and compress ISO payloads without changing their contents.
+
+Private node OTA acceptance and maintainer review are required before publication; ISO publication also requires the operator’s physical installation test.
+
 ## v2.1.25 (2026-11-15)
 
 - Prevent upgrade rollback caused by private systemd drop-in directory permissions.

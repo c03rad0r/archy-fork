@@ -17,6 +17,20 @@ and app cleanup must preserve wallets, persistent data and uninstall decisions.
 Do not mark the new paid-file incident resolved merely because the earlier
 Framework LND startup incident was closed.
 
+## ISO size and compression acceptance
+
+For every ISO build, compare total bytes and payload sizes with the previous
+published ISO of the same architecture and bundled/unbundled variant. Record
+and explain growth before publication; do not silently ship avoidable overhead.
+Use lossless compression for rootfs and source archives where the actual
+installer supports it, and retain filesystem/boot-image compression. Verify
+decompressed content hashes against the original inputs and test the final
+compressed artifact through boot, installation, reboot and login. Preserve
+archive permissions, ownership, links and required offline payloads; never
+remove installation or recovery functionality merely to reduce size. Record
+compression settings and final size/hash with the build receipt. A smaller ISO
+or a successful archive listing alone is not installation acceptance.
+
 ## UI/UX changes need maintainer UAT
 
 Applies to every contributor and every AI agent. A change "touches UI" when it

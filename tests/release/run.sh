@@ -76,6 +76,7 @@ stage "iso-qualified-web-ui" python3 tests/regression/iso-qualified-web-ui.py
 stage "terminal-runtime-packaging" python3 tests/regression/terminal-runtime-packaging.py
 stage "first-boot-retry" python3 tests/regression/first-boot-retry.py
 stage "demo-rpc-parity" timeout 120 node neode-ui/scripts/mock-rpc-parity.mjs
+stage "native-aiui-provenance" node --test neode-ui/scripts/tests/*.node-test.mjs
 stage "demo-resumable-uploads" timeout 120 node --test neode-ui/scripts/demo-upload-test.mjs
 stage "companion-signature-regression" python3 scripts/tests/test_companion_apk_verification.py
 stage "release-payload-regression" python3 scripts/tests/test_release_payload.py

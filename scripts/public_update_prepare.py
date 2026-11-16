@@ -26,6 +26,36 @@ MAX_DOCUMENT = 65536
 MAX_COMPONENT = 2 * 1024**3
 
 
+MAX_RETAINED_UPDATE_BYTES = 8 * 1024**3
+
+
+def retained_update_bytes():
+    total = 0
+    entries = 0
+    def refuse_walk_error(error):
+        raise error
+    for root in (SNAPSHOTS, globals().get('TRANSACTIONS', Path('/var/lib/archipelago-public-transactions'))):
+        if not root.exists():
+            continue
+        os.close(trusted_open(root, directory=True))
+        device = root.stat().st_dev
+        for directory, dirs, files in os.walk(root, followlinks=False, onerror=refuse_walk_error):
+            for name in dirs + files:
+                entry = Path(directory) / name
+                info = entry.lstat()
+                entries += 1
+                if (not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)) or info.st_dev != device or entries > 200000):
+                    raise ValueError('unrecognized OTA storage; preserve it for review')
+                if stat.S_ISREG(info.st_mode):
+                    total += info.st_size
+    return total
+
+
+def require_retention_budget(additional):
+    if retained_update_bytes() + additional > MAX_RETAINED_UPDATE_BYTES:
+        raise ValueError('OTA recovery storage budget reached; retained failed or unknown updates need review before another update')
+
+
 def pairs(items):
     result = {}
     for key, value in items:
@@ -274,6 +304,7 @@ def main():
         free = os.statvfs(SNAPSHOTS)
         if free.f_bavail * free.f_frsize < sum(c['size_bytes'] for c in components) + 256 * 1024**2:
             raise ValueError('insufficient snapshot space')
+        require_retention_budget(sum(c['size_bytes'] for c in components))
         prepared = SNAPSHOTS / ('.partial-' + uuid.uuid4().hex)
         prepared.mkdir(mode=0o700)
         # Failed snapshots remain root-private evidence. Never reuse partial files.

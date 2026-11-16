@@ -1,11 +1,10 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { SUPPORTED_LOCALES, setLocale, type SupportedLocale } from '@/i18n'
 import { useUIModeStore } from '@/stores/uiMode'
 import type { UIMode } from '@/types/api'
 
-const { t, locale } = useI18n()
+const { t } = useI18n()
 const uiMode = useUIModeStore()
 
 const interfaceModes = computed<{ id: UIMode; label: string; description: string; iconPaths: string[] }[]>(() => [
@@ -29,12 +28,6 @@ const interfaceModes = computed<{ id: UIMode; label: string; description: string
   },
 ])
 
-const supportedLocales = SUPPORTED_LOCALES
-const currentLocale = computed(() => locale.value)
-
-async function changeLocale(code: string) {
-  await setLocale(code as SupportedLocale)
-}
 </script>
 
 <template>
@@ -68,20 +61,4 @@ async function changeLocale(code: string) {
     </div>
   </div>
 
-  <!-- Language Section -->
-  <div class="glass-card px-6 py-6 mb-6">
-    <h2 class="text-xl font-semibold text-white/96 mb-2">Language</h2>
-    <p class="text-sm text-white/60 mb-4">Choose your preferred language</p>
-    <div class="flex gap-3 flex-wrap">
-      <button
-        v-for="loc in supportedLocales"
-        :key="loc.code"
-        @click="changeLocale(loc.code)"
-        class="glass-button px-4 py-2 rounded-lg text-sm font-medium transition-all"
-        :class="currentLocale === loc.code ? 'ring-2 ring-orange-400/60 bg-white/10' : ''"
-      >
-        <span class="mr-2">{{ loc.flag }}</span>{{ loc.name }}
-      </button>
-    </div>
-  </div>
 </template>

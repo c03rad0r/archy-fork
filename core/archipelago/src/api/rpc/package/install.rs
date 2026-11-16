@@ -606,7 +606,7 @@ impl RpcHandler {
                         self.set_install_phase(package_id, InstallPhase::WaitingHealthy)
                             .await;
                         ensure_host_port_listener(package_id, &container_name, &[]).await?;
-                        crate::api::rpc::package::runtime::reconcile_companions_for(package_id)
+                        crate::api::rpc::package::runtime::reconcile_companions_for(package_id, &self.config.data_dir)
                             .await;
                         install_log(&format!(
                             "INSTALL ORCH OK: {} (app={}) — container={}",
@@ -1892,29 +1892,6 @@ impl RpcHandler {
             .unwrap_or_default();
         super::validation::validate_app_id(app_id)?;
 
-        if app_id == "qortal" {
-            // Fixed platform-selected file, not arbitrary manifest credentials.
-            // A catalogue/disk entry alone does not establish installation.
-            let orchestrator = self
-                .orchestrator
-                .as_ref()
-                .context("Managed Qortal runtime is unavailable")?;
-            anyhow::ensure!(
-                orchestrator.knows_app("qortal").await,
-                "Managed Qortal runtime is unavailable"
-            );
-            let status = orchestrator
-                .status("qortal")
-                .await
-                .context("Managed Qortal runtime is unavailable")?;
-            super::qortal_credentials::validate_runtime(&status)?;
-            let data_dir = self.config.data_dir.clone();
-            let key =
-                tokio::task::spawn_blocking(move || super::qortal_credentials::read_key(&data_dir))
-                    .await??;
-            return Ok(super::qortal_credentials::card(key));
-        }
-
         if app_id == "filebrowser" {
             let credentials = crate::container::filebrowser::login_credentials(
                 &self.config.data_dir.join("secrets/filebrowser"),
@@ -1999,53 +1976,37 @@ impl RpcHandler {
             }
         }
 
-        // Manifest-declared credentials: the generic path every new app uses
-        // instead of a branch above. validate() has already confined each
-        // secret_file to this app's own generated_secrets.
+        // The catalog advertises the card; only a verified installed runtime
+        // authorizes reading its secrets. Keep both lifecycle leases until the
+        // read finishes, so recreation/uninstall cannot race admission.
         if let Some(declared) = manifest_credentials(app_id) {
-            let secrets_dir = self.config.data_dir.join("secrets");
-            let mut credentials = Vec::with_capacity(declared.items.len());
-            for item in &declared.items {
-                let value = match (&item.value, &item.secret_file) {
-                    (Some(value), _) => value.clone(),
-                    (None, Some(file)) => {
-                        let path = secrets_dir.join(file);
-                        let raw = tokio::task::spawn_blocking(move || -> Result<String> {
-                            use std::io::Read;
-                            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-                            let mut source = std::fs::OpenOptions::new()
-                                .read(true)
-                                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-                                .open(path)?;
-                            let metadata = source.metadata()?;
-                            anyhow::ensure!(
-                                metadata.is_file() && metadata.permissions().mode() & 0o077 == 0,
-                                "Credential storage requires review"
-                            );
-                            let mut value = String::new();
-                            source.by_ref().take(4097).read_to_string(&mut value)?;
-                            anyhow::ensure!(value.len() <= 4096, "Credential exceeds size limit");
-                            Ok(value)
-                        })
-                        .await??;
-                        let value = raw.trim().to_string();
-                        anyhow::ensure!(!value.is_empty(), "{} is empty", item.label);
-                        value
-                    }
-                    (None, None) => continue,
-                };
-                credentials.push(serde_json::json!({
-                    "label": item.label,
-                    "value": value,
-                    "sensitive": item.sensitive || item.secret_file.is_some(),
-                }));
-            }
-            return Ok(serde_json::json!({
-                "title": declared.title,
-                "description": declared.description,
-                "prompt_before_launch": declared.prompt_before_launch,
-                "credentials": credentials,
-            }));
+            let mut binding = self
+                .orchestrator
+                .as_ref()
+                .context("Managed application runtime is unavailable")?
+                .installed_runtime_binding(app_id)
+                .await?;
+            anyhow::ensure!(
+                binding.manifest.app.id == app_id,
+                "Installed app identity mismatch"
+            );
+            // Card metadata can update independently, but it cannot add secret
+            // authority: card() validates against the installed generated set.
+            binding.manifest.app.credentials = Some(declared);
+            let data_dir = self.config.data_dir.clone();
+            return tokio::task::spawn_blocking(move || {
+                let expected_name =
+                    crate::container::prod_orchestrator::compute_container_name(&binding.manifest);
+                let result = super::app_credentials::card(
+                    &binding.manifest,
+                    &binding.runtime,
+                    &expected_name,
+                    &data_dir,
+                );
+                drop(binding);
+                result
+            })
+            .await?;
         }
 
         Ok(serde_json::json!({ "credentials": [] }))
@@ -2850,7 +2811,7 @@ mod tests {
         // Smoke only: unknown/non-companion apps are a no-op. Full companion
         // behavior is covered in container::companion tests; this guards that
         // the helper remains callable from install/start/restart paths.
-        reconcile_companions_for("filebrowser").await;
+        reconcile_companions_for("filebrowser", tempfile::tempdir().unwrap().path()).await;
     }
 
     #[test]

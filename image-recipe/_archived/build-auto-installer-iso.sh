@@ -445,6 +445,13 @@ RUN useradd -m -s /bin/bash -G sudo,dialout,audio archipelago && \
     passwd --lock root
 # Privileged node operations must use the installed typed owners/scoped policy.
 # Never grant the network-facing daemon unrestricted passwordless root.
+# Each CLI validates its finite operation/argument schema before root work.
+RUN printf '%s\n' \
+      'archipelago ALL=(root) NOPASSWD: /usr/local/bin/archipelago fips-owner-v1' \
+      'archipelago ALL=(root) NOPASSWD: /usr/local/bin/archipelago public-update-prepare-v1' \
+      'archipelago ALL=(root) NOPASSWD: /usr/local/bin/archipelago public-update-owner-v1 *' \
+      > /etc/sudoers.d/archipelago-owners && \
+    chmod 0440 /etc/sudoers.d/archipelago-owners && visudo -cf /etc/sudoers.d/archipelago-owners
 # Fail the build if a login credential was introduced before owner setup.
 RUN awk -F: '($1 == "archipelago" || $1 == "root") { seen++; if ($2 !~ /^[!*]/) bad=1 } END { exit (seen != 2 || bad) }' /etc/shadow
 
@@ -1014,10 +1021,10 @@ export INSTALLER_STARTED=1
 sleep 1
 clear
 echo ""
-echo -e "\033[38;5;208m  ▄▀█ █▀▄ █▀▀ █ █ █ █▀█ █▀▀ █   ▄▀█ █▀▀ █▀█\033[0m"
-echo -e "\033[38;5;208m  █▀█ █▀▄ █   █▀█ █ █▀▀ ██▀ █   █▀█ █ █ █ █\033[0m"
-echo -e "\033[38;5;208m  ▀ ▀ ▀ ▀ ▀▀▀ ▀ ▀ ▀ ▀   ▀▀▀ ▀▀▀ ▀ ▀ ▀▀▀ ▀▀▀\033[0m"
-echo -e "                              \033[38;5;130mbitcoin node os\033[0m"
+echo -e "\033[91m  ▄▀█ █▀▄ █▀▀ █ █ █ █▀█ █▀▀ █   ▄▀█ █▀▀ █▀█\033[0m"
+echo -e "\033[91m  █▀█ █▀▄ █   █▀█ █ █▀▀ ██▀ █   █▀█ █ █ █ █\033[0m"
+echo -e "\033[91m  ▀ ▀ ▀ ▀ ▀▀▀ ▀ ▀ ▀ ▀   ▀▀▀ ▀▀▀ ▀ ▀ ▀▀▀ ▀▀▀\033[0m"
+echo -e "                              \033[31mbitcoin node os\033[0m"
 echo ""
 
 BOOT_MEDIA=""
@@ -1170,10 +1177,11 @@ cp /usr/lib/ISOLINUX/isohdpfx.bin /output/isohdpfx.bin
 echo "   [container] Generating GRUB fonts..."
 apt-get install -y -qq fonts-dejavu-core grub-common >/dev/null 2>&1
 mkdir -p /output/grub-fonts
-grub-mkfont -s 12 -o /output/grub-fonts/dejavu_12.pf2 /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf
-grub-mkfont -s 14 -o /output/grub-fonts/dejavu_14.pf2 /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf
-grub-mkfont -s 16 -o /output/grub-fonts/dejavu_16.pf2 /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf
+grub-mkfont -s 12 -o /output/grub-fonts/dejavu_12.pf2 /usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf
+grub-mkfont -s 14 -o /output/grub-fonts/dejavu_14.pf2 /usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf
+grub-mkfont -s 16 -o /output/grub-fonts/dejavu_16.pf2 /usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf
 grub-mkfont -s 24 -o /output/grub-fonts/dejavu_24.pf2 /usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf
+grub-mkfont -s 32 -o /output/grub-fonts/dejavu_32.pf2 /usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf
 
 echo "   [container] Done!"
 INSTALLER_ENV_EOF
@@ -1251,7 +1259,21 @@ echo "   netavark + aardvark-dns: included in rootfs (Debian 13 packages)"
 
 # Copy the pre-built rootfs
 echo "   Including root filesystem..."
-cp "$ROOTFS_TAR" "$ARCH_DIR/rootfs.tar"
+compress_iso_archive() {
+    local input="$1" output="$2" expected actual
+    # GNU tar in the live installer detects gzip from its bytes, including
+    # these established .tar paths. Preserve every unpacked byte and metadata.
+    gzip -n -6 -c "$input" > "$output"
+    gzip -t "$output"
+    expected=$(sha256sum "$input" | cut -d' ' -f1)
+    actual=$(gzip -dc "$output" | sha256sum | cut -d' ' -f1)
+    [ "$expected" = "$actual" ] || { echo 'ISO archive content changed' >&2; return 1; }
+    if [ "$(stat -c %s "$output")" -ge "$(stat -c %s "$input")" ]; then
+        cp "$input" "$output"
+    fi
+    echo "   $(basename "$output"): $(stat -c %s "$input") -> $(stat -c %s "$output") bytes; unpacked SHA256 $expected"
+}
+compress_iso_archive "$ROOTFS_TAR" "$ARCH_DIR/rootfs.tar"
 
 # Ship the canonical systemd unit on the ISO. The rootfs tar is a cached
 # artifact that can predate unit fixes (B17: RequiresMountsFor on the data
@@ -1268,7 +1290,7 @@ for name in archipelago archy-reticulum-daemon archy-rnodeconf archy-esptool nos
 done
 "$ARCH_DIR/bin/archy-esptool" --archy-self-test
 cp "$INPUT_STAGE/inputs.json" "$ARCH_DIR/image-inputs.json"
-cp "$INPUT_STAGE/source.tar" "$ARCH_DIR/source.tar"
+compress_iso_archive "$INPUT_STAGE/source.tar" "$ARCH_DIR/source.tar"
 cp -a "$INPUT_STAGE/source/image-recipe/host-policy" "$ARCH_DIR/host-policy"
 
 # Copy WireGuard helper script
@@ -2319,10 +2341,12 @@ case "$(uname -m)" in
         ;;
 esac
 
-# Colors — 256-color ANSI (works on Linux fbcon console)
-ORANGE=$'\033[38;5;208m'
-ORANGE_DIM=$'\033[38;5;130m'
-ORANGE_BRIGHT=$'\033[38;5;214m'
+# Keep the established red console branding. Basic ANSI colours work on
+# Linux virtual terminals; the previous 256-colour orange escapes rendered red
+# there but orange in GRUB. GRUB now uses the same bright red (#ff5555).
+ORANGE=$'\033[91m'
+ORANGE_DIM=$'\033[31m'
+ORANGE_BRIGHT=$'\033[1;91m'
 RED=$'\033[31m'
 GREEN=$'\033[32m'
 WHITE=$'\033[1;37m'
@@ -3820,49 +3844,25 @@ p "${WHITE}  SSH       key-only after explicit key setup${NC}"
 echo ""
 hrule
 echo ""
-# Suppress kernel messages on console (SquashFS errors when USB is pulled)
-echo 1 > /proc/sys/kernel/printk 2>/dev/null || true
-
-# Show completion message, unmount USB, then reboot
-# All done inline — no separate script needed (avoids /bin/bash dependency on squashfs)
-
-echo ""
-if [ "${TUI_AVAILABLE:-}" = "1" ]; then
-    tui_flash_remove_usb
-else
-    p "${ORANGE}>>> REMOVE THE USB DRIVE NOW <<<${NC}"
+# The live system still reads its executables and libraries from the USB.
+# Keep that medium present until shutdown has finished. A completed installation
+# must never enter the installation-failure handler during this final handoff.
+trap - ERR
+printf '\n  Installation is complete. Keep the USB inserted until power is off.\n'
+printf '  Then remove the USB and turn this machine on.\n\n'
+printf '  Press Enter to shut down (or wait 30 seconds).\n'
+read -r -t 30 -s _ < /dev/tty || true
+printf '\n  Shutting down...\n'
+sync
+if systemctl poweroff; then
+    # PID1 owns shutdown now. Do not return to the live login shell.
+    while :; do read -r -t 3600 _ < /dev/tty || true; done
 fi
-echo ""
-p "${ORANGE_DIM}Press Enter to reboot (or wait 30 seconds)${NC}"
+/sbin/poweroff -f 2>/dev/null || true
+printf '\n  Automatic shutdown failed. Installation is complete.\n'
+printf '  Hold the power button to turn off, then remove the USB.\n'
+while :; do read -r -t 3600 _ < /dev/tty || true; done
 
-# Suppress kernel messages (squashfs errors when USB is pulled)
-echo 1 > /proc/sys/kernel/printk 2>/dev/null || true
-
-# Lazy-unmount live filesystem
-exec 2>/dev/null
-umount -l /run/live/medium 2>/dev/null || true
-umount -l /lib/live/mount/medium 2>/dev/null || true
-umount -l /run/archiso 2>/dev/null || true
-umount -l /cdrom 2>/dev/null || true
-BOOT_DEV=$(findmnt -n -o SOURCE /run/live/medium 2>/dev/null || findmnt -n -o SOURCE /cdrom 2>/dev/null || echo "")
-if [ -n "$BOOT_DEV" ]; then
-    BOOT_DISK=$(lsblk -no PKNAME "$BOOT_DEV" 2>/dev/null | head -1)
-    [ -n "$BOOT_DISK" ] && eject "/dev/$BOOT_DISK" 2>/dev/null || true
-fi
-exec 2>&1
-
-# Wait for Enter or timeout
-read -t 30 -s 2>/dev/null || true
-
-echo ""
-p "${ORANGE_DIM}Rebooting...${NC}"
-sleep 1
-
-# Force reboot — multiple methods, first one that works wins
-echo b > /proc/sysrq-trigger 2>/dev/null || \
-/sbin/reboot -f 2>/dev/null || \
-/usr/sbin/reboot -f 2>/dev/null || \
-kill -9 1 2>/dev/null
 INSTALLER_SCRIPT
 
 # Inject build version into auto-install.sh (heredoc is single-quoted, can't expand variables)
@@ -3940,6 +3940,7 @@ if [ -f ($root)/boot/grub/themes/archipelago/theme.txt ]; then
     loadfont ($root)/boot/grub/themes/archipelago/dejavu_14.pf2
     loadfont ($root)/boot/grub/themes/archipelago/dejavu_16.pf2
     loadfont ($root)/boot/grub/themes/archipelago/dejavu_24.pf2
+    loadfont ($root)/boot/grub/themes/archipelago/dejavu_32.pf2
     set theme=($root)/boot/grub/themes/archipelago/theme.txt
 else
     set menu_color_normal=light-gray/black
@@ -3947,12 +3948,12 @@ else
 fi
 
 menuentry "Install Archipelago" --hotkey=i {
-    linux ($root)/live/vmlinuz boot=live components quiet splash loglevel=0 rd.systemd.show_status=false vt.global_cursor_default=0 acpi=force console=ttyS0,115200 console=tty0
+    linux ($root)/live/vmlinuz boot=live components noprompt noeject quiet splash loglevel=0 rd.systemd.show_status=false vt.global_cursor_default=0 acpi=force console=ttyS0,115200 console=tty0
     initrd ($root)/live/initrd.img
 }
 
 menuentry "Install Archipelago (verbose)" --hotkey=v {
-    linux ($root)/live/vmlinuz boot=live components loglevel=4 console=ttyS0,115200 console=tty0 acpi=force
+    linux ($root)/live/vmlinuz boot=live components noprompt noeject loglevel=4 console=ttyS0,115200 console=tty0 acpi=force
     initrd ($root)/live/initrd.img
 }
 
@@ -4005,13 +4006,13 @@ DEFAULT install
 LABEL install
     MENU LABEL Install Archipelago
     KERNEL /live/vmlinuz
-    APPEND initrd=/live/initrd.img boot=live components quiet loglevel=0 rd.systemd.show_status=false vt.global_cursor_default=0 acpi=force
+    APPEND initrd=/live/initrd.img boot=live components noprompt noeject quiet loglevel=0 rd.systemd.show_status=false vt.global_cursor_default=0 acpi=force
     MENU DEFAULT
 
 LABEL install-verbose
     MENU LABEL Install (verbose output)
     KERNEL /live/vmlinuz
-    APPEND initrd=/live/initrd.img boot=live components loglevel=4 acpi=force
+    APPEND initrd=/live/initrd.img boot=live components noprompt noeject loglevel=4 acpi=force
 
 LABEL local
     MENU LABEL Boot from local disk
@@ -4151,5 +4152,5 @@ echo "  1. Flash with: sudo dd if=$OUTPUT_ISO of=/dev/rdiskX bs=4m"
 echo "     Or use Balena Etcher"
 echo "  2. Boot from USB"
 echo "  3. Press Enter to install"
-echo "  4. Remove USB and reboot"
+echo "  4. After shutdown, remove USB and power on"
 echo ""

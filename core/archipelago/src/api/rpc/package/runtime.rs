@@ -207,7 +207,7 @@ impl RpcHandler {
             };
             match result {
                 Ok(()) => {
-                    reconcile_companions_for(&companion_app_id).await;
+                    reconcile_companions_for(&companion_app_id, &data_dir).await;
                     set_package_state(&state_manager, &package_id_owned, PackageState::Running)
                         .await;
                     cascade_restart_address_caching_dependents(
@@ -468,7 +468,7 @@ impl RpcHandler {
             };
             match result {
                 Ok(()) => {
-                    reconcile_companions_for(&companion_app_id).await;
+                    reconcile_companions_for(&companion_app_id, &data_dir).await;
                     set_package_state(&state_manager, &package_id_owned, PackageState::Running)
                         .await;
                     cascade_restart_address_caching_dependents(
@@ -1415,7 +1415,7 @@ async fn cascade_restart_address_caching_dependents(
         };
         match result {
             Ok(()) => {
-                reconcile_companions_for(dep).await;
+                reconcile_companions_for(dep, data_dir).await;
                 set_package_state(state_manager, dep, PackageState::Running).await;
             }
             Err(e) => {
@@ -2422,7 +2422,7 @@ async fn set_package_state(
         .await
 }
 
-pub(super) async fn reconcile_companions_for(package_id: &str) {
+pub(super) async fn reconcile_companions_for(package_id: &str, data_dir: &Path) {
     let app_ids = match package_id {
         "bitcoin" | "bitcoin-core" => vec!["bitcoin-core".to_string(), "bitcoin-ui".to_string()],
         "bitcoin-knots" => vec!["bitcoin-knots".to_string(), "bitcoin-ui".to_string()],
@@ -2432,7 +2432,7 @@ pub(super) async fn reconcile_companions_for(package_id: &str) {
         }
         _ => return,
     };
-    for (companion, err) in crate::container::companion::reconcile(&app_ids).await {
+    for (companion, err) in crate::container::companion::reconcile(&app_ids, data_dir).await {
         tracing::warn!(companion = %companion, error = %err, "companion reconcile failed");
     }
 }

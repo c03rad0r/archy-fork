@@ -1,4 +1,5 @@
 mod handlers;
+mod os_info;
 
 use crate::update::host_sudo;
 use anyhow::{Context, Result};

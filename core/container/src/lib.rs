@@ -31,5 +31,5 @@ mod image_versions;
 #[cfg(test)]
 extern crate self as archipelago_container;
 #[cfg(test)]
-#[path = "../../archipelago/src/api/rpc/package/qortal_credentials.rs"]
-mod qortal_credentials;
+#[path = "../../archipelago/src/api/rpc/package/app_credentials.rs"]
+mod app_credentials;

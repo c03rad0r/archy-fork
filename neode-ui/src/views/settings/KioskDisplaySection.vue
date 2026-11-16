@@ -8,7 +8,8 @@ const hasKiosk = ref(false)
 const preset = ref('auto')
 const graphics = ref('auto')
 const applying = ref(false)
-const error = ref('')
+const displayError = ref('')
+const graphicsError = ref('')
 
 const presets = [
   {
@@ -68,14 +69,14 @@ onMounted(async () => {
 async function apply(id: string) {
   if (applying.value || id === preset.value) return
   applying.value = true
-  error.value = ''
+  displayError.value = ''
   const prev = preset.value
   preset.value = id
   try {
     await rpcClient.call({ method: 'system.kiosk-display.set', params: { preset: id }, timeout: 20000 })
   } catch (e: unknown) {
     preset.value = prev
-    error.value = e instanceof Error ? e.message : 'Failed to apply display setting'
+    displayError.value = e instanceof Error ? e.message : 'Failed to apply display setting'
   } finally {
     applying.value = false
   }
@@ -84,14 +85,14 @@ async function apply(id: string) {
 async function applyGraphics(id: string) {
   if (applying.value || id === graphics.value) return
   applying.value = true
-  error.value = ''
+  graphicsError.value = ''
   const prev = graphics.value
   graphics.value = id
   try {
     await rpcClient.call({ method: 'system.kiosk-display.set', params: { graphics: id }, timeout: 20000 })
   } catch (e: unknown) {
     graphics.value = prev
-    error.value = e instanceof Error ? e.message : 'Failed to apply graphics setting'
+    graphicsError.value = e instanceof Error ? e.message : 'Failed to apply graphics setting'
   } finally {
     applying.value = false
   }
@@ -119,7 +120,11 @@ async function applyGraphics(id: string) {
       </button>
     </div>
 
-    <h3 class="text-lg font-semibold text-white/96 mt-8 mb-2">Graphics</h3>
+    <div v-if="displayError" role="alert" class="mt-4 alert-error text-sm">{{ displayError }}</div>
+  </div>
+
+  <div v-if="hasKiosk" id="settings-graphics" tabindex="-1" class="settings-search-target glass-card px-6 py-6 mb-6">
+    <h2 class="text-xl font-semibold text-white/96 mb-2">Graphics</h2>
     <p class="text-sm text-white/60 mb-6">
       How the on-screen display uses this machine&rsquo;s graphics hardware. Changing this restarts the on-screen display.
     </p>
@@ -137,6 +142,6 @@ async function applyGraphics(id: string) {
       </button>
     </div>
 
-    <div v-if="error" class="mt-4 alert-error text-sm">{{ error }}</div>
+    <div v-if="graphicsError" role="alert" class="mt-4 alert-error text-sm">{{ graphicsError }}</div>
   </div>
 </template>
