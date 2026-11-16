@@ -1,5 +1,14 @@
 # Changelog
 
+## v2.1.27 (2026-11-15)
+
+- Bring AIUI into native Chat with saved provider and model selection, a priced Routstr catalog, and clear setup states for funding and allowances.
+- Keep failed chat drafts available, scope node and web results to their prompts, and show permitted app, wallet, file, network, and film information.
+- Improve website, image, and video content views, label real Routstr spending in wallet history, and keep Modify OS and Build Apps planning only.
+- Include the private 2.1.26 candidate's updater retention, fresh-install, FIPS, and dashboard fixes for Framework qualification.
+
+This candidate is for private Framework UAT. Maintainer UI/UX approval and signed installed-node acceptance are required before any merge or general release.
+
 ## v2.1.26 (2026-11-15)
 
 - Bound OTA backup storage with automatic retention and space checks while preserving rollback and unfinished recovery.
