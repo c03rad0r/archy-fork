@@ -78,7 +78,7 @@ PY
 
   podman run --rm \
     --cpus="${ARCHY_TEST_CPUS:-4}" --memory="${ARCHY_TEST_MEMORY:-4g}" --pids-limit=1024 \
-    --cap-drop=all --cap-add=chown --cap-add=fowner --cap-add=setuid --cap-add=setgid \
+    --cap-drop=all --cap-add=chown --cap-add=dac_override --cap-add=fowner --cap-add=setuid --cap-add=setgid --cap-add=kill \
     --security-opt=no-new-privileges --read-only \
     --tmpfs /run:rw,size=64m --tmpfs /root:rw,size=64m \
     --tmpfs /var/lib/tor:rw,size=64m --tmpfs /tmp:rw,size=2g --network=none \
