@@ -9,7 +9,9 @@
 # (never stored, never in shell history, never passed to Claude).
 set -euo pipefail
 
-REPO="/home/archipelago/Projects/archy"
+# Resolve catalog and validation helpers from this exact source checkout.
+# The independently appointed prebuilt signer below remains unchanged.
+REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 ARCHITECTURE=x86_64
 CATALOG=
 while (($#)); do

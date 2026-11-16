@@ -12,6 +12,10 @@ INDEX_TYPES = {'application/vnd.oci.image.index.v1+json',
 IMAGE_TYPES = {'application/vnd.oci.image.manifest.v1+json',
                'application/vnd.docker.distribution.manifest.v2+json'}
 DIGEST = re.compile(r'sha256:[0-9a-f]{64}\Z')
+# Digest-only refs avoid ambiguous tag+digest normalization in manifest inspect.
+REFERENCE = re.compile(r'([a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)(?::([0-9]{1,5}))?/'
+                       r'[a-z0-9]+(?:[._-]+[a-z0-9]+)*(?:/[a-z0-9]+(?:[._-]+[a-z0-9]+)*)*'
+                       r'@sha256:[0-9a-f]{64}\Z')
 
 
 def native_descriptor(index):
@@ -45,11 +49,10 @@ def catalog_images(catalog):
         raise ValueError('ARM catalog must contain qualified native entries')
     refs = set()
     def add(image):
-        if not isinstance(image, str) or image.count('@') != 1:
-            raise ValueError('catalog images must use immutable SHA256 references')
-        repository, digest = image.split('@')
-        if not repository or not DIGEST.fullmatch(digest):
-            raise ValueError('invalid immutable image reference')
+        match = REFERENCE.fullmatch(image) if isinstance(image, str) else None
+        if (not match or ('.' not in match[1] and match[1] != 'localhost' and not match[2])
+                or (match[2] and not 0 < int(match[2]) <= 65535)):
+            raise ValueError('catalog images require explicit registry/digest-only SHA256 references')
         refs.add(image)
     for app_id, entry in apps.items():
         if not isinstance(entry, dict):

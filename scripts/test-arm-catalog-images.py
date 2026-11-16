@@ -30,7 +30,10 @@ class Admission(unittest.TestCase):
         for arch in (None, 'x86_64', 'arm64'):
             raw = catalog(); raw['architecture'] = arch
             with self.assertRaises(ValueError): module.catalog_images(raw)
-        for ref in ('registry.example/native:1', REF[:-1], REF+'x'):
+        for ref in ('registry.example/native:1', REF[:-1], REF+'x', '--help@sha256:'+'a'*64,
+                    'https://'+REF, '-'+REF, 'library/native@sha256:'+'a'*64,
+                    'registry.example:99999/native@sha256:'+'a'*64,
+                    'registry.example/native:1@sha256:'+'a'*64):
             raw = catalog(); raw['apps']['native']['image'] = ref
             with self.assertRaises(ValueError): module.catalog_images(raw)
 
