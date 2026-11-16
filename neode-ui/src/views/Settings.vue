@@ -21,6 +21,7 @@ import SystemUpdatesSection from '@/views/settings/SystemUpdatesSection.vue'
 import AppRegistriesSection from '@/views/settings/AppRegistriesSection.vue'
 import BackupSection from '@/views/settings/BackupSection.vue'
 import SshOverMeshCard from '@/views/settings/SshOverMeshCard.vue'
+import SshLoginCard from '@/views/settings/SshLoginCard.vue'
 import WebhookSection from '@/views/settings/WebhookSection.vue'
 import SystemDangerZone from '@/views/settings/SystemDangerZone.vue'
 import SignalHelp from '@/views/settings/SignalHelp.vue'
@@ -161,7 +162,7 @@ async function logout() {
       <div id="settings-updates" tabindex="-1" class="settings-search-target"><SystemUpdatesSection /></div>
       <div id="settings-registries" tabindex="-1" class="settings-search-target"><AppRegistriesSection /></div>
       <div id="settings-backup" tabindex="-1" class="settings-search-target"><BackupSection /></div>
-      <div id="settings-ssh" tabindex="-1" class="settings-search-target"><SshOverMeshCard /></div>
+      <div id="settings-ssh" tabindex="-1" class="settings-search-target"><SshLoginCard /><SshOverMeshCard /></div>
       <div id="settings-webhooks" tabindex="-1" class="settings-search-target"><WebhookSection /></div>
       <div id="settings-maintenance" tabindex="-1" class="settings-search-target"><SystemDangerZone /></div>
     </section>

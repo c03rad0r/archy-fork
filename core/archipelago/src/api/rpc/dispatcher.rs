@@ -758,6 +758,11 @@ impl RpcHandler {
                 self.handle_fips_ssh_over_mesh_set(&p).await
             },
 
+            "system.ssh-access.get" => self.handle_ssh_access("get", &serde_json::json!({})).await,
+            "system.ssh-access.set-password" => self.handle_ssh_access("password", &params.unwrap_or(serde_json::json!({}))).await,
+            "system.ssh-access.add-key" => self.handle_ssh_access("add-key", &params.unwrap_or(serde_json::json!({}))).await,
+            "system.ssh-access.remove-key" => self.handle_ssh_access("remove-key", &params.unwrap_or(serde_json::json!({}))).await,
+
             // System updates
             "update.check" => self.handle_update_check().await,
             "update.status" => self.handle_update_status().await,
