@@ -309,7 +309,8 @@ const { collapsed: collapseCategories } = useCollapsingHeaderTabs(
   marketplaceHeaderRef,
   marketplacePrimaryRef,
   marketplaceCategoryProbeRef,
-  144
+  144,
+  0
 )
 
 // Nostr community marketplace state

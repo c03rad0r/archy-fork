@@ -436,7 +436,8 @@ const { collapsed: collapseCategories } = useCollapsingHeaderTabs(
   discoverHeaderRef,
   discoverPrimaryRef,
   discoverCategoryProbeRef,
-  144
+  144,
+  0
 )
 
 const appStoreSections = computed(() => APP_STORE_SECTIONS)

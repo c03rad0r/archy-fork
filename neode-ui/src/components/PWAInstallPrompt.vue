@@ -42,26 +42,26 @@ const showInstallPrompt = ref(false)
 let deferredPrompt: { prompt: () => Promise<{ outcome: string }> } | null = null
 const DISMISS_KEY = 'archipelago_pwa_install_dismissed'
 
-onMounted(() => {
-  // Don't show in kiosk mode, if already dismissed, or if already installed
-  if (localStorage.getItem('kiosk') === 'true') return
-  if (sessionStorage.getItem(DISMISS_KEY) === '1') return
-  if (window.matchMedia('(display-mode: standalone)').matches) return
-  if ((window.navigator as Navigator & { standalone?: boolean }).standalone) return
+function isKiosk() {
+  return localStorage.getItem('kiosk') === 'true'
+    || window.location.pathname === '/kiosk'
+    || new URLSearchParams(window.location.search).has('kiosk')
+    || document.documentElement.classList.contains('kiosk-mode')
+}
 
-  const handler = (e: Event) => {
-    e.preventDefault()
-    deferredPrompt = e as unknown as { prompt: () => Promise<{ outcome: string }> }
-    showInstallPrompt.value = true
-  }
+function beforeInstallPrompt(e: Event) {
+  // Cancel Chromium's default prompt as well as our own kiosk UI. Check at
+  // event time: the initial /kiosk redirect may persist the marker after mount.
+  e.preventDefault()
+  if (isKiosk() || sessionStorage.getItem(DISMISS_KEY) === '1'
+    || window.matchMedia('(display-mode: standalone)').matches
+    || (window.navigator as Navigator & { standalone?: boolean }).standalone) return
+  deferredPrompt = e as unknown as { prompt: () => Promise<{ outcome: string }> }
+  showInstallPrompt.value = true
+}
 
-  window.addEventListener('beforeinstallprompt', handler)
-  ;(window as Window & { __beforeinstallpromptHandler?: EventListener }).__beforeinstallpromptHandler = handler
-})
-
-onBeforeUnmount(() => {
-  window.removeEventListener('beforeinstallprompt', (window as Window & { __beforeinstallpromptHandler?: EventListener }).__beforeinstallpromptHandler as EventListener)
-})
+onMounted(() => window.addEventListener('beforeinstallprompt', beforeInstallPrompt))
+onBeforeUnmount(() => window.removeEventListener('beforeinstallprompt', beforeInstallPrompt))
 
 function dismiss() {
   showInstallPrompt.value = false
