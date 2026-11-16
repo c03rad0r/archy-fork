@@ -81,6 +81,25 @@ class ArchitectureAdmission(unittest.TestCase):
             self.assertEqual(calls, [])
 
 
+    def test_protected_preflight_rejects_hash_valid_foreign_snapshot(self):
+        other = 'aarch64' if os.uname().machine == 'x86_64' else 'x86_64'
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            installed = root / 'installed'; staged = root / 'staged'
+            installed.write_bytes(elf_fixture()); staged.write_bytes(elf_fixture(other))
+            identify = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
+            owner = object.__new__(d09_worker.owner.Owner)
+            owner.binding = {'objects': {'backend': {'old': identify(installed),
+                'new': identify(staged), 'restore': identify(installed)}}}
+            with patch.object(d09_worker.owner, 'destinations', return_value={'backend': installed}), \
+                 patch.object(d09_worker.owner, 'snapshot', return_value=staged), \
+                 patch.object(d09_worker.owner, 'object_digest', side_effect=identify), \
+                 patch.object(d09_store, 'secure', side_effect=lambda path: os.open(path, os.O_RDONLY | os.O_NOFOLLOW)):
+                with self.assertRaisesRegex(ValueError, 'compatible ELF64'):
+                    owner.preflight()
+            self.assertEqual(installed.read_bytes(), elf_fixture())
+            self.assertEqual(staged.read_bytes(), elf_fixture(other))
+
     def test_protected_worker_refuses_wrong_arch_before_journal_or_rename(self):
         other = 'aarch64' if os.uname().machine == 'x86_64' else 'x86_64'
         with tempfile.TemporaryDirectory() as name:
