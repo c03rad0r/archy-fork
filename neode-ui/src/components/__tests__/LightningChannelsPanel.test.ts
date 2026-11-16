@@ -101,3 +101,16 @@ describe('channel closing fee choice', () => {
     expect(rpcClient.call).toHaveBeenCalledTimes(1); finish({ success: true }); await pending; await flushPromises(); wrapper.unmount()
   })
 })
+
+it('shows only the two setup cards and opens the funding form without spending', async () => {
+  const wrapper = mount(LightningChannelsPanel, { props: { setupOnly: true }, global: { stubs: { Teleport: true } } })
+  expect(wrapper.text()).toContain('Open incoming channel')
+  expect(wrapper.text()).toContain('Fund a channel')
+  expect(wrapper.text()).not.toContain('Local channel balance')
+  expect(wrapper.text()).not.toContain('No channels yet')
+  await wrapper.findAll('button').find(b => b.text() === 'Fund a channel')!.trigger('click')
+  await flushPromises()
+  expect(wrapper.text()).toContain('Open Channel')
+  expect(rpcClient.call).not.toHaveBeenCalled()
+  wrapper.unmount()
+})

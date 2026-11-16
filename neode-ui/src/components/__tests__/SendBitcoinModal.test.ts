@@ -1,3 +1,4 @@
+vi.mock('../LightningChannelsPanel.vue', () => ({ default: { template: '<div />' } }))
 vi.mock('@/composables/useOnchainSetup', () => ({ useOnchainSetup: () => ({ ready: { value: true } }) }))
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'

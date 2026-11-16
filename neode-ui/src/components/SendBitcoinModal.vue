@@ -80,6 +80,7 @@
 
         <WalletNodeSetup v-if="['onchain', 'lightning'].includes(sendMethod) && !onchainReady" :lightning="sendMethod === 'lightning'" />
         <div v-show="!['onchain', 'lightning'].includes(sendMethod) || onchainReady">
+        <LightningChannelsPanel v-if="sendAllowed && sendMethod === 'lightning' && onchainReady" setup-only compact />
         <div v-if="sendMethod === 'auto'" class="mb-3 p-2 bg-white/5 rounded-lg">
           <p class="text-xs text-white/50">{{ t('sendBitcoin.autoMethodDesc') }}</p>
         </div>
@@ -211,6 +212,7 @@
 </template>
 
 <script setup lang="ts">
+import LightningChannelsPanel from '@/components/LightningChannelsPanel.vue'
 import WalletNodeSetup from '@/components/WalletNodeSetup.vue'
 import { useOnchainSetup } from '@/composables/useOnchainSetup'
 const { ready: onchainReady } = useOnchainSetup()

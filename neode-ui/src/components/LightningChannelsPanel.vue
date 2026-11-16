@@ -1,5 +1,6 @@
 <template>
   <div>
+    <template v-if="!setupOnly">
     <!-- Liquidity Summary -->
     <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6" :class="{ 'md:gap-3 mb-4': compact }">
       <div class="glass-card p-4" :class="{ 'p-3 bg-white/5': compact }">
@@ -25,6 +26,8 @@
       A reserve requirement is not an extra balance or a fee.
     </p>
 
+    </template>
+
     <!-- Put receiving first: a new node usually needs inbound liquidity before
          spending on a locally funded (outbound) channel. -->
     <div class="glass-card p-4 mb-3 border border-orange-500/30">
@@ -41,7 +44,7 @@
           </p>
         </div>
         <button @click="startInboundPurchase" class="glass-button glass-button-warning px-4 py-2 rounded-lg text-sm font-medium whitespace-nowrap">
-          Buy inbound channel
+          {{ setupOnly ? 'Open incoming channel' : 'Buy inbound channel' }}
         </button>
       </div>
     </div>
@@ -64,6 +67,7 @@
       </div>
     </div>
 
+    <template v-if="!setupOnly">
     <!-- Open Channel Button -->
     <div class="flex justify-end mb-4">
       <button @click="showOpenModal = true" class="glass-button px-4 py-2 rounded-lg text-sm font-medium flex items-center gap-2">
@@ -260,6 +264,7 @@
       </div>
     </div>
     </Transition>
+    </template>
 
     <!-- Inbound purchase hand-off. Connecting first lets Olympus open back to
          nodes behind NAT without requiring a public Lightning port. -->
@@ -300,10 +305,7 @@
     </BaseModal>
 
     <!-- Open Channel Modal -->
-    <Teleport to="body">
-    <div v-if="showOpenModal" class="fixed inset-0 z-[3100] flex items-center justify-center bg-black/60 backdrop-blur-md" @click.self="showOpenModal = false">
-      <div class="glass-card p-6 w-full max-w-md mx-4 max-h-[90vh] overflow-y-auto">
-        <h2 class="text-lg font-bold text-white mb-4">Open Channel</h2>
+    <BaseModal trap-focus :show="showOpenModal" title="Open Channel" max-width="max-w-md" z-index="z-[3100]" @close="showOpenModal = false">
 
         <div class="space-y-4">
           <div>
@@ -403,9 +405,7 @@
             {{ openingChannel ? 'Opening...' : 'Open Channel' }}
           </button>
         </div>
-      </div>
-    </div>
-    </Teleport>
+    </BaseModal>
 
     <!-- Close Confirmation Modal -->
     <Teleport to="body">
@@ -486,7 +486,7 @@ import { useTxExplorer } from '@/composables/useTxExplorer'
 import BetaFundsWarningModal from '@/components/BetaFundsWarningModal.vue'
 import { useBetaFundsNotice } from '@/composables/useBetaFundsNotice'
 
-defineProps<{ compact?: boolean }>()
+const props = defineProps<{ compact?: boolean; setupOnly?: boolean }>()
 
 interface Channel {
   chan_id: string
@@ -576,6 +576,7 @@ const feePresets: { key: FeePreset; label: string; hint?: string; confTarget?: n
 interface ChannelsData { channels: Channel[]; total_inbound: number; total_outbound: number }
 const channelsRes = useCachedResource<ChannelsData>({
   key: 'lnd.channels',
+  immediate: !props.setupOnly,
   fetcher: async (signal) => {
     const result = await rpcClient.call<ChannelsData>({
       method: 'lnd.listchannels', timeout: 15000, signal, dedup: true, maxRetries: 1,
@@ -591,6 +592,7 @@ const channelsRes = useCachedResource<ChannelsData>({
 })
 const closedRes = useCachedResource<ClosedChannel[]>({
   key: 'lnd.closed-channels',
+  immediate: !props.setupOnly,
   fetcher: async (signal) => {
     const closed = await rpcClient.call<{ channels: ClosedChannel[] }>({
       method: 'lnd.closedchannels', timeout: 15000, signal, dedup: true, maxRetries: 1,
