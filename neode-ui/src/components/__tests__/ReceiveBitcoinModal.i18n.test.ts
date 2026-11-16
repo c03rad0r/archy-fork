@@ -1,3 +1,4 @@
+import { createPinia, setActivePinia } from 'pinia'
 // Real vue-i18n instance (unlike ReceiveBitcoinModal.test.ts, which mocks
 // `t` to a no-op and so cannot catch a bad message string). Operator report
 // (2026-09-08): clicking the Ecash tab closed the whole Receive modal, in
@@ -19,6 +20,7 @@ import i18n from '@/i18n'
 import { BETA_FUNDS_NOTICE_KEY } from '@/composables/useBetaFundsNotice'
 
 beforeEach(() => {
+  setActivePinia(createPinia())
   // Test the ecash tab after the required notice has been acknowledged. Its
   // first-action blocking behavior is covered in BetaFundsWarningModal.test.ts.
   localStorage.setItem(BETA_FUNDS_NOTICE_KEY, 'acknowledged')
