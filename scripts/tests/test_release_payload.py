@@ -12,6 +12,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
@@ -29,6 +30,7 @@ class PayloadTests(unittest.TestCase):
         self.source = self.root / 'source'
         self.dist = self.root / 'dist'
         for name, raw in {
+            'image-recipe/configs/cosign.pub': (SCRIPTS.parent/'image-recipe/configs/cosign.pub').read_bytes(),
             'scripts/d09_handoff.py': b'handoff',
             'scripts/c01_network_owner.py': b'network',
             'scripts/host_future_capability.py': b'new typed helper',
@@ -39,6 +41,12 @@ class PayloadTests(unittest.TestCase):
             path = self.source / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(raw)
+        from elf_fixture import elf_fixture
+        self.verifier_pin=patch.dict(payload.image_verifier_inputs.VERIFIER_SHA256,
+            amd64=payload.digest(elf_fixture('x86_64')), arm64=payload.digest(elf_fixture('aarch64')))
+        self.verifier_pin.start(); self.addCleanup(self.verifier_pin.stop)
+        verifier=self.dist/'archipelago-runtime/bin/cosign'
+        verifier.parent.mkdir(parents=True); verifier.write_bytes(elf_fixture('x86_64'))
         payload.stage(self.source, self.dist, VERSION, COMMIT)
         for name, raw in {
             'index.html': b'dashboard', 'aiui/index.html': b'AIUI',
@@ -51,6 +59,7 @@ class PayloadTests(unittest.TestCase):
 
     def test_arm_archive_requires_native_radio_tools_and_refuses_x86_bytes(self):
         from elf_fixture import elf_fixture
+        (self.dist/'archipelago-runtime/bin/cosign').write_bytes(elf_fixture('aarch64'))
         with self.assertRaisesRegex(ValueError, 'missing native runtime tools'):
             payload.check_archive(self.source, self.archive(), VERSION, COMMIT, 'aarch64')
         radio = self.dist / 'archipelago-runtime/radio-tools'
@@ -62,6 +71,13 @@ class PayloadTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'native aarch64 ELF'):
             payload.check_archive(self.source, self.archive(), VERSION, COMMIT, 'aarch64')
 
+    def test_missing_or_changed_verifier_refused(self):
+        with self.assertRaisesRegex(ValueError,'missing native image verifier'):
+            self.check(omit='archipelago-runtime/bin/cosign')
+        binary=self.dist/'archipelago-runtime/bin/cosign'
+        binary.write_bytes(binary.read_bytes()+b'unapproved')
+        with self.assertRaisesRegex(ValueError,'unapproved native image verifier'):
+            self.check()
     def test_arm_catalog_filename_cannot_hide_private_apps(self):
         raw = json.dumps({'architecture': 'aarch64', 'apps': {'node-demo-v4v': {'version': '1'}}}).encode()
         with self.assertRaisesRegex(ValueError, 'private test app'):
@@ -285,6 +301,10 @@ class ManifestIntegrationTests(unittest.TestCase):
         scripts = self.source / 'scripts'
         for name in ('create-release-manifest.sh', 'release_payload.py'):
             shutil.copyfile(SCRIPTS / name, scripts / name)
+        helper=(SCRIPTS/'image_verifier_inputs.py').read_text()
+        helper=helper.replace('4fed14e55f861dc2ca99a76f43609da58f3f8f1b8159166f751e9d2f6680287a',
+                              payload.image_verifier_inputs.VERIFIER_SHA256['amd64'])
+        (scripts/'image_verifier_inputs.py').write_text(helper)
         for name in ('ota-crash-guard.sh', 'd09-lifecycle-client.py', 'd09-lifecycle-owner.py',
                      'provision-d09-lifecycle.py', 'd09_wire.py', 'd09_store.py', 'd09_worker.py', 'd09-wire-schema.json'):
             (scripts / name).write_text('fixture')

@@ -46,12 +46,54 @@ class RuntimeTransaction(unittest.TestCase):
         (self.payload / 'image-recipe/configs').mkdir(parents=True)
         (self.payload / 'image-recipe/configs/nginx-archipelago.conf').write_text('generic template\n')
         (self.tx / 'new-binary').write_text('new executable\n')
+        from elf_fixture import elf_fixture
+        binary=self.payload/'bin/cosign'; binary.parent.mkdir(); binary.write_bytes(elf_fixture(os.uname().machine))
+        key=self.payload/'image-recipe/configs/cosign.pub'
+        key.write_bytes((SCRIPTS.parent/'image-recipe/configs/cosign.pub').read_bytes())
+        self.ns['RUNTIME_VERIFIER_SHA256'][os.uname().machine]=hashlib.sha256(binary.read_bytes()).hexdigest()
+        self.ns['RUNTIME_OBJECTS'].update({
+            'image_verifier': (str(self.dest/'cosign'), 'bin/cosign', 'executable', True),
+            'image_trust_root': (str(self.dest/'cosign.pub'), 'image-recipe/configs/cosign.pub', 'file', True),
+        })
         self.state = {'id': '1' * 32, 'new_version': '2.0.4-alpha',
                       'new': self.ns['pair_identity'](self.tx / 'new-binary', self.tx / 'new-frontend')}
 
     def prepare(self):
         return self.ns['runtime_prepare'](self.tx, self.state)
 
+    def test_existing_trust_files_restore_exact_preimage(self):
+        (self.dest/'cosign').write_bytes(b'old executable'); (self.dest/'cosign').chmod(0o755)
+        (self.dest/'cosign.pub').write_bytes(b'old public key')
+        state=self.prepare(); self.ns['runtime_replace'](self.tx,state,'new')
+        self.ns['runtime_replace'](self.tx,state,'old')
+        self.assertEqual((self.dest/'cosign').read_bytes(),b'old executable')
+        self.assertEqual((self.dest/'cosign.pub').read_bytes(),b'old public key')
+    def test_cross_arch_verifier_rejected_before_snapshot(self):
+        from elf_fixture import elf_fixture
+        other='aarch64' if os.uname().machine=='x86_64' else 'x86_64'
+        (self.payload/'bin/cosign').write_bytes(elf_fixture(other))
+        with self.assertRaisesRegex(ValueError,'compatible ELF'):
+            self.prepare()
+        self.assertFalse((self.tx/'old-runtime').exists())
+    def test_bad_verifier_rejected_before_snapshot_or_install(self):
+        binary=self.payload/'bin/cosign'; binary.write_bytes(binary.read_bytes()+b'tampered')
+        with self.assertRaisesRegex(ValueError,'unapproved native'):
+            self.prepare()
+        self.assertFalse((self.tx/'old-runtime').exists())
+        self.assertFalse((self.dest/'cosign').exists())
+    def test_bad_key_rejected_before_snapshot_or_install(self):
+        (self.payload/'image-recipe/configs/cosign.pub').write_text('PRIVATE KEY')
+        with self.assertRaisesRegex(ValueError,'unapproved fleet'):
+            self.prepare()
+        self.assertFalse((self.tx/'old-runtime').exists())
+    def test_new_trust_files_install_and_rollback_to_absence(self):
+        state=self.prepare()
+        self.ns['runtime_replace'](self.tx,state,'new')
+        self.assertEqual((self.dest/'cosign').read_bytes(),(self.payload/'bin/cosign').read_bytes())
+        self.assertEqual((self.dest/'cosign.pub').read_bytes(),(self.payload/'image-recipe/configs/cosign.pub').read_bytes())
+        self.ns['runtime_replace'](self.tx,state,'old')
+        self.assertFalse((self.dest/'cosign').exists())
+        self.assertFalse((self.dest/'cosign.pub').exists())
     def test_forward_and_restore_exact_code_routing_and_absence(self):
         state = self.prepare()
         self.assertEqual((self.payload / 'image-recipe/configs/nginx-archipelago.conf').read_bytes(),

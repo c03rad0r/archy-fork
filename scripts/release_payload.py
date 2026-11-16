@@ -16,6 +16,11 @@ from urllib.parse import urlsplit
 from contextlib import contextmanager
 
 
+try:
+    from . import image_verifier_inputs
+except ImportError:
+    import image_verifier_inputs
+
 RELEASE_ROOT = 'did:key:z6Mkfu5LT8d4DjETtrkATvHh9Dvcbnr7zBCUwfau8Sw7DLWT'
 APPOINTMENT = Path('/etc/archipelago/release-publication/appointment.json')
 TARGET = 'x86_64-unknown-linux-gnu'
@@ -398,6 +403,8 @@ def check_archive(root, archive, version, commit, architecture='x86_64'):
     radio = {'archipelago-runtime/radio-tools/' + name for name in
              ('archy-reticulum-daemon', 'archy-rnodeconf', 'archy-esptool')}
     checked_radio = set()
+    verifier_name = 'archipelago-runtime/bin/cosign'
+    verifier_checked = False
     expected = runtime_sources(root)
     vpn_ui = root / 'docker/nostr-vpn-ui/index.html'
     if vpn_ui.exists():
@@ -427,6 +434,22 @@ def check_archive(root, archive, version, commit, architecture='x86_64'):
                 if member.size > 16 * 1024 * 1024:
                     raise ValueError('oversize public app catalog')
                 check_member(name, package.extractfile(member).read())
+            member_raw = None
+            if name == 'archipelago-runtime/image-recipe/configs/cosign.pub':
+                if not member.isreg() or member.size > 4096:
+                    raise ValueError('invalid fleet public key member')
+                member_raw = package.extractfile(member).read()
+                if digest(member_raw) != image_verifier_inputs.PUBLIC_KEY_SHA256:
+                    raise ValueError('unapproved fleet public key')
+            if name == verifier_name:
+                if not member.isreg() or member.size > 128 * 1024 * 1024:
+                    raise ValueError('invalid native image verifier member')
+                verifier_raw = package.extractfile(member).read()
+                check_native_header(verifier_raw[:64], architecture)
+                target = {'x86_64': 'amd64', 'aarch64': 'arm64'}[architecture]
+                if digest(verifier_raw) != image_verifier_inputs.VERIFIER_SHA256[target]:
+                    raise ValueError('unapproved native image verifier')
+                verifier_checked = True
             if name in radio:
                 if not member.isreg():
                     raise ValueError('native runtime tool must be a regular file')
@@ -434,7 +457,6 @@ def check_archive(root, archive, version, commit, architecture='x86_64'):
                 checked_radio.add(name)
             if native and name == 'aiui/index.html':
                 raise ValueError('standalone AIUI cannot accompany native Chat')
-            member_raw = None
             if native and member.isreg() and name.endswith('.js'):
                 if member.size > 64 * 1024 * 1024:
                     raise ValueError('oversize native frontend chunk')
@@ -447,6 +469,8 @@ def check_archive(root, archive, version, commit, architecture='x86_64'):
                 found[name] = member_raw if member_raw is not None else package.extractfile(member).read()
                 if name in expected and found[name] != expected[name]:
                     raise ValueError(f'archive source mismatch: {name}')
+    if not verifier_checked:
+        raise ValueError('archive missing native image verifier')
     if architecture == 'aarch64' and checked_radio != radio:
         raise ValueError('ARM archive missing native runtime tools')
     if required - found.keys():

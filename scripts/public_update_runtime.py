@@ -8,6 +8,8 @@ installations are rejected by the common admission code.
 
 RUNTIME_RECORD = Path('/etc/archipelago/public-update-runtime.json')
 RUNTIME_OBJECTS = {
+    'image_verifier': ('/usr/local/bin/cosign', 'bin/cosign', 'executable', True),
+    'image_trust_root': ('/etc/archipelago/cosign.pub', 'image-recipe/configs/cosign.pub', 'file', True),
     'apps': ('/opt/archipelago/apps', 'apps', 'directory', True),
     'scripts': ('/opt/archipelago/scripts', 'scripts', 'directory', True),
     'docker': ('/opt/archipelago/docker', 'docker', 'directory', True),
@@ -144,11 +146,29 @@ def runtime_resume_units(state):
             command('/usr/bin/systemctl', 'start', unit)
 
 
+RUNTIME_VERIFIER_SHA256 = {
+    'x86_64': '4fed14e55f861dc2ca99a76f43609da58f3f8f1b8159166f751e9d2f6680287a',
+    'aarch64': 'bbdb4fb5d3dfc525df8016efb9de0c940a9511f82451d69ce18864ebe8a3e4fb',
+}
+
+def runtime_validate_image_verifier(payload):
+    # Fixed reviewed pins, independent of metadata supplied by the candidate.
+    binary = payload / 'bin/cosign'
+    public_key = payload / 'image-recipe/configs/cosign.pub'
+    require_backend_architecture(binary)
+    if digest_file(binary) != RUNTIME_VERIFIER_SHA256.get(os.uname().machine):
+        raise ValueError('unapproved native image verifier')
+    key = secure_read(public_key, 4096)
+    if hashlib.sha256(key).hexdigest() != 'a5338686c3c831b1b0a13b7bc99c416fb5fc69c735042b04934f2586c7ef02fc':
+        raise ValueError('unapproved fleet public key')
+
+
 def runtime_prepare(tx, state):
     """Freeze exact old and new images before allowing any runtime replacement."""
     payload = tx / 'new-frontend/archipelago-runtime'
     if not payload.is_dir():
         raise ValueError('public application archive lacks its runtime payload')
+    runtime_validate_image_verifier(payload)
     old_dir, new_dir = tx / 'old-runtime', tx / 'new-runtime'
     old_dir.mkdir(mode=0o700); new_dir.mkdir(mode=0o700)
     # Preserve accepted routing inside the incoming frontend, so ordinary
