@@ -290,7 +290,7 @@ if [ -n "$FRONTEND_ARCHIVE" ] && [ -f "$FRONTEND_ARCHIVE" ]; then
     [ "$(basename "$FRONTEND_ARCHIVE")" = "$FRONTEND_ASSET" ] || {
         echo 'Error: frontend filename must match the exact release version' >&2; exit 1;
     }
-    python3 "$SCRIPT_DIR/release_payload.py" archive "$FRONTEND_ARCHIVE" --version "$VERSION" --commit "$SOURCE_COMMIT"
+    python3 "$SCRIPT_DIR/release_payload.py" archive "$FRONTEND_ARCHIVE" --version "$VERSION" --commit "$SOURCE_COMMIT" --architecture "$ARCHITECTURE"
     # Both explicit and automatically assembled archives must deliver the
     # lifecycle assets. Older updaters carry these via the frontend payload;
     # hashing an archive alone does not establish that the helpers are inside.

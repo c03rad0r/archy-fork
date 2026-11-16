@@ -49,6 +49,19 @@ class PayloadTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(raw)
 
+    def test_arm_archive_requires_native_radio_tools_and_refuses_x86_bytes(self):
+        from elf_fixture import elf_fixture
+        with self.assertRaisesRegex(ValueError, 'missing native runtime tools'):
+            payload.check_archive(self.source, self.archive(), VERSION, COMMIT, 'aarch64')
+        radio = self.dist / 'archipelago-runtime/radio-tools'
+        radio.mkdir()
+        for name in ('archy-reticulum-daemon', 'archy-rnodeconf', 'archy-esptool'):
+            (radio / name).write_bytes(elf_fixture('aarch64'))
+        payload.check_archive(self.source, self.archive(), VERSION, COMMIT, 'aarch64')
+        (radio / 'archy-rnodeconf').write_bytes(elf_fixture('x86_64'))
+        with self.assertRaisesRegex(ValueError, 'native aarch64 ELF'):
+            payload.check_archive(self.source, self.archive(), VERSION, COMMIT, 'aarch64')
+
     def archive(self, omit=None, duplicate=None, prefix='', link=None):
         path = self.root / 'frontend.tar.gz'
         with tarfile.open(path, 'w:gz') as tar:

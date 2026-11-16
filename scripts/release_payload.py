@@ -394,7 +394,10 @@ def check_ui(root, dest, commit):
             raise ValueError('AIUI source/base-path mismatch')
 
 
-def check_archive(root, archive, version, commit):
+def check_archive(root, archive, version, commit, architecture='x86_64'):
+    radio = {'archipelago-runtime/radio-tools/' + name for name in
+             ('archy-reticulum-daemon', 'archy-rnodeconf', 'archy-esptool')}
+    checked_radio = set()
     expected = runtime_sources(root)
     vpn_ui = root / 'docker/nostr-vpn-ui/index.html'
     if vpn_ui.exists():
@@ -424,6 +427,11 @@ def check_archive(root, archive, version, commit):
                 if member.size > 16 * 1024 * 1024:
                     raise ValueError('oversize public app catalog')
                 check_member(name, package.extractfile(member).read())
+            if name in radio:
+                if not member.isreg():
+                    raise ValueError('native runtime tool must be a regular file')
+                check_native_header(package.extractfile(member).read(64), architecture)
+                checked_radio.add(name)
             if native and name == 'aiui/index.html':
                 raise ValueError('standalone AIUI cannot accompany native Chat')
             member_raw = None
@@ -439,6 +447,8 @@ def check_archive(root, archive, version, commit):
                 found[name] = member_raw if member_raw is not None else package.extractfile(member).read()
                 if name in expected and found[name] != expected[name]:
                     raise ValueError(f'archive source mismatch: {name}')
+    if architecture == 'aarch64' and checked_radio != radio:
+        raise ValueError('ARM archive missing native runtime tools')
     if required - found.keys():
         raise ValueError(f'archive missing payload: {sorted(required - found.keys())}')
     if json.loads(found['archipelago-runtime/RELEASE-PAYLOAD.json']) != declaration(root, version, commit):
@@ -454,6 +464,10 @@ def check_archive(root, archive, version, commit):
 def check_native(path, architecture='x86_64'):
     with path.open('rb') as stream:
         header = stream.read(64)
+    check_native_header(header, architecture)
+
+
+def check_native_header(header, architecture='x86_64'):
     machine = {'x86_64': 62, 'aarch64': 183}[architecture]
     if (len(header) != 64 or header[:6] != b'\x7fELF\x02\x01'
             or struct.unpack_from('<H', header, 18)[0] != machine
@@ -524,7 +538,10 @@ def main():
         elif args.action in ('stage', 'archive'):
             if not args.path or not args.version or not args.commit:
                 parser.error('stage/archive require path, --version and --commit')
-            (stage if args.action == 'stage' else check_archive)(args.root, args.path, args.version, args.commit)
+            if args.action == 'stage':
+                stage(args.root, args.path, args.version, args.commit)
+            else:
+                check_archive(args.root, args.path, args.version, args.commit, args.architecture)
         elif args.action == 'ui':
             if not args.path or not args.commit:
                 parser.error('ui requires path and --commit')

@@ -142,7 +142,7 @@ PY
     fi
     if [[ "$NAME" == *frontend*.tar.gz ]]; then
         SOURCE_COMMIT=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["source_commit"])' "$MANIFEST")
-        python3 "$REPO_ROOT/scripts/release_payload.py" archive "$FILE" --version "$MANIFEST_VERSION" --commit "$SOURCE_COMMIT"
+        python3 "$REPO_ROOT/scripts/release_payload.py" archive "$FILE" --version "$MANIFEST_VERSION" --commit "$SOURCE_COMMIT" --architecture "$ARCHITECTURE"
         python3 "$REPO_ROOT/scripts/check-ota-runtime.py" "$FILE" \
             || fail "frontend runtime payload is stale or incomplete"
     fi
