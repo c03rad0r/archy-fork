@@ -7,6 +7,7 @@
  */
 
 import express from 'express'
+import { aiSetupRpc } from './mock/ai-setup.js'
 import { createCloudSourcesMock } from './mock/cloud-sources.js'
 import cors from 'cors'
 import cookieParser from 'cookie-parser'
@@ -250,8 +251,8 @@ const MOCK_PASSWORD = DEMO ? 'entertoexit' : 'password123'
 const SEED_WALLET = {
   onchain_sats: 2_350_000,
   channel_sats: 8_250_000,
-  ecash_sats: 250_000,
-  ecash_tokens: 12,
+  ecash_sats: process.env.MOCK_AI_FIRST_USE === '1' ? 0 : 250_000,
+  ecash_tokens: process.env.MOCK_AI_FIRST_USE === '1' ? 0 : 12,
   // Ark (barkd sidecar) demo balances — signet defaults
   ark_sats: 75_000,
   ark_pending_sats: 0,
@@ -1896,6 +1897,8 @@ app.post('/rpc/v1', async (req, res) => {
 
   try {
     if (method.startsWith('cloud.sources.') || ['content.list-mine', 'content.configure', 'content.remove'].includes(method)) return res.json({ result: cloudSourcesMock.rpc(method, params, currentStore()) })
+    const aiSetup = aiSetupRpc(method, params, mockState)
+    if (aiSetup !== undefined) return res.json({ result: aiSetup })
     switch (method) {
       case 'publishing.status':
         return res.json({ result: mockPublishingStatus() })
