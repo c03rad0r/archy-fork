@@ -1190,11 +1190,31 @@ function mergePackageData(dockerApps) {
   return packages
 }
 
+// Preserve the complete normal mock manifest and launch metadata.
+function walletSetupPackage(id, state, version = 'latest') {
+  const pkg = structuredClone(staticDevApps[id === 'bitcoin-core' ? 'bitcoin' : id])
+  pkg.manifest.id = id
+  pkg.state = pkg.status = pkg.installed.status = state
+  if (version && version !== 'latest') pkg.version = pkg.manifest.version = version
+  return pkg
+}
+
 // Initialize package data from Docker on startup
 async function initializePackageData() {
   console.log('[Docker] Querying running containers...')
   const dockerApps = await getDockerContainers()
   mockData['package-data'] = mergePackageData(dockerApps)
+  // Local UAT checkpoint: preserve simulated progress across mock fixes.
+  if (process.env.MOCK_WALLET_SETUP === '1' && process.env.MOCK_WALLET_SETUP_SNAPSHOT) {
+    const saved = JSON.parse(await fs.readFile(process.env.MOCK_WALLET_SETUP_SNAPSHOT, 'utf8'))
+    for (const id of ['bitcoin-knots', 'bitcoin-core', 'lnd']) {
+      if (saved.packages?.[id]) mockData['package-data'][id] = walletSetupPackage(id, saved.packages[id].state, saved.packages[id].manifest?.version)
+    }
+    walletState.preview_channel = saved.channel
+    walletState.ibd_started_at = Date.now() - Math.max(0, (saved.sync - 0.982) / 0.018) * 90000
+    walletState.ecash_sats = saved.ecash
+    mockState.aiSetup = { settings: saved.ai.settings, claude_configured: saved.ai.claude_configured, openai_configured: saved.ai.openai_configured, allowance_sats: saved.budget.allowance_sats, spent_sats: saved.budget.spent_sats }
+  }
   
   const appCount = Object.keys(mockData['package-data']).length
   const runningCount = Object.values(mockData['package-data']).filter(app => app.state === 'running').length
@@ -2316,11 +2336,11 @@ app.post('/rpc/v1', async (req, res) => {
         // Explicit wallet preview: never invoke a real container runtime.
         if (process.env.MOCK_WALLET_SETUP === '1' && ['bitcoin-knots', 'bitcoin-core', 'lnd'].includes(id)) {
           if (mockData['package-data'][id]) return res.json({ result: 'already-requested' })
-          const pkg = { id, title: id === 'lnd' ? 'LND' : id === 'bitcoin-core' ? 'Bitcoin Core' : 'Bitcoin Knots', state: 'installing', version: 'latest', manifest: { id, title: id } }
+          const pkg = walletSetupPackage(id, 'installing', version)
           mockData['package-data'][id] = pkg
           broadcastUpdate([{ op: 'add', path: `/package-data/${id}`, value: pkg }])
           setTimeout(() => {
-            pkg.state = 'running'
+            pkg.state = pkg.status = pkg.installed.status = 'running'
             if (id !== 'lnd') walletState.ibd_started_at = Date.now()
             broadcastUpdate([{ op: 'replace', path: `/package-data/${id}`, value: pkg }])
           }, 8000)
