@@ -11,8 +11,8 @@
           >{{ m === 'onchain' ? t('receiveBitcoin.onChain') : m === 'lightning' ? t('receiveBitcoin.lightning') : m === 'ecash' ? t('receiveBitcoin.ecash') : 'Ark' }}</button>
         </div>
 
-        <WalletNodeSetup v-if="receiveMethod === 'onchain' && !onchainReady" />
-        <div v-show="receiveMethod !== 'onchain' || onchainReady">
+        <WalletNodeSetup v-if="['onchain', 'lightning'].includes(receiveMethod) && !onchainReady" :lightning="receiveMethod === 'lightning'" />
+        <div v-show="!['onchain', 'lightning'].includes(receiveMethod) || onchainReady">
         <!-- Lightning -->
         <div v-if="receiveMethod === 'lightning'">
           <div class="mb-3">
@@ -105,7 +105,7 @@
             </svg>
             Scan
           </button>
-          <button @click="receive" :disabled="processing || (receiveMethod === 'onchain' && !onchainReady)" class="flex-1 glass-button glass-button-success px-4 py-2 rounded-lg text-sm font-medium disabled:opacity-50">
+          <button @click="receive" :disabled="processing || (['onchain', 'lightning'].includes(receiveMethod) && !onchainReady)" class="flex-1 glass-button glass-button-success px-4 py-2 rounded-lg text-sm font-medium disabled:opacity-50">
             {{ processing ? t('receiveBitcoin.processing') : receiveMethod === 'onchain' ? t('receiveBitcoin.generateAddress') : receiveMethod === 'lightning' ? t('receiveBitcoin.createInvoice') : receiveMethod === 'ark' ? 'Get Ark address' : t('receiveBitcoin.receive') }}
           </button>
         </div>
@@ -529,6 +529,7 @@ function receiveAnother() {
 }
 
 async function receive() {
+  if (['onchain', 'lightning'].includes(receiveMethod.value) && !onchainReady.value) return
   processing.value = true
   error.value = ''
   try {

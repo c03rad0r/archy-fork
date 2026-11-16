@@ -78,8 +78,8 @@
           >{{ m === 'onchain' ? t('sendBitcoin.onChain') : m === 'lightning' ? t('sendBitcoin.lightning') : m === 'ecash' ? 'Cashu' : m === 'fedimint' ? 'Fedi' : 'Ark' }}</button>
         </div>
 
-        <WalletNodeSetup v-if="sendMethod === 'onchain' && !onchainReady" />
-        <div v-show="sendMethod !== 'onchain' || onchainReady">
+        <WalletNodeSetup v-if="['onchain', 'lightning'].includes(sendMethod) && !onchainReady" :lightning="sendMethod === 'lightning'" />
+        <div v-show="!['onchain', 'lightning'].includes(sendMethod) || onchainReady">
         <div v-if="sendMethod === 'auto'" class="mb-3 p-2 bg-white/5 rounded-lg">
           <p class="text-xs text-white/50">{{ t('sendBitcoin.autoMethodDesc') }}</p>
         </div>
@@ -201,7 +201,7 @@
             </svg>
             Scan
           </button>
-          <button @click="review" :disabled="processing || (sendMethod === 'onchain' && !onchainReady)" class="flex-1 glass-button glass-button-warning px-4 py-2 rounded-lg text-sm font-medium disabled:opacity-50">
+          <button @click="review" :disabled="processing || (['onchain', 'lightning'].includes(sendMethod) && !onchainReady)" class="flex-1 glass-button glass-button-warning px-4 py-2 rounded-lg text-sm font-medium disabled:opacity-50">
             {{ t('common.send') }}
           </button>
         </div>
@@ -537,7 +537,7 @@ async function loadConfirmBalance() {
 }
 
 async function review() {
-  if (effectiveMethod.value === 'onchain' && !onchainReady.value) return
+  if (['onchain', 'lightning'].includes(effectiveMethod.value) && !onchainReady.value) return
   error.value = ''
   const method = effectiveMethod.value
   const d = dest.value.trim()

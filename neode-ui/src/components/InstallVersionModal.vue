@@ -1,5 +1,5 @@
 <template>
-  <BaseModal :show="show" title="" max-width="max-w-lg" @close="emit('close')">
+  <BaseModal :show="show" :z-index="zIndex" title="" max-width="max-w-lg" @close="emit('close')">
     <!-- Header: app icon + "Install Bitcoin Knots/Core" -->
     <div class="flex items-center gap-4 mb-5 -mt-2">
       <!-- object-contain, not the default fill: app icons are not all square
@@ -77,6 +77,7 @@ import { rpcClient, type CatalogVersionInfo } from '../api/rpc-client'
 import { displayVersion } from '@/utils/version'
 
 const props = defineProps<{
+  zIndex?: string
   show: boolean
   appId: string
   app: { id: string; title?: string; icon?: string } | null
