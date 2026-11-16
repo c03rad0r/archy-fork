@@ -25,6 +25,9 @@ class PublicationTests(unittest.TestCase):
         (self.root / 'core/archipelago/Cargo.toml').write_text('[package]\nversion="2.0.1"\n')
         (self.root / 'neode-ui/package.json').write_text('{"version":"2.0.1"}')
         (self.root / 'core/Cargo.lock').write_text('fixture lock')
+        (self.root / 'releases').mkdir()
+        self.catalog = dict(signed_by=p.RELEASE_ROOT, signature='fixture', apps={'example': {}})
+        (self.root / 'releases/app-catalog.json').write_text(json.dumps(self.catalog))
         self.git('init')
         self.git('add', '.')
         self.git('commit', '-m', 'disposable fixture')
@@ -177,14 +180,14 @@ class PublicationTests(unittest.TestCase):
                 return REAL_RUN(argv, **kwargs)
             verifier, document = kwargs['pass_fds']
             self.assertEqual(Path(f'/proc/self/fd/{verifier}').read_bytes(), self.verifier)
-            self.assertEqual(Path(f'/proc/self/fd/{document}').read_bytes(), self.document.read_bytes())
+            self.assertIn(Path(f'/proc/self/fd/{document}').read_bytes(), (self.document.read_bytes(), (self.root / 'releases/app-catalog.json').read_bytes()))
             with self.assertRaises(OSError):
                 os.write(verifier, b'alteration')
             self.assertEqual(argv[1:3], ['ceremony', 'verify'])
             self.assertNotIn('LD_PRELOAD', kwargs['env'])
         with patch.object(p.subprocess, 'run', side_effect=inspect) as execute:
             self.verify()
-            self.assertEqual(sum('pass_fds' in call.kwargs for call in execute.call_args_list), 1)
+            self.assertEqual(sum('pass_fds' in call.kwargs for call in execute.call_args_list), 2)
 
     def test_mutable_custody_and_candidate_appointment_refused(self):
         # Real filesystem custody walker, with no mock: even read-only JSON
@@ -203,6 +206,43 @@ class PublicationTests(unittest.TestCase):
                 with self.assertRaises(FileNotFoundError):
                     p.appointed_verifier()
                 read.assert_called_once_with(Path('/etc/archipelago/release-publication/appointment.json'))
+
+    def test_architecture_receipt_and_asset_domains_cannot_cross(self):
+        from elf_fixture import elf_fixture
+        with patch.object(p, 'protected_bytes', side_effect=self.read_custody):
+            p.production_receipt(self.receipt)
+            with self.assertRaisesRegex(ValueError, 'production-root build'):
+                p.production_receipt(self.receipt, 'aarch64')
+            arm_receipt = dict(self.receipt, target=p.TARGETS['aarch64'])
+            p.production_receipt(arm_receipt, 'aarch64')
+            with self.assertRaisesRegex(ValueError, 'production-root build'):
+                p.production_receipt(arm_receipt)
+        for arch in ('x86_64', 'aarch64'):
+            for component in self.manifest['components']:
+                asset = p.release_asset(component['name'], self.version, arch)
+                candidate = dict(component, download_url=f'https://release.example.invalid/v{self.version}/{asset}')
+                self.assertEqual(p.component_asset_name(candidate, self.version, arch), asset)
+                other = 'aarch64' if arch == 'x86_64' else 'x86_64'
+                with self.assertRaises(ValueError):
+                    p.component_asset_name(candidate, self.version, other)
+            self.backend.write_bytes(elf_fixture(arch))
+            p.check_native(self.backend, arch)
+            with self.assertRaises(ValueError):
+                p.check_native(self.backend, 'aarch64' if arch == 'x86_64' else 'x86_64')
+        self.assertEqual(p.release_architecture({}), 'x86_64')
+        for invalid in (None, True, [], 'arm64', 'arm'):
+            with self.assertRaises(ValueError):
+                p.release_architecture({'architecture': invalid})
+
+    def test_arm_requires_own_appointed_candidate_not_legacy_x86_record(self):
+        from elf_fixture import elf_fixture
+        self.backend.write_bytes(elf_fixture('aarch64'))
+        with patch.object(p, 'protected_bytes', side_effect=self.read_custody):
+            with self.assertRaises(KeyError):
+                p.check_build(self.root, self.backend, self.version, self.appointment, 'aarch64')
+            self.appointment['releases'][self.version + '/aarch64'] = self.appointment['releases'][self.version]
+            with self.assertRaisesRegex(ValueError, 'production-root build'):
+                p.check_build(self.root, self.backend, self.version, self.appointment, 'aarch64')
 
     def test_duplicate_keys_refused(self):
         with self.assertRaisesRegex(ValueError, 'duplicate'):

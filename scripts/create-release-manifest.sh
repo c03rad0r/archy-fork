@@ -21,6 +21,7 @@ FRONTEND_ARCHIVE=""
 OS_PLAN=""
 TARGET_SPECIFIC=0
 APPLICATION_ONLY=0
+ARCHITECTURE=x86_64
 BASE_URL="https://source.archipelago-foundation.org/lfg2025/archy/releases/download"
 
 usage() {
@@ -30,6 +31,7 @@ usage() {
     echo "  --version VERSION    Release version (e.g., 0.2.0) [required]"
     echo "  --date DATE          Release date (YYYY-MM-DD) [default: today]"
     echo "  --output FILE        Output manifest path [default: manifest.json]"
+    echo "  --architecture ARCH   x86_64 (default) or aarch64; separate signed feed/assets"
     echo "  --backend PATH       Path to backend binary [default: auto-detect]"
     echo "  --frontend PATH      Path to frontend archive [default: auto-detect]"
     echo "  --os-plan PATH       Exact release-bound OS plan [required unless --application-only]"
@@ -45,6 +47,7 @@ while [[ $# -gt 0 ]]; do
         --version) VERSION="$2"; shift 2 ;;
         --date) RELEASE_DATE="$2"; shift 2 ;;
         --output) OUTPUT_FILE="$2"; shift 2 ;;
+        --architecture) ARCHITECTURE="$2"; shift 2 ;;
         --backend) BACKEND_BINARY="$2"; shift 2 ;;
         --frontend) FRONTEND_ARCHIVE="$2"; shift 2 ;;
         --os-plan) OS_PLAN="$2"; shift 2 ;;
@@ -55,6 +58,16 @@ while [[ $# -gt 0 ]]; do
         *) echo "Unknown option: $1"; usage ;;
     esac
 done
+
+case "$ARCHITECTURE" in x86_64|aarch64) ;; *) echo 'Invalid architecture' >&2; exit 2 ;; esac
+BACKEND_ASSET=archipelago
+FRONTEND_ASSET="archipelago-frontend-${VERSION}.tar.gz"
+if [ "$ARCHITECTURE" = aarch64 ]; then
+    [ "$APPLICATION_ONLY" = 1 ] || { echo 'ARM OS-plan publication is not qualified' >&2; exit 2; }
+    BACKEND_ASSET=archipelago-aarch64
+    FRONTEND_ASSET="archipelago-frontend-${VERSION}-aarch64.tar.gz"
+    [ "$OUTPUT_FILE" != manifest.json ] || OUTPUT_FILE=manifest-arm64.json
+fi
 
 if [ -z "$VERSION" ]; then
     echo "Error: --version is required"
@@ -90,7 +103,7 @@ python3 "$SCRIPT_DIR/release_payload.py" companion
 if [ -z "$BACKEND_BINARY" ]; then
     BACKEND_BINARY="$PROJECT_ROOT/core/target/release/archipelago"
 fi
-python3 "$SCRIPT_DIR/release_payload.py" native "$BACKEND_BINARY"
+python3 "$SCRIPT_DIR/release_payload.py" native "$BACKEND_BINARY" --architecture "$ARCHITECTURE"
 
 # Auto-detect frontend archive.
 # Layout: flat tarball (`./index.html`, `./assets/…`, `./aiui/…`) so the
@@ -101,7 +114,7 @@ python3 "$SCRIPT_DIR/release_payload.py" native "$BACKEND_BINARY"
 if [ -z "$FRONTEND_ARCHIVE" ]; then
     FRONTEND_DIST="$PROJECT_ROOT/web/dist/neode-ui"
     if [ -d "$FRONTEND_DIST" ]; then
-        FRONTEND_ARCHIVE="/tmp/archipelago-frontend-${VERSION}.tar.gz"
+        FRONTEND_ARCHIVE="/tmp/$FRONTEND_ASSET"
         STAGING_DIR=$(mktemp -d -t archipelago-frontend.XXXXXX)
         echo "Staging frontend archive in $STAGING_DIR..."
         cp -r "$FRONTEND_DIST/." "$STAGING_DIR/"
@@ -263,7 +276,7 @@ c.append({
     'name': 'archipelago',
     'current_version': '$CURRENT_VERSION',
     'new_version': '$VERSION',
-    'download_url': '$BASE_URL/v$VERSION/archipelago',
+    'download_url': '$BASE_URL/v$VERSION/$BACKEND_ASSET',
     'sha256': '$HASH',
     'size_bytes': $SIZE
 })
@@ -274,7 +287,7 @@ else
 fi
 
 if [ -n "$FRONTEND_ARCHIVE" ] && [ -f "$FRONTEND_ARCHIVE" ]; then
-    [ "$(basename "$FRONTEND_ARCHIVE")" = "archipelago-frontend-${VERSION}.tar.gz" ] || {
+    [ "$(basename "$FRONTEND_ARCHIVE")" = "$FRONTEND_ASSET" ] || {
         echo 'Error: frontend filename must match the exact release version' >&2; exit 1;
     }
     python3 "$SCRIPT_DIR/release_payload.py" archive "$FRONTEND_ARCHIVE" --version "$VERSION" --commit "$SOURCE_COMMIT"
@@ -345,7 +358,7 @@ PY
 import sys, json
 c = json.load(sys.stdin)
 c.append({
-    'name': '$ARCHIVE_NAME',
+    'name': 'archipelago-frontend-${VERSION}.tar.gz',
     'current_version': '$CURRENT_VERSION',
     'new_version': '$VERSION',
     'download_url': '$BASE_URL/v$VERSION/$ARCHIVE_NAME',
@@ -412,6 +425,7 @@ import json
 manifest = {
     'version': '$VERSION',
     'source_commit': '$SOURCE_COMMIT',
+    'architecture': '$ARCHITECTURE',
     'release_date': '$RELEASE_DATE',
     'changelog': $CHANGELOG,
     'components': $COMPONENTS

@@ -24,6 +24,13 @@ fail() { echo "❌ $*"; exit 1; }
 ok() { echo "✅ $*"; }
 
 MANIFEST_VERSION=$(python3 -c "import json; print(json.load(open('$MANIFEST'))['version'])")
+ARCHITECTURE=$(python3 - "$MANIFEST" "$REPO_ROOT/scripts" <<'PYARCH'
+import json, sys
+sys.path.insert(0, sys.argv[2])
+from release_payload import release_architecture
+print(release_architecture(json.load(open(sys.argv[1]))))
+PYARCH
+)
 CARGO_VERSION=$(grep '^version' "$REPO_ROOT/core/archipelago/Cargo.toml" | head -1 | sed -E 's/.*"([^"]+)".*/\1/')
 
 # A prepared release deliberately leaves the live manifest on the previous
@@ -101,7 +108,7 @@ for c in m['components']:
     assert c['new_version'] == v, 'component version mismatch'
     assert re.fullmatch(r'[0-9a-f]{64}', c['sha256']), 'invalid hash'
     assert type(c['size_bytes']) is int and c['size_bytes'] > 0, 'invalid size'
-    component_asset_name(c, v)
+    component_asset_name(c, v, m.get('architecture', 'x86_64'))
 PY
 for i in $(seq 0 $((COMPONENT_COUNT - 1))); do
     NAME=$(python3 -c "import json; print(json.load(open('$MANIFEST'))['components'][$i]['name'])")
@@ -115,13 +122,10 @@ import json, sys
 sys.path.insert(0, sys.argv[3])
 from release_payload import component_asset_name
 m = json.load(open(sys.argv[1]))
-print(component_asset_name(m['components'][int(sys.argv[2])], m['version']))
+print(component_asset_name(m['components'][int(sys.argv[2])], m['version'], m.get('architecture', 'x86_64')))
 PY
 )
     FILE="$VERSION_DIR/$ASSET_NAME"
-    if [ "$NAME" = "archipelago" ]; then
-        FILE="$VERSION_DIR/archipelago"
-    fi
 
     if [ ! -f "$FILE" ]; then
         fail "component '$NAME' file missing at $FILE"
@@ -143,7 +147,7 @@ PY
             || fail "frontend runtime payload is stale or incomplete"
     fi
     if [ "$NAME" = archipelago ]; then
-        python3 "$REPO_ROOT/scripts/release_payload.py" native "$FILE"
+        python3 "$REPO_ROOT/scripts/release_payload.py" native "$FILE" --architecture "$ARCHITECTURE"
     fi
     if [ "$NAME" = os-update-plan.json ]; then
         python3 - "$REPO_ROOT/scripts" "$FILE" <<'PY'
