@@ -447,7 +447,7 @@ async fn forward_chat_to_peer(
         .await
         .map(|m| m.mints)
         .unwrap_or_default();
-    let Some(token) = crate::swarm::payment::auto_pay_token(
+    let Some(token) = crate::swarm::payment::auto_pay_aiui_token(
         data_dir,
         &budget.payment_policy(),
         &accepted_mints,

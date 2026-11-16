@@ -4,6 +4,8 @@ import { setActivePinia, createPinia } from 'pinia'
 
 vi.mock('@/router', () => ({ default: { push: vi.fn() } }))
 
+vi.mock('@/views/discover/curatedApps', () => ({ fetchAppCatalog: vi.fn() }))
+
 vi.mock('@/api/rpc-client', () => ({
   rpcClient: {
     call: vi.fn(),
@@ -21,6 +23,8 @@ vi.mock('@/api/filebrowser-client', () => ({
 }))
 
 import { ContextBroker } from '../contextBroker'
+import { fetchAppCatalog } from '@/views/discover/curatedApps'
+import { useContainerStore } from '@/stores/container'
 import { useAIPermissionsStore } from '@/stores/aiPermissions'
 import { rpcClient } from '@/api/rpc-client'
 import { fileBrowserClient } from '@/api/filebrowser-client'
@@ -45,6 +49,60 @@ describe('ContextBroker', () => {
     } as unknown as HTMLIFrameElement)
 
     broker = new ContextBroker(iframeRef, 'http://localhost:8100')
+  })
+
+  it('returns only authenticated node catalog matches for an app query', async () => {
+    const perms = useAIPermissionsStore()
+    perms.disableAll()
+    perms.toggle('apps')
+    vi.mocked(fetchAppCatalog).mockResolvedValue({ apps: [
+      { id: 'bitcoin-knots', title: 'Bitcoin Knots', description: 'Full node', version: '28' },
+      { id: 'indeehub', title: 'IndeeHub', description: 'Film library', version: '1' },
+    ] } as never)
+    await (broker as unknown as {
+      handleContextRequest(id: string, category: string, query?: string): Promise<void>
+    }).handleContextRequest('app-query', 'apps', 'find bitcoin apps in app store')
+    expect(mockPostMessage).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'context:response', id: 'app-query', permitted: true,
+      data: expect.objectContaining({ catalog: [{ id: 'bitcoin-knots', name: 'Bitcoin Knots', description: 'Full node', version: '28' }] }),
+    }), 'http://localhost:8100')
+  })
+
+  it('shares only the documented wallet summary, not LND connection or future fields', async () => {
+    const perms = useAIPermissionsStore()
+    perms.disableAll()
+    perms.toggle('wallet')
+    useContainerStore().$patch({ containers: [{ name: 'lnd', state: 'running' } as never] })
+    const summary = {
+      alias: 'My node', num_active_channels: 2, num_peers: 3,
+      synced_to_chain: true, block_height: 900000, balance_sats: 1000,
+      channel_balance_sats: 2000, pending_open_balance: 300,
+    }
+    vi.mocked(rpcClient.call).mockResolvedValueOnce({
+      ...summary,
+      identity_pubkey: 'public-node-key', uris: ['public-node-key@192.0.2.1:9735'],
+      address: 'excluded-address', private_key: 'excluded-key', seed: 'excluded-seed',
+      future_field: { connection: 'excluded-future-data' },
+    })
+    await (broker as unknown as {
+      handleContextRequest(id: string, category: string): Promise<void>
+    }).handleContextRequest('wallet-summary', 'wallet')
+    expect(mockPostMessage).toHaveBeenCalledWith({
+      type: 'context:response', id: 'wallet-summary',
+      permitted: true, data: { available: true, status: 'running', ...summary },
+    }, 'http://localhost:8100')
+  })
+
+  it('does not fetch or share wallet data when wallet permission is off', async () => {
+    useAIPermissionsStore().disableAll()
+    vi.mocked(rpcClient.call).mockClear()
+    await (broker as unknown as {
+      handleContextRequest(id: string, category: string): Promise<void>
+    }).handleContextRequest('wallet-denied', 'wallet')
+    expect(rpcClient.call).not.toHaveBeenCalled()
+    expect(mockPostMessage).toHaveBeenCalledWith({
+      type: 'context:response', id: 'wallet-denied', permitted: false, data: null,
+    }, 'http://localhost:8100')
   })
 
   it('creates with correct allowed origin', () => {

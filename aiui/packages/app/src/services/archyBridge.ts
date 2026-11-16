@@ -6,7 +6,7 @@ import type { NativeRequest, NativeResponse } from '@aiui/core/types/nativeBridg
  * Never make direct HTTP requests to the host machine.
  */
 
-type AIContextCategory = 'apps' | 'system' | 'network' | 'wallet' | 'files' | 'bitcoin' | 'media' | 'search' | 'ai-local' | 'notes'
+type AIContextCategory = 'apps' | 'system' | 'network' | 'wallet' | 'files' | 'bitcoin' | 'media' | 'search' | 'ai-local' | 'notes' | 'modify-os' | 'build-apps'
 
 interface ContextResponse {
   data: unknown
@@ -30,6 +30,7 @@ interface ContentResponse {
 
 export interface ActionResponse {
   success: boolean
+  data?: unknown
   error?: string
 }
 
@@ -155,7 +156,7 @@ function handleResponse(msg: NativeResponse) {
 
     case 'permissions:update': {
       permissionsKnown = true
-      currentPermissions = (msg.categories || []).filter((category): category is AIContextCategory => ['apps', 'system', 'network', 'wallet', 'files', 'bitcoin', 'media', 'search', 'ai-local', 'notes'].includes(category))
+      currentPermissions = (msg.categories || []).filter((category): category is AIContextCategory => ['apps', 'system', 'network', 'wallet', 'files', 'bitcoin', 'media', 'search', 'ai-local', 'notes', 'modify-os', 'build-apps'].includes(category))
       for (const cb of permissionsCallbacks) cb(currentPermissions)
       break
     }
@@ -369,7 +370,7 @@ export const archyBridge = {
    */
   requestArchyContent(
     kind: 'films' | 'songs' | 'podcasts' | 'all' | 'library',
-    scope?: 'own' | 'peers' | 'owned',
+    scope?: 'own' | 'peers' | 'owned' | 'films',
   ): Promise<ContentResponse> {
     const id = generateId()
     return new Promise((resolve, reject) => {

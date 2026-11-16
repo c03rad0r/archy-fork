@@ -266,7 +266,7 @@
     "notConnected": "Not connected",
     "reAuthenticate": "Re-authenticate",
     "loginWithClaude": "Login with Claude",
-    "aiDataAccessDesc": "Control what data the AI assistant can see. All categories are off by default.",
+    "aiDataAccessDesc": "Choose which node data AIUI may include in messages sent to your selected AI provider. All categories are off by default.",
     "enableAllDesc": "Grant access to all data categories at once",
     "systemUpdatesDesc": "Check for and install software updates",
     "webhookNotifications": "Webhook Notifications",

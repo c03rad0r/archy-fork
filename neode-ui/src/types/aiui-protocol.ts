@@ -19,6 +19,8 @@ export type AIContextCategory =
   | 'ai-local'
   | 'notes'
   | 'bitcoin'
+  | 'modify-os'
+  | 'build-apps'
 
 /** Actions AIUI can request Archy to perform */
 export type AIActionType = 'prepare-website' | 'install-app' | 'open-app' | 'navigate' | 'launch-app' | 'search-web' | 'read-file' | 'tail-logs'
@@ -75,7 +77,7 @@ export interface AIUIContentRequest {
   type: 'content:request'
   id: string
   kind: 'films' | 'songs' | 'podcasts' | 'all' | 'library'
-  scope?: 'own' | 'peers' | 'owned'
+  scope?: 'own' | 'peers' | 'owned' | 'films'
 }
 
 export type AIUIRequest =

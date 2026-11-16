@@ -504,7 +504,7 @@ impl RoutstrBackend {
             anyhow::bail!("The chosen Routstr peer offers no priced models");
         };
         let remaining_sats = self.policy.budget_sats;
-        let Some(token) = crate::swarm::payment::auto_pay_token(
+        let Some(token) = crate::swarm::payment::auto_pay_aiui_token(
             &self.data_dir,
             &self.policy,
             &self.accepted_mints,

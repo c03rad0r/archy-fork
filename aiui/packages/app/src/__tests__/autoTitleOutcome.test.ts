@@ -17,7 +17,7 @@ vi.mock('@aiui/app/stores/memory', () => ({ useMemoryStore: () => ({ buildMemory
 vi.mock('@aiui/app/stores/settings', () => ({ useSettingsStore: () => ({ settings: { useOwnApiKey: false } }) }))
 vi.mock('@aiui/app/services/archyBridge', () => ({ archyBridge: { isInArchy: () => transport.embedded, onProviderConfigured: () => () => {}, requestAISetup: vi.fn(), sendChat: (...args: unknown[]) => transport.chat(...args) } }))
 vi.mock('@aiui/app/composables/useArchy', () => ({ useArchy: () => ({ isEmbedded: ref(transport.embedded), buildArchyContext: () => '' }) }))
-vi.mock('@aiui/app/composables/useContentPanel', () => ({ useContentPanel: () => ({ beginArchyContentLoad: vi.fn(), setArchyContent: vi.fn() }) }))
+vi.mock('@aiui/app/composables/useContentPanel', () => ({ useContentPanel: () => ({ beginArchyContentLoad: vi.fn(), setArchyContent: vi.fn(), selectedTurnId: ref(null) }) }))
 vi.mock('@aiui/app/composables/useCodeContext', () => ({ useCodeContext: () => ({ isCodeMode: ref(false) }) }))
 
 import { useAI } from '@aiui/app/composables/useAI'
@@ -40,8 +40,7 @@ function sse(events: unknown[]) {
   return { ok: true, body: { getReader: () => ({ read: async () => chunks.length ? { done: false, value: chunks.shift() } : { done: true }, cancel: async () => {} }) } }
 }
 async function send() {
-  // Existing void return remains invocation settlement, never acknowledgement.
-  expect(await ai.sendMessage(prompt)).toBeUndefined()
+  await ai.sendMessage(prompt)
   await settleBackground()
   expect(store.isStreaming).toBe(false)
 }

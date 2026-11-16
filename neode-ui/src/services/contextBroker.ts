@@ -1,3 +1,4 @@
+import { fetchAppCatalog } from '@/views/discover/curatedApps'
 import type { Ref } from 'vue'
 import { prepareWebsiteImport } from '@/services/websiteImport'
 import type {
@@ -523,8 +524,8 @@ export class ContextBroker {
       return
     }
 
-    const requestedScope: 'own' | 'peers' | 'owned' =
-      scope === 'peers' || scope === 'owned' ? scope : 'own'
+    const requestedScope: 'own' | 'peers' | 'owned' | 'films' =
+      scope === 'peers' || scope === 'owned' || scope === 'films' ? scope : 'own'
     const seqKey = `${kind}:${requestedScope}`
     const seq = (this.contentRequestSeq.get(seqKey) ?? 0) + 1
     this.contentRequestSeq.set(seqKey, seq)
@@ -556,11 +557,16 @@ export class ContextBroker {
    * here, and this function is the only place that turns it into a
    * `content.*` method name (T-13-34).
    */
-  private async fetchAdaptedContent(scope: 'own' | 'peers' | 'owned'): Promise<ArchyContentBundle> {
+  private async fetchAdaptedContent(scope: 'own' | 'peers' | 'owned' | 'films'): Promise<ArchyContentBundle> {
     try {
       if (scope === 'own') {
         const res = await rpcClient.call<{ items: ArchyContentItem[] }>({ method: 'content.list-mine' })
         return adaptContentItems(res.items ?? [], { source: 'own' })
+      }
+
+      if (scope === 'films') {
+        const res = await rpcClient.call<{ items: ArchyContentItem[] }>({ method: 'content.indeehub-projects' })
+        return adaptContentItems(res.items ?? [], { source: 'indeehub' })
       }
 
       if (scope === 'owned') {
@@ -785,6 +791,10 @@ export class ContextBroker {
   }
 
   private async handleSearchAction(id: string, query: string) {
+    if (!useAIPermissionsStore().isEnabled('search')) {
+      this.postToIframe({ type: 'action:response', id, success: false, error: 'Web Search permission is off in AI Data Access' } satisfies ArchyActionResponse)
+      return
+    }
     const appStore = useAppStore()
     const packages = appStore.packages || {}
     const searxng = packages['searxng']
@@ -838,11 +848,18 @@ export class ContextBroker {
     return null
   }
 
-  private async fetchAndSanitize(category: AIContextCategory, _query?: string): Promise<unknown> {
+  private async fetchAndSanitize(category: AIContextCategory, query?: string): Promise<unknown> {
     const appStore = useAppStore()
 
     switch (category) {
-      case 'apps': return this.sanitizeApps(appStore)
+      case 'apps': {
+        const installed = this.sanitizeApps(appStore) as Record<string, unknown>
+        if (!query) return installed
+        const catalog = await fetchAppCatalog()
+        const terms = query.toLowerCase().split(/\W+/).filter(t => t.length > 2 && !['apps', 'app', 'store', 'find', 'show', 'install', 'available', 'what', 'which', 'have'].includes(t))
+        const matches = (catalog?.apps ?? []).filter(app => terms.length === 0 || terms.some(term => `${app.id} ${app.title} ${app.description ?? ''}`.toLowerCase().includes(term))).slice(0, 30)
+        return { ...installed, catalog: matches.map(app => ({ id: app.id, name: app.title, description: app.description, version: app.version })), catalogAvailable: !!catalog }
+      }
       case 'system': return await this.sanitizeSystem(appStore)
       case 'network': return this.sanitizeNetwork(appStore)
       case 'wallet': return this.sanitizeWallet(appStore)
@@ -1066,7 +1083,20 @@ export class ContextBroker {
         channel_balance_sats: number
         pending_open_balance: number
       }>({ method: 'lnd.getinfo' })
-      return { available: true, status: 'running', ...info }
+      // This is an allowlist, not the full lnd.getinfo response: that RPC
+      // also serves connection screens and includes identity_pubkey and uris.
+      return {
+        available: true,
+        status: 'running',
+        alias: info.alias,
+        num_active_channels: info.num_active_channels,
+        num_peers: info.num_peers,
+        synced_to_chain: info.synced_to_chain,
+        block_height: info.block_height,
+        balance_sats: info.balance_sats,
+        channel_balance_sats: info.channel_balance_sats,
+        pending_open_balance: info.pending_open_balance,
+      }
     } catch {
       return { available: true, status: 'running', message: 'LND is running but detailed info unavailable' }
     }

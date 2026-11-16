@@ -5,6 +5,8 @@
     @dragleave="onDragLeave"
     @drop.prevent="onDrop"
   >
+    <p v-if="duplicateBlocked" role="status" class="mb-2 text-xs text-white/60">Check the conversation before sending again.</p>
+    <p v-if="submitError" role="alert" class="mb-2 text-xs text-red-300">{{ submitError }}</p>
     <SearchResults
       v-if="isSearchMode"
       :results="searchResults"
@@ -179,7 +181,7 @@ const ACCEPTED_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp']
 
 const props = withDefaults(
   defineProps<{
-    submit: (text: string, images: ImageAttachment[]) => Promise<void>
+    submit: (text: string, images: ImageAttachment[]) => Promise<boolean | void>
     disabled?: boolean
     streaming?: boolean
     placeholder?: string
@@ -211,6 +213,10 @@ const textareaRef = ref<HTMLTextAreaElement | null>(null)
 const fileInputRef = ref<HTMLInputElement | null>(null)
 const images = ref<ImageAttachment[]>([])
 const submitting = ref(false)
+const duplicateBlocked = ref(false)
+const submitError = ref('')
+let draftRevision = 0
+watch([text, images], () => { draftRevision++ }, { flush: 'sync', deep: true })
 
 const paletteRef = ref<InstanceType<typeof PromptPalette> | null>(null)
 
@@ -320,14 +326,32 @@ function handleKeydown(e: KeyboardEvent) {
 const canSend = computed(() => (text.value.trim().length > 0 || images.value.length > 0) && !props.disabled && !props.streaming && !submitting.value)
 
 async function send() {
+  if (submitting.value) { duplicateBlocked.value = true; return }
   if (!canSend.value) return
+  duplicateBlocked.value = false
+  submitError.value = ''
   submitting.value = true
-  // sendMessage resolves on both responses and handled errors. Until its
-  // outcome contract is explicit, do not discard or restore the user's draft.
+  const submittedText = text.value
+  const submittedImages = [...images.value]
+  text.value = ''
+  images.value = []
+  hasPasted.value = false
+  const sentRevision = draftRevision
+  nextTick(autoResize)
+  const restore = () => {
+    // Even an intentionally emptied newer draft wins over a failed send.
+    if (draftRevision === sentRevision) {
+      text.value = submittedText
+      images.value = submittedImages
+      nextTick(autoResize)
+    }
+  }
   try {
-    await props.submit(text.value.trim(), [...images.value])
+    const sent = await props.submit(submittedText.trim(), submittedImages)
+    if (sent === false) restore()
   } catch (err) {
-    // Unexpected consumer failures must also leave the editable draft intact.
+    restore()
+    submitError.value = err instanceof Error ? err.message : 'Could not send this message.'
     console.error('[AIUI] Submit did not complete:', err)
   } finally {
     submitting.value = false

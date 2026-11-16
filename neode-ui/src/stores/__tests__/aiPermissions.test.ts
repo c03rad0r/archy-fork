@@ -66,13 +66,13 @@ describe('useAIPermissionsStore', () => {
     expect(stored).toContain('apps')
   })
 
-  it('enableAll enables all categories', () => {
+  it('enableAll leaves development grants off', () => {
     const store = useAIPermissionsStore()
     store.enableAll()
     expect(store.allEnabled).toBe(true)
-    expect(store.enabled.size).toBe(AI_PERMISSION_CATEGORIES.length)
+    expect(store.enabled.size).toBe(AI_PERMISSION_CATEGORIES.length - 2)
     for (const cat of AI_PERMISSION_CATEGORIES) {
-      expect(store.isEnabled(cat.id)).toBe(true)
+      expect(store.isEnabled(cat.id)).toBe(!['modify-os', 'build-apps'].includes(cat.id))
     }
   })
 
@@ -93,8 +93,8 @@ describe('useAIPermissionsStore', () => {
     expect(store.enabledCategories.length).toBe(2)
   })
 
-  it('AI_PERMISSION_CATEGORIES has 10 categories', () => {
-    expect(AI_PERMISSION_CATEGORIES.length).toBe(10)
+  it('AI_PERMISSION_CATEGORIES has 12 categories', () => {
+    expect(AI_PERMISSION_CATEGORIES.length).toBe(12)
   })
 
   it('all categories have required fields', () => {

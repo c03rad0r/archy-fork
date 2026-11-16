@@ -1,10 +1,10 @@
 <template>
   <BaseModal :manage-history="false" :show="show && !funding" title="Connect your AI" max-width="max-w-xl" @close="close">
-    <p class="text-sm text-white/60 mb-4">Choose how your assistant connects. API keys stay on this node and never enter your chat.</p>
+    <p class="text-sm text-white/60 mb-4">Set up AI on this node in three steps.</p>
     <p v-if="loading" role="status" class="text-sm text-white/60 mb-3">Checking this node…</p>
     <p v-if="error" role="alert" class="text-sm text-amber-200 mb-3">{{ error }}</p>
     <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 mb-4">
-      <button v-for="choice in choices" :key="choice.id" class="glass-button rounded-lg px-3 py-3 text-sm text-white" :aria-pressed="mode === choice.id" @click="choose(choice.id)">{{ choice.label }}</button>
+      <button v-for="choice in visibleChoices" :key="choice.id" class="glass-button rounded-lg px-3 py-3 text-sm text-white" :aria-pressed="mode === choice.id" @click="choose(choice.id)">{{ choice.label }}</button>
     </div>
     <form v-if="mode === 'claude' || mode === 'openai'" class="space-y-3" @submit.prevent="save">
       <p class="text-xs text-white/60">{{ mode === 'openai' ? 'Use an OpenAI API key with API billing. Choose a chat model your project can access.' : 'Use your Anthropic API key. Usage is billed to that API account.' }}</p>
@@ -21,13 +21,14 @@
       <button class="glass-button rounded-lg px-4 py-2 text-sm text-white w-full" :disabled="saving || loading || (!key.trim() && !configured) || (mode === 'openai' && !model.trim())">{{ saving ? 'Saving…' : configured && !key.trim() ? (mode === 'claude' ? 'Use Claude' : 'Use OpenAI') : 'Save and continue' }}</button>
     </form>
     <div v-else-if="mode === 'routstr'" class="space-y-3">
-      <p class="text-sm text-white/70">Pay for AI with ecash. Add funds to this node’s wallet and set the most it may spend.</p>
+      <p class="text-sm text-white/70">1. Fund ecash from a Lightning wallet. 2. Set a spending allowance. 3. Continue with Routstr.</p>
       <p class="text-sm text-white/70">Ecash balance: {{ balance === null ? 'Unavailable' : balance.toLocaleString() + ' sats' }}</p>
-      <button class="glass-button rounded-lg px-4 py-2 text-sm text-white" @click="funding = true">Top up with ecash</button>
+      <button class="glass-button rounded-lg px-4 py-2 text-sm text-white" @click="funding = true">Add ecash with Lightning</button>
       <RoutstrBudgetSection />
       <button class="glass-button rounded-lg px-4 py-2 text-sm text-white w-full" @click="continueRoutstr">Use Routstr</button>
-      <p class="text-xs text-white/50">The selected model’s price and accepted mint still apply. No payment is sent by opening this setup.</p>
+      <p class="text-xs text-white/50">Model privacy depends on the peer’s advertised TEE support. The selected model’s price and accepted mint still apply. No payment is sent by opening this setup.</p>
     </div>
+    <p v-if="!status?.claude_configured && !status?.openai_configured" class="text-xs text-white/50 mt-4">Claude can be configured later in Settings; its provider receives your prompts.</p>
     <button v-if="status?.local_ready" class="glass-button rounded-lg px-4 py-2 text-sm text-white mt-4 w-full" @click="useLocal">Use local AI</button>
     <p class="text-xs text-white/40 mt-4">Your draft stays in place when you close this window.</p>
   </BaseModal>
@@ -56,6 +57,7 @@ interface ProviderStatus {
 const props = defineProps<{ show: boolean }>()
 const emit = defineEmits<{ close: []; configured: [provider: Choice | 'auto' | 'local', model?: string] }>()
 const choices: { id: Choice; label: string }[] = [{ id: 'routstr', label: 'Routstr · sats' }, { id: 'claude', label: 'Claude API' }, { id: 'openai', label: 'OpenAI API' }]
+const visibleChoices = computed(() => choices.filter(choice => choice.id === 'routstr' || (choice.id === 'claude' ? status.value?.claude_configured : status.value?.openai_configured)))
 // Keep one browser Back entry while switching between connection, funding and scan.
 useModalHistory(computed(() => props.show), close)
 const mode = ref<Choice | null>('routstr')

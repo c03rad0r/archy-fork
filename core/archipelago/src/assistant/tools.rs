@@ -31,7 +31,8 @@ use crate::api::rpc::RpcHandler;
 /// authored. Every other tool result is left unwrapped: wrapping everything
 /// would dilute the signal until the model stops distinguishing untrusted
 /// content from its own operator-authored context (AI-SPEC §4b.3).
-const UNTRUSTED_CONTENT_TOOLS: &[&str] = &["content_list", "app_logs", "mesh_status"];
+const UNTRUSTED_CONTENT_TOOLS: &[&str] =
+    &["content_list", "app_logs", "mesh_status", "app_catalog"];
 
 /// D-10's enforcement point: wrap a tool result's content in
 /// [`untrusted::wrap_untrusted`] if, and only if, this tool name is known to
@@ -242,10 +243,12 @@ impl ToolDef {
             "content_list" => serde_json::from_value(raw.clone())
                 .map(ToolArgs::ContentList)
                 .context("tool arguments did not match the declared schema"),
-            "system_disk_status" | "system_stats" | "apps_list" | "bitcoin_status"
-            | "network_status" | "mesh_status" => serde_json::from_value(raw.clone())
-                .map(ToolArgs::Empty)
-                .context("tool arguments did not match the declared schema"),
+            "system_disk_status" | "system_stats" | "apps_list" | "app_catalog"
+            | "bitcoin_status" | "network_status" | "mesh_status" => {
+                serde_json::from_value(raw.clone())
+                    .map(ToolArgs::Empty)
+                    .context("tool arguments did not match the declared schema")
+            }
             "app_logs" => serde_json::from_value(raw.clone())
                 .map(ToolArgs::AppLogs)
                 .context("tool arguments did not match the declared schema"),
@@ -312,6 +315,17 @@ pub fn apps_list_tool() -> ToolDef {
             "properties": {},
             "required": [],
         }),
+        category: PermissionCategory::Apps,
+        destructive: false,
+    }
+}
+
+/// `app_catalog` — node's authenticated catalog entries, not installed-app state.
+pub fn app_catalog_tool() -> ToolDef {
+    ToolDef {
+        name: "app_catalog",
+        description: "List apps offered by this node's authenticated App Store catalog. Use this when asked what apps can be found or installed; apps_list only lists installed apps.",
+        parameters: json!({"type": "object", "properties": {}, "required": []}),
         category: PermissionCategory::Apps,
         destructive: false,
     }
@@ -649,6 +663,7 @@ pub fn registry() -> ToolRegistry {
         system_disk_status_tool(),
         system_stats_tool(),
         apps_list_tool(),
+        app_catalog_tool(),
         app_logs_tool(),
         bitcoin_status_tool(),
         network_status_tool(),
@@ -834,6 +849,18 @@ pub async fn dispatch(
                 other => other,
             })
             .map_err(|e| format!("tool execution failed: {e}")),
+        "app_catalog" => {
+            let items: Vec<Value> = crate::container::app_catalog::catalog_manifest_values()
+                .into_iter()
+                .map(|(id, manifest)| json!({
+                    "id": id,
+                    "name": manifest.pointer("/app/name").and_then(Value::as_str).unwrap_or(&id),
+                    "description": manifest.pointer("/app/description").and_then(Value::as_str).unwrap_or(""),
+                    "version": manifest.pointer("/app/version").and_then(Value::as_str).unwrap_or(""),
+                }))
+                .collect();
+            Ok(json!({ "items": items }))
+        }
         "app_logs" => {
             let ToolArgs::AppLogs(a) = args else {
                 return Err("internal error: args/tool mismatch for app_logs".to_string());

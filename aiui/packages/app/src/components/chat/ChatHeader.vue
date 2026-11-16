@@ -124,7 +124,10 @@
           @click.stop
         >
         <button v-if="archyBridge.isInArchy()" class="w-full text-left rounded-lg px-3 py-2 text-sm text-white/90 hover:bg-white/10" @click="showModelPicker = false; archyBridge.requestAISetup()">AI connection</button>
-        <div v-for="provider in availableProviders" :key="provider.id">
+        <input v-model="modelSearch" type="search" aria-label="Search models"
+          placeholder="Search models" class="w-full rounded-lg px-3 py-2 text-sm bg-white/10 text-white placeholder:text-white/40" />
+        <p v-if="filteredProviders.length === 0" class="px-2 text-sm text-white/50">No matching models</p>
+        <div v-for="provider in filteredProviders" :key="provider.id">
           <p class="text-xs font-semibold uppercase tracking-wider mb-1.5 px-1 text-white/40">
             {{ provider.name }}
           </p>
@@ -289,6 +292,14 @@ function getModelCaps(modelId: string) {
 }
 const chatStore = useChatStore()
 const showModelPicker = ref(false)
+const modelSearch = ref('')
+const filteredProviders = computed(() => {
+  const query = modelSearch.value.trim().toLowerCase()
+  return availableProviders.value.map(provider => ({
+    ...provider,
+    models: provider.models.filter(model => !query || `${provider.name} ${model.name} ${model.id}`.toLowerCase().includes(query)),
+  })).filter(provider => provider.models.length > 0)
+})
 const showMenu = ref(false)
 const menuTriggerRef = ref<HTMLElement | null>(null)
 const menuDropdownStyle = ref<Record<string, string>>({})

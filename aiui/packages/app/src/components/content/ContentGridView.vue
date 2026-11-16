@@ -1,5 +1,10 @@
 <template>
   <div class="flex-1 min-h-0 flex flex-col">
+    <div v-if="showWebAlternative" class="shrink-0 flex items-center gap-3 px-4 py-2 text-sm text-white/60">
+      <span>No matching node results.</span>
+      <button class="min-h-[44px] rounded-lg px-3 bg-white/10 text-white" :disabled="searchingWeb" @click="searchWebInstead">{{ searchingWeb ? 'Searching…' : 'Search web instead' }}</button>
+      <span v-if="webSearchError" role="status">{{ webSearchError }}</span>
+    </div>
     <FilmGrid
       v-if="activeTab === 'film'"
       :films="panelFilms"
@@ -95,7 +100,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
+import { archyBridge } from '@aiui/app/services/archyBridge'
+import { useChatStore } from '@aiui/app/stores/chat'
 import type { Film, Song, Podcast, Book, TVSeries, ImageItem, Place } from '@aiui/core/types/content'
 import type { WebSearchResult } from '@aiui/core/types/message'
 import type { ContentTab, MagazineSection } from '@aiui/app/composables/useContentPanel'
@@ -138,6 +145,45 @@ const props = defineProps<{
   panelQuery: string
   panelResponseText?: string
 }>()
+const searchingWeb = ref(false)
+const webSearchError = ref('')
+const panelState = useContentPanel()
+const showWebAlternative = computed(() => archyBridge.isInArchy() && !!props.panelQuery &&
+  ((props.activeTab === 'film' && props.panelFilms.length === 0) ||
+   (props.activeTab === 'song' && props.panelSongs.length === 0) ||
+   (props.activeTab === 'podcast' && props.panelPodcasts.length === 0) ||
+   (props.activeTab === 'image' && props.panelImages.length === 0) ||
+   (props.activeTab === 'app' && props.panelApps.length === 0)))
+async function searchWebInstead() {
+  if (!archyBridge.getPermissions().includes('search')) {
+    webSearchError.value = 'Enable Web Search in Settings → AI Data Access.'
+    return
+  }
+  searchingWeb.value = true
+  webSearchError.value = ''
+  const query = props.panelQuery
+  const turnId = panelState.selectedTurnId.value
+  try {
+    const response = await archyBridge.requestAction('search-web', { query })
+    if (query !== props.panelQuery || turnId !== panelState.selectedTurnId.value) return
+    if (!response.success) throw new Error(response.error || 'Search unavailable')
+    const payload = response.data as { results?: unknown[] } | null
+    const results = (Array.isArray(payload?.results) ? payload.results : [])
+      .filter((value): value is { title?: string; url: string; content?: string } => !!value && typeof value === 'object' && typeof (value as { url?: unknown }).url === 'string' && /^https?:\/\//.test((value as { url: string }).url))
+      .slice(0, 20).map(value => ({ title: value.title || value.url, url: value.url, content: value.content }))
+    panelState.panelWebResults.value = results
+    const chat = useChatStore()
+    if (turnId && chat.activeConversationId) chat.setMessageWebResults(chat.activeConversationId, turnId, results)
+    panelState.availableTabs.value = [...new Set([...panelState.availableTabs.value, 'news' as const])]
+    panelState.setActiveTab('news')
+    if (results.length === 0) webSearchError.value = 'No web results found.'
+  } catch (error) {
+    webSearchError.value = error instanceof Error ? error.message : 'Search unavailable'
+  } finally {
+    searchingWeb.value = false
+  }
+}
+
 
 const promptSections = computed<MagazineSection[]>(() => {
   const text = props.panelResponseText ?? ''

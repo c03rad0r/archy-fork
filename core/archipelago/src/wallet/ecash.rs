@@ -827,7 +827,7 @@ async fn wait_for_mint_quote_paid(client: &MintClient, quote_id: &str) -> Result
 pub async fn send_token(data_dir: &Path, amount_sats: u64) -> Result<String> {
     let _mutation = super::mutation::guard(data_dir).await?;
     let mint_url = load_wallet(data_dir).await?.mint_url;
-    send_token_at_locked(data_dir, &mint_url, amount_sats).await
+    send_token_at_locked(data_dir, &mint_url, amount_sats, None).await
 }
 
 /// Create an ecash token denominated in a specific mint's tokens.
@@ -837,7 +837,7 @@ pub async fn send_token(data_dir: &Path, amount_sats: u64) -> Result<String> {
 /// only ever receives its own mint's proofs (see plan §2a, payer-side swap).
 pub async fn send_token_at(data_dir: &Path, mint_url: &str, amount_sats: u64) -> Result<String> {
     let _mutation = super::mutation::guard(data_dir).await?;
-    send_token_at_locked(data_dir, mint_url, amount_sats).await
+    send_token_at_locked(data_dir, mint_url, amount_sats, None).await
 }
 
 /// Prepare one immutable caller-owned payment. Callers must persist and reuse
@@ -1121,7 +1121,12 @@ pub(crate) async fn send_token_preplanned_authorized(
     .await
 }
 
-async fn send_token_at_locked(data_dir: &Path, mint_url: &str, amount_sats: u64) -> Result<String> {
+async fn send_token_at_locked(
+    data_dir: &Path,
+    mint_url: &str,
+    amount_sats: u64,
+    label: Option<&str>,
+) -> Result<String> {
     let mut wallet = load_wallet(data_dir).await?;
     let mint_url = mint_url.to_string();
 
@@ -1212,7 +1217,7 @@ async fn send_token_at_locked(data_dir: &Path, mint_url: &str, amount_sats: u64)
     wallet.record_tx(
         TransactionType::Send,
         amount_sats,
-        &format!("Sent {} sats ecash", amount_sats),
+        label.unwrap_or(&format!("Sent {} sats ecash", amount_sats)),
         &mint_url,
         "",
     );
@@ -1312,6 +1317,33 @@ pub async fn build_payment_token(
     amount_sats: u64,
     max_fee_sats: u64,
 ) -> Result<String> {
+    build_payment_token_with_label(data_dir, accepted_mints, amount_sats, max_fee_sats, None).await
+}
+
+/// Record an AIUI payment with its purpose at the same atomic wallet commit.
+pub async fn build_aiui_payment_token(
+    data_dir: &Path,
+    accepted_mints: &[String],
+    amount_sats: u64,
+    max_fee_sats: u64,
+) -> Result<String> {
+    build_payment_token_with_label(
+        data_dir,
+        accepted_mints,
+        amount_sats,
+        max_fee_sats,
+        Some("AIUI / Routstr"),
+    )
+    .await
+}
+
+async fn build_payment_token_with_label(
+    data_dir: &Path,
+    accepted_mints: &[String],
+    amount_sats: u64,
+    max_fee_sats: u64,
+    label: Option<&str>,
+) -> Result<String> {
     let _mutation = super::mutation::guard(data_dir).await?;
     if amount_sats == 0 {
         anyhow::bail!("payment amount must be greater than zero");
@@ -1341,7 +1373,7 @@ pub async fn build_payment_token(
                 "Payment plan: direct from {} for {} sats",
                 mint_url, amount_sats
             );
-            send_token_at_locked(data_dir, &mint_url, amount_sats).await
+            send_token_at_locked(data_dir, &mint_url, amount_sats, label).await
         }
         PaymentPlan::Swap { from_mint, to_mint } => {
             debug!(
@@ -1350,7 +1382,7 @@ pub async fn build_payment_token(
             );
             swap_between_mints_locked(data_dir, &from_mint, &to_mint, amount_sats, max_fee_sats)
                 .await?;
-            send_token_at_locked(data_dir, &to_mint, amount_sats).await
+            send_token_at_locked(data_dir, &to_mint, amount_sats, label).await
         }
         PaymentPlan::Insufficient => anyhow::bail!(
             "cannot pay {} sats: no accepted mint covers it within balance/trust",

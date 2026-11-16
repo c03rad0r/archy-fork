@@ -1,4 +1,4 @@
-import type { ContentBlock } from './content'
+import type { ContentBlock, Film, Song, Podcast, ImageItem } from './content'
 
 export interface WebSearchResult {
   title: string
@@ -28,6 +28,8 @@ export interface Message {
   status?: 'sending' | 'sent' | 'delivered' | 'read' | 'error'
   /** Web search results (articles, links) attached when query used web search */
   webResults?: WebSearchResult[]
+  /** Node tool results belonging to this assistant turn only. */
+  nodeContent?: { films: Film[]; songs: Song[]; podcasts: Podcast[]; images: ImageItem[] }
   /** Timestamp of last edit (set when user edits a sent message) */
   editedAt?: number
   /** Attached images (base64, max 4) for vision-capable models */

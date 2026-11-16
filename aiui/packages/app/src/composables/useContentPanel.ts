@@ -1,4 +1,5 @@
 import { ref } from 'vue'
+import { archyBridge } from '@aiui/app/services/archyBridge'
 import type { Film, Song, Podcast, Book, TVSeries, ImageItem, Place } from '@aiui/core/types/content'
 import type { RecipeData } from './contentExtraction'
 import type { WebSearchResult } from '@aiui/core/types/message'
@@ -33,6 +34,8 @@ export type { ContentTab, MagazineSection } from './contentFiltering'
 import type { ContentTab, MagazineSection } from './contentFiltering'
 
 const panelOpen = ref(false)
+const selectedTurnId = ref<string | null>(null)
+let contentRevision = 0
 const panelFilms = ref<Film[]>([])
 const panelBooks = ref<Book[]>([])
 const panelTVSeries = ref<TVSeries[]>([])
@@ -106,13 +109,15 @@ export interface DesignSystemItem {
 
 export function useContentPanel() {
   function updatePanelFromText(text: string, userQuery = '', webResults: WebSearchResult[] = []) {
+    const revision = ++contentRevision
     panelQuery.value = userQuery.trim()
     panelResponseText.value = text
-    const songs = extractAllSongs(text, userQuery)
-    let films = extractAllFilms(text)
-    const podcasts = extractAllPodcasts(text)
-    const books = extractAllBooks(text, userQuery)
-    const tvSeries = extractAllTVSeries(text, userQuery)
+    const nodeOnly = archyBridge.isInArchy()
+    const songs = nodeOnly ? [] : extractAllSongs(text, userQuery)
+    let films = nodeOnly ? [] : extractAllFilms(text)
+    const podcasts = nodeOnly ? [] : extractAllPodcasts(text)
+    const books = nodeOnly ? [] : extractAllBooks(text, userQuery)
+    const tvSeries = nodeOnly ? [] : extractAllTVSeries(text, userQuery)
     if (tvSeries.length > 0 && isTVQuery(userQuery)) {
       films = films.filter(f => !f.id.startsWith('ext-'))
     }
@@ -128,7 +133,7 @@ export function useContentPanel() {
     const hasWebsites = mergedWebsites.length > 0
 
     // App extraction
-    const apps = extractApps(text, userQuery)
+    const apps = nodeOnly ? [] : extractApps(text, userQuery)
     const hasApps = apps.length > 0
 
     // Code block extraction
@@ -138,9 +143,9 @@ export function useContentPanel() {
     // Nostr detection
     const hasNostr = isNostrQuery(userQuery) || isNostrLikeResponse(text)
 
-    const images = extractAllImages(text, userQuery)
-    const places = extractAllPlaces(text, userQuery)
-    const recipes = extractRecipes(text)
+    const images = nodeOnly ? [] : extractAllImages(text, userQuery)
+    const places = nodeOnly ? [] : extractAllPlaces(text, userQuery)
+    const recipes = nodeOnly ? [] : extractRecipes(text)
     const hasRecipes = recipes.length > 0 || isRecipeLikeResponse(text)
 
     // Magazine = bullet-style sections (- **Title**: Content)
@@ -162,7 +167,7 @@ export function useContentPanel() {
     if (mergedWebsites.length > 0 && newsContext) {
       const urls = mergedWebsites.map((w) => w.url)
       fetchRssFromUrls(urls).then((articles) => {
-        if (articles.length === 0) return
+        if (revision !== contentRevision || articles.length === 0) return
         panelRssArticles.value = articles
         const combined = mergeNewsResults(panelWebResults.value, articles)
         panelWebResults.value = combined
@@ -590,6 +595,23 @@ export function useContentPanel() {
     clearAllSelections()
   }
 
+  /** Clear every content type before showing a different chat turn. */
+  function clearTurnContent(turnId?: string) {
+    contentRevision++
+    selectedTurnId.value = turnId ?? null
+    panelTitle.value = ''
+    panelQuery.value = ''
+    panelResponseText.value = ''
+    availableTabs.value = ['prompt']
+    activeTab.value = 'prompt'
+    for (const bucket of [panelFilms, panelBooks, panelTVSeries, panelImages, panelPlaces, panelSongs, panelPodcasts, panelWebResults, panelRssArticles, panelWebsites, panelRecipes, panelApps, panelCodeBlocks, panelMagazineSections]) bucket.value = []
+    panelMagazineHeroImage.value = null
+    archyContentActive.value = false
+    archyContentLoading.value = false
+    archySupplied.value = { film: false, song: false, podcast: false, image: false }
+    clearAllSelections()
+  }
+
   /** Destroying the native shell ends its node-data session. */
   function resetSession() {
     closePanel()
@@ -736,6 +758,8 @@ export function useContentPanel() {
     enterDesignSystemMode,
     closePanel,
     resetSession,
+    clearTurnContent,
+    selectedTurnId,
     showAllFilms,
     showAllSongs,
     showAllPodcasts,

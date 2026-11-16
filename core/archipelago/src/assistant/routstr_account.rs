@@ -174,7 +174,7 @@ pub(crate) async fn fund(
     let deposit_sats = (needed - available).div_ceil(1000);
 
     let Some(token) =
-        crate::swarm::payment::auto_pay_token(data_dir, policy, accepted_mints, deposit_sats)
+        crate::swarm::payment::auto_pay_aiui_token(data_dir, policy, accepted_mints, deposit_sats)
             .await?
     else {
         return Ok(Funding::Declined { deposit_sats });

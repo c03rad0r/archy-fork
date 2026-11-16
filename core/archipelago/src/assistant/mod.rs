@@ -53,12 +53,14 @@ pub enum PermissionCategory {
     AiLocal,
     Notes,
     Bitcoin,
+    ModifyOs,
+    BuildApps,
 }
 
 impl PermissionCategory {
     /// All ten categories, for grants-get/list-tools enumeration and for
     /// tests that need to assert over the whole set.
-    pub const ALL: [PermissionCategory; 10] = [
+    pub const ALL: [PermissionCategory; 12] = [
         PermissionCategory::Apps,
         PermissionCategory::System,
         PermissionCategory::Network,
@@ -69,6 +71,8 @@ impl PermissionCategory {
         PermissionCategory::AiLocal,
         PermissionCategory::Notes,
         PermissionCategory::Bitcoin,
+        PermissionCategory::ModifyOs,
+        PermissionCategory::BuildApps,
     ];
 }
 
