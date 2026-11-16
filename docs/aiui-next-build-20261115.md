@@ -8,6 +8,19 @@ chronological notes below remain as the audit trail for earlier failures and
 decisions. Current verification and ngit PR disposition will be recorded in
 the review guide and PR; no merge or release action is authorized here.
 
+## Review handoff 2026-11-15
+
+Source review commit: `ab04fbd12` (after checkpoint commit `aa32db481`).
+ngit PR: https://gitworkshop.dev/nevent1qqsq9nczjuw296yytxy4kfdzxpywe9y67d2gl62aw9s7wuqkpnwcregpz3mhxue69uhhyetvv9ujumn8d96zuer9wcjnxtu5
+The proposal is open and requires maintainer UI/UX UAT; the review checklist
+and source evidence are in `docs/aiui-next-build-review.md`. Ngit's proposal
+event reached 9 of 11 relays and is visible through `ngit pr list`. Local,
+ngit and Gitea `main` match at `8a6e5ba388c703fd27003b0108897bc93f41fc3b`;
+`python3 scripts/check-git-mirrors.py --local` passed for `main`. A local
+`main` ref at that exact commit was created in this independent checkout so
+the check could compare local refs. No merge, deployment or release publication
+occurred. Installed-node/operator acceptance remains open.
+
 ## Handoff 2026-11-15 (user requested account switch)
 
 This is an intentional pause, **not completion**. The independent checkout and
