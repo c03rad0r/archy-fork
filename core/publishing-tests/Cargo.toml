@@ -9,6 +9,10 @@ license.workspace = true
 reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls"] }
 anyhow = "1.0"
 base64 = "0.22"
+libc = "0.2"
+nostr-sdk = { version = "0.44", features = ["nip04", "nip06", "nip44"] }
+serde_yaml = "0.9"
+zeroize = { version = "1.8.2", features = ["derive"] }
 chrono = "0.4"
 hyper = { version = "0.14", features = ["client", "server", "http1", "runtime", "stream"] }
 serde = { version = "1.0", features = ["derive"] }
