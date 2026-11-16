@@ -1,3 +1,4 @@
+import { createPinia, setActivePinia } from 'pinia'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import i18n from '@/i18n'
@@ -16,6 +17,7 @@ vi.mock('@/api/rpc-client', () => ({
 
 // WalletScanModal reaches for camera/QR APIs jsdom does not implement.
 beforeEach(() => {
+  setActivePinia(createPinia())
   // This suite starts after the explicit beta notice; its assertions concern
   // the settled payment decoration. The notice flow has its own mounted test.
   localStorage.setItem(BETA_FUNDS_NOTICE_KEY, 'acknowledged')

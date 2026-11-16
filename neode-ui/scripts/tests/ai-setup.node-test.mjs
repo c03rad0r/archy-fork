@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { aiSetupRpc as rpc } from './ai-setup.js'
+import { aiSetupRpc as rpc } from '../../mock/ai-setup.js'
 test('first-use reads report no configured provider or allowance without funding anything', () => {
  const state = {}
  const status = rpc('system.settings.get', {key:'ai_provider_status'},state).value

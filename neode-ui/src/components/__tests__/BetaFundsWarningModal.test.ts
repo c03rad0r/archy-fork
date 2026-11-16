@@ -1,3 +1,7 @@
+import { useAppStore } from '@/stores/app'
+import type { DataModel } from '@/types/api'
+import { bitcoinSyncAvailable, bitcoinSyncLoaded, bitcoinSyncPercent } from '@/composables/useBitcoinSync'
+import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import ReceiveBitcoinModal from '../ReceiveBitcoinModal.vue'
@@ -19,6 +23,14 @@ function button(label: string): HTMLButtonElement {
 }
 
 beforeEach(() => {
+  setActivePinia(createPinia())
+  // The funds-notice gate is exercised with a genuinely ready wallet node.
+  useAppStore().data = { 'package-data': {
+    'bitcoin-core': { state: 'running' }, lnd: { state: 'running' },
+  } } as unknown as DataModel
+  bitcoinSyncAvailable.value = true
+  bitcoinSyncLoaded.value = true
+  bitcoinSyncPercent.value = 100
   localStorage.removeItem(BETA_FUNDS_NOTICE_KEY)
   vi.clearAllMocks()
   document.body.innerHTML = ''
@@ -52,7 +64,9 @@ describe('beta funds warning', () => {
     await send.setProps({ show: true }); await flushPromises()
     expect(document.body.textContent).not.toContain('Before using funds in this beta')
     expect(document.body.textContent).toContain('web5.sendBitcoinTitle')
-    expect(rpcClient.call).not.toHaveBeenCalled()
+    // After acknowledgement the ready Lightning form may inspect channels,
+    // but opening it must not initiate a payment or another wallet operation.
+    expect(vi.mocked(rpcClient.call).mock.calls.map(([request]) => request.method)).toEqual(['lnd.listchannels'])
     send.unmount()
   })
 

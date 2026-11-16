@@ -1,3 +1,4 @@
+import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import SendBitcoinModal from '../SendBitcoinModal.vue'
@@ -25,6 +26,7 @@ vi.mock('@/composables/useLightningRequired', () => ({
 }))
 
 beforeEach(() => {
+  setActivePinia(createPinia())
   // Receipt assertions begin after the user's beta notice acknowledgement;
   // BetaFundsWarningModal.test.ts verifies the first-action gate itself.
   localStorage.setItem(BETA_FUNDS_NOTICE_KEY, 'acknowledged')
