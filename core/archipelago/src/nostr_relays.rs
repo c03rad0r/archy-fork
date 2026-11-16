@@ -400,7 +400,9 @@ mod tests {
             "url": "wss://operator.example", "enabled": false,
             "added_at": "2025-01-01T00:00:00Z"
         }]});
-        fs::write(tmp.path().join(RELAYS_FILE), legacy.to_string()).await.unwrap();
+        fs::write(tmp.path().join(RELAYS_FILE), legacy.to_string())
+            .await
+            .unwrap();
         let migrated = load_relays(tmp.path()).await.unwrap();
         assert_eq!(migrated.defaults_version, RELAY_DEFAULTS_VERSION);
         assert_eq!(migrated.relays.len(), 2);

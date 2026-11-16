@@ -446,9 +446,10 @@ pub async fn send_to_peer(
         from_name,
     )?;
 
-    let mut req = crate::fips::dial::PeerRequest::new(fips_npub, onion, "/archipelago/node-message")
-        .timeout(std::time::Duration::from_secs(60))
-        .fips_timeout(std::time::Duration::from_secs(8));
+    let mut req =
+        crate::fips::dial::PeerRequest::new(fips_npub, onion, "/archipelago/node-message")
+            .timeout(std::time::Duration::from_secs(60))
+            .fips_timeout(std::time::Duration::from_secs(8));
     if !prefer_fips {
         req = req.service(crate::settings::transport::PeerService::Messaging);
     }
