@@ -1,8 +1,11 @@
 import { mount, flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import PaymentSuccessPane from '../PaymentSuccessPane.vue'
 import AISetupTopUp from '../AISetupTopUp.vue'
 import { rpcClient } from '@/api/rpc-client'
 vi.mock('@/api/rpc-client',()=>({rpcClient:{call:vi.fn()}}))
+vi.mock('vue-i18n',()=>({useI18n:()=>({t:(key:string)=>key==='common.done'?'Done':key})}))
+vi.mock('../ScreensaverRing.vue',()=>({default:{template:'<div />'}}))
 vi.mock('qrcode',()=>({toCanvas:vi.fn()}))
 vi.mock('../CopyButton.vue',()=>({default:{props:['value'],template:'<button>Copy</button>'}}))
 const wrappers:ReturnType<typeof mount>[]=[]
@@ -20,6 +23,8 @@ it('reports pending recovery, then confirms a claimed payment once and stops pol
  await vi.advanceTimersByTimeAsync(3000);await flushPromises();expect(w.text()).toContain('Finishing the ecash claim')
  vi.mocked(rpcClient.call).mockResolvedValueOnce({received_sats:1000})
  await vi.advanceTimersByTimeAsync(3000);await flushPromises();expect(w.emitted('received')).toHaveLength(1)
+ expect(w.findComponent(PaymentSuccessPane).props('amount')).toBe(1000);expect(w.text()).toContain('RECEIVED')
+ await w.findAll('button').find(b=>b.text()==='Done')!.trigger('click');expect(w.emitted('continue')).toHaveLength(1)
  const count=vi.mocked(rpcClient.call).mock.calls.length;await vi.advanceTimersByTimeAsync(15000);expect(rpcClient.call).toHaveBeenCalledTimes(count)
 })
 it('does not replay an old durable receipt as a new payment',async()=>{

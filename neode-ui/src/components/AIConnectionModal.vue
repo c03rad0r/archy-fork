@@ -13,14 +13,14 @@
     <section v-if="mode === null" aria-label="AI providers" class="space-y-3">
       <p class="text-sm text-white/60">Choose how to connect your AI.</p>
       <button v-for="choice in choices" :key="choice.id" class="glass-button w-full rounded-xl px-4 py-3 text-left text-sm text-white" :disabled="loading || saving" @click="choose(choice.id)">{{ choice.label }}</button>
-      <button class="glass-button w-full rounded-xl px-4 py-3 text-left text-sm text-white disabled:opacity-50" :disabled="loading || saving || !status?.local_ready" @click="useLocal">Local AI{{ status?.local_ready ? '' : ' · not available on this node' }}</button>
+      <button v-if="status?.local_ready" class="glass-button w-full rounded-xl px-4 py-3 text-left text-sm text-white" :disabled="loading || saving" @click="useLocal">Local AI</button>
     </section>
     <div v-if="mode === 'routstr'" class="space-y-4">
       <section v-if="step === 1" aria-labelledby="ai-fund-title" class="space-y-4">
-        <div><p class="sr-only">Step 1 of 3</p><h4 id="ai-fund-title" ref="stepHeading" tabindex="-1" class="text-xl font-medium text-white outline-none">Add funds for AI</h4><p class="text-sm text-white/60 mt-2">Routstr uses ecash to pay for AI.</p></div>
-        <p class="text-sm text-white/80">Ecash balance: {{ balance === null ? 'Unavailable' : balance.toLocaleString() + ' sats' }}</p>
-        <AISetupTopUp :auto-start="balance === 0 || fundingRequested" :active="show && step === 1 && mode === 'routstr'" @received="refreshBalance" />
-        <details v-if="visibleChoices.length > 1 || status?.local_ready" class="text-sm text-white/60">
+        <div v-show="!fundingSuccess"><p class="sr-only">Step 1 of 3</p><h4 id="ai-fund-title" ref="stepHeading" tabindex="-1" class="text-xl font-medium text-white outline-none">Add funds for AI</h4><p class="text-sm text-white/60 mt-2">Routstr uses ecash to pay for AI.</p></div>
+        <p v-show="!fundingSuccess" class="text-sm text-white/80">Ecash balance: {{ balance === null ? 'Unavailable' : balance.toLocaleString() + ' sats' }}</p>
+        <AISetupTopUp :auto-start="balance === 0 || fundingRequested" :active="show && step === 1 && mode === 'routstr'" @received="onTopUpReceived" @continue="nextFromFunds" />
+        <details v-if="!fundingSuccess && (visibleChoices.length > 1 || status?.local_ready)" class="text-sm text-white/60">
           <summary class="cursor-pointer py-2">Use an existing AI connection</summary>
           <div class="flex flex-wrap gap-2 mt-2">
             <button v-for="choice in visibleChoices.filter(c => c.id !== 'routstr')" :key="choice.id" class="glass-button flex-1 rounded-lg px-3 py-2 text-white" @click="choose(choice.id)">{{ choice.label }}</button>
@@ -64,7 +64,7 @@
       <button class="glass-button rounded-lg px-4 py-2 text-sm text-white w-full" :disabled="saving || loading || (!key.trim() && !configured) || (mode === 'openai' && !model.trim())">{{ saving ? 'Saving…' : configured && !key.trim() ? (mode === 'claude' ? 'Use Claude' : 'Use OpenAI') : 'Save and continue' }}</button>
     </form>
 
-    <template v-if="mode !== null" #footer>
+    <template v-if="mode !== null && !(mode === 'routstr' && step === 1 && fundingSuccess)" #footer>
       <div v-if="mode === 'routstr'" class="flex items-center justify-between gap-3">
         <button class="rounded-lg px-3 py-2 text-sm text-white/70 hover:bg-white/10" :disabled="saving" @click="step === 1 ? close() : back()">{{ step === 1 ? 'Not now' : 'Back' }}</button>
         <button v-if="step === 1" class="glass-button rounded-lg px-5 py-3 text-sm text-white" :disabled="loading || saving" @click="nextFromFunds">Next</button>
@@ -110,6 +110,8 @@ const error = ref('')
 const loading = ref(false)
 const saving = ref(false)
 const step = ref(1)
+const fundingSuccess = ref(false)
+function onTopUpReceived() { fundingSuccess.value = true; void refreshBalance() }
 const stepHeading = ref<HTMLElement | null>(null)
 let flowEpoch = 0
 watch(step, async () => { await nextTick(); stepHeading.value?.focus() })
@@ -117,7 +119,7 @@ const allowanceDraft = ref('')
 const spent = ref(0)
 const budgetLoading = ref(false)
 let budgetLoaded = false
-function back() { error.value = ''; step.value = Math.max(1, step.value - 1) }
+function back() { fundingSuccess.value = false; error.value = ''; step.value = Math.max(1, step.value - 1) }
 async function loadBudget() {
   if (budgetLoaded) return
   budgetLoading.value = true
@@ -219,7 +221,7 @@ async function refreshBalance(): Promise<number | null> {
   balance.value = value
   return value
 }
-function choose(choice: Choice) { key.value = ''; replacingKey.value = false; error.value = ''; mode.value = choice; if (choice === 'routstr') { step.value = 1; void refreshBalance() } }
+function choose(choice: Choice) { fundingSuccess.value = false; key.value = ''; replacingKey.value = false; error.value = ''; mode.value = choice; if (choice === 'routstr') { step.value = 1; void refreshBalance() } }
 function close() { key.value = ''; emit('close') }
 async function save() {
   if ((mode.value !== 'claude' && mode.value !== 'openai') || saving.value) return
@@ -261,7 +263,7 @@ async function continueRoutstr() {
 }
 watch(() => props.show, open => {
   flowEpoch++
-  if (open) { step.value = 1; budgetLoaded = false; error.value = ''; void refresh(); if (mode.value === 'routstr') void refreshBalance() }
+  if (open) { fundingSuccess.value = false; step.value = 1; budgetLoaded = false; error.value = ''; void refresh(); if (mode.value === 'routstr') void refreshBalance() }
   else { key.value = ''; replacingKey.value = false }
 })
 async function syncSelection() { const state = await refresh(); if (state) emit('configured', state.settings.provider, state.settings.provider === 'openai' ? state.settings.openai_model : undefined, availableProviders()) }

@@ -1,5 +1,7 @@
 <template>
   <div class="space-y-3" data-testid="ai-inline-top-up">
+    <PaymentSuccessPane v-if="received" :amount="receivedAmount" verb="RECEIVED" method-label="Ecash · Lightning top-up" :note="demo ? 'Preview payment — no real funds moved.' : 'Payment received as ecash.'" @done="emit('continue')" />
+    <template v-else>
     <p class="text-sm text-white/60">Choose an amount in your Lightning wallet. Your payment arrives here as ecash.</p>
     <button v-if="!address" class="glass-button rounded-lg px-4 py-3 text-sm text-white w-full" :disabled="loading" @click="loadAddress">{{ loading ? 'Preparing payment code…' : 'Top up with Lightning' }}</button>
     <template v-else>
@@ -11,14 +13,16 @@
       <button v-if="error" class="text-sm text-white underline" :disabled="checking" @click="checkPayment">Check payment again</button>
     </template>
     <p v-if="error" role="alert" class="text-sm text-amber-200">{{ error }}</p>
+    </template>
   </div>
 </template>
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { rpcClient } from '@/api/rpc-client'
+import PaymentSuccessPane from './PaymentSuccessPane.vue'
 import CopyButton from './CopyButton.vue'
 const props = defineProps<{ active: boolean; autoStart?: boolean }>()
-const emit = defineEmits<{ received: [] }>()
+const emit = defineEmits<{ received: []; continue: [] }>()
 const address = ref('')
 const demo = ref(false)
 const canvas = ref<HTMLCanvasElement | null>(null)
@@ -26,6 +30,7 @@ const loading = ref(false)
 const checking = ref(false)
 const pending = ref(false)
 const received = ref(false)
+const receivedAmount = ref(0)
 const error = ref('')
 let timer: ReturnType<typeof setTimeout> | undefined
 let generation = 0
@@ -76,6 +81,7 @@ async function checkPayment() {
     pending.value = (result.failed_count ?? 0) > 0
     error.value = ''
     if ((result.received_sats ?? 0) > 0 || (recentReceipt && (result.receipt_sats ?? 0) > 0)) {
+      receivedAmount.value = (result.received_sats ?? 0) > 0 ? result.received_sats! : result.receipt_sats!
       received.value = true
       emit('received')
     }
