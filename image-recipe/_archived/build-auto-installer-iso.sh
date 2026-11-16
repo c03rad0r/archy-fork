@@ -3042,15 +3042,13 @@ if [ -t 0 ] && [ -z "$ARCHIPELAGO_WELCOMED" ]; then
     W='\033[1;37m'
     N='\033[0m'
 
-    # The logo uses UTF-8 block-drawing glyphs. Switching back from the kiosk
-    # (Xorg on vt1) can leave the console VT out of UTF-8 mode, which renders
-    # them as garbage bytes ("sometimes corrupt"). ESC % G forces the VT into
-    # UTF-8 mode so the logo always draws correctly.
-    printf '\033%%G' 2>/dev/null || true
+    # Seven-bit lettering survives Linux VT font/Unicode state after Xorg.
     clear
-    echo -e "  ${O}▄▀█ █▀▄ █▀▀ █ █ █ █▀█ █▀▀ █   ▄▀█ █▀▀ █▀█${N}"
-    echo -e "  ${O}█▀█ █▀▄ █   █▀█ █ █▀▀ ██▀ █   █▀█ █ █ █ █${N}"
-    echo -e "  ${O}▀ ▀ ▀ ▀ ▀▀▀ ▀ ▀ ▀ ▀   ▀▀▀ ▀▀▀ ▀ ▀ ▀▀▀ ▀▀▀${N}"
+    printf '  %b%s%b\n' "$O" ' #  ##   ## # # ### ##  ### #    #   ##  #' "$N"
+    printf '  %b%s%b\n' "$O" '# # # # #   # #  #  # # #   #   # # #   # #' "$N"
+    printf '  %b%s%b\n' "$O" '### ##  #   ###  #  ##  ##  #   ### # # # #' "$N"
+    printf '  %b%s%b\n' "$O" '# # # # #   # #  #  #   #   #   # # # # # #' "$N"
+    printf '  %b%s%b\n' "$O" '# # # #  ## # # ### #   ### ### # #  ##  #' "$N"
     echo -e "  ${OD}bitcoin node os${N}"
     if [ -n "$IP" ]; then
         echo -e "  ${W}web ui    http://$IP${N}"
@@ -3061,7 +3059,7 @@ if [ -t 0 ] && [ -z "$ARCHIPELAGO_WELCOMED" ]; then
         fi
         OWNER=$(cat /etc/archipelago/owner-account 2>/dev/null || true)
         if [ -n "$OWNER" ]; then
-            echo -e "  ${OD}ssh       ${OWNER}@$IP (key only, after adding your key)${N}"
+            echo -e "  ${OD}ssh       ${OWNER}@$IP (manage access in Settings)${N}"
         fi
     else
         echo -e "  ${OD}Waiting for network...${N}"
