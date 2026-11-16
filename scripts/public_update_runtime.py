@@ -218,7 +218,11 @@ def runtime_replace(tx, state, label):
     for name, (destination, _, _, _) in RUNTIME_OBJECTS.items():
         target = Path(destination)
         wanted = state['runtime'][name][label]
-        if runtime_identity(target) == wanted:
+        # Legacy adoption may accept an app-owned routing file. Its bytes
+        # deliberately stay identical, but it must still be installed through
+        # the root worker's protected temporary file before an ordinary update.
+        adopt_routing = name == 'routing' and state.get('adoption') and label == 'new' and wanted is not None
+        if runtime_identity(target) == wanted and not adopt_routing:
             continue
         if not target.parent.exists():
             if target.parent != RUNTIME_RECORD.parent:

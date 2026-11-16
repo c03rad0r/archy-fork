@@ -69,6 +69,48 @@ class RuntimeTransaction(unittest.TestCase):
         self.assertEqual((self.dest / 'routing').read_text(), 'retained operator routing\n')
         self.assertTrue(list(self.dest.glob('.public-runtime-retired-*')))
 
+    def test_adoption_replaces_identical_legacy_route_before_next_ordinary_update(self):
+        import shutil
+        routing = self.dest / 'routing'
+        legacy_inode = routing.stat().st_ino
+        original = routing.read_bytes()
+        self.state['adoption'] = True
+        self.ns['legacy_routing_bytes'] = lambda path: path.read_bytes()
+        state = self.prepare()
+        self.ns['runtime_replace'](self.tx, state, 'new')
+        self.assertNotEqual(routing.stat().st_ino, legacy_inode,
+                            'content equality must not retain legacy routing custody')
+        self.assertEqual(routing.read_bytes(), original)
+        self.assertEqual(routing.stat().st_mode & 0o777, 0o644)
+        self.assertTrue(any(p.read_bytes() == original
+                            for p in self.dest.glob('.public-runtime-retired-*') if p.is_file()))
+        ordinary_open = self.ns['trusted_open']
+        def enforce_new_routing_custody(path, directory=False):
+            if Path(path) == routing and routing.stat().st_ino == legacy_inode:
+                raise ValueError('mutable root custody path')
+            return ordinary_open(path, directory=directory)
+        self.ns['trusted_open'] = enforce_new_routing_custody
+        next_tx = self.root / 'next-transaction'
+        next_tx.mkdir()
+        shutil.copytree(self.tx / 'new-frontend', next_tx / 'new-frontend')
+        (next_tx / 'new-binary').write_bytes(b'next backend')
+        next_state = {'id': 'next', 'new_version': '2.0.5-alpha',
+                      'new': self.ns['pair_identity'](next_tx / 'new-binary', next_tx / 'new-frontend')}
+        self.ns['runtime_prepare'](next_tx, next_state)
+
+    @unittest.skipUnless(os.geteuid() == 0, 'requires disposable root metadata fixture')
+    def test_adoption_moves_real_nonroot_route_into_root_custody(self):
+        routing = self.dest / 'routing'
+        original = routing.read_bytes()
+        os.chown(routing, 65534, 65534)
+        self.state['adoption'] = True
+        self.ns['legacy_routing_bytes'] = lambda path: path.read_bytes()
+        state = self.prepare()
+        self.ns['runtime_replace'](self.tx, state, 'new')
+        self.assertEqual((routing.stat().st_uid, routing.stat().st_gid), (0, 0))
+        self.assertEqual(routing.stat().st_mode & 0o777, 0o644)
+        self.assertEqual(routing.read_bytes(), original)
+
     def test_missing_legacy_recovery_helpers_install_and_restore_exact_prior_scripts(self):
         names = ('container-doctor.sh', 'ota-crash-guard.sh')
         for name in names:
