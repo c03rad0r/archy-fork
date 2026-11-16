@@ -12,12 +12,12 @@
         muted
         playsinline
         preload="auto"
-        poster="/assets/img/bg-intro.jpg"
+        :poster="INTRO_POSTER_URL"
         style="width: 100%; height: 100%; object-fit: cover; object-position: center; position: absolute; inset: 0; transform: scale(1); transition: none;"
         @pause.prevent="handleVideoPause"
         @ended="handleVideoEnded"
       >
-        <source src="/assets/video/video-intro.mp4?v=8" type="video/mp4">
+        <source :src="INTRO_VIDEO_URL" type="video/mp4">
       </video>
       
       <!-- Login: static background + archipelago-style glitch (no zoom) -->
@@ -65,6 +65,7 @@
 </template>
 
 <script setup lang="ts">
+import { INTRO_VIDEO_URL, INTRO_POSTER_URL } from '@/utils/introVideo'
 import { ref, watch, onMounted, computed } from 'vue'
 import { useRoute } from 'vue-router'
 import { resumeAudioContext, startSynthwave } from '@/composables/useLoginSounds'

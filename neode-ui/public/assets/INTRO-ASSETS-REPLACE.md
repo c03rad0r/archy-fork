@@ -1,84 +1,29 @@
-# Replace Intro & Dashboard Backgrounds
+# Intro media
 
-To change the intro splash and dashboard tab backgrounds **without touching any code**, overwrite these files with your own assets. Use the exact names and locations below.
+Login, onboarding, splash and preloading share `src/utils/introVideo.ts`.
+Update that definition when replacing media so a fresh remote browser and the
+kiosk cannot select different clips. The old `video-intro.mp4` is retired.
 
-**Location:** All images go in `neode-ui/public/assets/img/`  
-**Format:** JPG recommended. Portrait or landscape; they use `background-size: cover` and `center center`.
+Current video: `video/video-intro-original-360-4k.mp4`, 3840×2160 H.264,
+8-bit yuv420p, silent, MP4 faststart. Poster: `img/bg-intro-original-loop.webp`.
+Source: demo UX PR `844de486`, revision `6a6d6266c5a5fc7a35bac67907f861e88bf7c999`.
+Its HEVC Main 10 master did not play in our browser check. The served copy was
+converted at the same resolution using:
 
----
+```sh
+ffmpeg -i master.mp4 -c:v libx264 -preset fast -crf 18 -pix_fmt yuv420p \
+  -threads 4 -an -movflags +faststart video-intro-original-360-4k.mp4
+```
 
-## Intro Background
+The full-resolution copy is about 38 MiB. Intro videos remain excluded from
+service-worker precaching. Do not apply the legacy one-megabyte optimization
+scripts to this asset: those scripts target the retired video and downscale it.
+Bump the shared URL revision when changing the bytes. Verify actual playback
+on login in fresh browser storage and on the splash. Keep the matching poster
+for delayed or unavailable decoding.
 
-| Filename | Used for |
-|----------|----------|
-| **`bg-intro.jpg`** | Intro splash (alien typing + video poster + fallback), Dashboard default |
-
----
-
-## Intro Video
-
-| Filename | Where | Used for |
-|----------|-------|----------|
-| **`video-intro.mp4`** | `neode-ui/public/assets/video/` | Welcome Noderunner + logo, onboarding, login |
-
-**Format:** MP4 (H.264). Keep under ~5MB for web. See `VIDEO_COMPRESSION_GUIDE.md` for optimization.
-
----
-
----
-
-## Dashboard Tab Backgrounds
-
-| Filename | Tab |
-|----------|-----|
-| **`bg-home.webp`** | Home |
-| **`bg-web5.jpg`** | Web5 |
-| **`bg-network.jpg`** | Server / Network |
-| **`bg-settings.webp`** | Settings |
-| **`bg-myapps.webp`** | My Apps |
-| **`bg-appstore.webp`** | App Store / Marketplace |
-| **`bg-cloud.webp`** | Cloud |
-| **`bg-intro.jpg`** | Default (also intro) |
-| **`bg-intro-3.jpg`** | Alternate layer during transitions |
-
----
-
-## Intro Flow Backgrounds (onboarding)
-
-| Filename | Used for |
-|----------|----------|
-| **`bg-intro-1.webp`** | Onboarding done, login |
-| **`bg-intro-2.jpg`** | Onboarding verify |
-| **`bg-intro-3.jpg`** | Onboarding path, dashboard transition layer |
-| **`bg-intro-4.webp`** | Onboarding options |
-| **`bg-intro-5.webp`** | Onboarding did |
-| **`bg-intro-6.webp`** | Onboarding backup |
-
----
-
-## Quick Reference
-
-| Asset | Full path |
-|-------|-----------|
-| Intro image | `neode-ui/public/assets/img/bg-intro.jpg` |
-| Intro video | `neode-ui/public/assets/video/video-intro.mp4` |
-| Home | `neode-ui/public/assets/img/bg-home.webp` |
-| Web5 | `neode-ui/public/assets/img/bg-web5.jpg` |
-| Network | `neode-ui/public/assets/img/bg-network.jpg` |
-| Settings | `neode-ui/public/assets/img/bg-settings.webp` |
-| My Apps | `neode-ui/public/assets/img/bg-myapps.webp` |
-| App Store | `neode-ui/public/assets/img/bg-appstore.webp` |
-| Cloud | `neode-ui/public/assets/img/bg-cloud.webp` |
-| Default | `neode-ui/public/assets/img/bg-intro.jpg` |
-| Transition | `neode-ui/public/assets/img/bg-intro-3.jpg` |
-| Intro 1–6 | `neode-ui/public/assets/img/bg-intro-1.webp` … `bg-intro-6.webp` (intro-2 and intro-3 remain `.jpg` — WebP came out larger for those) |
-
----
-
-## Steps to Replace
-
-1. Put your images in `neode-ui/public/assets/img/` with the exact filenames above.
-2. Put your video in `neode-ui/public/assets/video/video-intro.mp4`.
-3. Run `npm run build` (or deploy) so the new assets are included.
-
-No code changes required.
+For local first-use AI review, run the mock backend with
+`MOCK_AI_FIRST_USE=1 VITE_DEV_MODE=onboarding`. The existing mock installer
+password is `password123`; OS onboarding is incomplete, AI providers and
+allowance are unset, and ecash starts at zero. These flags affect only the
+mock backend. Never add a default password or synthetic balances to the node.
