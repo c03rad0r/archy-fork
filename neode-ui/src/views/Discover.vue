@@ -64,11 +64,6 @@
           <RouterLink v-if="!uiMode.isEasy" to="/dashboard/apps?tab=goals" class="mode-switcher-btn">Goals</RouterLink>
             <RouterLink to="/dashboard/apps?tab=web" class="mode-switcher-btn">Web</RouterLink>
         </div>
-        <div class="flex items-center gap-2 mb-3">
-          <span class="discover-terminal-tag">discover</span>
-          <h1 class="text-lg font-bold text-white">App Store</h1>
-          <RefreshIndicator :state="catalogResource.entry.loadState" label="Refreshing app store catalog" />
-        </div>
         <div class="mobile-category-strip mb-3" aria-label="App Store categories">
           <button
             v-for="section in appStoreSections"
@@ -80,6 +75,7 @@
           >{{ section.name }}</button>
         </div>
         <AppSearchField v-model="searchQuery" placeholder="Search apps..." label="Search apps" />
+        <RefreshIndicator :state="catalogResource.entry.loadState" label="Refreshing app store catalog" />
       </div>
     </div>
 
