@@ -972,6 +972,158 @@
       },
       "version": "1.7.123-alpha"
     },
+    "blossom": {
+      "manifest": {
+        "app": {
+          "category": "data",
+          "container": {
+            "build": {
+              "context": "/opt/archipelago/docker/blossom",
+              "dockerfile": "Dockerfile",
+              "tag": "localhost/archipelago-blossom:6.4.1-archy.4"
+            },
+            "data_uid": "1000:1000",
+            "derived_env": [
+              {
+                "key": "ARCHY_BLOSSOM_PUBKEYS",
+                "template": "{{NODE_IDENTITY_PUBKEYS}}"
+              }
+            ],
+            "network": "slirp4netns"
+          },
+          "dependencies": [
+            {
+              "storage": "1Gi"
+            }
+          ],
+          "description": "Local file storage for Nostr and websites, using your Archipelago signer. External publishing is a separate explicit choice.",
+          "files": [
+            {
+              "content": "{}",
+              "overwrite": false,
+              "path": "/var/lib/archipelago/blossom/config.json"
+            }
+          ],
+          "health_check": {
+            "endpoint": "http://127.0.0.1:3000",
+            "interval": "30s",
+            "path": "/healthz",
+            "retries": 3,
+            "start_period": "30s",
+            "timeout": "5s",
+            "type": "http"
+          },
+          "hooks": {
+            "post_install": [
+              {
+                "copy_from_host": {
+                  "dest": "/bridge/nostr-provider.js",
+                  "src": "web-ui/nostr-provider.js"
+                }
+              },
+              {
+                "exec": [
+                  "sh",
+                  "-c",
+                  "test -s /bridge/nostr-provider.js"
+                ]
+              }
+            ]
+          },
+          "id": "blossom",
+          "interfaces": {
+            "main": {
+              "name": "Local files",
+              "path": "/",
+              "port": 8191,
+              "protocol": "http",
+              "type": "ui"
+            }
+          },
+          "metadata": {
+            "author": "hzrd149 / Archipelago",
+            "icon": "/assets/img/app-icons/blossom.svg",
+            "launch": {
+              "open_in_new_tab": false,
+              "requires_host_frame": false
+            },
+            "license": "MIT",
+            "repo": "https://github.com/hzrd149/blossom-server",
+            "tags": [
+              "nostr",
+              "blossom",
+              "storage",
+              "websites"
+            ],
+            "tier": "optional"
+          },
+          "name": "Blossom",
+          "ports": [
+            {
+              "auth": "gated",
+              "bind": "127.0.0.1",
+              "container": 3000,
+              "host": 8191,
+              "protocol": "tcp"
+            }
+          ],
+          "resources": {
+            "cpu_limit": 1,
+            "disk_limit": "5Gi",
+            "memory_limit": "512m"
+          },
+          "security": {
+            "capabilities": [],
+            "network_policy": "isolated",
+            "no_new_privileges": true,
+            "readonly_root": true,
+            "seccomp_profile": "default"
+          },
+          "upstream": {
+            "kind": "github",
+            "repo": "hzrd149/blossom-server"
+          },
+          "version": "6.4.1-archy.4",
+          "volumes": [
+            {
+              "options": [
+                "rw"
+              ],
+              "source": "/var/lib/archipelago/blossom/data",
+              "target": "/data",
+              "type": "bind"
+            },
+            {
+              "options": [
+                "rw"
+              ],
+              "source": "/var/lib/archipelago/blossom/bridge",
+              "target": "/bridge",
+              "type": "bind"
+            },
+            {
+              "options": [
+                "ro"
+              ],
+              "source": "/var/lib/archipelago/blossom/config.json",
+              "target": "/config/config.json",
+              "type": "bind"
+            },
+            {
+              "options": [
+                "rw",
+                "nosuid",
+                "nodev",
+                "size=64m"
+              ],
+              "target": "/tmp",
+              "type": "tmpfs"
+            }
+          ]
+        }
+      },
+      "version": "6.4.1-archy.4"
+    },
     "botfights": {
       "manifest": {
         "app": {
@@ -1467,6 +1619,138 @@
         }
       },
       "version": "1.7.123-alpha"
+    },
+    "datum": {
+      "manifest": {
+        "app": {
+          "bitcoin_integration": {
+            "pruning_support": true,
+            "rpc_access": "admin",
+            "sync_required": true
+          },
+          "container": {
+            "build": {
+              "context": "/opt/archipelago/docker/datum",
+              "dockerfile": "Dockerfile",
+              "tag": "localhost/archipelago-datum:0.4.1-beta.1"
+            },
+            "data_uid": "1000:1000",
+            "derived_env": [
+              {
+                "key": "BITCOIN_RPC_HOST",
+                "template": "{{BITCOIN_HOST}}"
+              }
+            ],
+            "generated_secrets": [
+              {
+                "kind": "hex32",
+                "name": "datum-admin-password"
+              }
+            ],
+            "network": "archy-net",
+            "network_aliases": [
+              "datum"
+            ],
+            "secret_env": [
+              {
+                "key": "BITCOIN_RPC_PASSWORD",
+                "secret_file": "bitcoin-rpc-password"
+              },
+              {
+                "key": "DATUM_ADMIN_PASSWORD",
+                "secret_file": "datum-admin-password"
+              }
+            ]
+          },
+          "container_name": "datum",
+          "dependencies": [
+            {
+              "app_id": "bitcoin-knots"
+            },
+            {
+              "storage": "1Gi"
+            }
+          ],
+          "description": "Build Bitcoin mining templates on your own node and connect your miners to OCEAN through DATUM.",
+          "health_check": {
+            "endpoint": "http://localhost:7152",
+            "interval": "30s",
+            "path": "/",
+            "retries": 3,
+            "timeout": "5s",
+            "type": "http"
+          },
+          "id": "datum",
+          "interfaces": {
+            "main": {
+              "name": "DATUM Gateway",
+              "path": "/",
+              "port": 7152,
+              "protocol": "http",
+              "type": "ui"
+            }
+          },
+          "metadata": {
+            "author": "OCEAN contributors",
+            "category": "bitcoin",
+            "icon": "/assets/img/app-icons/datum.svg",
+            "launch": {
+              "open_in_new_tab": false
+            },
+            "repo": "https://github.com/OCEAN-xyz/datum_gateway",
+            "tier": "optional"
+          },
+          "name": "DATUM",
+          "ports": [
+            {
+              "auth": "gated",
+              "bind": "127.0.0.1",
+              "container": 7152,
+              "host": 7152,
+              "protocol": "tcp"
+            },
+            {
+              "auth": "none",
+              "auth_rationale": "Stratum mining clients require a raw TCP connection and cannot complete a browser login. Payout worker names are handled by DATUM; the administration UI uses a separate gated port.",
+              "container": 23334,
+              "host": 23334,
+              "protocol": "tcp"
+            }
+          ],
+          "resources": {
+            "cpu_limit": 2,
+            "disk_limit": "1Gi",
+            "memory_limit": "512m"
+          },
+          "security": {
+            "capabilities": [],
+            "network_policy": "isolated",
+            "no_new_privileges": true,
+            "readonly_root": true
+          },
+          "upstream": {
+            "kind": "github",
+            "repo": "OCEAN-xyz/datum_gateway"
+          },
+          "version": "0.4.1-beta.1",
+          "volumes": [
+            {
+              "options": [
+                "rw"
+              ],
+              "source": "/var/lib/archipelago/datum",
+              "target": "/data",
+              "type": "bind"
+            },
+            {
+              "target": "/tmp",
+              "tmpfs_options": "rw,noexec,nosuid,size=16m",
+              "type": "tmpfs"
+            }
+          ]
+        }
+      },
+      "version": "0.4.1-beta.1"
     },
     "electrs-ui": {
       "image": "source.archipelago-foundation.org/lfg2025/electrs-ui:1.7.123-alpha",
@@ -2115,6 +2399,153 @@
         }
       },
       "version": "1.0.0"
+    },
+    "gashboard": {
+      "manifest": {
+        "app": {
+          "container": {
+            "build": {
+              "context": "/opt/archipelago/docker/gashboard",
+              "dockerfile": "Dockerfile",
+              "tag": "localhost/archipelago-gashboard:0.2.1"
+            },
+            "data_uid": "1000:1000",
+            "derived_env": [
+              {
+                "key": "NOSTR_OWNER_PUBKEYS",
+                "template": "{{NODE_IDENTITY_PUBKEYS}}"
+              }
+            ],
+            "generated_secrets": [
+              {
+                "kind": "hex32",
+                "name": "gashboard-jwt-secret"
+              }
+            ],
+            "network": "archy-net",
+            "secret_env": [
+              {
+                "key": "JWT_SECRET",
+                "secret_file": "gashboard-jwt-secret"
+              },
+              {
+                "key": "DATUM_ADMIN_PASSWORD",
+                "secret_file": "datum-admin-password"
+              }
+            ]
+          },
+          "dependencies": [
+            {
+              "app_id": "datum"
+            },
+            {
+              "storage": "1Gi"
+            }
+          ],
+          "description": "A playful mining dashboard for your DATUM fleet, with live hashrates, share history, lottery odds, chat and a Nostr viewer access list.",
+          "environment": [
+            "NODE_ENV=production",
+            "PORT=1337",
+            "DATUM_URL=http://datum:7152",
+            "DATUM_ADMIN_USER=admin",
+            "CONTRIBUTION_LEDGER_PATH=/data/contribution-ledger.json",
+            "ACCESS_LIST_PATH=/data/access.json",
+            "CHAT_STORE_PATH=/data/chat.json",
+            "ARCHIPELAGO_PROVIDER_PATH=/data/nostr-provider.js",
+            "MEMPOOL_API_URL=https://mempool.space/api"
+          ],
+          "health_check": {
+            "endpoint": "http://localhost:1337",
+            "interval": "30s",
+            "path": "/healthz",
+            "retries": 3,
+            "timeout": "5s",
+            "type": "http"
+          },
+          "hooks": {
+            "post_install": [
+              {
+                "copy_from_host": {
+                  "dest": "/data/nostr-provider.js",
+                  "src": "web-ui/nostr-provider.js"
+                }
+              },
+              {
+                "exec": [
+                  "test",
+                  "-s",
+                  "/data/nostr-provider.js"
+                ]
+              }
+            ]
+          },
+          "id": "gashboard",
+          "install_prerequisites": [
+            "datum"
+          ],
+          "interfaces": {
+            "main": {
+              "name": "Mining dashboard",
+              "path": "/",
+              "port": 1337,
+              "protocol": "http",
+              "type": "ui"
+            }
+          },
+          "metadata": {
+            "author": "Gashboard contributors",
+            "category": "bitcoin",
+            "icon": "/assets/img/app-icons/gashboard.svg",
+            "launch": {
+              "open_in_new_tab": false
+            },
+            "repo": "https://gitworkshop.dev/npub1w3sqdkrhn0gyuvsex32effzgnfpyde6qrrc4u467flg5e9txh4wsfn5vjg/relay.ngit.dev/archy",
+            "tier": "optional"
+          },
+          "name": "Gashboard",
+          "ports": [
+            {
+              "auth": "open",
+              "auth_rationale": "Gashboard verifies NIP-98 signatures and an owner-managed Nostr access list before issuing sessions. Every data route rechecks membership; invited miners must not need a node administrator login.",
+              "bind": "127.0.0.1",
+              "container": 1337,
+              "host": 1337,
+              "protocol": "tcp"
+            }
+          ],
+          "resources": {
+            "cpu_limit": 1,
+            "disk_limit": "1Gi",
+            "memory_limit": "512m"
+          },
+          "security": {
+            "capabilities": [],
+            "network_policy": "isolated",
+            "no_new_privileges": true,
+            "readonly_root": true
+          },
+          "upstream": {
+            "kind": "internal"
+          },
+          "version": "0.2.1",
+          "volumes": [
+            {
+              "options": [
+                "rw"
+              ],
+              "source": "/var/lib/archipelago/gashboard",
+              "target": "/data",
+              "type": "bind"
+            },
+            {
+              "target": "/tmp",
+              "tmpfs_options": "rw,noexec,nosuid,size=16m",
+              "type": "tmpfs"
+            }
+          ]
+        }
+      },
+      "version": "0.2.1"
     },
     "gitea": {
       "manifest": {
@@ -3724,6 +4155,42 @@
         }
       },
       "version": "v0.21.2-beta"
+    },
+    "lnd-tor": {
+      "image": "source.archipelago-foundation.org/chaum/lnd-tor@sha256:f939e2e18f44fbcd547102e349e575ca70cb8de53716719e7e464ebb774e3904",
+      "manifest": {
+        "app": {
+          "container": {
+            "image": "source.archipelago-foundation.org/chaum/lnd-tor@sha256:f939e2e18f44fbcd547102e349e575ca70cb8de53716719e7e464ebb774e3904",
+            "network": "archy-net",
+            "pull_policy": "if-not-present",
+            "user": 100
+          },
+          "description": "Private outbound Tor SOCKS transport for LND on archy-net.",
+          "health_check": {
+            "endpoint": "localhost:9050",
+            "interval": "30s",
+            "retries": 3,
+            "timeout": "5s",
+            "type": "tcp"
+          },
+          "id": "lnd-tor",
+          "name": "LND Tor transport",
+          "ports": [],
+          "resources": {
+            "cpu_limit": 1,
+            "disk_limit": "512Mi",
+            "memory_limit": "256Mi"
+          },
+          "security": {
+            "capabilities": [],
+            "network_policy": "isolated",
+            "readonly_root": false
+          },
+          "version": "1.0.0"
+        }
+      },
+      "version": "1.0.0"
     },
     "lnd-ui": {
       "image": "source.archipelago-foundation.org/lfg2025/lnd-ui:1.7.123-alpha",
@@ -5564,6 +6031,90 @@
       ],
       "version": "2.45.0"
     },
+    "public-web-router": {
+      "manifest": {
+        "app": {
+          "container": {
+            "build": {
+              "context": "/opt/archipelago/docker/public-web-router",
+              "dockerfile": "Dockerfile",
+              "tag": "localhost/archipelago-public-web-router:0.1.0"
+            },
+            "network": "slirp4netns"
+          },
+          "dependencies": [
+            {
+              "storage": "256Mi"
+            }
+          ],
+          "description": "Connect explicitly published websites to your own public gateway. HTTPS keys stay on this node. Configure routes through Setup.",
+          "health_check": {
+            "endpoint": "python3 -c \"import pathlib,time; assert time.time()-pathlib.Path('/tmp/router/heartbeat').stat().st_mtime < 30\"",
+            "interval": "30s",
+            "retries": 3,
+            "start_period": "30s",
+            "timeout": "5s",
+            "type": "exec"
+          },
+          "id": "public-web-router",
+          "metadata": {
+            "author": "Archipelago",
+            "category": "networking",
+            "icon": "/assets/img/app-icons/nginx.svg",
+            "license": "Apache-2.0 / MIT",
+            "tags": [
+              "networking",
+              "websites",
+              "privacy"
+            ],
+            "tier": "optional"
+          },
+          "name": "Public Web Router",
+          "resources": {
+            "cpu_limit": 1,
+            "disk_limit": "512Mi",
+            "memory_limit": "256m"
+          },
+          "security": {
+            "capabilities": [],
+            "network_policy": "isolated",
+            "no_new_privileges": true,
+            "readonly_root": true,
+            "seccomp_profile": "default"
+          },
+          "version": "0.1.0",
+          "volumes": [
+            {
+              "options": [
+                "rw"
+              ],
+              "source": "/var/lib/archipelago/public-web-router/data",
+              "target": "/data",
+              "type": "bind"
+            },
+            {
+              "options": [
+                "ro"
+              ],
+              "source": "/var/lib/archipelago/public-web-router/config",
+              "target": "/config",
+              "type": "bind"
+            },
+            {
+              "options": [
+                "rw",
+                "nosuid",
+                "nodev",
+                "size=16m"
+              ],
+              "target": "/tmp",
+              "type": "tmpfs"
+            }
+          ]
+        }
+      },
+      "version": "0.1.0"
+    },
     "router": {
       "manifest": {
         "app": {
@@ -6100,7 +6651,7 @@
     "tag": "NOSTR IDENTITY // YOUR NODE"
   },
   "schema": 1,
-  "signature": "7ffd8f843e4982aa4db5e86a4c39024617e001ec43be8ca80e23575dcfbb2b34ee01da44b25844caaad63a3719c384724f8dbd62dd24e6a7a8d8e6b5d2ce2400",
+  "signature": "b6ae7027559b7c3248059422bb76858f952df149df6c20603daa51ea8c913fdc1f14157f9ec8cef4345aa929b2e705a0460241708e72aeca0e375dbec91b130d",
   "signed_by": "did:key:z6Mkfu5LT8d4DjETtrkATvHh9Dvcbnr7zBCUwfau8Sw7DLWT",
   "storefront": {
     "popular": [
@@ -6126,5 +6677,5 @@
       }
     ]
   },
-  "updated": "2026-11-15"
+  "updated": "2026-11-16T05:05:22.176581+00:00"
 }
