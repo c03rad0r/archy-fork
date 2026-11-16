@@ -357,10 +357,9 @@
           Private Keys
         </h3>
         <div v-if="!keyViewerPrivateKeys">
-          <p class="text-xs text-white/40 mb-3">Enter your login password to reveal private keys. Never share these with anyone.</p>
-          <div class="flex gap-2">
-            <input v-model="keyViewerPassword" type="password" placeholder="Password" class="flex-1 min-w-0 input-glass" @keydown.enter="unlockPrivateKeys" />
-            <button @click="unlockPrivateKeys" :disabled="!keyViewerPassword || keyViewerUnlocking" class="glass-button px-4 py-2 rounded-lg text-sm font-medium bg-red-500/10 border-red-500/20 hover:bg-red-500/20 disabled:opacity-50">
+          <p class="text-xs text-white/40 mb-3">Unlock to reveal private keys. Never share these with anyone.</p>
+          <div>
+            <button @click="unlockPrivateKeys" :disabled="keyViewerUnlocking" class="glass-button w-full px-4 py-2 rounded-lg text-sm font-medium bg-red-500/10 border-red-500/20 hover:bg-red-500/20 disabled:opacity-50">
               {{ keyViewerUnlocking ? 'Verifying...' : 'Unlock' }}
             </button>
           </div>
@@ -551,7 +550,6 @@ const deletingIdentity = ref(false)
 // Key viewer
 const keyViewerIdentity = ref<ManagedIdentity | null>(null)
 const keyViewerPrivateKeys = ref<{ ed25519_secret_hex: string; nostr_secret_hex: string; nostr_nsec: string } | null>(null)
-const keyViewerPassword = ref('')
 const keyViewerUnlocking = ref(false)
 const keyViewerError = ref('')
 const keyViewerCopied = ref<string | null>(null)
@@ -759,19 +757,17 @@ async function deleteIdentity() {
 function openKeyViewer(identity: ManagedIdentity) {
   keyViewerIdentity.value = identity
   keyViewerPrivateKeys.value = null
-  keyViewerPassword.value = ''
   keyViewerError.value = ''
 }
 
 function closeKeyViewer() {
   keyViewerPrivateKeys.value = null
-  keyViewerPassword.value = ''
   keyViewerError.value = ''
   keyViewerIdentity.value = null
 }
 
 async function unlockPrivateKeys() {
-  if (!keyViewerIdentity.value || !keyViewerPassword.value || keyViewerUnlocking.value) return
+  if (!keyViewerIdentity.value || keyViewerUnlocking.value) return
   keyViewerUnlocking.value = true
   keyViewerError.value = ''
   try {
@@ -781,14 +777,13 @@ async function unlockPrivateKeys() {
       nostr_nsec: string | null
     }>({
       method: 'identity.export-keys',
-      params: { id: keyViewerIdentity.value.id, password: keyViewerPassword.value },
+      params: { id: keyViewerIdentity.value.id },
     })
     keyViewerPrivateKeys.value = {
       ed25519_secret_hex: res.ed25519_secret_hex,
       nostr_secret_hex: res.nostr_secret_hex || '',
       nostr_nsec: res.nostr_nsec || '',
     }
-    keyViewerPassword.value = ''
   } catch (err: unknown) {
     keyViewerError.value = err instanceof Error ? err.message : 'Failed to unlock keys'
   } finally {

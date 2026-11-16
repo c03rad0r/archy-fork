@@ -7,6 +7,8 @@ use tokio::fs;
 use tracing::debug;
 
 const RELAYS_FILE: &str = "nostr_relays.json";
+const LISTINGS_RELAY: &str = "wss://relay.archipelago.builders";
+const RELAY_DEFAULTS_VERSION: u8 = 1;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RelayConfig {
@@ -26,6 +28,8 @@ pub struct RelayStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct RelayStore {
     pub relays: Vec<RelayConfig>,
+    #[serde(default)]
+    pub(crate) defaults_version: u8,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -37,6 +41,7 @@ pub struct RelayStats {
 
 /// Default relays seeded on first use.
 const DEFAULT_RELAYS: &[&str] = &[
+    LISTINGS_RELAY,
     "wss://relay.damus.io",
     "wss://relay.primal.net",
     "wss://relay.nostr.band",
@@ -73,7 +78,21 @@ pub async fn load_relays(data_dir: &Path) -> Result<RelayStore> {
     let data = fs::read_to_string(&path)
         .await
         .context("Reading relay store")?;
-    serde_json::from_str(&data).context("Parsing relay store")
+    let mut store: RelayStore = serde_json::from_str(&data).context("Parsing relay store")?;
+    if store.defaults_version < RELAY_DEFAULTS_VERSION {
+        // One-time migration for existing nodes. A later operator removal or
+        // disablement stays in the saved store and is never silently reversed.
+        if !store.relays.iter().any(|relay| relay.url == LISTINGS_RELAY) {
+            store.relays.push(RelayConfig {
+                url: LISTINGS_RELAY.to_string(),
+                enabled: true,
+                added_at: chrono::Utc::now().to_rfc3339(),
+            });
+        }
+        store.defaults_version = RELAY_DEFAULTS_VERSION;
+        save_relays(data_dir, &store).await?;
+    }
+    Ok(store)
 }
 
 pub async fn save_relays(data_dir: &Path, store: &RelayStore) -> Result<()> {
@@ -85,6 +104,7 @@ pub async fn save_relays(data_dir: &Path, store: &RelayStore) -> Result<()> {
 fn seed_defaults() -> RelayStore {
     let now = chrono::Utc::now().to_rfc3339();
     RelayStore {
+        defaults_version: RELAY_DEFAULTS_VERSION,
         relays: DEFAULT_RELAYS
             .iter()
             .map(|url| RelayConfig {
@@ -349,6 +369,7 @@ mod tests {
     async fn test_save_and_load_relays_roundtrip() {
         let tmp = TempDir::new().unwrap();
         let store = RelayStore {
+            defaults_version: RELAY_DEFAULTS_VERSION,
             relays: vec![
                 RelayConfig {
                     url: "wss://test.relay.one".to_string(),
@@ -370,6 +391,27 @@ mod tests {
         assert!(loaded.relays[0].enabled);
         assert_eq!(loaded.relays[1].url, "wss://test.relay.two");
         assert!(!loaded.relays[1].enabled);
+    }
+
+    #[tokio::test]
+    async fn existing_nodes_receive_listings_relay_once_without_reversing_operator_decisions() {
+        let tmp = TempDir::new().unwrap();
+        let legacy = serde_json::json!({"relays": [{
+            "url": "wss://operator.example", "enabled": false,
+            "added_at": "2025-01-01T00:00:00Z"
+        }]});
+        fs::write(tmp.path().join(RELAYS_FILE), legacy.to_string()).await.unwrap();
+        let migrated = load_relays(tmp.path()).await.unwrap();
+        assert_eq!(migrated.defaults_version, RELAY_DEFAULTS_VERSION);
+        assert_eq!(migrated.relays.len(), 2);
+        assert!(!migrated.relays[0].enabled);
+        assert_eq!(migrated.relays[1].url, LISTINGS_RELAY);
+        assert!(migrated.relays[1].enabled);
+
+        remove_relay(tmp.path(), LISTINGS_RELAY).await.unwrap();
+        let after_removal = load_relays(tmp.path()).await.unwrap();
+        assert_eq!(after_removal.relays.len(), 1);
+        assert!(!after_removal.relays[0].enabled);
     }
 
     #[tokio::test]

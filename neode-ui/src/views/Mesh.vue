@@ -22,7 +22,7 @@ import MediaLightbox from '@/components/cloud/MediaLightbox.vue'
 import type { FileBrowserItem } from '@/api/filebrowser-client'
 import { useCachedResource } from '@/composables/useCachedResource'
 import RefreshIndicator from '@/components/RefreshIndicator.vue'
-import { channelContactId, isChannelMessage, isPublicChannelMessage } from '@/views/mesh/channelMessages'
+import { channelContactId, isChannelMessage, isPublicChannelMessage, publicChannelSenderPrefix } from '@/views/mesh/channelMessages'
 import '@/views/mesh/mesh-styles.css'
 
 const mesh = useMeshStore()
@@ -95,7 +95,7 @@ const publicChannelUnread = computed(() => {
     .reduce((total, [, count]) => total + count, 0)
 })
 
-// Archipelago Channel — Tor-based messaging to all federated/peered nodes
+// Archipelago Channel — FIPS-first messaging to all federated/peered nodes
 const archChannelActive = ref(false)
 const archMessages = ref<Array<{ from_pubkey: string; from_name?: string; message: string; timestamp: string; direction?: string }>>([])
 const archUnread = ref(0)
@@ -228,8 +228,9 @@ async function sendArchMessage() {
       selfOnion = tor.tor_address
     } catch { /* non-fatal */ }
     const msg = messageText.value.trim()
-    const targets = nodes.nodes
-      .map((node) => node.onion || node.did)
+    const targets = [...new Set(nodes.nodes
+      .map((node) => node.onion?.trim().replace(/\.onion$/, '') ?? '')
+      .filter((onion) => onion.length > 0)
       // Skip sending to ourselves (would create a duplicate received message).
       .filter(
         (nodeOnion) =>
@@ -237,20 +238,23 @@ async function sendArchMessage() {
             (nodeOnion === selfOnion ||
               nodeOnion === selfOnion.replace('.onion', '') ||
               selfOnion === nodeOnion + '.onion'))
-      )
+      ))]
     // Send to all peers CONCURRENTLY so the spinner clears after the slowest
-    // single delivery (one Tor round-trip) rather than the sum of all of them —
+    // single delivery (FIPS or Tor fallback) rather than the sum of all of them —
     // previously a slow or offline node kept the "sending" spinner up long after
     // the online peers had already received the message.
     const results = await Promise.allSettled(
-      targets.map((nodeOnion) => rpcClient.sendMessageToPeer(nodeOnion, msg))
+      targets.map((nodeOnion) => rpcClient.sendMessageToPeer(nodeOnion, msg, true))
     )
     const sent = results.filter((r) => r.status === 'fulfilled').length
-    try {
-      await rpcClient.call({ method: 'node-store-sent', params: { message: msg } })
-    } catch { /* non-fatal */ }
-    messageText.value = ''
-    if (sent === 0 && nodes.nodes.length <= 1) sendError.value = 'No other peers in federation — add nodes first'
+    if (sent > 0) {
+      try {
+        await rpcClient.call({ method: 'node-store-sent', params: { message: msg } })
+      } catch { /* non-fatal */ }
+      messageText.value = ''
+    }
+    if (targets.length === 0) sendError.value = 'No other peers in federation — add nodes first'
+    else if (sent < targets.length) sendError.value = `Delivered to ${sent} of ${targets.length} nodes. ${targets.length - sent} failed; retry after checking peer connectivity.`
     await loadArchMessages()
   } catch (e) {
     sendError.value = e instanceof Error ? e.message : 'Send failed'
@@ -662,7 +666,7 @@ const activeChatName = computed(() => {
 })
 
 const activeChatSub = computed(() => {
-  if (archChannelActive.value) return 'All nodes over Tor'
+  if (archChannelActive.value) return 'All nodes over FIPS'
   if (activeChatChannel.value) return 'Mesh radio'
   const merged = activeMergedPeer.value
   if (merged) {
@@ -1079,6 +1083,10 @@ function senderLabelFor(msg: MeshMessage): string | null {
   if (!activeChatChannel.value && !archChannelActive.value) return null
   const live = nameByContactId.value.get(msg.peer_contact_id)
   if (live && !isPlaceholderName(live)) return live
+  if (activeChatChannel.value?.index === publicChannel.index && isPublicChannelMessage(msg)) {
+    const prefixed = publicChannelSenderPrefix(msg.plaintext)
+    if (prefixed) return prefixed.name
+  }
   // The sender name snapshotted on the row. For a stock public-channel device a
   // synthetic "Meshtastic !xxxx" id IS the best identity we have, so keep it —
   // only suppress the genuinely contentless group/placeholder labels.
@@ -1087,6 +1095,14 @@ function senderLabelFor(msg: MeshMessage): string | null {
     return snap
   }
   return live || 'Unknown sender'
+}
+
+function messageBodyFor(msg: MeshMessage): string {
+  if (msg.direction === 'received' && activeChatChannel.value?.index === publicChannel.index
+      && isPublicChannelMessage(msg) && senderLabelFor(msg) === publicChannelSenderPrefix(msg.plaintext)?.name) {
+    return publicChannelSenderPrefix(msg.plaintext)?.body ?? msg.plaintext
+  }
+  return msg.plaintext
 }
 
 // Inline contact rename in the chat header. The pencil button toggles an
@@ -2292,7 +2308,7 @@ async function downloadAttachment(payload: MeshAttachmentPayload) {
               <div class="mesh-peer-avatar channel" style="background: rgba(251,146,60,0.2); color: #fb923c;">A</div>
               <div class="mesh-peer-info">
                 <div class="mesh-peer-name">Archipelago</div>
-                <div class="mesh-peer-sub">All nodes over Tor</div>
+                <div class="mesh-peer-sub">All nodes over FIPS</div>
               </div>
               <span v-if="archUnread > 0" class="ml-auto text-[10px] px-1.5 py-0.5 rounded-full bg-orange-500/30 text-orange-300">{{ archUnread }}</span>
             </div>
@@ -2606,7 +2622,7 @@ async function downloadAttachment(payload: MeshAttachmentPayload) {
                   <!-- Deleted tombstone -->
                   <div v-else-if="isDeletedMessage(msg)" class="mesh-chat-bubble-text mesh-chat-deleted">🗑 message deleted</div>
                   <!-- Default: plain text -->
-                  <div v-else class="mesh-chat-bubble-text">{{ msg.plaintext }}</div>
+                  <div v-else class="mesh-chat-bubble-text">{{ messageBodyFor(msg) }}</div>
                   <div class="mesh-chat-bubble-meta">
                     <span v-if="transportLabel(msg)" class="mesh-chat-transport mesh-chat-transport-clickable" :class="'transport-' + msg.transport" :title="'Delivered over ' + transportLabel(msg) + ' — click for route details'" @click.stop="hopVizMsg = msg">{{ transportLabel(msg) }}</span>
                     <button class="mesh-chat-more-btn" title="How this message traveled" aria-label="Show message route" @click.stop="hopVizMsg = msg">⋯</button>

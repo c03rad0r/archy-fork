@@ -182,13 +182,19 @@
 .mesh-chat-transport.transport-fips { color: #a78bfa; }  /* FIPS — violet */
 .mesh-chat-transport.transport-tor { color: #818cf8; }   /* Tor — indigo */
 .mesh-chat-ack { font-size: 0.7rem; color: #3b82f6; }
-.mesh-chat-compose { padding: 12px 16px; border-top: 1px solid rgba(255, 255, 255, 0.06); flex-shrink: 0; }
+.mesh-chat-compose { min-width: 0; padding: 12px 16px; border-top: 1px solid rgba(255, 255, 255, 0.06); flex-shrink: 0; }
 .mesh-chat-send-error { color: #ef4444; font-size: 0.75rem; margin-bottom: 6px; }
-.mesh-chat-compose-row { display: flex; gap: 8px; }
-.mesh-chat-input { flex: 1; background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 20px; color: rgba(255, 255, 255, 0.9); padding: 10px 16px; font-size: 0.9rem; font-family: inherit; outline: none; }
+.mesh-chat-compose-row { display: flex; width: 100%; min-width: 0; gap: 8px; }
+.mesh-chat-input { flex: 1 1 0; min-width: 0; background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 20px; color: rgba(255, 255, 255, 0.9); padding: 10px 16px; font-size: 0.9rem; font-family: inherit; outline: none; }
 .mesh-chat-input:focus { border-color: rgba(251, 146, 60, 0.4); }
 .mesh-chat-input::placeholder { color: rgba(255, 255, 255, 0.25); }
-.mesh-chat-send-btn { padding: 10px 20px; border-radius: 20px; font-size: 0.85rem; background: rgba(251, 146, 60, 0.15); border-color: rgba(251, 146, 60, 0.25); min-width: 72px; display: inline-flex; align-items: center; justify-content: center; }
+.mesh-chat-send-btn { flex: 0 0 auto; padding: 10px 20px; border-radius: 20px; font-size: 0.85rem; background: rgba(251, 146, 60, 0.15); border-color: rgba(251, 146, 60, 0.25); min-width: 72px; display: inline-flex; align-items: center; justify-content: center; }
+@media (max-width: 600px) {
+  .mesh-chat-compose { padding: 10px 8px; }
+  .mesh-chat-compose-row { gap: 6px; }
+  .mesh-chat-input { padding: 9px 10px; }
+  .mesh-chat-send-btn { min-width: 58px; padding: 9px 12px; }
+}
 .mesh-chat-send-btn:hover:not(:disabled) { background: rgba(251, 146, 60, 0.25); }
 .mesh-send-spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid rgba(255, 255, 255, 0.2); border-top-color: rgba(251, 146, 60, 0.9); border-radius: 50%; animation: mesh-send-spin 0.7s linear infinite; }
 @keyframes mesh-send-spin { to { transform: rotate(360deg); } }

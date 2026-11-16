@@ -5,6 +5,10 @@ import { finalizeEvent } from 'nostr-tools/pure'
 
 const { call } = vi.hoisted(() => ({ call: vi.fn() }))
 vi.mock('@/api/rpc-client', () => ({ rpcClient: { call } }))
+vi.mock('@/utils/hardwareMarketplacePolicy', () => ({
+  MARKETPLACE_RELAY_URL: 'wss://relay.invalid',
+  HARDWARE_SELLER_PUBKEYS: ['1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f'],
+}))
 
 class Relay extends EventTarget {
   static instances: Relay[] = []
@@ -37,6 +41,26 @@ beforeEach(() => {
 afterEach(() => { wrapper.unmount(); vi.unstubAllGlobals(); vi.unstubAllEnvs() })
 
 describe('hardware discovery request lifecycle', () => {
+  it('subscribes only to the marketplace relay and ignores signed offers from other sellers', async () => {
+    call.mockResolvedValue({ relays: [
+      { url: 'wss://other.invalid', enabled: true },
+      { url: 'wss://relay.invalid', enabled: true },
+    ] })
+    await open()
+    expect(Relay.instances.map(relay => relay.url)).toEqual(['wss://relay.invalid'])
+    const relay = Relay.instances[0]!
+    relay.dispatchEvent(new Event('open'))
+    expect(JSON.parse(relay.send.mock.calls[0]![0])[2].authors).toEqual([
+      '1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f',
+    ])
+    relay.frame(['EVENT', 'archy-router-1', finalizeEvent({
+      kind: 30402, created_at: Math.floor(Date.now() / 1000), content: 'OpenWrt router',
+      tags: [['d', 'foreign'], ['title', 'Foreign router']],
+    }, new Uint8Array(32).fill(2))])
+    relay.frame(['EOSE', 'archy-router-1'])
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('Foreign router')
+  })
   it('finishes discovery and labels signed offers truthfully when their source link is unavailable', async () => {
     await open()
     const relay = Relay.instances[0]!
@@ -58,13 +82,13 @@ describe('hardware discovery request lifecycle', () => {
     call.mockRejectedValueOnce(new Error('offline'))
     await open()
     expect(wrapper.text()).not.toContain('Current router')
-    expect(wrapper.text()).toContain('Unable to load configured Nostr relays')
+    expect(wrapper.text()).toContain('Unable to load Nostr relay settings')
   })
   it('never substitutes sample listings in production with no configured relay', async () => {
     call.mockResolvedValue({ relays: [] })
     await open()
     expect(wrapper.findAll('article')).toHaveLength(0)
-    expect(wrapper.text()).toContain('No Archipelago Nostr relays are configured')
+    expect(wrapper.text()).toContain('The Archipelago listings relay is not enabled')
     expect(wrapper.text()).not.toContain('Development preview')
     expect(Relay.instances).toHaveLength(0)
   })
@@ -110,7 +134,7 @@ describe('hardware discovery request lifecycle', () => {
   it('distinguishes an incomplete relay response from an empty valid search', async () => {
     await open()
     Relay.instances[0]!.close(); await flushPromises()
-    expect(wrapper.text()).toContain('Configured Nostr relays did not complete discovery')
+    expect(wrapper.text()).toContain('The Archipelago listings relay did not complete discovery')
     expect(wrapper.text()).not.toContain('No active OpenWrt router listings')
   })
   it('ignores a delayed socket-open event after closing discovery', async () => {

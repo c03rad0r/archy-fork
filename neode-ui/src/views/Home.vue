@@ -293,6 +293,7 @@
 <script setup lang="ts">
 import HomeRecentFiles from './home/HomeRecentFiles.vue'
 import { computed, ref, watch, onActivated, onBeforeUnmount, onDeactivated, onMounted } from 'vue'
+import { playTypingSound, stopTypingSound } from '@/composables/useLoginSounds'
 import { useCachedResource } from '@/composables/useCachedResource'
 import RefreshIndicator from '@/components/RefreshIndicator.vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
@@ -365,6 +366,7 @@ const line2Text = computed(() => showWelcomeBlock.value ? displayLine2.value : L
 
 function stopWelcomeTyping() {
   if (typingInterval) { clearInterval(typingInterval); typingInterval = null }
+  stopTypingSound()
   showCaretLine1.value = false
   showCaretLine2.value = false
   showWelcomeBlock.value = false
@@ -392,6 +394,7 @@ watch(() => loginTransition.startWelcomeTyping, (shouldStart) => {
   displayLine1.value = ''; displayLine2.value = ''
   showCaretLine1.value = true; showCaretLine2.value = false
   animateCards.value = true
+  playTypingSound()
   let i = 0
   typingInterval = setInterval(() => {
     if (i < LINE1.length) { displayLine1.value = LINE1.slice(0, i + 1); i++ }
@@ -666,7 +669,15 @@ onActivated(() => {
   if (homeFreshMount) { homeFreshMount = false; return }
   armLiveDataPolling()
 })
-onDeactivated(() => { homeActive.value = false; stopWelcomeTyping(); disarmLiveDataPolling() })
+onDeactivated(() => {
+  homeActive.value = false
+  // A KeepAlive view is hidden while another dashboard tab is active. CSS
+  // animations restart when that hidden view is shown again, so remove the
+  // entrance class after its first display. Live data still refreshes below.
+  animateCards.value = false
+  stopWelcomeTyping()
+  disarmLiveDataPolling()
+})
 
 onMounted(() => {
   // Once-per-session: paint last-known wallet figures BEFORE any network

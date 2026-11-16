@@ -1,0 +1,95 @@
+app:
+  id: listings-relay
+  name: Listings Relay
+  version: 0.10.0-archy1
+  description: Nostr relay for Archipelago hardware listings. Only the configured seller may publish; anyone may read.
+  upstream:
+    kind: github
+    repo: scsibug/nostr-rs-relay
+
+  container:
+    image: docker.io/scsibug/nostr-rs-relay:0.10.0@sha256:48d54c2d2781577cf3ed2951112f0953dc2c5e7c9d2ea20c64e8c0fa37d16e4d
+    pull_policy: if-not-present
+    data_uid: "100:100"
+
+  dependencies:
+    - storage: 1Gi
+  resources:
+    cpu_limit: 1
+    memory_limit: 512Mi
+  security:
+    capabilities: []
+    readonly_root: true
+    no_new_privileges: true
+    network_policy: isolated
+
+  ports:
+    - host: 18181
+      container: 8080
+      protocol: tcp
+      bind: 127.0.0.1
+      auth: open
+      auth_rationale: Public Nostr reads and protocol replies need an unauthenticated WebSocket; the relay itself restricts event writes by signed author pubkey.
+
+  volumes:
+    - type: bind
+      source: /var/lib/archipelago/listings-relay
+      target: /usr/src/app/db
+      options: [rw]
+    - type: bind
+      source: /var/lib/archipelago/listings-relay-config/config.toml
+      target: /usr/src/app/config.toml
+      options: [ro]
+
+  files:
+    - path: /var/lib/archipelago/listings-relay-config/config.toml
+      overwrite: true
+      content: |
+        [info]
+        relay_url = "wss://relay.archipelago.builders/"
+        name = "Archipelago Listings Relay"
+        description = "Hardware listings published by the approved Archipelago seller. Public read, restricted write."
+        pubkey = "bbe55f5c55e54fe12594643f99cec090629c3ecce7b481c297ec6793cb9a9b31"
+
+        [database]
+        data_directory = "/usr/src/app/db"
+
+        [network]
+        address = "0.0.0.0"
+        port = 8080
+
+        [options]
+        reject_future_seconds = 300
+
+        [limits]
+        messages_per_sec = 5
+        subscriptions_per_min = 30
+        max_event_bytes = 65536
+        max_ws_message_bytes = 131072
+        max_ws_frame_bytes = 131072
+
+        [authorization]
+        pubkey_whitelist = ["bbe55f5c55e54fe12594643f99cec090629c3ecce7b481c297ec6793cb9a9b31"]
+
+  health_check:
+    type: http
+    endpoint: http://127.0.0.1:8080
+    path: /
+    interval: 30s
+    timeout: 5s
+    retries: 3
+
+  interfaces:
+    relay:
+      name: Nostr relay
+      description: Public read and seller-restricted publish over Nostr WebSocket.
+      type: api
+      port: 18181
+      protocol: ws
+      path: /
+
+  metadata:
+    category: community
+    tier: optional
+    repo: https://github.com/scsibug/nostr-rs-relay
+    author: Nostr RS Relay / Archipelago
