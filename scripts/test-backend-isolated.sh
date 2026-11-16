@@ -82,7 +82,7 @@ PY
     --security-opt=no-new-privileges --read-only \
     --tmpfs /run:rw,size=64m --tmpfs /root:rw,size=64m \
     --tmpfs /var/lib/tor:rw,size=64m --tmpfs /tmp:rw,size=2g --network=none \
-    --tmpfs /var/lib/archipelago-public-updates:rw --tmpfs /var/lib/archipelago-public-transactions:rw \
+    --tmpfs /var/lib/archipelago-public-updates:rw,mode=0755 --tmpfs /var/lib/archipelago-public-transactions:rw,mode=0755 \
     --volume "$artifacts/runtime/archipelago:/var/lib/archipelago:rw,Z" \
     --volume "$artifacts/runtime/containers:/var/lib/containers:rw,Z" \
     --volume "$REPO:/workspace:ro,Z" --workdir /workspace/core \

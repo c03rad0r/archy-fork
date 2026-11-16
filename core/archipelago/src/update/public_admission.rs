@@ -459,6 +459,7 @@ mod tests {
 
     fn document() -> Value {
         json!({
+            "architecture": std::env::consts::ARCH,
             "version": "2.0.4-alpha", "release_date": "2026-11-09", "changelog": ["Public application update"],
             "application_update": {"version": 1, "mode": "signed-application-only"},
             "components": [
@@ -551,6 +552,7 @@ mod tests {
 
     #[tokio::test]
     async fn public_admission_status_during_download_is_read_only_and_nonblocking() {
+        let _serial = super::super::APPLY_TEST_SERIAL.lock().await;
         let directory = tempfile::tempdir().unwrap();
         let state = super::super::UpdateState {
             current_version: "1.0.0-alpha".into(),
@@ -593,6 +595,7 @@ mod tests {
 
     #[tokio::test]
     async fn public_admission_owner_status_preserves_active_transaction() {
+        let _serial = super::super::APPLY_TEST_SERIAL.lock().await;
         let directory = tempfile::tempdir().unwrap();
         let observed =
             status_from_owner(directory.path(), json!({"schema":1,"phase":"installing"}))
@@ -632,7 +635,7 @@ mod tests {
         assert_eq!(std::env::var("ARCHY_TEST_ISOLATED").as_deref(), Ok("1"));
         // Real HTTP and filesystem exercise, only inside the isolated runner.
         // These bytes are deliberately non-executable download fixtures.
-        let backend = b"public backend download fixture".to_vec();
+        let backend = super::super::architecture::tests::elf(std::env::consts::ARCH);
         let frontend = b"public frontend download fixture".to_vec();
         let mut value = document();
         let (major, minor, patch) =
