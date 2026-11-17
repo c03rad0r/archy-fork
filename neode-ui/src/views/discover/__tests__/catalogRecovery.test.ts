@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 afterEach(() => { vi.unstubAllGlobals(); localStorage.clear(); sessionStorage.clear() })
 
-it('keeps a transient catalog failure retryable instead of caching an empty store', async () => {
+it.each(['unavailable', 'unauthorized', 'html-fallback'])('keeps a %s catalog failure retryable instead of caching an empty store', async (failure) => {
   vi.resetModules()
   const { createPinia, setActivePinia } = await import('pinia')
   setActivePinia(createPinia())
@@ -15,7 +15,10 @@ it('keeps a transient catalog failure retryable instead of caching an empty stor
         version: '28.4.0', manifest: { app: { id: 'bitcoin-core', name: 'Bitcoin Core' } },
       } } }),
     }
-    return { ok: false, status: 503 }
+    if (url === '/api/app-catalog' && failure === 'html-fallback') return {
+      ok: true, status: 200, json: async () => { throw new SyntaxError('Unexpected token < in HTML dashboard fallback') },
+    }
+    return { ok: false, status: failure === 'unauthorized' ? 401 : 503 }
   }))
   const store = useResourcesStore()
   const key = 'authenticated-app-catalog'
