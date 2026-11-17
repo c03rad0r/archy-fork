@@ -47,11 +47,9 @@ tui_rand_hex() {
 
 # ── ASCII Logo ─────────────────────────────────────────────────
 LOGO_FRONT=(
-    ' #  ##   ## # # ### ##  ### #    #   ##  #'
-    '# # # # #   # #  #  # # #   #   # # #   # #'
-    '### ##  #   ###  #  ##  ##  #   ### # # # #'
-    '# # # # #   # #  #  #   #   #   # # # # # #'
-    '# # # #  ## # # ### #   ### ### # #  ##  #'
+    '▄▀█ █▀▄ █▀▀ █ █ █ █▀█ █▀▀ █   ▄▀█ █▀▀ █▀█'
+    '█▀█ █▀▄ █   █▀█ █ █▀▀ ██▀ █   █▀█ █ █ █ █'
+    '▀ ▀ ▀ ▀ ▀▀▀ ▀ ▀ ▀ ▀   ▀▀▀ ▀▀▀ ▀ ▀ ▀▀▀ ▀▀▀'
 )
 
 # ── Boot scan effect ──────────────────────────────────────────
@@ -99,6 +97,9 @@ tui_boot_scan() {
 
 # ── Logo decrypt reveal ───────────────────────────────────────
 tui_logo_decrypt_reveal() {
+    # Slice glyphs, not UTF-8 bytes, even when the installer inherited LC_ALL=C.
+    local LC_ALL=C.UTF-8
+    printf '\033%%G'
     local row="${1:-3}"
     local iterations=6
     local scramble_chars='@#%*+=-:'
@@ -155,6 +156,7 @@ tui_logo_decrypt_reveal() {
 
 # ── Logo celebration strobe ───────────────────────────────────
 tui_logo_celebrate() {
+    printf '\033%%G'
     local row="${1:-3}"
     local col=$((LOGO_PAD + 1))
     local party_colors=("$ORANGE" "$ORANGE_GLOW" "$WHITE" "$ORANGE_BRIGHT" "$GREEN_BRIGHT" "$ORANGE_GLOW" "$ORANGE")

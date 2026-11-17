@@ -15,7 +15,7 @@ class BannerTests(unittest.TestCase):
         embedded = builder.split("cat > /mnt/target/etc/profile.d/archipelago.sh <<'PROFILE'\n", 1)[1].split('\nPROFILE', 1)[0]
         self.assertEqual(embedded + '\n', (ROOT / 'scripts/welcome-banner.sh').read_text())
 
-    def test_console_render_uses_ascii_and_installed_owner(self):
+    def test_console_render_restores_original_wordmark_and_installed_owner(self):
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
             commands = {
@@ -38,11 +38,47 @@ class BannerTests(unittest.TestCase):
                 os.close(master)
                 os.close(slave)
             self.assertEqual(result.returncode, 0, result.stderr)
-            text = result.stdout.decode('ascii')
+            text = result.stdout.decode('utf-8')
             self.assertIn('optiplex@192.168.1.198', text)
             self.assertIn('http://opti.local', text)
             self.assertNotIn('password  archipelago', text)
-            self.assertEqual(sum('#' in row for row in text.splitlines()), 5)
+            self.assertIn('\x1b%G', text)
+            logo = (ROOT / 'image-recipe/branding/isolinux-ascii.txt').read_text().splitlines()[:3]
+            for row in logo:
+                self.assertIn(row, text)
+            self.assertNotIn('#  ##', text)
+
+    def test_installer_animation_does_not_split_utf8_glyphs_in_c_locale(self):
+        command = 'source scripts/lib/install-tui.sh; sleep() { :; }; tui_logo_decrypt_reveal; tui_logo_celebrate'
+        result = subprocess.run(['bash', '-c', command], cwd=ROOT,
+                                env=dict(os.environ, TERM='linux', LC_ALL='C'),
+                                capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # Strict decoding catches partial multi-byte glyphs during the animation,
+        # even if the final frame happens to render correctly.
+        text = result.stdout.decode('utf-8')
+        self.assertIn('\x1b%G', text)
+        for row in (ROOT / 'image-recipe/branding/isolinux-ascii.txt').read_text().splitlines()[:3]:
+            self.assertIn(row, text)
+
+    def test_live_profile_and_fallback_keep_original_wordmark(self):
+        builder = (ROOT / 'image-recipe/_archived/build-auto-installer-iso.sh').read_text()
+        profile = builder.split('cat > /installer/etc/profile.d/z99-archipelago-installer.sh <<PROFILE\n', 1)[1].split('\nPROFILE', 1)[0]
+        fallback = builder.split('    tui_enable_progress_spinner\nelse\n', 1)[1].split('\nfi', 1)[0]
+        for row in (ROOT / 'image-recipe/branding/isolinux-ascii.txt').read_text().splitlines()[:3]:
+            self.assertIn(row, profile)
+            self.assertIn(row, fallback)
+        self.assertNotIn('#  ##', builder)
+
+    def test_owner_header_uses_original_wordmark(self):
+        result = subprocess.run(['bash', '-c', 'source scripts/lib/installer-owner.sh; installer_owner_header'],
+                                cwd=ROOT, env=dict(os.environ, TERM='linux', LC_ALL='C'),
+                                capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        text = result.stdout.decode('utf-8')
+        self.assertIn('\x1b%G', text)
+        for row in (ROOT / 'image-recipe/branding/isolinux-ascii.txt').read_text().splitlines()[:3]:
+            self.assertIn(row, text)
 
 
 if __name__ == '__main__':

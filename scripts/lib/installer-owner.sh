@@ -14,17 +14,16 @@ installer_valid_hostname() {
 installer_owner_header() {
     local rows top
     clear
+    printf '\033%%G'
     rows=$(tput lines 2>/dev/null || printf '24')
-    top=$(( (rows - 22) / 2 ))
+    top=$(( (rows - 20) / 2 ))
     (( top < 0 )) && top=0
     (( top > 8 )) && top=8
     printf '%*s' "$top" '' | tr ' ' '\n'
     printf '%s' "${ORANGE:-}"
-    printf '   #  ##   ## # # ### ##  ### #    #   ##  #\n'
-    printf '  # # # # #   # #  #  # # #   #   # # #   # #\n'
-    printf '  ### ##  #   ###  #  ##  ##  #   ### # # # #\n'
-    printf '  # # # # #   # #  #  #   #   #   # # # # # #\n'
-    printf '  # # # #  ## # # ### #   ### ### # #  ##  #\n'
+    printf '  ▄▀█ █▀▄ █▀▀ █ █ █ █▀█ █▀▀ █   ▄▀█ █▀▀ █▀█\n'
+    printf '  █▀█ █▀▄ █   █▀█ █ █▀▀ ██▀ █   █▀█ █ █ █ █\n'
+    printf '  ▀ ▀ ▀ ▀ ▀▀▀ ▀ ▀ ▀ ▀   ▀▀▀ ▀▀▀ ▀ ▀ ▀▀▀ ▀▀▀\n'
     printf '%s' "${NC:-}"
     printf '\n'
     printf '  SET UP YOUR ARCHIPELAGO\n'

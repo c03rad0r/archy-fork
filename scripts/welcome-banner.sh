@@ -31,14 +31,14 @@ if [ -t 0 ] && [ -z "$ARCHIPELAGO_WELCOMED" ]; then
     W='\033[1;37m'
     N='\033[0m'
 
-    # Seven-bit lettering survives Linux VT font/Unicode state after Xorg.
+    # Keep the original block wordmark. Restore UTF-8 after switching from
+    # the kiosk; changing the artwork only hid the terminal encoding problem.
     clear
-    printf '  %b%s%b\n' "$O" ' #  ##   ## # # ### ##  ### #    #   ##  #' "$N"
-    printf '  %b%s%b\n' "$O" '# # # # #   # #  #  # # #   #   # # #   # #' "$N"
-    printf '  %b%s%b\n' "$O" '### ##  #   ###  #  ##  ##  #   ### # # # #' "$N"
-    printf '  %b%s%b\n' "$O" '# # # # #   # #  #  #   #   #   # # # # # #' "$N"
-    printf '  %b%s%b\n' "$O" '# # # #  ## # # ### #   ### ### # #  ##  #' "$N"
-    echo -e "  ${OD}bitcoin node os${N}"
+    printf '\033%%G'
+    printf '  %b%s%b\n' "$O" '▄▀█ █▀▄ █▀▀ █ █ █ █▀█ █▀▀ █   ▄▀█ █▀▀ █▀█' "$N"
+    printf '  %b%s%b\n' "$O" '█▀█ █▀▄ █   █▀█ █ █▀▀ ██▀ █   █▀█ █ █ █ █' "$N"
+    printf '  %b%s%b\n' "$O" '▀ ▀ ▀ ▀ ▀▀▀ ▀ ▀ ▀ ▀   ▀▀▀ ▀▀▀ ▀ ▀ ▀▀▀ ▀▀▀' "$N"
+    echo -e "                              ${OD}bitcoin node os${N}"
     if [ -n "$IP" ]; then
         echo -e "  ${W}web ui    http://$IP${N}"
         # The mDNS name survives any DHCP change — it is the address to
