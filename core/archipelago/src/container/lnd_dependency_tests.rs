@@ -508,3 +508,172 @@ async fn lnd_dependency_synthetic_admission_pull_failure_and_repeat_preserve_par
             .await;
     }
 }
+
+#[tokio::test]
+async fn lnd_dependency_wait_allows_bootstrap_progress_but_is_bounded() {
+    use std::time::Duration;
+    let attempts = std::cell::Cell::new(0);
+    lnd_dependency::wait_for_tor_bootstrap(
+        Duration::from_secs(1),
+        Duration::from_millis(1),
+        || {
+            attempts.set(attempts.get() + 1);
+            std::future::ready(Ok(attempts.get() == 3))
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(attempts.get(), 3);
+    let error = tokio::time::timeout(
+        Duration::from_secs(1),
+        lnd_dependency::wait_for_tor_bootstrap(
+            Duration::from_millis(10),
+            Duration::from_millis(1),
+            || std::future::ready(Ok(false)),
+        ),
+    )
+    .await
+    .expect("bootstrap deadline must terminate the wait")
+    .unwrap_err();
+    assert!(error.to_string().contains("timed out"));
+    // A stuck engine/log probe is bounded by the same total deadline.
+    let error = tokio::time::timeout(
+        Duration::from_secs(1),
+        lnd_dependency::wait_for_tor_bootstrap(
+            Duration::from_millis(10),
+            Duration::from_millis(1),
+            || std::future::pending::<Result<bool>>(),
+        ),
+    )
+    .await
+    .expect("bootstrap deadline must terminate the wait")
+    .unwrap_err();
+    assert!(error.to_string().contains("timed out"));
+}
+
+#[tokio::test]
+async fn lnd_dependency_wait_does_not_retry_lifecycle_or_identity_errors() {
+    use std::time::Duration;
+    let attempts = std::cell::Cell::new(0);
+    let error = lnd_dependency::wait_for_tor_bootstrap(
+        Duration::from_secs(1),
+        Duration::from_millis(1),
+        || {
+            attempts.set(attempts.get() + 1);
+            std::future::ready(Err(anyhow::anyhow!("lifecycle or image changed")))
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(attempts.get(), 1);
+    assert!(error.to_string().contains("lifecycle or image changed"));
+}
+
+#[tokio::test]
+async fn lnd_dependency_startup_rechecks_decisions_state_and_exact_image() {
+    let _test_lease = crate::app_ops::LND_TEST_LEASE.lock().await;
+    for change in [
+        "parent-stopped",
+        "dependency-stopped",
+        "paused",
+        "replaced-image",
+    ] {
+        let (rt, orch) = lnd_dependency_fixture().await;
+        let parent = orch.loaded("lnd").await.unwrap();
+        let dependency = orch.loaded("lnd-tor").await.unwrap();
+        let image = "synthetic-qualified-image";
+        rt.set_state("lnd-tor", ContainerState::Running);
+        rt.verified_images
+            .lock()
+            .unwrap()
+            .insert(image.into(), "exact-image".into());
+        rt.running_image_ids
+            .lock()
+            .unwrap()
+            .insert("lnd-tor".into(), "exact-image".into());
+        orch.lnd_tor_startup_guard(&parent, &dependency, "lnd-tor", image)
+            .await
+            .unwrap();
+        match change {
+            "parent-stopped" => {
+                crate::crash_recovery::mark_user_stopped(&orch.data_dir, "lnd").await
+            }
+            "dependency-stopped" => {
+                crate::crash_recovery::mark_user_stopped(&orch.data_dir, "lnd-tor").await
+            }
+            "paused" => rt.set_state("lnd-tor", ContainerState::Paused),
+            _ => {
+                rt.running_image_ids
+                    .lock()
+                    .unwrap()
+                    .insert("lnd-tor".into(), "different-image".into());
+            }
+        }
+        assert!(
+            orch.lnd_tor_startup_guard(&parent, &dependency, "lnd-tor", image)
+                .await
+                .is_err(),
+            "{change}"
+        );
+        assert!(
+            rt.calls()
+                .iter()
+                .all(|c| c.starts_with("get_container_status:") || c.starts_with("verify_image:")),
+            "{:?}",
+            rt.calls()
+        );
+    }
+}
+
+#[test]
+fn lnd_dependency_probe_scopes_only_ordinary_running_container_exec() {
+    let image = "registry.example/qualified@sha256:exact";
+    let parent = "lnd;not-shell-code";
+    for protected in [false, true] {
+        for running in [false, true] {
+            let command = lnd_dependency::tor_request_probe(running, parent, image, protected);
+            let std = command.as_std();
+            let args: Vec<_> = std.get_args().map(|s| s.to_str().unwrap()).collect();
+            let scoped = running && !protected;
+            assert_eq!(
+                std.get_program(),
+                if scoped { "systemd-run" } else { "podman" }
+            );
+            let prefix = if scoped {
+                assert_eq!(
+                    &args[..5],
+                    &["--user", "--scope", "--quiet", "--collect", "podman"]
+                );
+                5
+            } else {
+                0
+            };
+            if running {
+                assert_eq!(
+                    &args[prefix..prefix + 4],
+                    &["exec", parent, "/bin/sh", "-c"]
+                );
+            } else {
+                assert_eq!(
+                    &args[..7],
+                    &[
+                        "run",
+                        "--rm",
+                        "--pull=never",
+                        "--network=archy-net",
+                        "--entrypoint=/bin/sh",
+                        image,
+                        "-c"
+                    ]
+                );
+            }
+            assert_eq!(
+                args.last().unwrap(),
+                &"printf '\\005\\001\\000' | nc -w 2 lnd-tor 9050"
+            );
+            assert!(!args
+                .iter()
+                .any(|arg| *arg == "sudo" || arg.contains("--privileged")));
+        }
+    }
+}

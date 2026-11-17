@@ -39,6 +39,84 @@ fn require_qualified_image(image: &str, qualified: &[&str]) -> Result<()> {
     Ok(())
 }
 
+/// Only explicit lifecycle acquisition calls this bounded readiness wait.
+/// `false` means still bootstrapping; lifecycle/identity/probe errors abort.
+pub(super) async fn wait_for_tor_bootstrap<F, Fut>(
+    budget: std::time::Duration,
+    interval: std::time::Duration,
+    mut probe: F,
+) -> Result<()>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<bool>>,
+{
+    let deadline = tokio::time::Instant::now() + budget;
+    loop {
+        if tokio::time::Instant::now() >= deadline {
+            anyhow::bail!("LND Tor bootstrap timed out; dependency preserved for retry");
+        }
+        match tokio::time::timeout_at(deadline, probe()).await {
+            Ok(Ok(true)) => return Ok(()),
+            Ok(Ok(false)) => {}
+            Ok(Err(error)) => return Err(error),
+            Err(_) => anyhow::bail!("LND Tor bootstrap timed out; dependency preserved for retry"),
+        }
+        if tokio::time::Instant::now() >= deadline {
+            anyhow::bail!("LND Tor bootstrap timed out; dependency preserved for retry");
+        }
+        tokio::time::sleep_until((tokio::time::Instant::now() + interval).min(deadline)).await;
+    }
+}
+
+async fn tor_bootstrapped(name: &str) -> Result<bool> {
+    let logs = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        tokio::process::Command::new("podman")
+            .args(["logs", "--tail", "100", name])
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await??;
+    anyhow::ensure!(logs.status.success(), "LND Tor bootstrap logs unavailable");
+    Ok(
+        String::from_utf8_lossy(&logs.stdout).contains("Bootstrapped 100%")
+            || String::from_utf8_lossy(&logs.stderr).contains("Bootstrapped 100%"),
+    )
+}
+
+/// A legacy system-service caller needs a user scope to enter a container
+/// owned by user@.service. Protected callers already relay to the separate
+/// ordinary runtime; do not bypass its command boundary with systemd-run.
+pub(super) fn tor_request_probe(
+    running: bool,
+    parent_name: &str,
+    image: &str,
+    protected: bool,
+) -> tokio::process::Command {
+    let mut command = if running && !protected {
+        let mut scoped = tokio::process::Command::new("systemd-run");
+        scoped.args(["--user", "--scope", "--quiet", "--collect", "podman"]);
+        scoped
+    } else {
+        tokio::process::Command::new("podman")
+    };
+    if running {
+        command.args(["exec", parent_name, "/bin/sh", "-c"]);
+    } else {
+        command.args([
+            "run",
+            "--rm",
+            "--pull=never",
+            "--network=archy-net",
+            "--entrypoint=/bin/sh",
+            image,
+            "-c",
+        ]);
+    }
+    command.arg("printf '\\005\\001\\000' | nc -w 2 lnd-tor 9050");
+    command
+}
+
 impl ProdContainerOrchestrator {
     pub(super) async fn lnd_dependency_intent(
         &self,
@@ -179,32 +257,54 @@ impl ProdContainerOrchestrator {
             crate::crash_recovery::mark_installed(&self.data_dir, "lnd-tor").await;
         }
         let image = qualified_image(&dependency.manifest)?;
-        let status = self.runtime.get_container_status(&name).await?;
+        wait_for_tor_bootstrap(
+            std::time::Duration::from_secs(180),
+            std::time::Duration::from_secs(2),
+            || async {
+                self.lnd_tor_startup_guard(parent, &dependency, &name, &image)
+                    .await?;
+                tor_bootstrapped(&name).await
+            },
+        )
+        .await?;
+        // A completed bootstrap log is necessary, never sufficient: retain the
+        // full request-network probe, then recheck lifecycle and actual image.
+        self.lnd_tor_ready(parent, &name, &image).await?;
+        self.lnd_tor_startup_guard(parent, &dependency, &name, &image)
+            .await
+    }
+
+    pub(super) async fn lnd_tor_startup_guard(
+        &self,
+        parent: &LoadedManifest,
+        dependency: &LoadedManifest,
+        name: &str,
+        image: &str,
+    ) -> Result<()> {
+        anyhow::ensure!(
+            self.lnd_dependency_intent(parent).await?.is_none(),
+            "LND startup cancelled by parent lifecycle intent"
+        );
+        anyhow::ensure!(
+            self.lnd_dependency_intent(dependency).await?.is_none()
+                && !crate::app_ops::lifecycle_op_in_flight("lnd-tor"),
+            "LND Tor startup cancelled by dependency lifecycle intent"
+        );
+        let status = self.runtime.get_container_status(name).await?;
         anyhow::ensure!(
             matches!(status.state, ContainerState::Running),
-            "LND Tor is not running"
+            "LND Tor stopped or paused during startup; preserving dependency state"
         );
         self.runtime
-            .verify_container_image(&status.id, &name, &image)
+            .verify_container_image(&status.id, name, image)
             .await?;
-        self.lnd_tor_ready(parent, &name, &image).await
+        Ok(())
     }
 
     async fn lnd_tor_ready(&self, parent: &LoadedManifest, name: &str, image: &str) -> Result<()> {
-        // Bootstrap completion is necessary in addition to a listening SOCKS
-        // socket. Logs alone do not establish request-network reachability.
-        let logs = tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            tokio::process::Command::new("podman")
-                .args(["logs", "--tail", "100", name])
-                .kill_on_drop(true)
-                .output(),
-        )
-        .await??;
+        // Logs alone never establish request-network reachability.
         anyhow::ensure!(
-            logs.status.success()
-                && (String::from_utf8_lossy(&logs.stdout).contains("Bootstrapped 100%")
-                    || String::from_utf8_lossy(&logs.stderr).contains("Bootstrapped 100%")),
+            tor_bootstrapped(name).await?,
             "LND Tor has not completed bootstrap"
         );
         let parent_name = compute_container_name(&parent.manifest);
@@ -213,32 +313,23 @@ impl ProdContainerOrchestrator {
             c.name.trim_start_matches('/') == parent_name
                 && matches!(c.state, ContainerState::Running)
         });
-        let mut command = tokio::process::Command::new("podman");
-        // Running LND: probe from its actual request namespace. Before creation:
-        // use the same declared network, then recheck in LND after activation.
-        if running {
-            command.args(["exec", &parent_name, "/bin/sh", "-c"]);
-        } else {
+        // Running LND: probe its actual request namespace. Before creation:
+        // use the same reviewed network with the already qualified image.
+        if !running {
             anyhow::ensure!(
                 parent.manifest.app.container.network.as_deref() == Some("archy-net"),
                 "LND Tor requires reviewed archy-net request network"
             );
-            command.args([
-                "run",
-                "--rm",
-                "--pull=never",
-                "--network=archy-net",
-                "--entrypoint=/bin/sh",
-                image,
-                "-c",
-            ]);
         }
+        let mut command = tor_request_probe(
+            running,
+            &parent_name,
+            image,
+            crate::host_access::installed(),
+        );
         let probe = tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            command
-                .arg("printf '\\005\\001\\000' | nc -w 2 lnd-tor 9050")
-                .kill_on_drop(true)
-                .output(),
+            command.kill_on_drop(true).output(),
         )
         .await??;
         anyhow::ensure!(
