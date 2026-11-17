@@ -6,9 +6,24 @@ use super::*;
 // Published in the operator's package namespace with the same verified digest.
 // Image qualification does not substitute for protected-runtime/node acceptance.
 // Archive SHA256: 67996c86b00d4191607c69118059e4a47143c8f09dfee462ca45f1c374dcacf7
-const QUALIFIED_IMAGES: &[&str] = &[
+const QUALIFIED_X86_64_IMAGES: &[&str] = &[
     "source.archipelago-foundation.org/chaum/lnd-tor@sha256:f939e2e18f44fbcd547102e349e575ca70cb8de53716719e7e464ebb774e3904",
 ];
+// Native ARM64 Tor 0.4.9.17, signed Alpine packages, configuration and bootstrap
+// qualified 2026-11-17. The fleet-signed ARM-only index binds the qualified
+// transport child b5a0d809959a5a4bd4ae9a8d0f8ed16b7815f66cba5700e3f200bc67aa6113d9.
+// No tag, arbitrary catalog entry, or other architecture grants admission.
+const QUALIFIED_AARCH64_IMAGES: &[&str] = &[
+    "source.archipelago-foundation.org/lfg2025/lnd-tor@sha256:516de7c9c85e839cd845439b67addf3ec0a8d79d7bd0943aeb0cc7a0f349d1a5",
+];
+
+fn qualified_images_for_arch(architecture: &str) -> &'static [&'static str] {
+    match architecture {
+        "x86_64" => QUALIFIED_X86_64_IMAGES,
+        "aarch64" => QUALIFIED_AARCH64_IMAGES,
+        _ => &[],
+    }
+}
 
 #[cfg(test)]
 tokio::task_local! {
@@ -25,7 +40,7 @@ pub(super) fn qualified_image(manifest: &AppManifest) -> Result<String> {
         require_qualified_image(&image, &[qualified.as_str()])?;
         return Ok(image);
     }
-    require_qualified_image(&image, QUALIFIED_IMAGES)?;
+    require_qualified_image(&image, qualified_images_for_arch(std::env::consts::ARCH))?;
     Ok(image)
 }
 
@@ -337,5 +352,36 @@ impl ProdContainerOrchestrator {
             "LND request namespace cannot negotiate Tor SOCKS5"
         );
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod native_qualification_tests {
+    use super::*;
+
+    #[test]
+    fn lnd_dependency_qualification_rejects_cross_architecture_and_unknown_targets() {
+        let x86 = QUALIFIED_X86_64_IMAGES[0];
+        let arm = QUALIFIED_AARCH64_IMAGES[0];
+        for (architecture, accepted, rejected) in [("x86_64", x86, arm), ("aarch64", arm, x86)] {
+            let qualified = qualified_images_for_arch(architecture);
+            assert!(require_qualified_image(accepted, qualified).is_ok());
+            assert!(require_qualified_image(rejected, qualified).is_err());
+            assert!(require_qualified_image(
+                "source.archipelago-foundation.org/lfg2025/lnd-tor:1.0.1",
+                qualified,
+            )
+            .is_err());
+        }
+        // The approved index is the signing/architecture authority; admitting
+        // its raw transport child would silently change that authority.
+        assert!(require_qualified_image(
+            "source.archipelago-foundation.org/lfg2025/lnd-tor@sha256:b5a0d809959a5a4bd4ae9a8d0f8ed16b7815f66cba5700e3f200bc67aa6113d9",
+            qualified_images_for_arch("aarch64"),
+        ).is_err());
+        for architecture in ["arm", "riscv64", "", "amd64"] {
+            assert!(require_qualified_image(x86, qualified_images_for_arch(architecture)).is_err());
+            assert!(require_qualified_image(arm, qualified_images_for_arch(architecture)).is_err());
+        }
     }
 }
