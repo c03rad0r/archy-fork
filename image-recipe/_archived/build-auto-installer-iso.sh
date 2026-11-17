@@ -226,6 +226,7 @@ cp "$SCRIPT_DIR/../../scripts/kernel-security.py" "$WORK_DIR/kernel-security.py"
 cp "$SCRIPT_DIR/../../scripts/secure_boot.py" "$WORK_DIR/secure_boot.py"
 cp "$SCRIPT_DIR/../../scripts/uat_kernel.py" "$WORK_DIR/uat_kernel.py"
 cp "$SCRIPT_DIR/../configs/build-snapshot-sources.sh" "$WORK_DIR/build-snapshot-sources.sh"
+cp "$SCRIPT_DIR/../configs/90-alsa-restore.rules" "$WORK_DIR/90-alsa-restore.rules"
 cp "$INPUT_STAGE/artifacts/fips.deb" "$INPUT_STAGE/artifacts/tailscale.deb" "$WORK_DIR/"
 cp "$INPUT_STAGE/artifacts/cosign" "$WORK_DIR/cosign"
 cp "$SCRIPT_DIR/../../scripts/cosign.pub" "$WORK_DIR/cosign.pub"
@@ -400,6 +401,15 @@ DOCKERFILE_HEAD
     acpi-support-base \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
+
+# alsa-utils 1.2.14-1 repeats the entry label instead of defining its restore
+# target. Preserve the package file; same-name /etc rules override it. Fail if
+# Debian changes this known input so the override is reviewed, not carried blindly.
+COPY 90-alsa-restore.rules /tmp/90-alsa-restore.rules
+RUN echo "78db137bced7b3e9ea57659d098f49ee8636e665bb856af929164cbf80b67880  /usr/lib/udev/rules.d/90-alsa-restore.rules" | sha256sum -c - && \
+    install -D -m 0644 /tmp/90-alsa-restore.rules /etc/udev/rules.d/90-alsa-restore.rules && \
+    udevadm verify --no-style /etc/udev/rules.d/90-alsa-restore.rules && \
+    rm /tmp/90-alsa-restore.rules
 
 COPY kernel-security.py /usr/local/lib/archipelago/kernel-security.py
 COPY secure_boot.py /usr/local/lib/archipelago/secure_boot.py
