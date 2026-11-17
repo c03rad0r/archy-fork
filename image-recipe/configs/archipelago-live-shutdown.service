@@ -1,0 +1,14 @@
+[Unit]
+Description=Prepare live media shutdown in RAM
+DefaultDependencies=no
+ConditionKernelCommandLine=boot=live
+After=systemd-remount-fs.service
+Before=sysinit.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/lib/archipelago/live-shutdown.py activate
+RemainAfterExit=yes
+
+[Install]
+WantedBy=sysinit.target

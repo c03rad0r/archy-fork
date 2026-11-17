@@ -230,6 +230,8 @@ cp "$SCRIPT_DIR/../configs/90-alsa-restore.rules" "$WORK_DIR/90-alsa-restore.rul
 cp "$INPUT_STAGE/artifacts/fips.deb" "$INPUT_STAGE/artifacts/tailscale.deb" "$WORK_DIR/"
 cp "$INPUT_STAGE/artifacts/cosign" "$WORK_DIR/cosign"
 cp "$SCRIPT_DIR/../../scripts/cosign.pub" "$WORK_DIR/cosign.pub"
+cp "$SCRIPT_DIR/../configs/live-shutdown.py" "$WORK_DIR/live-shutdown.py"
+cp "$SCRIPT_DIR/../configs/archipelago-live-shutdown.service" "$WORK_DIR/archipelago-live-shutdown.service"
 cp "$SCRIPT_DIR/../../scripts/image_verifier_inputs.py" "$WORK_DIR/image_verifier_inputs.py"
 
 if [ -n "$UAT_KERNEL" ]; then cp "$UAT_KERNEL" "$WORK_DIR/uat-kernel.json"; else : > "$WORK_DIR/uat-kernel.json"; fi
@@ -1097,6 +1099,21 @@ else
 fi
 PROFILE
 chmod +x /installer/etc/profile.d/z99-archipelago-installer.sh
+
+# The live root is backed by the medium's squashfs/loop device. Stock shutdown
+# cannot release its own backing root. Stage the same systemd shutdown engine
+# and libraries in RAM so its documented exitrd pivot can release oldroot first.
+cp /output/live-shutdown.py /installer/usr/local/lib/archipelago/live-shutdown.py
+cp /output/archipelago-live-shutdown.service /installer/etc/systemd/system/
+chroot /installer python3 /usr/local/lib/archipelago/live-shutdown.py build
+mkdir -p /installer/etc/systemd/system/sysinit.target.wants
+ln -s ../archipelago-live-shutdown.service /installer/etc/systemd/system/sysinit.target.wants/archipelago-live-shutdown.service
+# These mounts are still in use by the live root until the exitrd pivot. Leave
+# their real unmount to the shutdown engine after it leaves that root.
+for unit in run-live-medium.mount run-live-rootfs-filesystem.squashfs.mount run-archiso.mount run-initramfs.mount; do
+    mkdir -p "/installer/etc/systemd/system/$unit.d"
+    printf '[Unit]\nDefaultDependencies=no\n' > "/installer/etc/systemd/system/$unit.d/live-exitrd.conf"
+done
 
 # Custom initramfs hook: mount ISO boot media at /run/archiso
 mkdir -p /installer/etc/initramfs-tools/hooks
