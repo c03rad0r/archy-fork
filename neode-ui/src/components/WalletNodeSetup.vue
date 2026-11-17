@@ -10,6 +10,7 @@
         <div class="flex-1 min-w-0">
           <h4 class="text-sm font-medium">{{ node.name }}</h4>
           <p class="text-xs text-white/60 mt-1" role="status">{{ label(node.id) }}</p>
+          <p v-if="walletNodeErrors[node.id]" class="text-sm text-red-300 mt-1" role="alert">{{ walletNodeErrors[node.id] }}</p>
         </div>
         <button v-if="!state(node.id)" class="glass-button glass-button-warning px-3 py-2 rounded-lg text-sm" :disabled="!!walletNodeRequests[node.id] || (node.id === 'lnd' && !bitcoinId)" @click="chooseInstall(node.id, node.name)">Install</button>
         <button v-else-if="['stopped', 'exited', 'installed'].includes(state(node.id))" class="glass-button px-3 py-2 rounded-lg text-sm" :disabled="!!walletNodeRequests[node.id]" @click="start(node.id, node.name)">Start</button>
@@ -27,10 +28,11 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import InstallVersionModal from '@/components/InstallVersionModal.vue'
+import { fetchAppCatalog } from '@/views/discover/curatedApps'
 import { rpcClient } from '@/api/rpc-client'
 import { useAppStore } from '@/stores/app'
 import { useToast } from '@/composables/useToast'
-import { useOnchainSetup, walletNodeRequests } from '@/composables/useOnchainSetup'
+import { useOnchainSetup, walletNodeRequests, walletNodeErrors, walletNodeAttempts, walletNotificationKey } from '@/composables/useOnchainSetup'
 import { acquireBitcoinSync, bitcoinSyncAvailable, bitcoinSynced, bitcoinSyncPercent, bitcoinBlockHeight, bitcoinSyncEtaText } from '@/composables/useBitcoinSync'
 defineProps<{ lightning?: boolean }>()
 const store = useAppStore()
@@ -38,7 +40,24 @@ const toast = useToast()
 const { bitcoinId } = useOnchainSetup()
 const error = ref('')
 watch(() => store.packages, packages => {
-  for (const id of Object.keys(walletNodeRequests)) if (packages?.[id]) delete walletNodeRequests[id]
+  for (const id of new Set([...Object.keys(walletNodeRequests), ...walletNodeAttempts.keys()])) {
+    if (packages?.[id]) delete walletNodeRequests[id]
+    if (packages?.[id]?.state === 'running') {
+      walletNodeAttempts.delete(id)
+      delete walletNodeErrors[id]
+    }
+  }
+}, { deep: true, immediate: true })
+watch(() => store.data?.notifications, notifications => {
+  for (const [id, previous] of walletNodeAttempts) {
+    const failure = [...(notifications ?? [])].reverse().find(n => n.app_id === id && n.level === 'error'
+      && /^(install-failed|install-deps)-/.test(n.id) && !previous.has(walletNotificationKey(n)))
+    if (failure) {
+      walletNodeErrors[id] = failure.message
+      delete walletNodeRequests[id]
+      walletNodeAttempts.delete(id)
+    }
+  }
 }, { deep: true, immediate: true })
 const nodes = [{ id: 'bitcoin-knots', name: 'Bitcoin Knots', icon: '/assets/img/app-icons/bitcoin-knots.webp' }, { id: 'bitcoin-core', name: 'Bitcoin Core', icon: '/assets/img/app-icons/bitcoin-core.svg' }, { id: 'lnd', name: 'LND', icon: '/assets/img/app-icons/lnd.png' }]
 const visibleNodes = computed(() => nodes.filter(n => n.id === 'lnd' || !bitcoinId.value || n.id === bitcoinId.value || (bitcoinId.value === 'bitcoin' && n.id === 'bitcoin-core')))
@@ -48,7 +67,7 @@ function label(id: string) {
   if (walletNodeRequests[id] && !s) return 'Installing…'
   if (s === 'running') return id === 'lnd' ? 'Running' : bitcoinSyncAvailable.value ? bitcoinSynced.value ? 'Blockchain synced' : 'Syncing blocks…' : 'Checking block sync…'
   const progress = store.packages?.[id]?.['install-progress']
-  if (progress?.message && s === 'installing') return progress.message
+  if (progress?.message && (['installing', 'starting', 'updating'].includes(s) || progress.message.startsWith('Install failed:'))) return progress.message
   if (s) return s.charAt(0).toUpperCase() + s.slice(1).replace(/-/g, ' ') + (['installing', 'starting'].includes(s) ? '…' : '')
   return id === 'lnd' ? 'Wallet and Lightning node' : 'Bitcoin node · choose one'
 }
@@ -67,12 +86,23 @@ function confirmInstall(version: string, prune?: boolean) {
 async function install(id: string, name: string, version = 'latest', prune?: boolean) {
   if (walletNodeRequests[id] || state(id) || (id !== 'lnd' && bitcoinId.value)) return
   walletNodeRequests[id] = true
+  delete walletNodeErrors[id]
+  walletNodeAttempts.set(id, new Set((store.data?.notifications ?? []).map(walletNotificationKey)))
   error.value = ''
   try {
-    if (id === 'lnd') await store.installPackage(id, '', version)
-    else await rpcClient.call({ method: 'package.install', params: { id, version, ...(prune === undefined ? {} : { prune }) }, timeout: 600000 })
-    toast.success(`${name} installation started`)
-  } catch (e) { walletNodeRequests[id] = false; error.value = e instanceof Error ? e.message : 'Installation failed. Please try again.'; toast.error(error.value) }
+    const app = (await fetchAppCatalog())?.apps.find(app => app.id === id)
+    if (!app?.dockerImage) throw new Error(`${name} installation details are unavailable. Refresh the App Store and try again.`)
+    await rpcClient.call({ method: 'package.install', params: { id, dockerImage: app.dockerImage,
+      version: version === 'latest' ? app.version || 'latest' : version,
+      ...(app.containerConfig ? { containerConfig: app.containerConfig } : {}),
+      ...(prune === undefined ? {} : { prune }) }, timeout: 600000 })
+    if (!walletNodeErrors[id]) toast.info(`${name} installation requested`)
+  } catch (e) {
+    delete walletNodeRequests[id]
+    walletNodeAttempts.delete(id)
+    walletNodeErrors[id] = e instanceof Error ? e.message : 'Installation failed. Please try again.'
+    toast.error(walletNodeErrors[id])
+  }
   finally { if (state(id)) walletNodeRequests[id] = false }
 }
 async function start(id: string, name: string) {
