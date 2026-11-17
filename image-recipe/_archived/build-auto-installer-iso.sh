@@ -224,6 +224,7 @@ check_tools
 mkdir -p "$WORK_DIR"
 cp "$SCRIPT_DIR/../../scripts/kernel-security.py" "$WORK_DIR/kernel-security.py"
 cp "$SCRIPT_DIR/../../scripts/secure_boot.py" "$WORK_DIR/secure_boot.py"
+cp "$SCRIPT_DIR/../../scripts/check-console-wordmark-font.py" "$WORK_DIR/check-console-wordmark-font.py"
 cp "$SCRIPT_DIR/../../scripts/uat_kernel.py" "$WORK_DIR/uat_kernel.py"
 cp "$SCRIPT_DIR/../configs/build-snapshot-sources.sh" "$WORK_DIR/build-snapshot-sources.sh"
 cp "$SCRIPT_DIR/../configs/90-alsa-restore.rules" "$WORK_DIR/90-alsa-restore.rules"
@@ -258,6 +259,7 @@ RECIPE_HASH=$(
         cat "$SCRIPT_DIR/../configs/install-ngit.sh"
         cat "$WORK_DIR/kernel-security.py"
         cat "$WORK_DIR/secure_boot.py"
+        cat "$WORK_DIR/check-console-wordmark-font.py"
         cat "$WORK_DIR/uat_kernel.py"
         cat "$WORK_DIR/uat-kernel.json"
         cat "$INPUT_STAGE/inputs.json"
@@ -299,8 +301,8 @@ RUN echo "keyboard-configuration keyboard-configuration/layoutcode string us" | 
     echo "keyboard-configuration keyboard-configuration/model select Generic 105-key PC" | debconf-set-selections && \
     echo "console-setup console-setup/charmap47 select UTF-8" | debconf-set-selections && \
     echo "console-setup console-setup/codeset47 select Uni2" | debconf-set-selections && \
-    echo "console-setup console-setup/fontface47 select Terminus" | debconf-set-selections && \
-    echo "console-setup console-setup/fontsize-fb47 select 16" | debconf-set-selections
+    echo "console-setup console-setup/fontface47 select VGA" | debconf-set-selections && \
+    echo "console-setup console-setup/fontsize-fb47 select 14" | debconf-set-selections
 
 COPY build-snapshot-sources.sh /tmp/build-snapshot-sources.sh
 RUN sh /tmp/build-snapshot-sources.sh /
@@ -403,6 +405,11 @@ DOCKERFILE_HEAD
     acpi-support-base \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
+
+# Uni2-Terminus16 lacks the upper/lower half-block glyphs in the wordmark.
+# Check the actual packaged font, not only successful console-setup execution.
+COPY check-console-wordmark-font.py /usr/local/lib/archipelago/check-console-wordmark-font.py
+RUN python3 /usr/local/lib/archipelago/check-console-wordmark-font.py /usr/share/consolefonts/Uni2-VGA14.psf.gz
 
 # alsa-utils 1.2.14-1 repeats the entry label instead of defining its restore
 # target. Preserve the package file; same-name /etc rules override it. Fail if
@@ -3138,13 +3145,14 @@ fi
 PROFILE
 chmod +x /mnt/target/etc/profile.d/archipelago.sh
 
-# Force UTF-8 console with Terminus font (supports Unicode block chars for ASCII logo)
+# Keep the original wordmark: this Uni2 font includes U+2580/U+2584/U+2588.
+# The previous Uni2-Terminus16 font replaced its missing half-blocks with diamonds.
 cat > /mnt/target/etc/default/console-setup <<'CONSOLESETUP'
 ACTIVE_CONSOLES="/dev/tty[1-6]"
 CHARMAP="UTF-8"
 CODESET="Uni2"
-FONTFACE="Terminus"
-FONTSIZE="16"
+FONTFACE="VGA"
+FONTSIZE="14"
 CONSOLESETUP
 
 # Suppress default Debian MOTD (our profile.d script handles the welcome)
