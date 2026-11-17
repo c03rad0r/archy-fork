@@ -12,7 +12,6 @@ use super::progress::parse_pull_progress;
 use super::validation::validate_app_id;
 use crate::api::rpc::RpcHandler;
 use crate::data_model::InstallPhase;
-use crate::update::host_sudo;
 use anyhow::{Context, Result};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::time::{timeout, Duration};
@@ -2533,21 +2532,25 @@ async fn wait_for_bitcoin_rpc_gate(package_id: &str) -> Result<()> {
 /// apps/bitcoin-core & bitcoin-knots manifest.yml, commit a597c1d9) — it
 /// never reads a datadir bitcoin.conf. A leftover file from an older install
 /// (or a manual edit) makes Bitcoin Core's own datadir-conflict safety check
-/// refuse to start ("-conf=... vs default bitcoin.conf"). Remove it — via
-/// the same host-privileged path the old writer/repairer used, since the
-/// dir may already be chowned into the container's UID namespace by a
-/// previous start — instead of "repairing" it into existence.
+/// refuse to start ("-conf=... vs default bitcoin.conf"). Archive it in the
+/// runtime user namespace, preserving its bytes and metadata. A previous
+/// container may own this directory; host-root shell access is unnecessary.
 async fn remove_stale_bitcoin_conf() -> Result<bool> {
-    let script = r#"
-set -eu
-conf=/var/lib/archipelago/bitcoin/bitcoin.conf
-[ -f "$conf" ] || exit 0
-mv "$conf" "$conf.disabled-$(date +%s)"
-exit 2
-"#;
-    let status = host_sudo(&["sh", "-lc", script])
+    // The data belongs to the rootless runtime. Never ask the host for a
+    // privileged shell: fresh images deliberately grant only typed owners.
+    let output = tokio::process::Command::new("podman")
+        .args([
+            "unshare",
+            "python3",
+            "-c",
+            include_str!("../../../../../../scripts/archive-stale-bitcoin-config.py"),
+            "/var/lib/archipelago/bitcoin",
+        ])
+        .kill_on_drop(true)
+        .output()
         .await
-        .context("remove stale bitcoin.conf")?;
+        .context("archive stale bitcoin.conf in the runtime namespace")?;
+    let status = output.status;
     match status.code() {
         Some(0) => Ok(false),
         Some(2) => {
@@ -2558,8 +2561,9 @@ exit 2
             Ok(true)
         }
         _ => Err(anyhow::anyhow!(
-            "bitcoin.conf removal helper exited with {}",
-            status
+            "bitcoin.conf archive helper exited with {}: {}",
+            status,
+            String::from_utf8_lossy(&output.stderr).trim()
         )),
     }
 }

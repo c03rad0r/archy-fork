@@ -113,3 +113,16 @@ For every change, including fixes and release preparation:
 - Add ARM downloads to the same section when qualified and published. Label
   architecture and artifact type explicitly (for example ARM64 backend versus
   a full installer/image), and keep x86 and ARM links clearly distinguishable.
+
+## Signed App Store acceptance for every release
+
+- Regenerate and compare the app catalog for each release. Changed catalog
+  contents require a fresh release-root signature; unchanged bytes may retain
+  their existing verified signature. Never publish unsigned catalog changes.
+- Verify the exact catalog signature and contents used by the candidate, and
+  repeat verification against the public feed before publication.
+- A signature check alone is insufficient: on a fresh installed ISO, verify
+  authenticated catalog delivery and visible App Store entries after boot and
+  login. Test recovery from a temporary catalog fetch failure; never cache that
+  failure as a successful empty store. Record actual wallet Bitcoin/LND install
+  acceptance separately from catalog visibility.

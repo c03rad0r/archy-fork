@@ -358,7 +358,7 @@ import CompanionBanner from './discover/CompanionBanner.vue'
 import AppGrid from './discover/AppGrid.vue'
 import InstallVersionModal from '@/components/InstallVersionModal.vue'
 import type { MarketplaceApp, FeaturedApp } from './discover/types'
-import { INSTALLED_ALIASES, FEATURED_DEFINITIONS, categorizeCommunityApp, fetchAppCatalog, type CatalogFeatured, type CatalogStorefront } from './discover/curatedApps'
+import { INSTALLED_ALIASES, FEATURED_DEFINITIONS, categorizeCommunityApp, fetchAppCatalog, fetchStoreApps, type CatalogFeatured, type CatalogStorefront } from './discover/curatedApps'
 import { isServiceContainer } from './apps/serviceNames'
 
 const uiMode = useUIModeStore()
@@ -385,7 +385,7 @@ const searchQuery = ref('')
 // fetcher ran, only the resulting cached value.
 const catalogResource = useCachedResource<MarketplaceApp[]>({
   key: 'authenticated-app-catalog',
-  fetcher: async () => (await fetchAppCatalog())?.apps ?? [],
+  fetcher: fetchStoreApps,
   ttlMs: 300_000,
   persist: false,
 })

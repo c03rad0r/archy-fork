@@ -370,80 +370,21 @@ async fn chown_for_rootless_container(uid_gid: &str, path: &str) -> Result<()> {
 }
 
 async fn chown_for_container_in_mode(uid_gid: &str, path: &str, protected: bool) -> Result<()> {
-    if protected {
-        let owner = crate::host_access::rootless::ContainerOwner::parse(uid_gid)?;
-        return crate::host_access::rootless::chown(Path::new(path), owner).await;
-    }
-    let (uid, gid) = uid_gid
-        .split_once(':')
-        .map(|(u, g)| (u.parse::<u32>().unwrap_or(0), g.parse::<u32>().unwrap_or(0)))
-        .unwrap_or((0, 0));
-
-    // Idempotence: a directory already owned by the host-mapped target must
-    // not get another recursive chown on every prepare/reconcile tick — that
-    // unconditional chown is what looped on postgres-btcpay every ~45s
-    // (archi-dev-box, 2026-08-07). Deep-file drift in a RUNNING container is
-    // still caught by ensure_running_container_ownership's write-probe.
-    let host_uid_gid = if uid > 0 && uid < 100_000 {
-        let map = |id: u32| if id == 0 { 1000 } else { 100_000 + id - 1 };
-        format!("{}:{}", map(uid), map(gid))
-    } else {
-        uid_gid.to_string()
-    };
-    if ownership_already_correct(path, &host_uid_gid) {
-        return Ok(());
-    }
-    // Some rootless-service contexts can read the directory entry but fail
-    // Rust's metadata lookup through an ACL/namespace boundary. Ask the
-    // host's root view before falling through to an expensive `chown -R`.
-    // This is still cheap compared with recursively walking Postgres on every
-    // reconcile and makes the drift gate authoritative on deployed nodes.
-    if ownership_already_correct_from_host(path, &host_uid_gid).await {
-        return Ok(());
-    }
-
-    if uid > 0 && uid < 100_000 {
-        let output = tokio::process::Command::new("podman")
-            .args(["unshare", "chown", "-R", uid_gid, path])
-            .output()
-            .await
-            .with_context(|| format!("podman unshare chown -R {uid_gid} {path}"))?;
-        if output.status.success() {
-            return Ok(());
+    let owner = crate::host_access::rootless::resolve_owner(uid_gid, !protected).await?;
+    // In the ordinary runtime only, container root maps to this exact caller.
+    // The protected manager is a different principal and must always delegate.
+    if !protected && uid_gid == "0:0" {
+        use std::os::unix::fs::MetadataExt;
+        if let Ok(meta) = std::fs::symlink_metadata(path) {
+            if !meta.file_type().is_symlink()
+                && meta.uid() == unsafe { libc::geteuid() }
+                && meta.gid() == unsafe { libc::getegid() }
+            {
+                return Ok(());
+            }
         }
     }
-
-    // Host-side fallback. A CONTAINER-namespace id must be translated into
-    // the subuid range first: `sudo chown 999` writes literal host uid 999,
-    // which maps to nobody inside the userns — the app then can't open its
-    // own files while the chown reported success (botfights SQLITE_CANTOPEN
-    // crash-loop, a test node 2026-08-06). Container uid N (N>=1) lives at
-    // subuid_base + N - 1; the fleet provisions base 100000. uid 0 and
-    // already-mapped ids (>=100000) pass through untouched.
-    let status = host_sudo(&["chown", "-R", &host_uid_gid, path])
-        .await
-        .with_context(|| format!("sudo chown -R {host_uid_gid} {path}"))?;
-    if status.success() {
-        return Ok(());
-    }
-
-    if uid == 0 || uid >= 100_000 {
-        return Err(anyhow::anyhow!(
-            "chown -R {uid_gid} {path} failed with status {:?}",
-            status.code()
-        ));
-    }
-
-    let output = tokio::process::Command::new("podman")
-        .args(["unshare", "chown", "-R", uid_gid, path])
-        .output()
-        .await
-        .with_context(|| format!("podman unshare chown -R {uid_gid} {path}"))?;
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    Err(anyhow::anyhow!(
-        "chown -R {uid_gid} {path} failed; podman unshare also failed: {}",
-        stderr.trim()
-    ))
+    crate::host_access::rootless::chown(Path::new(path), owner).await
 }
 
 /// Cheap drift gate for `chown_for_rootless_container`: does the path's
@@ -4223,20 +4164,7 @@ impl ProdContainerOrchestrator {
                 let dir = dir.to_string_lossy();
                 let dir = dir.as_ref();
                 create_dir_all_or_sudo(Path::new(dir)).await?;
-                if crate::host_access::installed() {
-                    chown_for_rootless_container("0:0", dir).await?;
-                    return Ok(Some(HookOutcome::Unchanged));
-                }
-                // Drift-gated like the other ownership hooks.
-                if ownership_already_correct_from_host(dir, "1000:1000").await {
-                    return Ok(Some(HookOutcome::Unchanged));
-                }
-                let chown = host_sudo(&["chown", "-R", "1000:1000", dir])
-                    .await
-                    .with_context(|| format!("chown {dir}"))?;
-                if !chown.success() {
-                    return Err(anyhow::anyhow!("chown {dir} failed with status {chown}"));
-                }
+                chown_for_rootless_container("0:0", dir).await?;
                 Ok(Some(HookOutcome::Unchanged))
             }
             "grafana" => {
@@ -5220,72 +5148,9 @@ impl ProdContainerOrchestrator {
                 continue;
             }
 
-            if crate::host_access::installed() {
-                // mkdir in the runtime user namespace creates uid 0 directories.
-                // Existing trees keep their owner; declared data_uid is applied
-                // separately, after stopped-runtime lifecycle admission.
-                create_dir_all_or_sudo(Path::new(&volume.source)).await?;
-                continue;
-            }
-
-            // Whether the bind source already existed BEFORE we (root) create it,
-            // so the ownership fix-up below only touches a dir we just made.
-            let source_existed = Path::new(&volume.source).exists();
-
-            // Capture — BEFORE the root mkdir — the nearest pre-existing ancestor
-            // (the "anchor" whose ownership we copy) and the TOPMOST dir `mkdir -p`
-            // will newly create. For a NESTED bind source like
-            // `<dataroot>/<app>/<subdir>` (jellyfin /config + /cache, netbird
-            // /data), `mkdir -p` creates the intermediate `<app>` dir root:root
-            // too, so referencing the *immediate* parent copied ROOT — leaving the
-            // dir unwritable and the app EACCES-crash-looping on reinstall. Anchor
-            // instead to the nearest dir that already existed (the rootless data
-            // root, owned by the service user) and chown the whole new subtree.
-            let (anchor, top_created) = fresh_subtree_anchor(Path::new(&volume.source));
-
-            let mkdir_status = host_sudo(&["mkdir", "-p", &volume.source])
-                .await
-                .with_context(|| format!("mkdir {}", volume.source))?;
-            if !mkdir_status.success() {
-                return Err(anyhow::anyhow!(
-                    "mkdir -p {} failed with status {:?}",
-                    volume.source,
-                    mkdir_status.code()
-                ));
-            }
-
-            // A bind dir we JUST created is owned root:root (mkdir ran via sudo).
-            // An app that declares no `data_uid` runs as its own root inside the
-            // container, which rootless Podman maps to the host user running
-            // archipelago — so a root:root dir is UNWRITABLE from inside and the
-            // app EACCES-crash-loops the moment it tries to create a subdir. The
-            // in-container ownership self-heal only runs on RUNNING containers, so
-            // it never fires for an app that crashes on startup. Match the new
-            // subtree to the anchor's owner via `--reference` (no host-uid
-            // guessing). Only on fresh creation, and only when apply_data_uid
-            // won't already chown it.
-            if !source_existed && manifest.app.container.data_uid.is_none() {
-                if let Some(anchor) = anchor {
-                    match host_sudo(&[
-                        "chown",
-                        "-R",
-                        &format!("--reference={}", anchor.display()),
-                        &top_created.display().to_string(),
-                    ])
-                    .await
-                    {
-                        Ok(s) if s.success() => {}
-                        Ok(s) => tracing::warn!(
-                            app_id = %manifest.app.id, dir = %volume.source,
-                            "bind-dir ownership match exited {:?} (app may EACCES)", s.code()
-                        ),
-                        Err(e) => tracing::warn!(
-                            app_id = %manifest.app.id, dir = %volume.source,
-                            "bind-dir ownership match failed (non-fatal): {e}"
-                        ),
-                    }
-                }
-            }
+            // Bind data belongs to the ordinary runtime namespace in both
+            // supervised and legacy manager modes. Never create it as host root.
+            create_dir_all_or_sudo(Path::new(&volume.source)).await?;
         }
         Ok(())
     }
@@ -5515,23 +5380,16 @@ async fn create_dir_all_or_sudo(path: &Path) -> Result<()> {
 }
 
 async fn create_dir_all_in_mode(path: &Path, protected: bool) -> Result<()> {
-    if protected {
-        return crate::host_access::rootless::create_dir_all(path).await;
-    }
-    match tokio::fs::create_dir_all(path).await {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-            let path = path.to_string_lossy();
-            let status = host_sudo(&["mkdir", "-p", &path])
-                .await
-                .with_context(|| format!("creating {path} via sudo"))?;
-            if !status.success() {
-                anyhow::bail!("mkdir -p {path} via sudo exited with {status}");
+    if !protected {
+        match tokio::fs::create_dir_all(path).await {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {}
+            Err(error) => {
+                return Err(error).with_context(|| format!("creating {}", path.display()))
             }
-            Ok(())
         }
-        Err(e) => Err(e).with_context(|| format!("creating {}", path.display())),
     }
+    crate::host_access::rootless::create_dir_all(path).await
 }
 
 async fn write_generated_file_atomically(path: &Path, content: &str) -> Result<()> {
@@ -9179,6 +9037,33 @@ app:
             .expect("secret env must arrive as a ref");
         assert_eq!(r.value, "secret-pass");
         assert_eq!(r.secret_name, "archy-env-fedimint-fm_bitcoind_password");
+    }
+
+    #[tokio::test]
+    async fn ordinary_runtime_data_fast_paths_preserve_existing_wallet() {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("lnd");
+        create_dir_all_in_mode(&data, false).await.unwrap();
+        let wallet = data.join("wallet.db");
+        std::fs::write(&wallet, b"existing wallet - never replace").unwrap();
+        use std::os::unix::fs::MetadataExt;
+        let before = std::fs::metadata(&wallet).unwrap();
+        chown_for_container_in_mode("0:0", data.to_str().unwrap(), false)
+            .await
+            .unwrap();
+        create_dir_all_in_mode(&data, false).await.unwrap();
+        let after = std::fs::metadata(&wallet).unwrap();
+        assert_eq!(
+            (before.ino(), before.uid(), before.gid(), before.mode()),
+            (after.ino(), after.uid(), after.gid(), after.mode())
+        );
+        assert_eq!(
+            std::fs::read(&wallet).unwrap(),
+            b"existing wallet - never replace"
+        );
+        assert!(create_dir_all_in_mode(&wallet.join("invalid"), false)
+            .await
+            .is_err());
     }
 
     #[tokio::test]
