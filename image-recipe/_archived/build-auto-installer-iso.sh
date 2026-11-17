@@ -2867,16 +2867,24 @@ HandleLidSwitchExternalPower=ignore
 HandleLidSwitchDocked=ignore
 LIDCONF
 
-# Kiosk appliance: a short press or accidental brush of the power button used
-# to shut the node down instantly (confirmed on a Framework node — "Power key
-# pressed short -> Powering off"). Ignore the short press; keep a deliberate
-# long press (hold ~2s) as the intentional power-off, so the node isn't taken
-# down by accident but can still be shut down on purpose without a keyboard.
-cat > /mnt/target/etc/systemd/logind.conf.d/power-key.conf <<'PWRCONF'
+# BEGIN installer power-key policy
+# Physical appliances ignore accidental short presses. Hypervisor shutdown sends
+# an ACPI short press, so VMs must honor it. Probe the live installer (not the
+# unbooted target chroot); unknown/failed detection retains physical protection.
+installer_power_key_action() {
+    if systemd-detect-virt --vm --quiet >/dev/null 2>&1; then
+        printf '%s\n' poweroff
+    else
+        printf '%s\n' ignore
+    fi
+}
+POWER_KEY_ACTION=$(installer_power_key_action)
+cat > /mnt/target/etc/systemd/logind.conf.d/power-key.conf <<PWRCONF
 [Login]
-HandlePowerKey=ignore
+HandlePowerKey=$POWER_KEY_ACTION
 HandlePowerKeyLongPress=poweroff
 PWRCONF
+# END installer power-key policy
 
 # Copy Archipelago binaries and files
 if [ -d "$BOOT_MEDIA/archipelago/bin" ]; then
