@@ -12,6 +12,12 @@ BLOCK = '# Native Network Settings and Film need these system runtimes' + BLOCK
 
 
 class NativeRuntimePrerequisites(unittest.TestCase):
+    def test_image_admits_all_native_owners_before_iso_assembly(self):
+        recipe = (ROOT / 'image-recipe/_archived/build-auto-installer-iso.sh').read_text()
+        self.assertIn('    python3-apt ', recipe)
+        self.assertIn("import apt_pkg; from gi.repository import Gio, GLib; assert Gio.DBusProxy and GLib.MainLoop; apt_pkg.init_system()", recipe)
+        self.assertIn('/usr/bin/ffprobe -version >/dev/null', recipe)
+
     def run_case(self, missing='none', apt_status='0', gi_status='0', ffprobe_status='0'):
         with tempfile.TemporaryDirectory(prefix='archy-native-prerequisites-') as name:
             root = Path(name)

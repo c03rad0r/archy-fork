@@ -411,7 +411,7 @@ DOCKERFILE_HEAD
 # NetworkSettingsOwner uses system PyGObject for its Gio D-Bus adapter.
 # Film uses the system ffmpeg binary. Verify runtime dependencies in the image
 # before spending time constructing the live installer and final ISO.
-RUN /usr/bin/python3 -I -c 'from gi.repository import Gio, GLib; assert Gio.DBusProxy and GLib.MainLoop' && \
+RUN /usr/bin/python3 -I -c 'import apt_pkg; from gi.repository import Gio, GLib; assert Gio.DBusProxy and GLib.MainLoop; apt_pkg.init_system()' && \
     /usr/bin/ffmpeg -version >/dev/null && \
     /usr/bin/ffprobe -version >/dev/null
 
