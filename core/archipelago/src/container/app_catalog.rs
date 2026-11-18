@@ -297,45 +297,53 @@ pub fn catalog_primary_image(app_id: &str) -> Option<String> {
 /// Find the declaration only in authenticated catalog manifests. Legacy
 /// direct-pull paths must not invent a signing claim for hardcoded images.
 pub async fn require_catalog_image_signature(image: &str) -> anyhow::Result<()> {
-    if release_signed_digest_image(image) {
-        return Ok(());
-    }
-    let catalog = load_catalog();
-    let claim = catalog.apps.into_values().find_map(|entry| {
-        let manifest = selected_manifest(entry)?;
-        let container = manifest.pointer("/app/container")?;
-        let declared = container.get("image").and_then(|v| v.as_str())?;
-        // A mirror may change the repository, never the authenticated digest.
-        let same_digest = image
-            .rsplit_once("@sha256:")
-            .zip(declared.rsplit_once("@sha256:"))
-            .is_some_and(|((_, requested), (_, pinned))| requested == pinned);
-        if declared == image || same_digest {
-            container
-                .get("image_signature")?
-                .as_str()
-                .map(str::to_owned)
-        } else {
-            None
-        }
-    });
-    archipelago_container::image_verify::enforce_signature_claim(image, claim.as_deref(), false)
-        .await
+    require_catalog_image_proof(load_catalog(), image).await
 }
 
-/// An immutable image reference authorized by the pinned release root in the
-/// on-node catalog. This is a second image proof for the pre-cosign catalog:
-/// the catalog signature authenticates the digest, and the runtime pulls by
-/// that digest so a mutable tag cannot race the check. A configured mirror may
-/// change the repository only when the immutable digest stays identical.
-/// Missing, modified or self-signed caches load as empty catalogs.
+async fn require_catalog_image_proof(catalog: AppCatalog, image: &str) -> anyhow::Result<()> {
+    let claims = catalog_image_claims(catalog, image);
+    if claims_authorize_digest(&claims) {
+        return Ok(());
+    }
+    // A duplicate entry without a claim must never hide a real claim for the
+    // same digest. Verify all distinct claims, independent of HashMap order.
+    let real_claims: std::collections::BTreeSet<_> = claims
+        .into_iter()
+        .flatten()
+        .filter(|claim| claim != "cosign://...")
+        .collect();
+    if real_claims.is_empty() {
+        return archipelago_container::image_verify::enforce_signature_claim(image, None, false)
+            .await;
+    }
+    for claim in real_claims {
+        archipelago_container::image_verify::enforce_signature_claim(image, Some(&claim), false)
+            .await?;
+    }
+    Ok(())
+}
+
+/// An immutable digest authorized by the pinned release root. A configured
+/// mirror may change the repository only when its digest stays identical.
+/// Every matching real claim retains its verification requirement.
 pub fn release_signed_digest_image(image: &str) -> bool {
     catalog_authorizes_digest_image(load_catalog(), image)
 }
 
+fn claims_authorize_digest(claims: &[Option<String>]) -> bool {
+    !claims.is_empty()
+        && claims
+            .iter()
+            .all(|claim| matches!(claim.as_deref(), None | Some("cosign://...")))
+}
+
 fn catalog_authorizes_digest_image(catalog: AppCatalog, image: &str) -> bool {
+    claims_authorize_digest(&catalog_image_claims(catalog, image))
+}
+
+fn catalog_image_claims(catalog: AppCatalog, image: &str) -> Vec<Option<String>> {
     if archipelago_container::image_verify::require_immutable_image(image).is_err() {
-        return false;
+        return Vec::new();
     }
     let requested_digest = image.rsplit_once("@sha256:").unwrap().1;
     let same_digest = |declared: &str| {
@@ -343,27 +351,34 @@ fn catalog_authorizes_digest_image(catalog: AppCatalog, image: &str) -> bool {
             .rsplit_once("@sha256:")
             .is_some_and(|(_, digest)| digest == requested_digest)
     };
-    catalog.apps.into_values().any(|entry| {
-        let catalog_image = entry.image.as_deref().is_some_and(same_digest);
-        let stack_image = entry
-            .images
-            .as_ref()
-            .is_some_and(|images| images.values().any(|value| same_digest(value)));
-        let version_image = entry
-            .versions
-            .iter()
-            .any(|version| version.image.as_deref().is_some_and(same_digest));
-        selected_manifest(entry)
-            .and_then(|manifest| {
-                let container = manifest.pointer("/app/container")?;
-                let declared = container.get("image")?.as_str()?;
-                let claim = container.get("image_signature").and_then(|v| v.as_str());
-                ((same_digest(declared) || catalog_image || stack_image || version_image)
-                    && matches!(claim, None | Some("cosign://...")))
-                .then_some(())
-            })
-            .is_some()
-    })
+    catalog
+        .apps
+        .into_values()
+        .filter_map(|entry| {
+            let catalog_image = entry.image.as_deref().is_some_and(same_digest);
+            let stack_image = entry
+                .images
+                .as_ref()
+                .is_some_and(|images| images.values().any(|value| same_digest(value)));
+            let version_image = entry
+                .versions
+                .iter()
+                .any(|version| version.image.as_deref().is_some_and(same_digest));
+            let manifest = selected_manifest(entry)?;
+            let container = manifest.pointer("/app/container")?;
+            let declared = container.get("image")?.as_str()?;
+            if same_digest(declared) || catalog_image || stack_image || version_image {
+                Some(match container.get("image_signature") {
+                    None | Some(serde_json::Value::Null) => None,
+                    Some(serde_json::Value::String(claim)) => Some(claim.clone()),
+                    // Invalid types must not silently become a missing claim.
+                    Some(_) => Some(String::new()),
+                })
+            } else {
+                None
+            }
+        })
+        .collect()
 }
 
 /// Per-container stack image overrides from the catalog (container_name -> image).
@@ -793,6 +808,52 @@ mod tests {
         candidate["apps"]["demo"]["manifest"]["app"]["container"]["image"] =
             serde_json::json!(other);
         assert!(parse_verified_catalog(&candidate.to_string()).is_err());
+    }
+
+    #[tokio::test]
+    async fn duplicate_digest_cannot_hide_a_required_signature() {
+        let image = format!("registry.example/demo@sha256:{}", "a".repeat(64));
+        let other = format!("registry.example/other@sha256:{}", "b".repeat(64));
+        for field in ["manifest", "primary", "stack", "version"] {
+            let mut signed_entry = serde_json::json!({"version":"1", "manifest":{"app":{
+                "id":"signed", "container":{"image":other, "image_signature":"cosign://signed"}}}});
+            match field {
+                "manifest" => {
+                    signed_entry["manifest"]["app"]["container"]["image"] = image.clone().into()
+                }
+                "primary" => signed_entry["image"] = image.clone().into(),
+                "stack" => signed_entry["images"] = serde_json::json!({"worker":image}),
+                _ => signed_entry["versions"] = serde_json::json!([{"version":"1","image":image}]),
+            }
+            let catalog: AppCatalog = serde_json::from_value(serde_json::json!({"apps":{
+                "unsigned-claim":{"version":"1","manifest":{"app":{"id":"unsigned-claim",
+                    "container":{"image":image}}}}, "signed":signed_entry
+            }}))
+            .unwrap();
+            assert!(
+                !catalog_authorizes_digest_image(catalog.clone(), &image),
+                "{field}"
+            );
+            let claims = catalog_image_claims(catalog, &image);
+            assert!(claims.contains(&Some("cosign://signed".into())), "{field}");
+            // Missing claims cannot erase an invalid explicit claim either.
+            // An empty declared claim fails without invoking external cosign.
+            let mut malformed: AppCatalog = serde_json::from_value(serde_json::json!({"apps":{
+                "a":{"version":"1","manifest":{"app":{"container":{"image":image}}}},
+                "b":{"version":"1","manifest":{"app":{"container":{"image":image,"image_signature":""}}}}
+            }})).unwrap();
+            assert!(require_catalog_image_proof(malformed.clone(), &image)
+                .await
+                .is_err());
+            malformed
+                .apps
+                .get_mut("b")
+                .unwrap()
+                .manifest
+                .as_mut()
+                .unwrap()["app"]["container"]["image_signature"] = "cosign://...".into();
+            assert!(require_catalog_image_proof(malformed, &image).await.is_ok());
+        }
     }
 
     async fn catalog_fixture_server(body: String) -> (String, tokio::task::JoinHandle<()>) {

@@ -189,7 +189,40 @@ class PublicationTests(unittest.TestCase):
                 patch.object(p, 'verify_release_catalog') as catalog_gate:
             self.verify()
             self.assertEqual(sum('pass_fds' in call.kwargs for call in execute.call_args_list), 1)
-            catalog_gate.assert_called_once_with(self.root, self.verifier)
+            catalog_gate.assert_called_once_with(self.root, self.verifier, "x86_64")
+
+    def test_arm_catalog_is_selected_bound_and_independently_verified(self):
+        arm = dict(self.catalog, architecture="aarch64")
+        path = self.root / 'releases/app-catalog-arm64.json'
+        path.write_text(json.dumps(arm))
+        calls = []
+        def inspect(argv, **kwargs):
+            calls.append(argv)
+            if 'pass_fds' in kwargs:
+                self.assertEqual(json.loads(Path(f"/proc/self/fd/{kwargs['pass_fds'][1]}").read_bytes()), arm)
+            else:
+                self.assertEqual(argv[argv.index('--signed') + 1], str(path))
+                self.assertEqual(argv[argv.index('--architecture') + 1], 'aarch64')
+                self.assertEqual(kwargs['env']['PYTHONNOUSERSITE'], '1')
+            return subprocess.CompletedProcess(argv, 0, '', '')
+        with patch.object(p.subprocess, 'run', side_effect=inspect):
+            p.verify_release_catalog(self.root, self.verifier, 'aarch64')
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0][1:3], ['ceremony', 'verify'])
+
+    def test_arm_catalog_never_falls_back_to_x86_or_wrong_architecture(self):
+        path = self.root / 'releases/app-catalog-arm64.json'
+        with patch.object(p.subprocess, 'run') as run:
+            with self.assertRaisesRegex(ValueError, 'regular source'):
+                p.verify_release_catalog(self.root, self.verifier, 'aarch64')
+            for architecture in (None, 'x86_64', 'arm64', 'riscv64'):
+                value = dict(self.catalog)
+                if architecture is not None:
+                    value['architecture'] = architecture
+                path.write_text(json.dumps(value))
+                with self.assertRaisesRegex(ValueError, 'architecture'):
+                    p.verify_release_catalog(self.root, self.verifier, 'aarch64')
+            run.assert_not_called()
 
     def test_mutable_custody_and_candidate_appointment_refused(self):
         # Real filesystem custody walker, with no mock: even read-only JSON

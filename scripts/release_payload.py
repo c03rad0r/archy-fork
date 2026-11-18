@@ -204,7 +204,6 @@ def verify_production(root, backend, version, document, *, iso=False):
         raise ValueError('candidate cannot be its own appointed verifier')
     if value.get('signed_by') != RELEASE_ROOT or not value.get('signature'):
         raise ValueError('unsigned or wrong-root document; UAT cannot publish')
-    verify_release_catalog(root, verifier)
     if not iso:
         validate_release_components(value)
         components = [c for c in value['components'] if c['name'] == 'archipelago']
@@ -218,13 +217,18 @@ def verify_production(root, backend, version, document, *, iso=False):
         subprocess.run([f'/proc/self/fd/{executable}', 'ceremony', 'verify', f'/proc/self/fd/{doc}'],
                        pass_fds=(executable, doc), check=True, cwd='/',
                        env={'PATH': '/usr/bin:/bin', 'HOME': '/nonexistent', 'LANG': 'C'})
-    verify_release_catalog(root, verifier)
+    verify_release_catalog(root, verifier, architecture)
 
 
-def verify_release_catalog(root, verifier):
+def verify_release_catalog(root, verifier, architecture="x86_64"):
     """Do not ship an OTA/ISO alongside an unusable signed App Store feed."""
-    raw = regular(root / 'releases/app-catalog.json')
+    if architecture not in TARGETS:
+        raise ValueError('unsupported catalog architecture')
+    catalog = root / 'releases' / ('app-catalog-arm64.json' if architecture == 'aarch64' else 'app-catalog.json')
+    raw = regular(catalog)
     value = strict_json(raw)
+    if value.get('architecture', 'x86_64') != architecture:
+        raise ValueError('signed catalog architecture does not match release')
     check_catalog(value)
     if (value.get('signed_by') != RELEASE_ROOT or not value.get('signature')
             or not isinstance(value.get('apps'), dict) or not value['apps']):
@@ -236,7 +240,7 @@ def verify_release_catalog(root, verifier):
     gate = subprocess.run(
         [sys.executable, str(root / 'scripts/check-public-app-store-trust.py'),
          '--public', str(root / 'neode-ui/public/catalog.json'),
-         '--signed', str(root / 'releases/app-catalog.json'),
+         '--signed', str(catalog), '--architecture', architecture,
          '--apps-dir', str(root / 'apps')],
         capture_output=True, text=True, timeout=30, check=False,
         env={'PATH': '/usr/bin:/bin', 'HOME': '/nonexistent', 'LANG': 'C',
