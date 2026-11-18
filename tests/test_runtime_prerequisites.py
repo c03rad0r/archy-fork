@@ -102,6 +102,12 @@ class Contracts(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d,patch.dict(sys.modules,{'os_update_repository':fake}),patch.object(m,'read',return_value=json.dumps({'plan_sha256':'0'*64,'policy':p['archive_policy'],'verified':True}).encode()),patch.object(m.subprocess,'check_output') as apt:
             with self.assertRaisesRegex(ValueError,'authentication required'):m.configure(p,Path(d))
             apt.assert_not_called()
+    def test_historical_application_only_commit_without_bundle_is_not_required(self):
+        owner={'current':lambda:(Path('/private'),{'id':'a'*32,'phase':'committed','runtime_requested':False})}
+        with patch.object(Path,'exists',return_value=False):
+            self.assertEqual(m.status(owner)['phase'],'not-required')
+        with patch.object(Path,'exists',return_value=True):
+            with self.assertRaisesRegex(ValueError,'authenticated runtime required'):m.status(owner)
     def test_rollback_state_refused_before_authentication(self):
         o={'current':lambda:(None,{'id':'a'*32,'phase':'restored'})}
         with self.assertRaisesRegex(ValueError,'not eligible'):m.transaction(o,committed=False)

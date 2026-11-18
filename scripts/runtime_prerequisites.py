@@ -406,6 +406,9 @@ def status(owner=None):
     txid=state['id']
     require(re.fullmatch('[0-9a-f]{32}',txid),'invalid transaction identity')
     path=ROOT/txid/'status.json'
+    if (state['phase']=='committed' and not state.get('runtime_requested')
+            and not state.get('runtime') and not (BUNDLE/'plan.json').exists() and not path.exists()):
+        return dict(required=False,phase='not-required',transaction=txid)
     if state['phase'] in ('restored','aborted'):
         # Application rollback cannot undo a Debian apply. Preserve that
         # independent journal truth without requiring the rolled-back code to
