@@ -177,6 +177,28 @@ git pull origin main --ff-only 2>>"$LOG_FILE" || {
 
 ensure_ngit_runtime
 
+# Native Network Settings and Film need these system runtimes on existing
+# installations too. This runs only on the apply path, before replacing code.
+native_runtime_packages=()
+for pkg in python3-gi gir1.2-glib-2.0 ffmpeg; do
+    if [ "$(dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null || true)" != 'install ok installed' ]; then
+        native_runtime_packages+=("$pkg")
+    fi
+done
+if [ "${#native_runtime_packages[@]}" -gt 0 ]; then
+    log "Installing native Network Settings and Film runtime prerequisites..."
+    if ! sudo apt-get update -qq 2>>"$LOG_FILE" ||
+       ! sudo apt-get install -y --no-install-recommends "${native_runtime_packages[@]}" >>"$LOG_FILE" 2>&1; then
+        err "Native runtime prerequisites could not be installed; update stopped before replacing code"
+        exit 1
+    fi
+fi
+if ! /usr/bin/python3 -I -c 'from gi.repository import Gio, GLib; assert Gio.DBusProxy and GLib.MainLoop' 2>>"$LOG_FILE" ||
+   ! /usr/bin/ffmpeg -version >>"$LOG_FILE" 2>&1; then
+    err "Native runtime prerequisites failed validation; update stopped before replacing code"
+    exit 1
+fi
+
 NEW_VERSION=$(git rev-parse --short HEAD)
 log "Now at: $NEW_VERSION"
 

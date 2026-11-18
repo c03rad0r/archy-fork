@@ -355,6 +355,8 @@ DOCKERFILE_HEAD
     tor \
     python3 \
     python3-apt \
+    python3-gi \
+    gir1.2-glib-2.0 \
     curl \
     git \
     tmux \
@@ -405,6 +407,12 @@ DOCKERFILE_HEAD
     acpi-support-base \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
+
+# NetworkSettingsOwner uses system PyGObject for its Gio D-Bus adapter.
+# Film uses the system ffmpeg binary. Verify runtime dependencies in the image
+# before spending time constructing the live installer and final ISO.
+RUN /usr/bin/python3 -I -c 'from gi.repository import Gio, GLib; assert Gio.DBusProxy and GLib.MainLoop' && \
+    /usr/bin/ffmpeg -version >/dev/null
 
 # Uni2-Terminus16 lacks the upper/lower half-block glyphs in the wordmark.
 # Check the actual packaged font, not only successful console-setup execution.
