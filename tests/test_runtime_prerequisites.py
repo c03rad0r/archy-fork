@@ -82,6 +82,26 @@ class Contracts(unittest.TestCase):
         for package_phase,expected in [('applying','reconciliation-required'),('reconciliation-required','reconciliation-required'),('complete','blocked')]:
             with patch.object(Path,'exists',return_value=True),patch.object(m,'read',return_value=json.dumps({'transaction':'a'*32,'phase':package_phase}).encode()):
                 result=m.status(owner);self.assertEqual(result['phase'],expected);self.assertEqual(result['package_phase'],package_phase)
+    def test_historical_snapshot_is_explicit_and_temporally_bound(self):
+        p=plan();p.update(version=3,baseline_policy='additions-only-compatible',qualified_before_sha256=p.pop('before_sha256'),archive_policy=dict(version=1,mode='release-authenticated-debian-snapshot',qualified_at='2026-11-18T18:00:00Z'))
+        m.validate_plan(p)
+        fields={'Date':'Tue, 17 Nov 2026 18:00:00 UTC','Valid-Until':'Tue, 24 Nov 2026 18:00:00 UTC'}
+        # Archived metadata remains proof after expiry; current repository mode
+        # is not used and no weakening applies to older plan versions.
+        m.historical_validity(p,fields,now=m.qualification_time('2027-01-01T00:00:00Z'))
+        for when,changed in [('2026-11-17T00:00:00Z',fields),('2027-01-01T00:00:00Z',dict(fields,**{'Date':'Thu, 19 Nov 2026 00:00:00 UTC'})),('2027-01-01T00:00:00Z',dict(fields,**{'Valid-Until':'Wed, 18 Nov 2026 17:00:00 UTC'}))]:
+            with self.assertRaises(ValueError):m.historical_validity(p,changed,now=m.qualification_time(when))
+        tampered=copy.deepcopy(p);tampered['archive_policy']['mode']='ignore-expiry'
+        with self.assertRaises(ValueError):m.validate_plan(tampered)
+        old=copy.deepcopy(p);old['version']=2
+        with self.assertRaises(ValueError):m.validate_plan(old)
+    def test_snapshot_configuration_requires_matching_authenticated_receipt(self):
+        import tempfile,json
+        p=plan();p.update(version=3,baseline_policy='additions-only-compatible',qualified_before_sha256=p.pop('before_sha256'),archive_policy=dict(version=1,mode='release-authenticated-debian-snapshot',qualified_at='2026-11-18T18:00:00Z'))
+        fake=types.SimpleNamespace(KEYRING='/fixed/keyring')
+        with tempfile.TemporaryDirectory() as d,patch.dict(sys.modules,{'os_update_repository':fake}),patch.object(m,'read',return_value=json.dumps({'plan_sha256':'0'*64,'policy':p['archive_policy'],'verified':True}).encode()),patch.object(m.subprocess,'check_output') as apt:
+            with self.assertRaisesRegex(ValueError,'authentication required'):m.configure(p,Path(d))
+            apt.assert_not_called()
     def test_rollback_state_refused_before_authentication(self):
         o={'current':lambda:(None,{'id':'a'*32,'phase':'restored'})}
         with self.assertRaisesRegex(ValueError,'not eligible'):m.transaction(o,committed=False)

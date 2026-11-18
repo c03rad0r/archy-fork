@@ -3,6 +3,8 @@
 Not a general package updater. The signed application transaction remains
 separate from this irreversible Debian transaction. No failed apply retries.
 """
+import datetime
+import email.utils
 import fcntl
 import hashlib
 import json
@@ -94,11 +96,16 @@ def transaction(owner, required_id=None, committed=True, verify_scripts=True):
 
 
 def validate_plan(plan):
-    require(type(plan.get('version')) is int and plan['version'] in (1,2), 'plan version')
+    require(type(plan.get('version')) is int and plan['version'] in (1,2,3), 'plan version')
     fields={'version','architecture','roots','repositories','packages'}
     fields |= {'before_sha256'} if plan['version']==1 else {'baseline_policy','qualified_before_sha256'}
+    if plan['version']==3:fields.add('archive_policy')
     require(set(plan)==fields, 'plan fields')
-    if plan['version']==2:require(plan['baseline_policy']=='additions-only-compatible','baseline policy')
+    if plan['version']>=2:require(plan['baseline_policy']=='additions-only-compatible','baseline policy')
+    if plan['version']==3:
+        policy=plan['archive_policy']
+        require(set(policy)=={'version','mode','qualified_at'} and type(policy['version']) is int and policy['version']==1 and policy['mode']=='release-authenticated-debian-snapshot','archive policy')
+        qualification_time(policy['qualified_at'])
     require(plan['architecture'] in ('amd64', 'arm64'), 'plan architecture')
     require(plan['roots'] == ROOTS, 'fixed prerequisite roots')
     require(re.fullmatch('[0-9a-f]{64}', plan['before_sha256'] if plan['version']==1 else plan['qualified_before_sha256']), 'baseline digest')
@@ -129,6 +136,28 @@ def validate_plan(plan):
     return plan
 
 
+def qualification_time(value):
+    require(isinstance(value,str) and re.fullmatch('[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z',value),'canonical qualification timestamp')
+    return datetime.datetime.strptime(value,'%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=datetime.timezone.utc)
+
+
+def historical_validity(plan, fields, now=None):
+    qualified=qualification_time(plan['archive_policy']['qualified_at'])
+    now=datetime.datetime.now(datetime.timezone.utc) if now is None else now
+    require(qualified<=now,'future qualification timestamp')
+    def date(field):
+        parsed=email.utils.parsedate_to_datetime(fields[field])
+        require(parsed is not None and parsed.tzinfo is not None,'authenticated metadata date timezone')
+        return parsed
+    require(date('Date')<=qualified,'repository date after qualification')
+    if 'Valid-Until' in fields:
+        require(qualified<=date('Valid-Until'),'repository expired at qualification')
+
+
+def plan_identity(plan):
+    return sha(json.dumps(plan,sort_keys=True,separators=(',',':')).encode())
+
+
 def verify_debian(plan, work):
     from os_update_repository import paragraphs, KEYRING
     metadata={}
@@ -139,8 +168,11 @@ def verify_debian(plan, work):
         require(sha(read(release))==repo['inrelease_sha256'], 'InRelease changed')
         verified=work/(repo['pocket']+'-verified-release')
         protected(Path('/usr/bin/sqv'))
-        command(['/usr/bin/sqv','--keyring',KEYRING,'--output',str(verified),'--cleartext',str(release)])
+        args=['/usr/bin/sqv','--keyring',KEYRING,'--output',str(verified)]
+        if plan['version']==3:args += ['--not-after',plan['archive_policy']['qualified_at']]
+        command(args+['--cleartext',str(release)])
         fields=paragraphs(read(verified))[0]
+        if plan['version']==3:historical_validity(plan,fields)
         require(fields.get('Origin')=='Debian' and fields.get('Codename')==repo['pocket'], 'Debian release identity')
         sums={row.split()[2]:(row.split()[0],int(row.split()[1])) for row in fields['SHA256'].splitlines() if row.strip()}
         for index in repo['indexes']:
@@ -162,6 +194,7 @@ def verify_debian(plan, work):
         require((item.get('SHA256'),item.get('Size'),item.get('Filename'))==(p['sha256'],str(p['size']),p['filename']), 'Packages/archive chain')
         raw=read(BUNDLE/'mirror'/p['pocket']/p['filename'])
         require(len(raw)==p['size'] and sha(raw)==p['sha256'], 'archive hash')
+    atomic(work/'archive-authentication.json',dict(plan_sha256=plan_identity(plan),policy=plan.get('archive_policy'),verified=True))
 
 
 def configure(plan, work, status_file=None):
@@ -177,6 +210,12 @@ def configure(plan, work, status_file=None):
          'APT::Architecture':plan['architecture'],'APT::Sandbox::User':'root','APT::Get::AllowUnauthenticated':'false',
          'Acquire::AllowInsecureRepositories':'false','Acquire::Check-Valid-Until':'true','Acquire::Check-Date':'true',
          'Acquire::Languages':'none','APT::Get::AutomaticRemove':'false','APT::Install-Recommends':'false','APT::Install-Suggests':'false'}
+    if plan['version']==3:
+        proof=json.loads(read(work/'archive-authentication.json'))
+        require(proof==dict(plan_sha256=plan_identity(plan),policy=plan['archive_policy'],verified=True),'historical archive authentication required')
+        # Explicit release snapshot policy, never current repository freshness.
+        # Date, signature and current crypto/keyring checks remain in force.
+        cfg['Acquire::Check-Valid-Until']='false'
     if status_file is not None:cfg['Dir::State::status']=str(status_file)
     (work/'apt.conf').write_text('\n'.join(k+' '+json.dumps(v)+';' for k,v in cfg.items())+'\nDPkg::Options { "--force-confold"; };\n')
     subprocess.check_output(['/usr/bin/apt-get','update'], env=dict(ENV,APT_CONFIG=str(work/'apt.conf')), cwd='/', timeout=120)
@@ -190,7 +229,7 @@ def mark_additions(cache, plan):
     for name,version in wanted.items():
         package=cache[name]
         if package.is_installed:
-            require(plan['version']==2,'existing package upgrade refused: '+name)
+            require(plan['version']>=2,'existing package upgrade refused: '+name)
             if name in ROOTS:
                 require(apt_pkg.version_compare(package.installed.version,version)>=0,'installed root requires upgrade: '+name)
             continue
@@ -206,7 +245,7 @@ def mark_additions(cache, plan):
         require(not p.marked_delete and not p.is_installed, 'solver changed existing package')
         require(wanted.get(p.name.split(':')[0])==p.candidate.version,'addition outside signed closure')
         changes[p.name.split(':')[0]]=p.candidate.version
-    require((plan['version']==2 or changes==wanted) and cache.broken_count==0, 'locked solver differs from authenticated additions')
+    require((plan['version']>=2 or changes==wanted) and cache.broken_count==0, 'locked solver differs from authenticated additions')
     return changes
 
 
