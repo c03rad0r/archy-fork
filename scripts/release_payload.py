@@ -239,6 +239,8 @@ def verify_release_catalog(root, verifier):
          '--signed', str(root / 'releases/app-catalog.json'),
          '--apps-dir', str(root / 'apps')],
         capture_output=True, text=True, timeout=30, check=False,
+        env={'PATH': '/usr/bin:/bin', 'HOME': '/nonexistent', 'LANG': 'C',
+             'PYTHONNOUSERSITE': '1'},
     )
     if gate.returncode:
         raise ValueError('public App Store image trust gate failed:\n' + gate.stdout[:5000] + gate.stderr[:1000])
