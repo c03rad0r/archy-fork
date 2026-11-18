@@ -365,6 +365,20 @@ def status(owner=None):
         if not (BUNDLE/'plan.json').exists():return dict(required=False,phase='not-required')
         return dict(required=True,phase='blocked',error='no authenticated application transaction')
     txid=state['id']
+    require(re.fullmatch('[0-9a-f]{32}',txid),'invalid transaction identity')
+    path=ROOT/txid/'status.json'
+    if state['phase'] in ('restored','aborted'):
+        # Application rollback cannot undo a Debian apply. Preserve that
+        # independent journal truth without requiring the rolled-back code to
+        # match the candidate runtime snapshot.
+        if not (BUNDLE/'plan.json').exists() and not path.exists():
+            return dict(required=False,phase='not-required',transaction=txid,application_phase=state['phase'])
+        prior=json.loads(read(path)) if path.exists() else {}
+        require(not prior or prior.get('transaction')==txid,'prerequisite status identity')
+        package_phase=prior.get('phase','not-started')
+        phase='reconciliation-required' if package_phase in ('applying','reconciliation-required') else 'blocked'
+        return dict(required=True,phase=phase,transaction=txid,application_phase=state['phase'],
+                    package_phase=package_phase,error='application rolled back; retained prerequisite outcome requires review')
     transaction(owner,txid,committed=state['phase']=='committed',verify_scripts=False)
     snapshot=tx/'new-runtime/scripts/runtime-prerequisites/plan.json'
     if not snapshot.exists():

@@ -72,6 +72,16 @@ class Contracts(unittest.TestCase):
             with patch.object(m,'ROOT',root),patch.object(m,'public_owner',return_value={}),patch.object(m,'protected'),patch.object(m,'atomic') as write:
                 with self.assertRaisesRegex(ValueError,'no retry'):m.run('a'*32)
                 write.assert_not_called()
+    def test_rollback_without_bundle_or_package_journal_is_not_required(self):
+        owner={'current':lambda:(Path('/private'),{'id':'a'*32,'phase':'restored'})}
+        with patch.object(Path,'exists',return_value=False):
+            self.assertEqual(m.status(owner)['phase'],'not-required')
+    def test_rollback_preserves_interrupted_and_complete_package_truth(self):
+        import json
+        owner={'current':lambda:(Path('/private'),{'id':'a'*32,'phase':'restored'})}
+        for package_phase,expected in [('applying','reconciliation-required'),('reconciliation-required','reconciliation-required'),('complete','blocked')]:
+            with patch.object(Path,'exists',return_value=True),patch.object(m,'read',return_value=json.dumps({'transaction':'a'*32,'phase':package_phase}).encode()):
+                result=m.status(owner);self.assertEqual(result['phase'],expected);self.assertEqual(result['package_phase'],package_phase)
     def test_rollback_state_refused_before_authentication(self):
         o={'current':lambda:(None,{'id':'a'*32,'phase':'restored'})}
         with self.assertRaisesRegex(ValueError,'not eligible'):m.transaction(o,committed=False)
