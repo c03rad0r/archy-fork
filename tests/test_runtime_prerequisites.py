@@ -1,0 +1,80 @@
+"""Pure owner contract checks; never invokes host apt/systemd or package writes."""
+import copy
+import importlib.util
+from pathlib import Path
+import types
+import sys
+sys.modules.setdefault("apt_pkg",types.SimpleNamespace(version_compare=lambda a,b:(a>b)-(a<b)))
+import unittest
+from unittest.mock import patch
+
+spec=importlib.util.spec_from_file_location('prereq',Path(__file__).parents[1]/'scripts/runtime_prerequisites.py')
+m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
+
+
+def plan():
+    return dict(version=1,architecture='amd64',before_sha256='a'*64,roots=m.ROOTS.copy(),repositories=[dict(pocket='trixie',inrelease_sha256='b'*64,indexes=[dict(path='main/binary-amd64/Packages.xz',sha256='c'*64,size=123)])],packages=[dict(name=n,version='1.0',architecture='amd64',pocket='trixie',filename='pool/main/a/a.deb',sha256='d'*64,size=10) for n in m.ROOTS])
+
+
+class Package:
+    def __init__(self,name,installed=False):
+        self.name=name;self.is_installed=installed;self.versions=[types.SimpleNamespace(version='1.0')];self.candidate=self.versions[0];self.marked_delete=False;self.marked=False;self.installed=types.SimpleNamespace(version='1.0')
+    def mark_install(self,**kwargs):self.marked=True
+
+
+class Cache(dict):
+    broken_count=0
+    def get_changes(self):return [p for p in self.values() if p.marked]
+
+
+class Contracts(unittest.TestCase):
+    def test_valid_exact_plan(self):self.assertEqual(m.validate_plan(plan())['architecture'],'amd64')
+    def test_injection_unknown_roots_duplicates_and_paths_refused(self):
+        mutations=[lambda p:p.update(arbitrary_apt=['install']),lambda p:p['roots'].append('curl'),lambda p:p['packages'].append(p['packages'][0]),lambda p:p['packages'][0].update(filename='pool/../../etc/shadow'),lambda p:p['packages'][0].update(version='1;touch /tmp/x'),lambda p:p['repositories'][0]['indexes'][0].update(path='../../Packages'),lambda p:p.update(version=True)]
+        for mutation in mutations:
+            p=plan();mutation(p)
+            with self.subTest(p=p),self.assertRaises(ValueError):m.validate_plan(p)
+    def test_additions_only(self):
+        c=Cache({n:Package(n) for n in m.ROOTS});m.mark_additions(c,plan())
+        self.assertEqual(len(c.get_changes()),4)
+    def test_existing_package_upgrade_refused(self):
+        c=Cache({n:Package(n) for n in m.ROOTS});c[m.ROOTS[0]].is_installed=True
+        with self.assertRaisesRegex(ValueError,'upgrade refused'):m.mark_additions(c,plan())
+    def test_solver_extra_and_removal_refused(self):
+        for installed,delete in [(False,False),(True,False),(False,True)]:
+            c=Cache({n:Package(n) for n in m.ROOTS});p=Package('foreign',installed);p.marked=True;p.marked_delete=delete;c['foreign']=p
+            with self.assertRaises(ValueError):m.mark_additions(c,plan())
+    def test_interrupted_state_never_activated_again(self):
+        owner=object()
+        with patch.object(m,'public_owner',return_value=owner),patch.object(m,'transaction',return_value=(None,{'id':'a'*32},'')),patch.object(Path,'exists',return_value=True),patch.object(m,'command') as command:
+            m.activate();command.assert_not_called()
+    def test_activation_has_no_timer_enable_or_restart(self):
+        with patch.object(m,'public_owner',return_value=object()),patch.object(m,'transaction',return_value=(None,{'id':'a'*32},'')),patch.object(Path,'exists',side_effect=[True,False]),patch.object(m,'command') as command:
+            m.activate();args=command.call_args[0][0]
+            self.assertIn('--property=Restart=no',args);self.assertIn('--no-block',args)
+            self.assertNotIn('enable',args);self.assertFalse(any('doctor' in x for x in args))
+    def test_compatible_subset_and_unrelated_package(self):
+        p=plan();p.update(version=2,baseline_policy='additions-only-compatible',qualified_before_sha256=p.pop('before_sha256'))
+        c=Cache({n:Package(n) for n in m.ROOTS});c[m.ROOTS[0]].is_installed=True;c['unrelated']=Package('unrelated',True)
+        self.assertEqual(len(m.mark_additions(c,p)),3)
+        c[m.ROOTS[0]].installed.version='0.1'
+        with self.assertRaisesRegex(ValueError,'requires upgrade'):m.mark_additions(c,p)
+    def test_lock_contention_preserves_other_worker_journal(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d,patch.object(m,'ROOT',Path(d)),patch.object(m,'public_owner',return_value={}),patch.object(m,'protected'),patch.object(m.fcntl,'flock',side_effect=BlockingIOError),patch.object(m,'atomic') as write:
+            with self.assertRaises(BlockingIOError):m.run('a'*32)
+            write.assert_not_called()
+    def test_prior_reconciliation_is_not_rewritten(self):
+        import tempfile
+        import json
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);work=root/('a'*32);work.mkdir();status=work/'status.json';status.write_text(json.dumps({'phase':'reconciliation-required'}))
+            with patch.object(m,'ROOT',root),patch.object(m,'public_owner',return_value={}),patch.object(m,'protected'),patch.object(m,'atomic') as write:
+                with self.assertRaisesRegex(ValueError,'no retry'):m.run('a'*32)
+                write.assert_not_called()
+    def test_rollback_state_refused_before_authentication(self):
+        o={'current':lambda:(None,{'id':'a'*32,'phase':'restored'})}
+        with self.assertRaisesRegex(ValueError,'not eligible'):m.transaction(o,committed=False)
+
+
+if __name__=='__main__':unittest.main()

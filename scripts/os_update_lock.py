@@ -45,8 +45,9 @@ class PackageLease:
     Same-process libapt avoids an unsafe unlock/relock gap before apt-get. Never
     use Debug::NoLocking or release frontend to accommodate a subprocess.
     """
-    def __init__(self, config):
+    def __init__(self, config, select=None):
         self.config = config
+        self.select = select
 
     def __enter__(self):
         import apt
@@ -65,7 +66,10 @@ class PackageLease:
         try:
             self.observation = evidence()
             self.cache = apt.Cache()
-            self.cache.upgrade(dist_upgrade=True)
+            if self.select is None:
+                self.cache.upgrade(dist_upgrade=True)
+            else:
+                self.select(self.cache)
             return self
         except BaseException:
             self.__exit__(None, None, None)
