@@ -379,10 +379,32 @@ def run(txid):
     finally:os.close(lock)
 
 
+def require_no_transaction_history():
+    require(not os.path.lexists(PUBLIC/'current'),'public pointer exists without transaction')
+    require(not os.path.lexists(Path('/etc/archipelago/public-update-runtime.json')),'managed runtime marker without transaction')
+    for root in (PUBLIC,ROOT):
+        if root.exists():
+            protected(root)
+            require(not any(p.is_dir() or p.is_symlink() for p in root.iterdir()),'orphan transaction history requires reconciliation')
+
+
+def clean_fresh_prerequisites():
+    """Read-only installed capability check, never unsigned-plan authority."""
+    require_no_transaction_history()
+    for name in ROOTS:
+        actual=command(['/usr/bin/dpkg-query','-W','-f=${db:Status-Abbrev}',name])
+        require(actual=='ii ','fresh prerequisite not installed: '+name)
+    probe()
+    return dict(required=False,phase='not-required',fresh_prerequisites_present=True)
+
+
 def activate():
     if not (BUNDLE/'plan.json').exists():
         return  # No admitted bundle, including unchanged historical payloads.
     owner=public_owner()
+    _,existing=owner['current']()
+    if existing is None:
+        clean_fresh_prerequisites();return
     _,state,_=transaction(owner,committed=False)
     txid=state['id']
     work=ROOT/txid
@@ -401,8 +423,9 @@ def status(owner=None):
     owner=public_owner() if owner is None else owner
     tx,state=owner['current']()
     if not state:
+        require_no_transaction_history()
         if not (BUNDLE/'plan.json').exists():return dict(required=False,phase='not-required')
-        return dict(required=True,phase='blocked',error='no authenticated application transaction')
+        return clean_fresh_prerequisites()
     txid=state['id']
     require(re.fullmatch('[0-9a-f]{32}',txid),'invalid transaction identity')
     path=ROOT/txid/'status.json'

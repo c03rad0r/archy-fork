@@ -45,11 +45,11 @@ class Contracts(unittest.TestCase):
             c=Cache({n:Package(n) for n in m.ROOTS});p=Package('foreign',installed);p.marked=True;p.marked_delete=delete;c['foreign']=p
             with self.assertRaises(ValueError):m.mark_additions(c,plan())
     def test_interrupted_state_never_activated_again(self):
-        owner=object()
+        owner={"current":lambda:(None,{"id":"a"*32,"phase":"committed"})}
         with patch.object(m,'public_owner',return_value=owner),patch.object(m,'transaction',return_value=(None,{'id':'a'*32},'')),patch.object(Path,'exists',return_value=True),patch.object(m,'command') as command:
             m.activate();command.assert_not_called()
     def test_activation_has_no_timer_enable_or_restart(self):
-        with patch.object(m,'public_owner',return_value=object()),patch.object(m,'transaction',return_value=(None,{'id':'a'*32},'')),patch.object(Path,'exists',side_effect=[True,False]),patch.object(m,'command') as command:
+        with patch.object(m,'public_owner',return_value={'current':lambda:(None,{'id':'a'*32,'phase':'committed'})}),patch.object(m,'transaction',return_value=(None,{'id':'a'*32},'')),patch.object(Path,'exists',side_effect=[True,False]),patch.object(m,'command') as command:
             m.activate();args=command.call_args[0][0]
             self.assertIn('--property=Restart=no',args);self.assertIn('--no-block',args)
             self.assertNotIn('enable',args);self.assertFalse(any('doctor' in x for x in args))
@@ -108,6 +108,20 @@ class Contracts(unittest.TestCase):
             self.assertEqual(m.status(owner)['phase'],'not-required')
         with patch.object(Path,'exists',return_value=True):
             with self.assertRaisesRegex(ValueError,'authenticated runtime required'):m.status(owner)
+    def test_clean_fresh_probe_never_uses_plan_or_mutates(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            with patch.object(m,'PUBLIC',Path(d)/'public'),patch.object(m,'ROOT',Path(d)/'prereq'),patch.object(m.os.path,'lexists',return_value=False),patch.object(m,'command',return_value='ii '),patch.object(m,'probe',return_value=True),patch.object(m,'atomic') as write:
+                self.assertTrue(m.clean_fresh_prerequisites()['fresh_prerequisites_present']);write.assert_not_called()
+                with patch.object(m,'command',return_value='un '):
+                    with self.assertRaisesRegex(ValueError,'not installed'):m.clean_fresh_prerequisites()
+    def test_orphan_history_cannot_be_treated_as_fresh(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);(root/('a'*32)).mkdir()
+            with patch.object(m,'PUBLIC',root),patch.object(m,'ROOT',root/'unused'),patch.object(m.os.path,'lexists',return_value=False),patch.object(m,'protected'),patch.object(m,'probe') as probe:
+                with self.assertRaisesRegex(ValueError,'orphan'):m.clean_fresh_prerequisites()
+                probe.assert_not_called()
     def test_rollback_state_refused_before_authentication(self):
         o={'current':lambda:(None,{'id':'a'*32,'phase':'restored'})}
         with self.assertRaisesRegex(ValueError,'not eligible'):m.transaction(o,committed=False)
