@@ -1343,6 +1343,25 @@ fn resolve_catalog_image(resolved_manifest: &mut AppManifest) {
     }
 }
 
+/// The release root can authorize an immutable digest through the signed app
+/// catalog. A real cosign claim always keeps its own verification path.
+async fn pull_authorized_image(
+    runtime: &dyn ContainerRuntimeTrait,
+    image: &str,
+    signature: Option<&str>,
+) -> Result<()> {
+    let pre_ceremony_claim = matches!(
+        archipelago_container::image_verify::classify_signature(signature),
+        archipelago_container::image_verify::SignatureClaim::None
+            | archipelago_container::image_verify::SignatureClaim::Placeholder
+    );
+    if pre_ceremony_claim && super::app_catalog::release_signed_digest_image(image) {
+        runtime.pull_release_catalog_image(image).await
+    } else {
+        runtime.pull_image(image, signature).await
+    }
+}
+
 /// (running app, failed dependency) pairs after a reconcile pass: apps the
 /// pass left up whose declared manifest dependency FAILED to reconcile.
 /// btcpay-server came up "healthy" while archy-btcpay-db/archy-nbxplorer
@@ -3408,10 +3427,13 @@ impl ProdContainerOrchestrator {
                     }
                 };
                 if !exists {
-                    self.runtime
-                        .pull_image(&image, image_signature.as_deref())
-                        .await
-                        .with_context(|| format!("pulling {image}"))?;
+                    pull_authorized_image(
+                        self.runtime.as_ref(),
+                        &image,
+                        image_signature.as_deref(),
+                    )
+                    .await
+                    .with_context(|| format!("pulling {image}"))?;
                 }
             }
             ResolvedSource::Build(mut bcfg) => {
@@ -3979,10 +4001,13 @@ impl ProdContainerOrchestrator {
                     }
                 };
                 if !exists {
-                    self.runtime
-                        .pull_image(&image, image_signature.as_deref())
-                        .await
-                        .with_context(|| format!("pulling {image}"))?;
+                    pull_authorized_image(
+                        self.runtime.as_ref(),
+                        &image,
+                        image_signature.as_deref(),
+                    )
+                    .await
+                    .with_context(|| format!("pulling {image}"))?;
                 }
             }
             ResolvedSource::Build(mut bcfg) => {

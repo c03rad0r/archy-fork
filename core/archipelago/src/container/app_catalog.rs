@@ -297,6 +297,9 @@ pub fn catalog_primary_image(app_id: &str) -> Option<String> {
 /// Find the declaration only in authenticated catalog manifests. Legacy
 /// direct-pull paths must not invent a signing claim for hardcoded images.
 pub async fn require_catalog_image_signature(image: &str) -> anyhow::Result<()> {
+    if release_signed_digest_image(image) {
+        return Ok(());
+    }
     let catalog = load_catalog();
     let claim = catalog.apps.into_values().find_map(|entry| {
         let manifest = selected_manifest(entry)?;
@@ -318,6 +321,49 @@ pub async fn require_catalog_image_signature(image: &str) -> anyhow::Result<()> 
     });
     archipelago_container::image_verify::enforce_signature_claim(image, claim.as_deref(), false)
         .await
+}
+
+/// An immutable image reference authorized by the pinned release root in the
+/// on-node catalog. This is a second image proof for the pre-cosign catalog:
+/// the catalog signature authenticates the digest, and the runtime pulls by
+/// that digest so a mutable tag cannot race the check. A configured mirror may
+/// change the repository only when the immutable digest stays identical.
+/// Missing, modified or self-signed caches load as empty catalogs.
+pub fn release_signed_digest_image(image: &str) -> bool {
+    catalog_authorizes_digest_image(load_catalog(), image)
+}
+
+fn catalog_authorizes_digest_image(catalog: AppCatalog, image: &str) -> bool {
+    if archipelago_container::image_verify::require_immutable_image(image).is_err() {
+        return false;
+    }
+    let requested_digest = image.rsplit_once("@sha256:").unwrap().1;
+    let same_digest = |declared: &str| {
+        declared
+            .rsplit_once("@sha256:")
+            .is_some_and(|(_, digest)| digest == requested_digest)
+    };
+    catalog.apps.into_values().any(|entry| {
+        let catalog_image = entry.image.as_deref().is_some_and(same_digest);
+        let stack_image = entry
+            .images
+            .as_ref()
+            .is_some_and(|images| images.values().any(|value| same_digest(value)));
+        let version_image = entry
+            .versions
+            .iter()
+            .any(|version| version.image.as_deref().is_some_and(same_digest));
+        selected_manifest(entry)
+            .and_then(|manifest| {
+                let container = manifest.pointer("/app/container")?;
+                let declared = container.get("image")?.as_str()?;
+                let claim = container.get("image_signature").and_then(|v| v.as_str());
+                ((same_digest(declared) || catalog_image || stack_image || version_image)
+                    && matches!(claim, None | Some("cosign://...")))
+                .then_some(())
+            })
+            .is_some()
+    })
 }
 
 /// Per-container stack image overrides from the catalog (container_name -> image).
@@ -695,6 +741,58 @@ mod tests {
         value["signature"] = sig.into();
         value["signed_by"] = did.into();
         value
+    }
+
+    #[test]
+    fn release_catalog_digest_proof_requires_matching_anchored_pin() {
+        let digest = "a".repeat(64);
+        let image = format!("registry.example/demo@sha256:{digest}");
+        let mirror = format!("mirror.example/other@sha256:{digest}");
+        let other = format!("registry.example/demo@sha256:{}", "b".repeat(64));
+        let mut candidate = signed_candidate(7);
+        candidate.as_object_mut().unwrap().remove("signature");
+        candidate.as_object_mut().unwrap().remove("signed_by");
+        candidate["apps"]["demo"]["manifest"] = serde_json::json!({
+            "app": {"id": "demo", "container": {"image": image}}
+        });
+        let key = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
+        let (signature, signer) =
+            crate::trust::signed_doc::sign_detached(&key, &candidate).unwrap();
+        candidate["signature"] = signature.into();
+        candidate["signed_by"] = signer.into();
+        let catalog = parse_verified_catalog(&candidate.to_string()).unwrap();
+        assert!(catalog_authorizes_digest_image(catalog.clone(), &image));
+        assert!(catalog_authorizes_digest_image(catalog.clone(), &mirror));
+        assert!(!catalog_authorizes_digest_image(catalog.clone(), &other));
+        assert!(!catalog_authorizes_digest_image(
+            catalog,
+            "registry.example/demo:latest"
+        ));
+        let mut tagged = parse_verified_catalog(&candidate.to_string()).unwrap();
+        tagged
+            .apps
+            .get_mut("demo")
+            .unwrap()
+            .manifest
+            .as_mut()
+            .unwrap()["app"]["container"]["image"] =
+            serde_json::json!("registry.example/demo:latest");
+        assert!(!catalog_authorizes_digest_image(
+            tagged,
+            "registry.example/demo:latest"
+        ));
+        let mut cosign_claim = parse_verified_catalog(&candidate.to_string()).unwrap();
+        cosign_claim
+            .apps
+            .get_mut("demo")
+            .unwrap()
+            .manifest
+            .as_mut()
+            .unwrap()["app"]["container"]["image_signature"] = serde_json::json!("cosign://signed");
+        assert!(!catalog_authorizes_digest_image(cosign_claim, &image));
+        candidate["apps"]["demo"]["manifest"]["app"]["container"]["image"] =
+            serde_json::json!(other);
+        assert!(parse_verified_catalog(&candidate.to_string()).is_err());
     }
 
     async fn catalog_fixture_server(body: String) -> (String, tokio::task::JoinHandle<()>) {

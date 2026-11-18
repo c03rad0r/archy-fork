@@ -257,7 +257,16 @@ impl PodmanClient {
 
     pub async fn pull_image(&self, image: &str, signature: Option<&str>) -> Result<()> {
         crate::image_verify::enforce_signature_claim(image, signature, false).await?;
+        self.pull_verified_image(image).await
+    }
 
+    /// The caller has matched this digest to an anchored catalog entry.
+    pub async fn pull_release_catalog_image(&self, image: &str) -> Result<()> {
+        crate::image_verify::require_immutable_image(image)?;
+        self.pull_verified_image(image).await
+    }
+
+    async fn pull_verified_image(&self, image: &str) -> Result<()> {
         // Stall-aware + retried, mirroring the legacy installer's
         // pull_one_url_with_progress. The old single-attempt hard 600s wall
         // clock killed slow-but-progressing pulls, which every orchestrator

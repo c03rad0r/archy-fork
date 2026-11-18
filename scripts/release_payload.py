@@ -11,6 +11,7 @@ import shutil
 import struct
 import stat
 import subprocess
+import sys
 import tarfile
 from urllib.parse import urlsplit
 from contextlib import contextmanager
@@ -217,6 +218,7 @@ def verify_production(root, backend, version, document, *, iso=False):
         subprocess.run([f'/proc/self/fd/{executable}', 'ceremony', 'verify', f'/proc/self/fd/{doc}'],
                        pass_fds=(executable, doc), check=True, cwd='/',
                        env={'PATH': '/usr/bin:/bin', 'HOME': '/nonexistent', 'LANG': 'C'})
+    verify_release_catalog(root, verifier)
 
 
 def verify_release_catalog(root, verifier):
@@ -231,6 +233,15 @@ def verify_release_catalog(root, verifier):
         subprocess.run([f'/proc/self/fd/{executable}', 'ceremony', 'verify', f'/proc/self/fd/{doc}'],
                        pass_fds=(executable, doc), check=True, cwd='/',
                        env={'PATH': '/usr/bin:/bin', 'HOME': '/nonexistent', 'LANG': 'C'})
+    gate = subprocess.run(
+        [sys.executable, str(root / 'scripts/check-public-app-store-trust.py'),
+         '--public', str(root / 'neode-ui/public/catalog.json'),
+         '--signed', str(root / 'releases/app-catalog.json'),
+         '--apps-dir', str(root / 'apps')],
+        capture_output=True, text=True, timeout=30, check=False,
+    )
+    if gate.returncode:
+        raise ValueError('public App Store image trust gate failed:\n' + gate.stdout[:5000] + gate.stderr[:1000])
 
 
 def digest(data):

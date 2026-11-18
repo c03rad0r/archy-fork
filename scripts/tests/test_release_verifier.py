@@ -185,9 +185,11 @@ class PublicationTests(unittest.TestCase):
                 os.write(verifier, b'alteration')
             self.assertEqual(argv[1:3], ['ceremony', 'verify'])
             self.assertNotIn('LD_PRELOAD', kwargs['env'])
-        with patch.object(p.subprocess, 'run', side_effect=inspect) as execute:
+        with patch.object(p.subprocess, 'run', side_effect=inspect) as execute, \
+                patch.object(p, 'verify_release_catalog') as catalog_gate:
             self.verify()
-            self.assertEqual(sum('pass_fds' in call.kwargs for call in execute.call_args_list), 2)
+            self.assertEqual(sum('pass_fds' in call.kwargs for call in execute.call_args_list), 1)
+            catalog_gate.assert_called_once_with(self.root, self.verifier)
 
     def test_mutable_custody_and_candidate_appointment_refused(self):
         # Real filesystem custody walker, with no mock: even read-only JSON
