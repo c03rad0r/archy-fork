@@ -412,7 +412,8 @@ DOCKERFILE_HEAD
 # Film uses the system ffmpeg binary. Verify runtime dependencies in the image
 # before spending time constructing the live installer and final ISO.
 RUN /usr/bin/python3 -I -c 'from gi.repository import Gio, GLib; assert Gio.DBusProxy and GLib.MainLoop' && \
-    /usr/bin/ffmpeg -version >/dev/null
+    /usr/bin/ffmpeg -version >/dev/null && \
+    /usr/bin/ffprobe -version >/dev/null
 
 # Uni2-Terminus16 lacks the upper/lower half-block glyphs in the wordmark.
 # Check the actual packaged font, not only successful console-setup execution.

@@ -194,7 +194,8 @@ if [ "${#native_runtime_packages[@]}" -gt 0 ]; then
     fi
 fi
 if ! /usr/bin/python3 -I -c 'from gi.repository import Gio, GLib; assert Gio.DBusProxy and GLib.MainLoop' 2>>"$LOG_FILE" ||
-   ! /usr/bin/ffmpeg -version >>"$LOG_FILE" 2>&1; then
+   ! /usr/bin/ffmpeg -version >>"$LOG_FILE" 2>&1 ||
+   ! /usr/bin/ffprobe -version >>"$LOG_FILE" 2>&1; then
     err "Native runtime prerequisites failed validation; update stopped before replacing code"
     exit 1
 fi
