@@ -4,6 +4,8 @@ import io
 import json
 from pathlib import Path
 import types
+import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -28,6 +30,15 @@ class StatusProjection(unittest.TestCase):
         with patch.object(self.ns['os'], 'geteuid', return_value=0), patch.object(self.ns['os'], 'umask'), patch.object(self.ns['sys'], 'argv', ['owner', 'status']), contextlib.redirect_stdout(output):
             self.ns['worker_main']()
         return json.loads(output.getvalue())
+
+    def test_standalone_bundle_embeds_same_trusted_helper(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)/'owner.py'
+            subprocess.run(['python3',str(SCRIPTS/'package-public-update-worker.py'),'--output',str(path)],check=True,capture_output=True)
+            namespace={'__name__':'fixture'}
+            exec(compile(path.read_text(),str(path),'exec'),namespace)
+            self.assertTrue(callable(namespace['_runtime_prerequisites'].status))
+            self.assertEqual(namespace['_runtime_prerequisites'].ROOTS,['python3-gi','gir1.2-glib-2.0','ffmpeg','python3-apt'])
 
     def test_disabled_timer_no_receipt_stays_pending(self):
         result = self.query(dict(required=True, phase='pending', transaction=self.state['id']))

@@ -62,7 +62,7 @@ describe('System Update OS status polling', () => {
     } })
     await flushPromises()
     const text = wrapper.get('[data-testid="runtime-prerequisites"]').text()
-    expect(text).toContain(phase === 'reconciliation-required' ? 'Reconciliation is required' : phase === 'applying' ? 'Installing runtime packages' : phase === 'complete' ? 'Runtime packages completed' : phase)
+    expect(text).toContain(phase === 'reconciliation-required' ? 'installation was interrupted' : phase === 'applying' ? 'Installing required system packages' : phase === 'complete' ? 'Required system packages installed' : phase === 'blocked' ? 'could not be verified' : phase)
     expect(text).toContain('rollback does not undo Debian package changes')
     mocks.connection?.('disconnected')
     await flushPromises()
