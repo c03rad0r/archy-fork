@@ -25,7 +25,7 @@ u = ['runuser', '-u', 'archipelago', '--', 'env', 'XDG_RUNTIME_DIR=/run/user/100
 podman = u + ['podman']
 
 def run(cmd):
-    return subprocess.run(cmd, check=True, capture_output=True, text=True).stdout
+    return subprocess.run(cmd, check=True, capture_output=True, text=True, timeout=60).stdout
 
 def reachable(port):
     try:
@@ -40,8 +40,8 @@ results = []
 for scoped, port in [(False, 18885), (True, 18886)]:
     name = 'archy-recovery-owner-scoped' if scoped else 'archy-recovery-owner-direct'
     unit = name + '-caller'
-    assert subprocess.run(podman + ['container', 'exists', name], capture_output=True).returncode == 1
-    assert subprocess.run(['systemctl', 'is-active', unit], capture_output=True).returncode != 0
+    assert subprocess.run(podman + ['container', 'exists', name], capture_output=True, timeout=10).returncode == 1
+    assert subprocess.run(['systemctl', 'is-active', unit], capture_output=True, timeout=10).returncode != 0
     run(podman + ['create', '--pull=never', '--name', name, '--restart=no',
                   '--publish', f'127.0.0.1:{port}:80', '--entrypoint', 'nginx',
                   a.image, '-g', 'daemon off;'])
@@ -79,8 +79,8 @@ for scoped, port in [(False, 18885), (True, 18886)]:
         results.append(result)
         assert after == scoped, 'helper ownership did not match expected caller lifetime'
     finally:
-        subprocess.run(['systemctl', 'stop', unit], capture_output=True)
+        subprocess.run(['systemctl', 'stop', unit], capture_output=True, timeout=30)
         # Only these newly-created fixture containers; preserve their metadata.
-        subprocess.run(podman + ['stop', '--time', '5', name], capture_output=True)
+        subprocess.run(podman + ['stop', '--time', '5', name], capture_output=True, timeout=30)
 (a.report / 'PASS.json').write_text(json.dumps(dict(status='PASS_ACTUAL_CALLER_STOP_AND_HTTP_HELPER_OWNERSHIP', results=results), indent=2))
 print('PASS actual direct ownership failure and scoped helper survival')
