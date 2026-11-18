@@ -380,6 +380,7 @@ def status(owner=None):
         active=command(['/usr/bin/systemctl','show','archipelago-prerequisites-'+txid+'.service','-p','ActiveState','--value']).strip()
         if active not in ('active','activating'):
             phase='reconciliation-required' if phase=='applying' else 'blocked'
+    if phase=='waiting-for-commit':phase='pending'
     if phase=='complete':
         require(state['phase']=='committed','prerequisites completed for uncommitted application')
         require(result.get('manifest_sha256')==sha(owner['secure_read'](tx/'signed-manifest.json')),'status release binding')
