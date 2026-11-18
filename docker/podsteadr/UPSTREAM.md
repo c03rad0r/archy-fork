@@ -14,7 +14,7 @@ canonical provider script is loaded inside the node iframe, with `data-app-id="p
 `data-no-nip98`; Podsteadr owns its authentication request.
 
 `prepare-source.sh` checks the upstream tree, applies that exact patch, verifies
-result tree `39ae556379784db51e1e2afab30b31a41b85f3c6`, and exports only source
+result tree `870b7dbe856074399ff7054f0be37e751c719078`, and exports only source
 and provenance receipts. The production manifest obtains
 `PODSTEADR_ADMIN_PUBKEYS` from existing `{{NODE_IDENTITY_PUBKEYS}}`. The platform
 refuses missing user identities with the Web5 → Identities setup instruction;
@@ -30,7 +30,9 @@ malformed marker or a missing established key fails closed.
 
 Startup is the only automatic key writer. The post-install hook stages the host
 provider in a dedicated tmpfs, waits for local health, validates the existing
-identity, and atomically publishes the complete provider file. It cannot create
+identity, and atomically publishes the complete provider file. Host-copy 0664
+mode is tightened only on the app-owned UID/GID staged descriptor; world-writable
+or foreign-group-writable input is refused. It cannot create
 an identity or expose a partially copied provider during bootstrap. The image's
 provider hash receipt remains outside writable data. The manifest binds exact
 LAN-IP and mDNS HTTP origins; request Host/forwarded headers never add trust.

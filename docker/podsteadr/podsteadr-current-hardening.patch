@@ -1389,13 +1389,13 @@ index d75c96e..bb63310 100644
    stream: Stream;
 diff --git a/server/src/services/provider-install.test.ts b/server/src/services/provider-install.test.ts
 new file mode 100644
-index 0000000..e3b80cd
+index 0000000..1693d68
 --- /dev/null
 +++ b/server/src/services/provider-install.test.ts
-@@ -0,0 +1,42 @@
+@@ -0,0 +1,55 @@
 +import { afterEach, describe, expect, it } from 'vitest';
 +import { createHash } from 'node:crypto';
-+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, readdirSync, rmSync, statSync, symlinkSync } from 'node:fs';
++import { mkdtempSync, chmodSync, mkdirSync, readFileSync, writeFileSync, readdirSync, rmSync, statSync, symlinkSync } from 'node:fs';
 +import { join } from 'node:path';
 +import { tmpdir } from 'node:os';
 +import { loadServerKey } from './server-key.js';
@@ -1420,6 +1420,19 @@ index 0000000..e3b80cd
 +    expect(statSync(key).ino).toBe(before.ino); expect(readFileSync(key)).toEqual(bytes);
 +    expect(readdirSync(x.data).some(name => name.startsWith('.provider-import-'))).toBe(false);
 +  });
++  it('tightens the owned group-writable podman-copied staging file before publishing', () => {
++    const x = setup(); writeFileSync(x.source, '// canonical', { mode: 0o644 }); chmodSync(x.source, 0o664);
++    installProvider(x.data, x.source, managed);
++    expect(statSync(x.source).mode & 0o777).toBe(0o644);
++    expect(statSync(x.target).mode & 0o777).toBe(0o644);
++    expect(readFileSync(x.target, 'utf8')).toBe('// canonical');
++  });
++  it('refuses world-writable staging without normalizing or replacing the previous provider', () => {
++    const x = setup(); writeFileSync(x.target, '// preserved'); writeFileSync(x.source, '// unsafe'); chmodSync(x.source, 0o666);
++    expect(() => installProvider(x.data, x.source, managed)).toThrow();
++    expect(statSync(x.source).mode & 0o777).toBe(0o666);
++    expect(readFileSync(x.target, 'utf8')).toBe('// preserved');
++  });
 +  it('never creates a server identity to make a provider import succeed', () => {
 +    const x = setup(false); writeFileSync(x.source, '// host', { mode: 0o644 });
 +    expect(() => installProvider(x.data, x.source, managed)).toThrow();
@@ -1437,11 +1450,11 @@ index 0000000..e3b80cd
 +});
 diff --git a/server/src/services/provider-install.ts b/server/src/services/provider-install.ts
 new file mode 100644
-index 0000000..419a7ac
+index 0000000..b5b3edc
 --- /dev/null
 +++ b/server/src/services/provider-install.ts
-@@ -0,0 +1,35 @@
-+import { constants, openSync, closeSync, fstatSync, readSync, writeFileSync, fsyncSync, renameSync, unlinkSync } from 'node:fs';
+@@ -0,0 +1,43 @@
++import { constants, openSync, closeSync, fstatSync, fchmodSync, readSync, writeFileSync, fsyncSync, renameSync, unlinkSync } from 'node:fs';
 +import { randomUUID } from 'node:crypto';
 +import { loadServerKey, type ManagedBootstrap } from './server-key.js';
 +
@@ -1459,7 +1472,15 @@ index 0000000..419a7ac
 +    try {
 +      const info = fstatSync(input);
 +      if (!info.isFile() || info.nlink !== 1 || ![0, process.geteuid!()].includes(info.uid)
-+        || (info.mode & 0o022) || info.size < 1 || info.size > 4 * 1024 * 1024) throw new Error('Unsafe provider input');
++        || (info.mode & 0o002) || info.size < 1 || info.size > 4 * 1024 * 1024) throw new Error('Unsafe provider input');
++      // podman cp preserves the host checkout's 0664 mode. Tighten only our
++      // own UID/GID staged file through the pinned descriptor; never chmod
++      // existing application data or accept a foreign writable group.
++      if (info.mode & 0o020) {
++        if (info.uid !== process.geteuid!() || info.gid !== process.getegid!()) throw new Error('Unsafe provider input');
++        fchmodSync(input, info.mode & 0o755);
++      }
++      if (fstatSync(input).mode & 0o022) throw new Error('Unsafe provider input');
 +      body = Buffer.alloc(info.size + 1);
 +      const length = readSync(input, body, 0, body.length, 0);
 +      if (length !== info.size) throw new Error('Provider changed during import');
