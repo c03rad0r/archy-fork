@@ -1,5 +1,5 @@
 {
-  "version": 2,
+  "version": 3,
   "architecture": "amd64",
   "roots": [
     "python3-gi",
@@ -828,5 +828,10 @@
     }
   ],
   "baseline_policy": "additions-only-compatible",
-  "qualified_before_sha256": "f3512994ec388390b9c5cff072b0385ca52704a154fa1eb06f2ee0805a29522b"
+  "qualified_before_sha256": "f3512994ec388390b9c5cff072b0385ca52704a154fa1eb06f2ee0805a29522b",
+  "archive_policy": {
+    "version": 1,
+    "mode": "release-authenticated-debian-snapshot",
+    "qualified_at": "2026-11-18T18:13:31Z"
+  }
 }

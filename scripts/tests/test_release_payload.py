@@ -1,5 +1,6 @@
 """Disposable artifact tests: exercise byte validation, never privileged runtime."""
 import ast
+import datetime
 import importlib.util
 import io
 import json
@@ -107,6 +108,20 @@ class PayloadTests(unittest.TestCase):
 
     def test_complete_flat_archive(self):
         self.check()
+
+    def test_snapshot_freshness_is_a_build_publication_gate_not_archive_expiry(self):
+        plan = {'version': 3, 'archive_policy': {'version': 1,
+            'mode': 'release-authenticated-debian-snapshot', 'qualified_at': '2026-11-18T12:00:00Z'}}
+        now = datetime.datetime(2026, 11, 18, 13, tzinfo=datetime.timezone.utc)
+        payload.check_snapshot_qualification(plan, now=now, fresh=True)
+        with self.assertRaisesRegex(ValueError, 'recent'):
+            payload.check_snapshot_qualification(plan, now=now - datetime.timedelta(hours=2))
+        with self.assertRaisesRegex(ValueError, 'recent'):
+            payload.check_snapshot_qualification(plan, now=now + datetime.timedelta(days=2), fresh=True)
+        payload.check_snapshot_qualification(plan, now=now + datetime.timedelta(days=60))
+        plan['archive_policy']['mode'] = 'ignore-signatures'
+        with self.assertRaisesRegex(ValueError, 'snapshot policy'):
+            payload.check_snapshot_qualification(plan, now=now)
 
     def prerequisite_bundle(self):
         bundle = self.root / 'bundle'
