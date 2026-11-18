@@ -94,9 +94,22 @@ podsteadr's frontend vendors a copy of Archipelago's `nostr-provider.js` shim
 and references it directly from `index.html` (its Fastify server isn't the
 nginx-served SPA shape the platform auto-patches — see "Nostr Signer Bridge"
 in `docs/app-developer-guide.md`). `apps/podsteadr/manifest.yml` declares a
-`post_install` hook that re-copies the canonical
-`/opt/archipelago/web-ui/nostr-provider.js` over the vendored copy on every
-install/reinstall, so it doesn't go stale across OTA releases.
+`post_install` hook that stages the canonical
+`/opt/archipelago/web-ui/nostr-provider.js` in a dedicated tmpfs and atomically
+publishes it into `/data` after server health and existing-identity checks.
+The writable copy is served ahead of the image's fallback copy on every
+install/reinstall. The hook never creates or replaces a server identity.
+
+Managed first startup allows the dependency's empty `recordings/` directory.
+Other existing application data, an invalid identity marker, or a missing
+established key stops startup without regenerating identity. A durable public-key
+marker is repaired only from a valid existing key. Source tests and disposable
+package tests do not replace actual managed installation acceptance.
+
+The manifest trusts the node's exact LAN-IP and mDNS HTTP origins for login and
+mutations. FIPS/Tor/custom aliases require explicitly configured origins; Host
+and forwarded headers cannot expand that list. HTTPS embedding of a direct HTTP
+app still requires separate browser/device acceptance.
 
 ## Data
 

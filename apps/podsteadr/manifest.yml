@@ -29,6 +29,8 @@ app:
       # an empty identity set with the Web5 → Identities setup instruction.
       - key: PODSTEADR_ADMIN_PUBKEYS
         template: "{{NODE_IDENTITY_PUBKEYS}}"
+      - key: PODSTEADR_TRUSTED_ORIGINS
+        template: "http://{{HOST_IP}}:8095"
       - key: PUBLIC_URL
         template: "http://{{HOST_MDNS}}:8095"
       - key: MEDIAMTX_RTMP_PUBLIC
@@ -82,6 +84,9 @@ app:
         block every external RSS/API consumer without adding real protection.
 
   volumes:
+    - type: tmpfs
+      target: /run/archipelago-provider
+      tmpfs_options: rw,noexec,nosuid,nodev,size=8m,mode=1777
     - type: bind
       source: /var/lib/archipelago/podsteadr
       target: /data
@@ -95,6 +100,7 @@ app:
       options: [ro]
 
   environment:
+    - PODSTEADR_MANAGED_BOOTSTRAP=1
     - NODE_ENV=production
     - PORT=8095
     - DATA_DIR=/data
@@ -110,15 +116,17 @@ app:
   # Bridge" in docs/app-developer-guide.md) — its frontend already
   # self-references /nostr-provider.js from index.html and vendors a copy at
   # build time. That vendored copy goes stale across archy OTA releases and
-  # the root filesystem is read-only, so copy the canonical host script into
-  # /data on every install/reinstall; the server serves it from
+  # the root filesystem is read-only. Stage the host script in dedicated
+  # tmpfs, then publish atomically only after existing identity/health checks.
+  # This cannot make a partial copy look like pre-existing data at bootstrap.
+  # The server serves the completed /data copy from
   # ARCHIPELAGO_PROVIDER_PATH and falls back to the vendored copy.
   hooks:
     post_install:
       - copy_from_host:
           src: "web-ui/nostr-provider.js"
-          dest: /data/nostr-provider.js
-      - exec: ["test", "-s", "/data/nostr-provider.js"]
+          dest: /run/archipelago-provider/nostr-provider.js
+      - exec: ["node", "dist/install-provider.js"]
 
   health_check:
     type: http

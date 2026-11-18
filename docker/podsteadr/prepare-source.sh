@@ -3,7 +3,7 @@ set -euo pipefail
 
 readonly SOURCE_COMMIT=05cb17b67c20ec2ba6b0974f8ba4f3febe06813a
 readonly SOURCE_TREE=804c098fe0fca0db78a3f4a2b0c8b9265640c177
-readonly PATCHED_TREE=c6dd875674aaaa10ec48922d13b62980e54a0985
+readonly PATCHED_TREE=39ae556379784db51e1e2afab30b31a41b85f3c6
 readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly PATCH_FILE="$SCRIPT_DIR/podsteadr-current-hardening.patch"
 

@@ -31,7 +31,8 @@ COPY --from=server /build/server/dist ./dist
 COPY --from=frontend /build/frontend/dist ./public
 COPY .archipelago-nostr-provider.js ./public/nostr-provider.js
 COPY .archipelago-source-commit .archipelago-source-tree .archipelago-patched-tree .archipelago-provider-sha256 ./
-RUN mkdir -p /data && chown 1000:1000 /data
+RUN chmod 0644 .archipelago-source-commit .archipelago-source-tree .archipelago-patched-tree .archipelago-provider-sha256 && \
+    mkdir -p /data /run/archipelago-provider && chown 1000:1000 /data
 USER 1000:1000
 ENV NODE_ENV=production PORT=8095 DATA_DIR=/data STATIC_DIR=/app/public
 EXPOSE 8095

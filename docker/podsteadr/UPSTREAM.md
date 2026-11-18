@@ -14,12 +14,27 @@ canonical provider script is loaded inside the node iframe, with `data-app-id="p
 `data-no-nip98`; Podsteadr owns its authentication request.
 
 `prepare-source.sh` checks the upstream tree, applies that exact patch, verifies
-result tree `c6dd875674aaaa10ec48922d13b62980e54a0985`, and exports only source
+result tree `39ae556379784db51e1e2afab30b31a41b85f3c6`, and exports only source
 and provenance receipts. The production manifest obtains
 `PODSTEADR_ADMIN_PUBKEYS` from existing `{{NODE_IDENTITY_PUBKEYS}}`. The platform
 refuses missing user identities with the Web5 → Identities setup instruction;
 no installer-generated identity or unauthenticated first-login default is used.
 Existing administrators and persistent server-key bytes remain unchanged.
+
+Managed first-install bootstrap explicitly permits only an empty dependency-created
+`recordings/` directory and, if present, a provider file matching the root-owned
+image receipt. Other pre-existing data still refuses identity generation. A
+private, fsynced `config/identity-established.json` records the established public
+key. A valid key repairs a missing marker without changing the key; any existing
+malformed marker or a missing established key fails closed.
+
+Startup is the only automatic key writer. The post-install hook stages the host
+provider in a dedicated tmpfs, waits for local health, validates the existing
+identity, and atomically publishes the complete provider file. It cannot create
+an identity or expose a partially copied provider during bootstrap. The image's
+provider hash receipt remains outside writable data. The manifest binds exact
+LAN-IP and mDNS HTTP origins; request Host/forwarded headers never add trust.
+Remote aliases require explicit trusted-origin configuration and separate UAT.
 
 Current-source build, install/restart and signature/catalog qualification must
 be recorded separately. The historical fixture results below are retained as

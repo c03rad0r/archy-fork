@@ -276,10 +276,10 @@ index 700ae4e..e9921a3 100644
      });
      expect(res.statusCode).toBe(403);
 diff --git a/server/src/app.ts b/server/src/app.ts
-index 724ffa8..165079c 100644
+index 724ffa8..1f6efb6 100644
 --- a/server/src/app.ts
 +++ b/server/src/app.ts
-@@ -3,6 +3,7 @@ import cookie from '@fastify/cookie';
+@@ -3,12 +3,13 @@ import cookie from '@fastify/cookie';
  import cors from '@fastify/cors';
  import fastifyStatic from '@fastify/static';
  import { existsSync } from 'node:fs';
@@ -287,13 +287,20 @@ index 724ffa8..165079c 100644
  import { join } from 'node:path';
  import type { Config } from './config.js';
  import { openDatabase, type DB } from './db/database.js';
+ import nostrAuth from './plugins/nostr-auth.js';
+ import { SettingsService } from './services/settings.js';
+-import { NostrPublisher, loadServerKey } from './services/nostr.js';
++import { NostrPublisher, loadServerKey, managedBootstrapFromImage } from './services/nostr.js';
+ import { MediamtxClient } from './services/mediamtx.js';
+ import { CashuClientPool } from './services/cashu.js';
+ import { MediaOptimizer } from './services/optimize.js';
 @@ -45,9 +46,11 @@ export interface BuildAppOptions {
  
  export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> {
    const { config } = opts;
 +  // Establish/preserve identity before opening or migrating application state.
 +  // Missing keys beside existing data must not become a silent identity reset.
-+  const serverKey = loadServerKey(config.DATA_DIR);
++  const serverKey = loadServerKey(config.DATA_DIR, config.PODSTEADR_MANAGED_BOOTSTRAP ? managedBootstrapFromImage() : undefined);
    const db = openDatabase(opts.dbPath ?? join(config.DATA_DIR, 'podsteadr.sqlite3'));
    const settings = new SettingsService(db, config);
 -  const serverKey = loadServerKey(config.DATA_DIR);
@@ -624,7 +631,7 @@ index 0000000..8fff033
 +  });
 +});
 diff --git a/server/src/config.ts b/server/src/config.ts
-index 32b5160..9215946 100644
+index 32b5160..bea9667 100644
 --- a/server/src/config.ts
 +++ b/server/src/config.ts
 @@ -1,11 +1,55 @@
@@ -683,13 +690,14 @@ index 32b5160..9215946 100644
    PUBLIC_URL: z.string().url().default('http://localhost:8095'),
    MEDIAMTX_API_URL: z.string().url().default('http://mediamtx:9997'),
    MEDIAMTX_RTMP_PUBLIC: z.string().default('rtmp://localhost:1935'),
-@@ -27,14 +71,24 @@ const envSchema = z.object({
+@@ -27,14 +71,25 @@ const envSchema = z.object({
    NIP98_MAX_SKEW_SECS: z.coerce.number().default(60),
    SESSION_TTL_DAYS: z.coerce.number().default(30),
    MEDIAMTX_POLL_INTERVAL_MS: z.coerce.number().default(3000),
 +  // Archipelago renders this from {{NODE_IDENTITY_PUBKEYS}}. There is no
 +  // default: an unbound installation must not fall back to first-login admin.
 +  PODSTEADR_ADMIN_PUBKEYS: nostrPubkeys,
++  PODSTEADR_MANAGED_BOOTSTRAP: z.enum(['0', '1']).default('0').transform(value => value === '1'),
 +  // Optional additional browser/NIP-98 origins. Forwarded headers never extend
 +  // this allow-list; every non-PUBLIC_URL origin must be configured explicitly.
 +  PODSTEADR_TRUSTED_ORIGINS: trustedOrigins,
@@ -739,6 +747,35 @@ index 6a18126..1de0e9b 100644
  try {
    await app.listen({ port: config.PORT, host: config.HOST });
  } catch (err) {
+diff --git a/server/src/install-provider.ts b/server/src/install-provider.ts
+new file mode 100644
+index 0000000..79b06bf
+--- /dev/null
++++ b/server/src/install-provider.ts
+@@ -0,0 +1,23 @@
++import { setTimeout } from 'node:timers/promises';
++import { managedBootstrapFromImage } from './services/server-key.js';
++import { installProvider } from './services/provider-install.js';
++
++try {
++  const managed = managedBootstrapFromImage();
++  const dataDir = process.env.DATA_DIR ?? '/data';
++  const deadline = Date.now() + 30000;
++  let ready = false;
++  while (Date.now() < deadline) {
++    try {
++      const response = await fetch('http://127.0.0.1:8095/api/health', { signal: AbortSignal.timeout(1000) });
++      if (response.ok) { ready = true; break; }
++    } catch { /* bounded readiness wait; no key creation or provider publication */ }
++    await setTimeout(250);
++  }
++  if (!ready) throw new Error('Server not ready');
++  installProvider(dataDir, '/run/archipelago-provider/nostr-provider.js', managed);
++  process.stdout.write('Canonical provider installed atomically after server identity readiness\n');
++} catch {
++  process.stderr.write('Provider import refused; existing identity and provider preserved\n');
++  process.exitCode = 1;
++}
 diff --git a/server/src/plugins/nostr-auth.ts b/server/src/plugins/nostr-auth.ts
 index b711ae6..0d99bfe 100644
 --- a/server/src/plugins/nostr-auth.ts
@@ -889,20 +926,21 @@ index 0000000..6a729a9
 +});
 diff --git a/server/src/provision-server-key.ts b/server/src/provision-server-key.ts
 new file mode 100644
-index 0000000..e65813c
+index 0000000..45723a3
 --- /dev/null
 +++ b/server/src/provision-server-key.ts
-@@ -0,0 +1,15 @@
+@@ -0,0 +1,16 @@
 +// Explicit key-only bootstrap for a reviewed installer/fixture. No server,
 +// database, relay, financial service or network configuration is loaded here.
 +import { getPublicKey } from 'nostr-tools/pure';
-+import { loadServerKey } from './services/server-key.js';
++import { loadServerKey, managedBootstrapFromImage } from './services/server-key.js';
 +
 +try {
-+  if (process.argv.length !== 3 || !process.argv[2].startsWith('/')) {
++  if (![3, 4].includes(process.argv.length) || !process.argv[2].startsWith('/')
++    || (process.argv.length === 4 && process.argv[3] !== '--managed-bootstrap')) {
 +    throw new Error('An absolute existing data directory is required');
 +  }
-+  const publicKey = getPublicKey(loadServerKey(process.argv[2]));
++  const publicKey = getPublicKey(loadServerKey(process.argv[2], process.argv[3] ? managedBootstrapFromImage() : undefined));
 +  process.stdout.write(JSON.stringify({ version: 1, publicKey }) + '\n');
 +} catch {
 +  process.stderr.write('Server identity provisioning refused; preserve existing data and inspect configuration\n');
@@ -1318,7 +1356,7 @@ index bdfb2a0..e30f24e 100644
    BLOSSOM_URL_DEFAULT: 'https://pods.example.com/blossom',
    BLOSSOM_URL_ALIASES: 'http://203.0.113.7:8098, https://old-blossom.example.com/',
 diff --git a/server/src/services/nostr.ts b/server/src/services/nostr.ts
-index d75c96e..cd1d6e3 100644
+index d75c96e..bb63310 100644
 --- a/server/src/services/nostr.ts
 +++ b/server/src/services/nostr.ts
 @@ -1,25 +1,11 @@
@@ -1345,16 +1383,106 @@ index d75c96e..cd1d6e3 100644
 -  writeFileSync(file, bytesToHex(key), { mode: 0o600 });
 -  return key;
 -}
-+export { loadServerKey } from './server-key.js';
++export { loadServerKey, managedBootstrapFromImage } from './server-key.js';
  
  export interface LiveEventInput {
    stream: Stream;
+diff --git a/server/src/services/provider-install.test.ts b/server/src/services/provider-install.test.ts
+new file mode 100644
+index 0000000..e3b80cd
+--- /dev/null
++++ b/server/src/services/provider-install.test.ts
+@@ -0,0 +1,42 @@
++import { afterEach, describe, expect, it } from 'vitest';
++import { createHash } from 'node:crypto';
++import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, readdirSync, rmSync, statSync, symlinkSync } from 'node:fs';
++import { join } from 'node:path';
++import { tmpdir } from 'node:os';
++import { loadServerKey } from './server-key.js';
++import { installProvider } from './provider-install.js';
++const roots: string[] = [];
++const managed = { providerSha256: createHash('sha256').update('// image').digest('hex') };
++function setup(established = true) {
++  const root = mkdtempSync(join(tmpdir(), 'provider-install-')); roots.push(root);
++  const data = join(root, 'data'); mkdirSync(data, { mode: 0o700 });
++  if (established) loadServerKey(data, managed);
++  return { root, data, source: join(root, 'host-provider.js'), target: join(data, 'nostr-provider.js') };
++}
++afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
++describe('atomic host-provider import', () => {
++  it('publishes complete host bytes after identity establishment without replacing the key', () => {
++    const x = setup(); const key = join(x.data, 'config', 'server-nostr-key');
++    const before = statSync(key); const bytes = readFileSync(key);
++    writeFileSync(x.target, '// previous', { mode: 0o644 });
++    writeFileSync(x.source, '// current canonical host provider', { mode: 0o644 });
++    installProvider(x.data, x.source, managed);
++    expect(readFileSync(x.target, 'utf8')).toBe('// current canonical host provider');
++    expect(statSync(key).ino).toBe(before.ino); expect(readFileSync(key)).toEqual(bytes);
++    expect(readdirSync(x.data).some(name => name.startsWith('.provider-import-'))).toBe(false);
++  });
++  it('never creates a server identity to make a provider import succeed', () => {
++    const x = setup(false); writeFileSync(x.source, '// host', { mode: 0o644 });
++    expect(() => installProvider(x.data, x.source, managed)).toThrow();
++    expect(() => statSync(join(x.data, 'config', 'server-nostr-key'))).toThrow();
++    expect(() => statSync(x.target)).toThrow();
++  });
++  it.each(['empty', 'symlink', 'oversize'])('preserves the old provider when staged input is invalid (%s)', kind => {
++    const x = setup(); writeFileSync(x.target, '// preserved', { mode: 0o644 });
++    if (kind === 'symlink') symlinkSync(x.target, x.source);
++    else writeFileSync(x.source, kind === 'empty' ? '' : Buffer.alloc(4 * 1024 * 1024 + 1), { mode: 0o644 });
++    expect(() => installProvider(x.data, x.source, managed)).toThrow();
++    expect(readFileSync(x.target, 'utf8')).toBe('// preserved');
++    expect(readdirSync(x.data).some(name => name.startsWith('.provider-import-'))).toBe(false);
++  });
++});
+diff --git a/server/src/services/provider-install.ts b/server/src/services/provider-install.ts
+new file mode 100644
+index 0000000..419a7ac
+--- /dev/null
++++ b/server/src/services/provider-install.ts
+@@ -0,0 +1,35 @@
++import { constants, openSync, closeSync, fstatSync, readSync, writeFileSync, fsyncSync, renameSync, unlinkSync } from 'node:fs';
++import { randomUUID } from 'node:crypto';
++import { loadServerKey, type ManagedBootstrap } from './server-key.js';
++
++// The host copies to a dedicated tmpfs first. Never expose a partially copied script in /data
++// while PID1 is deciding whether this is a fresh installation.
++export function installProvider(dataDir: string, source: string, managed: ManagedBootstrap): void {
++  loadServerKey(dataDir, managed, true); // existing identity only; never generate here
++  const root = openSync(dataDir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
++  let temporary: string | undefined;
++  try {
++    const directory = fstatSync(root);
++    if (directory.uid !== process.geteuid!() || (directory.mode & 0o022)) throw new Error('Unsafe provider destination');
++    const input = openSync(source, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
++    let body: Buffer;
++    try {
++      const info = fstatSync(input);
++      if (!info.isFile() || info.nlink !== 1 || ![0, process.geteuid!()].includes(info.uid)
++        || (info.mode & 0o022) || info.size < 1 || info.size > 4 * 1024 * 1024) throw new Error('Unsafe provider input');
++      body = Buffer.alloc(info.size + 1);
++      const length = readSync(input, body, 0, body.length, 0);
++      if (length !== info.size) throw new Error('Provider changed during import');
++      body = body.subarray(0, length);
++    } finally { closeSync(input); }
++    temporary = `/proc/self/fd/${root}/.provider-import-${randomUUID()}`;
++    const output = openSync(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o644);
++    try { writeFileSync(output, body); fsyncSync(output); } finally { closeSync(output); }
++    renameSync(temporary, `/proc/self/fd/${root}/nostr-provider.js`);
++    temporary = undefined;
++    fsyncSync(root);
++  } finally {
++    if (temporary !== undefined) unlinkSync(temporary);
++    closeSync(root);
++  }
++}
 diff --git a/server/src/services/server-key.test.ts b/server/src/services/server-key.test.ts
 new file mode 100644
-index 0000000..630ad74
+index 0000000..343ab0e
 --- /dev/null
 +++ b/server/src/services/server-key.test.ts
-@@ -0,0 +1,119 @@
+@@ -0,0 +1,188 @@
++import { createHash } from 'node:crypto';
 +import { afterEach, describe, expect, it } from 'vitest';
 +import { mkdtempSync, rmSync, mkdirSync, readFileSync, writeFileSync, statSync, lstatSync, symlinkSync, linkSync, chmodSync, readdirSync } from 'node:fs';
 +import { tmpdir } from 'node:os';
@@ -1474,25 +1602,128 @@ index 0000000..630ad74
 +    expect(readdirSync(join(dir, 'config'))).toEqual(['server-nostr-key']);
 +  }, 15000);
 +});
++
++
++describe('managed first-install layout', () => {
++  const provider = '// canonical image provider';
++  const managed = { providerSha256: createHash('sha256').update(provider).digest('hex') };
++  const marker = (dir: string) => join(dir, 'config', 'identity-established.json');
++
++  it('requires explicit managed admission for an empty dependency recordings directory', () => {
++    const dir = root(); mkdirSync(join(dir, 'recordings'), { mode: 0o755 });
++    expect(() => loadServerKey(dir)).toThrow('Server identity unavailable');
++    const before = statSync(join(dir, 'recordings'));
++    const key = loadServerKey(dir, managed);
++    expect(JSON.parse(readFileSync(marker(dir), 'utf8'))).toEqual({ version: 1, publicKey: getPublicKey(key) });
++    expect(statSync(marker(dir)).mode & 0o777).toBe(0o600);
++    expect(statSync(join(dir, 'recordings')).ino).toBe(before.ino);
++  });
++
++  it('admits only the exact image provider alongside the empty managed recordings directory', () => {
++    const dir = root(); mkdirSync(join(dir, 'recordings'));
++    writeFileSync(join(dir, 'nostr-provider.js'), provider, { mode: 0o644 });
++    const key = loadServerKey(dir, managed);
++    expect(getPublicKey(loadServerKey(dir, managed))).toBe(getPublicKey(key));
++    expect(readFileSync(join(dir, 'nostr-provider.js'), 'utf8')).toBe(provider);
++  });
++
++  it.each(['recordings/previous.mp4', 'nostr-provider.js', 'operator-file'])('refuses actual or unrecognized existing data (%s)', name => {
++    const dir = root(); mkdirSync(join(dir, 'recordings'));
++    const file = join(dir, name); writeFileSync(file, 'existing bytes', { mode: 0o644 });
++    expect(() => loadServerKey(dir, managed)).toThrow('Server identity unavailable');
++    expect(readFileSync(file, 'utf8')).toBe('existing bytes');
++    expect(() => statSync(keyFile(dir))).toThrow();
++  });
++
++  it.each(['recordings', 'nostr-provider.js'])('refuses managed-name symlinks (%s)', name => {
++    const dir = root(); const target = root();
++    symlinkSync(target, join(dir, name));
++    expect(() => loadServerKey(dir, managed)).toThrow('Server identity unavailable');
++    expect(readdirSync(target)).toEqual([]);
++    expect(lstatSync(join(dir, name)).isSymbolicLink()).toBe(true);
++  });
++
++  it('repairs only a missing marker beside a valid key and refuses later key loss', () => {
++    const dir = root(); mkdirSync(join(dir, 'recordings'));
++    loadServerKey(dir, managed);
++    const before = statSync(keyFile(dir)); const bytes = readFileSync(keyFile(dir));
++    rmSync(marker(dir)); // interrupted marker publication; established key still present
++    loadServerKey(dir, managed);
++    expect(statSync(keyFile(dir)).ino).toBe(before.ino);
++    expect(readFileSync(keyFile(dir))).toEqual(bytes);
++    const receipt = readFileSync(marker(dir));
++    rmSync(keyFile(dir));
++    expect(() => loadServerKey(dir, managed)).toThrow('Server identity unavailable');
++    expect(() => statSync(keyFile(dir))).toThrow();
++    expect(readFileSync(marker(dir))).toEqual(receipt);
++  });
++
++  it('refuses malformed or symlink markers without changing an existing key', () => {
++    const dir = root(); loadServerKey(dir, managed); const key = readFileSync(keyFile(dir));
++    writeFileSync(marker(dir), '{}');
++    expect(() => loadServerKey(dir, managed)).toThrow('Server identity unavailable');
++    expect(readFileSync(marker(dir), 'utf8')).toBe('{}');
++    rmSync(marker(dir)); const target = join(root(), 'sentinel'); writeFileSync(target, 'preserved');
++    symlinkSync(target, marker(dir));
++    expect(() => loadServerKey(dir, managed)).toThrow('Server identity unavailable');
++    expect(readFileSync(keyFile(dir))).toEqual(key);
++    expect(readFileSync(target, 'utf8')).toBe('preserved');
++  });
++});
 diff --git a/server/src/services/server-key.ts b/server/src/services/server-key.ts
 new file mode 100644
-index 0000000..01f43cb
+index 0000000..36c6ce2
 --- /dev/null
 +++ b/server/src/services/server-key.ts
-@@ -0,0 +1,73 @@
+@@ -0,0 +1,138 @@
 +import { constants, openSync, closeSync, fstatSync, mkdirSync, readdirSync, readSync, writeFileSync, fsyncSync, linkSync, unlinkSync } from 'node:fs';
-+import { randomUUID } from 'node:crypto';
++import { createHash, randomUUID } from 'node:crypto';
 +import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
 +import { bytesToHex, hexToBytes } from 'nostr-tools/utils';
 +
 +const failure = () => new Error('Server identity unavailable: preserve existing data and inspect provisioning');
 +const codeIs = (error: unknown, code: string) => (error as NodeJS.ErrnoException)?.code === code;
 +
++export interface ManagedBootstrap { providerSha256: string }
++
++// This receipt is copied into the read-only image, outside the /data bind.
++export function managedBootstrapFromImage(): ManagedBootstrap {
++  const file = new URL('../../.archipelago-provider-sha256', import.meta.url);
++  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
++  try {
++    const info = fstatSync(fd);
++    if (!info.isFile() || info.uid !== 0 || (info.mode & 0o022) || info.size > 65) throw failure();
++    const data = Buffer.alloc(66);
++    const length = readSync(fd, data, 0, data.length, 0);
++    const providerSha256 = data.subarray(0, length).toString('ascii').trim();
++    if (!/^[a-f0-9]{64}$/.test(providerSha256)) throw failure();
++    return { providerSha256 };
++  } finally { closeSync(fd); }
++}
++
++function onlyManagedFirstInstallEntries(root: number, managed?: ManagedBootstrap): boolean {
++  return readdirSync(`/proc/self/fd/${root}`).every(name => {
++    if (name === 'config') return true;
++    if (!managed || !['recordings', 'nostr-provider.js'].includes(name)) return false;
++    const fd = openSync(`/proc/self/fd/${root}/${name}`, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
++      | (name === 'recordings' ? constants.O_DIRECTORY : 0));
++    try {
++      const info = fstatSync(fd);
++      if (![0, process.geteuid!()].includes(info.uid) || (info.mode & 0o022)) return false;
++      if (name === 'recordings') return readdirSync(`/proc/self/fd/${fd}`).length === 0;
++      if (!info.isFile() || info.nlink !== 1 || info.size < 1 || info.size > 4 * 1024 * 1024) return false;
++      const data = Buffer.alloc(info.size + 1);
++      const length = readSync(fd, data, 0, data.length, 0);
++      return length === info.size && createHash('sha256').update(data.subarray(0, length)).digest('hex') === managed.providerSha256;
++    } finally { closeSync(fd); }
++  });
++}
++
 +/** Linux container contract: pin directory descriptors, never follow key/config
 + * symlinks, never overwrite an identity. A separate bootstrap can call this before
 + * dependent services start; it must expose only getPublicKey(result).
 + */
-+export function loadServerKey(dataDir: string): Uint8Array {
++export function loadServerKey(dataDir: string, managed?: ManagedBootstrap, requireExisting = false): Uint8Array {
 +  let root: number | undefined;
 +  let directory: number | undefined;
 +  try {
@@ -1523,16 +1754,46 @@ index 0000000..01f43cb
 +        return key;
 +      } finally { closeSync(fd); }
 +    };
-+    try { return read(); }
-+    catch (error) { if (!codeIs(error, 'ENOENT')) throw error; }
++    const established = (key: Uint8Array) => {
++      if (!managed) return key;
++      const marker = `${base}/identity-established.json`;
++      const expected = JSON.stringify({ version: 1, publicKey: getPublicKey(key) });
++      const verify = () => {
++        const fd = openSync(marker, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
++        try {
++          const info = fstatSync(fd);
++          if (!info.isFile() || info.nlink !== 1 || info.uid !== process.geteuid!()
++            || (info.mode & 0o777) !== 0o600 || info.size !== Buffer.byteLength(expected)) throw failure();
++          const data = Buffer.alloc(info.size + 1);
++          const length = readSync(fd, data, 0, data.length, 0);
++          if (data.subarray(0, length).toString('utf8') !== expected) throw failure();
++        } finally { closeSync(fd); }
++      };
++      try { verify(); return key; }
++      catch (error) { if (!codeIs(error, 'ENOENT')) throw error; }
++      // Repair only a missing marker beside a validated existing key. Never
++      // overwrite any existing marker or infer permission to replace a key.
++      const temporary = `${base}/.identity-marker-${randomUUID()}`;
++      const fd = openSync(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
++      try {
++        try { writeFileSync(fd, expected); fsyncSync(fd); } finally { closeSync(fd); }
++        try { linkSync(temporary, marker); }
++        catch (error) { if (!codeIs(error, 'EEXIST')) throw error; }
++      } finally { unlinkSync(temporary); }
++      fsyncSync(directory!);
++      verify();
++      return key;
++    };
++    try { return established(read()); }
++    catch (error) { if (requireExisting || !codeIs(error, 'ENOENT')) throw error; }
 +
 +    // Missing identity in an existing installation is loss, not first boot.
 +    // Concurrent fresh creators may have only their unpublished temporary files.
-+    if (readdirSync(`/proc/self/fd/${root}`).some(name => name !== 'config')
++    if (!onlyManagedFirstInstallEntries(root, managed)
 +      || readdirSync(base).some(name => !/^\.server-key-[0-9a-f-]{36}$/.test(name))) {
 +      // Another creator may have published since our initial read. Reload it,
 +      // but never generate a replacement for a missing established identity.
-+      return read();
++      return established(read());
 +    }
 +
 +    // Publish a fully written/fsynced inode using no-clobber hard-link creation.
@@ -1546,7 +1807,7 @@ index 0000000..01f43cb
 +      catch (error) { if (!codeIs(error, 'EEXIST')) throw error; }
 +    } finally { unlinkSync(temporary); }
 +    fsyncSync(directory);
-+    return read();
++    return established(read());
 +  } catch { throw failure(); }
 +  finally {
 +    if (directory !== undefined) closeSync(directory);
