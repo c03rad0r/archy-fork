@@ -30,9 +30,12 @@ trap 'exit 143' TERM
 podman volume create "$volume" > "$report/volume.txt"
 # Reproduce MediaMTX dependency ordering: empty recordings owned by root in the
 # shared data parent, then map the parent to the application's container UID.
+# Start with an empty host-like directory. Podman initializes named-volume
+# ownership from the image user; explicitly establish dependency ownership first.
 podman run --rm "${common[@]}" --user 0:0 --cap-add CHOWN \
- --volume "$volume:/data" --entrypoint node "$image" --input-type=module -e '
+ --volume "$volume:/data:nocopy" --entrypoint node "$image" --input-type=module -e '
  import fs from "node:fs";
+ fs.chownSync("/data",0,0);
  fs.mkdirSync("/data/recordings",{mode:0o755});
  fs.chmodSync("/data",0o755); fs.chownSync("/data",1000,1000);
 '
