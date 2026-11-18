@@ -12,7 +12,7 @@ app:
   container_name: podsteadr-mediamtx
 
   container:
-    image: docker.io/bluenviron/mediamtx:1.20.0
+    image: docker.io/bluenviron/mediamtx@sha256:86e63af28616d5e5a18540d7b031b6510bd4cbf1a3c7d224f9e2976f02aefbfb
     pull_policy: if-not-present
     network: podsteadr-net
     network_aliases: [mediamtx]

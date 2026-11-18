@@ -25,6 +25,10 @@ app:
     network: podsteadr-net
     network_aliases: [podsteadr-app]
     derived_env:
+      # Bind administration to existing user identities; the resolver refuses
+      # an empty identity set with the Web5 → Identities setup instruction.
+      - key: PODSTEADR_ADMIN_PUBKEYS
+        template: "{{NODE_IDENTITY_PUBKEYS}}"
       - key: PUBLIC_URL
         template: "http://{{HOST_MDNS}}:8095"
       - key: MEDIAMTX_RTMP_PUBLIC

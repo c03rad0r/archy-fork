@@ -15,9 +15,13 @@ COPY server/ ./
 RUN npm run build && npm prune --omit=dev --no-audit --no-fund
 
 FROM docker.io/library/node@sha256:db9a3a15e8e8e2adbaf1e1c3d93dfb04c2e294bdd027490addb2391b8e61cc6a
-# OS package versions are recorded in the candidate; reproducible repository
-# snapshot/provenance is still a release gate, not implied by the base pin.
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
+# The pinned base and dated Debian snapshot bind runtime OS package inputs.
+RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/debian.sources && \
+    printf '%s\n' \
+      'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/20261109T224401Z bookworm main' \
+      'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian-security/20261109T173309Z bookworm-security main' \
+      > /etc/apt/sources.list.d/archipelago-snapshot.list && \
+    apt-get update && apt-get install -y --no-install-recommends ffmpeg \
     && dpkg-query -W > /usr/local/share/podsteadr-package-versions.txt \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app

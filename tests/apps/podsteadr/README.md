@@ -1,11 +1,14 @@
 # Podsteadr disposable package qualification
 
+Historical media/lifecycle results below are retained evidence. A changed
+source/image must repeat its applicable installed acceptance before promotion.
+
 Build only from the exact inspected adapter using
 `bash docker/podsteadr/build-local-candidate.sh SOURCE_GIT NEW_WORK_DIR`.
 This produces a **local unqualified** image. It neither activates a catalog
-entry nor proves canonical source acceptance. Base image and npm lockfiles are
-pinned; the runtime records installed OS package versions, but a reproducible
-OS repository snapshot and independent provenance review remain required.
+entry nor proves canonical source acceptance. Base images, npm lockfiles and the runtime Debian snapshot are pinned. The
+runtime records installed OS package versions. Independent image review and
+actual manager installation remain required.
 
 Run `PODSTEADR_FIXTURE_IMAGE=FULL_LOCAL_IMAGE_ID bash tests/apps/podsteadr/run-disposable.sh`.
 The fixture has no external network, host ports, credentials, engine sockets or

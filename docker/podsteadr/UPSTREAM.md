@@ -1,3 +1,32 @@
+# Podsteadr current-source release adapter
+
+The .27 install candidate is exported from canonical ngit Podsteadr commit
+`05cb17b67c20ec2ba6b0974f8ba4f3febe06813a`, tree
+`804c098fe0fca0db78a3f4a2b0c8b9265640c177`. The source was fetched from
+`nostr://npub1krldcq2laqxeslseue8uyk24vg6mhmv0ra6ldc52hyfwdx5azd8se5j65x/relay.ngit.dev/podsteadr`.
+
+`podsteadr-current-hardening.patch` carries the earlier explicit administrator,
+Origin/NIP-98, paid-quote no-repay, graceful lifecycle, responsive layout, native
+provider and durable server-key protections onto that current source. It keeps
+upstream's login allowlist and current Blossom/MediaMTX integration. The reviewed upstream provider-file route from `4db6f9e` satisfies the
+manifest’s existing writable-provider contract. Exactly one
+canonical provider script is loaded inside the node iframe, with `data-app-id="podsteadr"` and
+`data-no-nip98`; Podsteadr owns its authentication request.
+
+`prepare-source.sh` checks the upstream tree, applies that exact patch, verifies
+result tree `c6dd875674aaaa10ec48922d13b62980e54a0985`, and exports only source
+and provenance receipts. The production manifest obtains
+`PODSTEADR_ADMIN_PUBKEYS` from existing `{{NODE_IDENTITY_PUBKEYS}}`. The platform
+refuses missing user identities with the Web5 → Identities setup instruction;
+no installer-generated identity or unauthenticated first-login default is used.
+Existing administrators and persistent server-key bytes remain unchanged.
+
+Current-source build, install/restart and signature/catalog qualification must
+be recorded separately. The historical fixture results below are retained as
+context, not acceptance of this changed source or its image.
+
+## Historical adapter evidence
+
 # Podsteadr exact-source adapter
 
 This adapter is based only on the frozen, read-only Podsteadr Git object:
