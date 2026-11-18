@@ -1,0 +1,832 @@
+{
+  "version": 2,
+  "architecture": "amd64",
+  "roots": [
+    "python3-gi",
+    "gir1.2-glib-2.0",
+    "ffmpeg",
+    "python3-apt"
+  ],
+  "repositories": [
+    {
+      "pocket": "trixie",
+      "inrelease_sha256": "0584fba32e13e0ab8285fb16c27adea1ec03a73669c18702821094fd6ca86675",
+      "indexes": [
+        {
+          "path": "main/binary-amd64/Packages",
+          "sha256": "4f2c68d67001d595fbd343f6dbad44468953a51c4d9dec3a4803249f6e295940",
+          "size": 56620099
+        }
+      ]
+    },
+    {
+      "pocket": "trixie-security",
+      "inrelease_sha256": "619dd69e766c1f8ea8dd5bb1741154960804a8b9849b021e14c8fd1c6af269ab",
+      "indexes": [
+        {
+          "path": "main/binary-amd64/Packages",
+          "sha256": "3ec12d33d4fed3723f744e63328048c847778ce30202d766e28ba6bd1a8a653a",
+          "size": 2219242
+        }
+      ]
+    },
+    {
+      "pocket": "trixie-updates",
+      "inrelease_sha256": "46dfaadf0c3b98e5c6a4f69bf032a9e4c052a1b430ae828fab11df0ac4f57cbf",
+      "indexes": [
+        {
+          "path": "main/binary-amd64/Packages",
+          "sha256": "7f1dd99bbd1a0416d39499892ec12ff38d80637029114d234c38972bba8ae041",
+          "size": 2351
+        }
+      ]
+    }
+  ],
+  "packages": [
+    {
+      "name": "libaom3",
+      "version": "3.12.1-1+deb13u1",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/a/aom/libaom3_3.12.1-1+deb13u1_amd64.deb",
+      "sha256": "743eec7c94ae30295bc557ebac3dfae948e7390e89a2743c585d56297e9d312e",
+      "size": 1871712
+    },
+    {
+      "name": "libvdpau1",
+      "version": "1.5-3+b1",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/libv/libvdpau/libvdpau1_1.5-3+b1_amd64.deb",
+      "sha256": "7c872493296cc8ce829ab38a68b5e51c351466a5fd0daf485984c829282a94e3",
+      "size": 27160
+    },
+    {
+      "name": "libvpl2",
+      "version": "1:2.14.0-1+b1",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/libv/libvpl/libvpl2_2.14.0-1+b1_amd64.deb",
+      "sha256": "cee5b3fdfb5c2a944f4366406bf245992c7aaa234cdfb41acffba8f2bfbed1b4",
+      "size": 129124
+    },
+    {
+      "name": "ocl-icd-libopencl1",
+      "version": "2.3.3-1",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/o/ocl-icd/ocl-icd-libopencl1_2.3.3-1_amd64.deb",
+      "sha256": "99dfd409ae92505ee56742feea4e82a1e052818c5b0036ee618a371b5e28c9d1",
+      "size": 42896
+    },
+    {
+      "name": "libavutil59",
+      "version": "7:7.1.5-0+deb13u1",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/f/ffmpeg/libavutil59_7.1.5-0+deb13u1_amd64.deb",
+      "sha256": "bb5fe4ea1eef338c8346bf67cc728dac20b94451ad31db391d03d1f2b3fa37c1",
+      "size": 424956
+    },
+    {
+      "name": "libcodec2-1.2",
+      "version": "1.2.0-3",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/c/codec2/libcodec2-1.2_1.2.0-3_amd64.deb",
+      "sha256": "d68a3b754be7aa2d724d01d2079c542fc7cfa53eaa4ac89fbc6e63d950c02bd6",
+      "size": 8170032
+    },
+    {
+      "name": "libgsm1",
+      "version": "1.0.22-1+b2",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/libg/libgsm/libgsm1_1.0.22-1+b2_amd64.deb",
+      "sha256": "388909810b0133b0dd8ea84884cd34db7bcbbd0f2643a7a65296a34644704a5e",
+      "size": 29304
+    },
+    {
+      "name": "libhwy1t64",
+      "version": "1.2.0-2+b2",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/h/highway/libhwy1t64_1.2.0-2+b2_amd64.deb",
+      "sha256": "540c4ff28255fbfa89468061b722dfc2b773b0c1ecf163a063202482dea5b119",
+      "size": 676044
+    },
+    {
+      "name": "libjxl0.11",
+      "version": "0.11.2-0.1~deb13u3",
+      "architecture": "amd64",
+      "pocket": "trixie-security",
+      "filename": "pool/updates/main/j/jpeg-xl/libjxl0.11_0.11.2-0.1~deb13u3_amd64.deb",
+      "sha256": "ddcb149f875b2ed6ab9160c59c1f46eef48b821005033e574dc829e6deacc26e",
+      "size": 1133480
+    },
+    {
+      "name": "librav1e0.7",
+      "version": "0.7.1-9+b2",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/r/rust-rav1e/librav1e0.7_0.7.1-9+b2_amd64.deb",
+      "sha256": "d5b1373a8d6905ee4523faf1db7a626dc660e03836ec91b616e57ba386f47eb6",
+      "size": 946396
+    },
+    {
+      "name": "librsvg2-2",
+      "version": "2.60.0+dfsg-1+deb13u1",
+      "architecture": "amd64",
+      "pocket": "trixie-security",
+      "filename": "pool/updates/main/libr/librsvg/librsvg2-2_2.60.0+dfsg-1+deb13u1_amd64.deb",
+      "sha256": "5f68f720eccefebda3855a30007cab9d7662042ccbc01c126aa5f697ae6e5791",
+      "size": 1794824
+    },
+    {
+      "name": "libshine3",
+      "version": "3.1.1-2+b2",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/s/shine/libshine3_3.1.1-2+b2_amd64.deb",
+      "sha256": "8908eb0c70893d122ee9cbed7186736ad94b45716404ef9622845bdd7d17b29d",
+      "size": 23128
+    },
+    {
+      "name": "libsnappy1v5",
+      "version": "1.2.2-1",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/s/snappy/libsnappy1v5_1.2.2-1_amd64.deb",
+      "sha256": "53ec5f1050d64375a63cd1c30ee4a6d21ef0cfd485f9999aa0b70dd424ca3465",
+      "size": 29252
+    },
+    {
+      "name": "libspeex1",
+      "version": "1.2.1-3",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/s/speex/libspeex1_1.2.1-3_amd64.deb",
+      "sha256": "26623d450c2a51f9f6801b19ee5be1303aee4087557d1389020a0df00afa6e77",
+      "size": 56824
+    },
+    {
+      "name": "libsvtav1enc2",
+      "version": "2.3.0+dfsg-1",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/s/svt-av1/libsvtav1enc2_2.3.0+dfsg-1_amd64.deb",
+      "sha256": "cdaf961c3cc4fe78a19ff18c17d83d813f78a378fdcc4c86ccbb9b54e84ae599",
+      "size": 2489492
+    },
+    {
+      "name": "libsoxr0",
+      "version": "0.1.3-4+b2",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/libs/libsoxr/libsoxr0_0.1.3-4+b2_amd64.deb",
+      "sha256": "384caa47b6cfe780f30d33c5dfb1c18f6579aed9f3bdbf7f8cd0395ab2d537b7",
+      "size": 81008
+    },
+    {
+      "name": "libswresample5",
+      "version": "7:7.1.5-0+deb13u1",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/f/ffmpeg/libswresample5_7.1.5-0+deb13u1_amd64.deb",
+      "sha256": "abe0f2f6a27db64a0d2d344e333880be997b2ec5431fc187a100078075680d94",
+      "size": 109260
+    },
+    {
+      "name": "libtheoradec1",
+      "version": "1.2.0~alpha1+dfsg-6",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/libt/libtheora/libtheoradec1_1.2.0~alpha1+dfsg-6_amd64.deb",
+      "sha256": "31c566d16b0a30f2c100d685d09b831d10d756bd043107ec6594c082274c0c74",
+      "size": 58432
+    },
+    {
+      "name": "libtheoraenc1",
+      "version": "1.2.0~alpha1+dfsg-6",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/libt/libtheora/libtheoraenc1_1.2.0~alpha1+dfsg-6_amd64.deb",
+      "sha256": "ce795eba6cdb510a52cd158dee7930a23667ffb4bdf07fbc44d4590edbf6f503",
+      "size": 108424
+    },
+    {
+      "name": "libtwolame0",
+      "version": "0.4.0-2+b2",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/t/twolame/libtwolame0_0.4.0-2+b2_amd64.deb",
+      "sha256": "f3e739c8dd8b7c77043406bb4a4eef16d192e2e0aa5f8d9f39e09ff087844e6d",
+      "size": 51340
+    },
+    {
+      "name": "libvpx9",
+      "version": "1.15.0-2.1+deb13u1",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/libv/libvpx/libvpx9_1.15.0-2.1+deb13u1_amd64.deb",
+      "sha256": "5c2baac5c97a1fe01c4f0a2216743b901dc72437351e7451725a394c08037bcc",
+      "size": 1114728
+    },
+    {
+      "name": "libwebpmux3",
+      "version": "1.5.0-0.1",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/libw/libwebp/libwebpmux3_1.5.0-0.1_amd64.deb",
+      "sha256": "8bc86d509406ad496b6414c7068b3dadc0f8c502027973cbf1765c7bb54fabdf",
+      "size": 126140
+    },
+    {
+      "name": "libx264-164",
+      "version": "2:0.164.3108+git31e19f9-2+b1",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/x/x264/libx264-164_0.164.3108+git31e19f9-2+b1_amd64.deb",
+      "sha256": "325c90dc0888be316c8979b94aee546d223d4edf03b30927d1e9d431f67e33b2",
+      "size": 558464
+    },
+    {
+      "name": "libnuma1",
+      "version": "2.0.19-1",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/n/numactl/libnuma1_2.0.19-1_amd64.deb",
+      "sha256": "e578583f73f8208564e5035b18aa729c441fc7ecb389c666923552e123f4d655",
+      "size": 22212
+    },
+    {
+      "name": "libx265-215",
+      "version": "4.1-2",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/x/x265/libx265-215_4.1-2_amd64.deb",
+      "sha256": "4bb075b465dbc136b0c5050b956432ea7e443a16d592aa89ef28bcaf4b0ad734",
+      "size": 1236592
+    },
+    {
+      "name": "libxvidcore4",
+      "version": "2:1.3.7-1+b2",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/x/xvidcore/libxvidcore4_1.3.7-1+b2_amd64.deb",
+      "sha256": "a3ea54e60cbc13dcd5f4a64c5635c52701274ae52baa9902d87ad742af4e4977",
+      "size": 251532
+    },
+    {
+      "name": "libzvbi-common",
+      "version": "0.2.44-1",
+      "architecture": "all",
+      "pocket": "trixie",
+      "filename": "pool/main/z/zvbi/libzvbi-common_0.2.44-1_all.deb",
+      "sha256": "98ab88223df2380c79d048c6bd276449c64603eef4e43aa99d52406877ebee59",
+      "size": 71436
+    },
+    {
+      "name": "libzvbi0t64",
+      "version": "0.2.44-1",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/z/zvbi/libzvbi0t64_0.2.44-1_amd64.deb",
+      "sha256": "ff9b1227f8812b4d51d24130bfeb436a3cc3159410d507cb370f6908e9059112",
+      "size": 278492
+    },
+    {
+      "name": "libavcodec61",
+      "version": "7:7.1.5-0+deb13u1",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/f/ffmpeg/libavcodec61_7.1.5-0+deb13u1_amd64.deb",
+      "sha256": "6c07da16b276827973463bdd22607721df1c2877641c753d2418cf6bf49a0f2e",
+      "size": 5821268
+    },
+    {
+      "name": "libavc1394-0",
+      "version": "0.5.4-5+b2",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/liba/libavc1394/libavc1394-0_0.5.4-5+b2_amd64.deb",
+      "sha256": "f76cd439099e941a97587c6f49b53fe14357c6577d7b7d6cbd26b9ca54f64f5f",
+      "size": 18164
+    },
+    {
+      "name": "libunibreak6",
+      "version": "6.1-3",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/libu/libunibreak/libunibreak6_6.1-3_amd64.deb",
+      "sha256": "a5d5fa113f195288ed145d48d0e886671c94416ae7c800f943bc21cc4ef628cc",
+      "size": 21940
+    },
+    {
+      "name": "libass9",
+      "version": "1:0.17.3-1+deb13u1",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/liba/libass/libass9_0.17.3-1+deb13u1_amd64.deb",
+      "sha256": "000faddfaa19c7c1631f2d71a9cd1982cd3a88611967debe631440a1c64617b4",
+      "size": 114152
+    },
+    {
+      "name": "libudfread0",
+      "version": "1.1.2-1+b2",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/libu/libudfread/libudfread0_1.1.2-1+b2_amd64.deb",
+      "sha256": "dbb34708521e4e895d1e061b765548ea408e670c8b2a17e84529166afa88e5f1",
+      "size": 17712
+    },
+    {
+      "name": "libbluray2",
+      "version": "1:1.3.4-1+b2",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/libb/libbluray/libbluray2_1.3.4-1+b2_amd64.deb",
+      "sha256": "82f9e58e8dfdfeb57b273111433c335500c26553eb82f2a025e94ed9fdae2c21",
+      "size": 138412
+    },
+    {
+      "name": "libchromaprint1",
+      "version": "1.5.1-7",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/c/chromaprint/libchromaprint1_1.5.1-7_amd64.deb",
+      "sha256": "ed8decea8352ae56e80862c4630c83f4f863d4eea653382ed8ae43ffacda60b5",
+      "size": 42948
+    },
+    {
+      "name": "libdvdread8t64",
+      "version": "6.1.3-2",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/libd/libdvdread/libdvdread8t64_6.1.3-2_amd64.deb",
+      "sha256": "f753a23580c00a2166211607a5511a9c25d75c9ebfc34598b6526637de150fec",
+      "size": 86248
+    },
+    {
+      "name": "libdvdnav4",
+      "version": "6.1.1-3+b1",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/libd/libdvdnav/libdvdnav4_6.1.1-3+b1_amd64.deb",
+      "sha256": "8368250b65cc26911fd37acdeeed58e9ce5bd390e941f687abecca9d5cd659f0",
+      "size": 44532
+    },
+    {
+      "name": "libgme0",
+      "version": "0.6.3-7+b2",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/g/game-music-emu/libgme0_0.6.3-7+b2_amd64.deb",
+      "sha256": "fbcef23f20099dd7b88a3d9edb79482359b2ab845632acb929313df7d2c5b6b7",
+      "size": 130908
+    },
+    {
+      "name": "libvorbisfile3",
+      "version": "1.3.7-3",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/libv/libvorbis/libvorbisfile3_1.3.7-3_amd64.deb",
+      "sha256": "02822ab3da107b6f65bb3f7ac5bc8d68f51f998dd6886dd38f509f4d04d0ccd6",
+      "size": 20856
+    },
+    {
+      "name": "libopenmpt0t64",
+      "version": "0.7.13-1+b1",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/libo/libopenmpt/libopenmpt0t64_0.7.13-1+b1_amd64.deb",
+      "sha256": "37537d1b0dc3798d9157aa453427609a3e7f52c0c89b36563764c193194aaa6a",
+      "size": 855104
+    },
+    {
+      "name": "librabbitmq4",
+      "version": "0.15.0-1+deb13u2",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/libr/librabbitmq/librabbitmq4_0.15.0-1+deb13u2_amd64.deb",
+      "sha256": "7b81f891935c05a01ddca461564906dbc3c48f02519b2c20b8ca7590f2868112",
+      "size": 42508
+    },
+    {
+      "name": "libcjson1",
+      "version": "1.7.18-3.1+deb13u1",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/c/cjson/libcjson1_1.7.18-3.1+deb13u1_amd64.deb",
+      "sha256": "e10b7fb966251f4f09690cb35f9e8fed6924194ec2d6973910d9e157cda82657",
+      "size": 29848
+    },
+    {
+      "name": "libmbedcrypto16",
+      "version": "3.6.6-0.1~deb13u1",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/m/mbedtls/libmbedcrypto16_3.6.6-0.1~deb13u1_amd64.deb",
+      "sha256": "b38baf2ecaca7b28b3005d34b8108ee9b17681426b20662813995e939aea6dfa",
+      "size": 365220
+    },
+    {
+      "name": "librist4",
+      "version": "0.2.11+dfsg-1",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/libr/librist/librist4_0.2.11+dfsg-1_amd64.deb",
+      "sha256": "a3f66bd87fdd95561ec41894a782ca9e2e9272ed72c925be8a44da95e41a03b2",
+      "size": 72092
+    },
+    {
+      "name": "libsrt1.5-gnutls",
+      "version": "1.5.4-1+deb13u1",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/s/srt/libsrt1.5-gnutls_1.5.4-1+deb13u1_amd64.deb",
+      "sha256": "234ed0b5fcff17d2ecce4c625d897b78545f94f5096b1ec689e9a678f9067f1c",
+      "size": 347996
+    },
+    {
+      "name": "libssh-4",
+      "version": "0.11.5-0+deb13u1",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/libs/libssh/libssh-4_0.11.5-0+deb13u1_amd64.deb",
+      "sha256": "bc8cbc13617d1b21fa6f686f9f269a4f849f00624d5bb179785a058981701233",
+      "size": 211924
+    },
+    {
+      "name": "libnorm1t64",
+      "version": "1.5.9+dfsg-3.1+b2",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/n/norm/libnorm1t64_1.5.9+dfsg-3.1+b2_amd64.deb",
+      "sha256": "cf48143ffa3886224cd0af63a8ecfac6f87177d80e7a053793c8621781b944ea",
+      "size": 221468
+    },
+    {
+      "name": "libpgm-5.3-0t64",
+      "version": "5.3.128~dfsg-2.1+b1",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/libp/libpgm/libpgm-5.3-0t64_5.3.128~dfsg-2.1+b1_amd64.deb",
+      "sha256": "865c47a7865da63e7d620f0999ab7d10cdae8b638b691061166975c654a0e5f9",
+      "size": 161816
+    },
+    {
+      "name": "libsodium23",
+      "version": "1.0.18-1+deb13u1",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/libs/libsodium/libsodium23_1.0.18-1+deb13u1_amd64.deb",
+      "sha256": "9ff9d97bb7ce3aee7f6e6ec3a785cdbe237454a7b9fd84728121bc4ef2bebebe",
+      "size": 165028
+    },
+    {
+      "name": "libzmq5",
+      "version": "4.3.5-1+b3",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/z/zeromq3/libzmq5_4.3.5-1+b3_amd64.deb",
+      "sha256": "82348834b94ae5288dd1dde1c6a59488d30e3ee97fd4183c0b60ed79c3ab0b57",
+      "size": 283476
+    },
+    {
+      "name": "libavformat61",
+      "version": "7:7.1.5-0+deb13u1",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/f/ffmpeg/libavformat61_7.1.5-0+deb13u1_amd64.deb",
+      "sha256": "4b580060cebbd33a25589ba71074e3106caf2826bcdb82cf8936b52960f34fb2",
+      "size": 1203340
+    },
+    {
+      "name": "libbs2b0",
+      "version": "3.1.0+dfsg-8+b1",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/libb/libbs2b/libbs2b0_3.1.0+dfsg-8+b1_amd64.deb",
+      "sha256": "683621e230de5d9cb919f6c6c3a18db4eb7b80706761b983a4a8f2a56747351d",
+      "size": 12520
+    },
+    {
+      "name": "libflite1",
+      "version": "2.2-7",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/f/flite/libflite1_2.2-7_amd64.deb",
+      "sha256": "5945190970be7d4a1f71fb6f7e3e340ba2675e770605df0754051d617a6c5ee6",
+      "size": 12811404
+    },
+    {
+      "name": "libplacebo349",
+      "version": "7.349.0-3",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/libp/libplacebo/libplacebo349_7.349.0-3_amd64.deb",
+      "sha256": "3d2ebdb86ccc35b9d115e8280cfc12c2cdc5ca67d0234af7370259181768dff2",
+      "size": 2541596
+    },
+    {
+      "name": "libblas3",
+      "version": "3.12.1-6",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/l/lapack/libblas3_3.12.1-6_amd64.deb",
+      "sha256": "4af245ecafc30bfa1de9d20af02fec96654ead2f06b1dac40cb03fc9eb0bfbe6",
+      "size": 159604
+    },
+    {
+      "name": "libgfortran5",
+      "version": "14.2.0-19",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/g/gcc-14/libgfortran5_14.2.0-19_amd64.deb",
+      "sha256": "11b62b53f4704de557e44b510e18a1a2106bcd9a3fc31a475a45952a9aa3dbb2",
+      "size": 836252
+    },
+    {
+      "name": "liblapack3",
+      "version": "3.12.1-6",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/l/lapack/liblapack3_3.12.1-6_amd64.deb",
+      "sha256": "abfc59c8410beee738617bb6daf86b295e45ec0bd08cc0e97bfecc3cfa40fe75",
+      "size": 2446688
+    },
+    {
+      "name": "libsphinxbase3t64",
+      "version": "0.8+5prealpha+1-21+b1",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/s/sphinxbase/libsphinxbase3t64_0.8+5prealpha+1-21+b1_amd64.deb",
+      "sha256": "97edf4f50ed24364795e53abecd6e100d1f24278968b2eb01a688c78255eb80b",
+      "size": 121416
+    },
+    {
+      "name": "libpocketsphinx3",
+      "version": "0.8+5prealpha+1-15+b4",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/p/pocketsphinx/libpocketsphinx3_0.8+5prealpha+1-15+b4_amd64.deb",
+      "sha256": "b2c444a2f9b7456fa804f672c0d7849a33d857f5a1de7710b02355721cfd2750",
+      "size": 125524
+    },
+    {
+      "name": "libpostproc58",
+      "version": "7:7.1.5-0+deb13u1",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/f/ffmpeg/libpostproc58_7.1.5-0+deb13u1_amd64.deb",
+      "sha256": "4a19b79dac4353419018509568f554df3ce937d2283c859f6454c3fe543135b6",
+      "size": 96040
+    },
+    {
+      "name": "libfftw3-double3",
+      "version": "3.3.10-2+b1",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/f/fftw3/libfftw3-double3_3.3.10-2+b1_amd64.deb",
+      "sha256": "5808e90242319a7ec7c0d50b40cdb1ebec9d0e695dcde14a4e7f1cd84657dc96",
+      "size": 781356
+    },
+    {
+      "name": "librubberband2",
+      "version": "3.3.0+dfsg-2+b3",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/r/rubberband/librubberband2_3.3.0+dfsg-2+b3_amd64.deb",
+      "sha256": "4593fde69a6a10f2356d0fd1e7b1cd61faa48cc83a1a0b01b7d021dfe5252a85",
+      "size": 141556
+    },
+    {
+      "name": "libswscale8",
+      "version": "7:7.1.5-0+deb13u1",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/f/ffmpeg/libswscale8_7.1.5-0+deb13u1_amd64.deb",
+      "sha256": "cf43cf4fe02a02cd36b25a86a2fcdeeaca9cc22bb1c81239302514db701d4e6d",
+      "size": 241564
+    },
+    {
+      "name": "libvidstab1.1",
+      "version": "1.1.0-2+b2",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/libv/libvidstab/libvidstab1.1_1.1.0-2+b2_amd64.deb",
+      "sha256": "248da59fbb0d161666ee40846471f066cef65960735c9a39cc0fa9134db4323f",
+      "size": 38896
+    },
+    {
+      "name": "libzimg2",
+      "version": "3.0.5+ds1-1+b2",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/z/zimg/libzimg2_3.0.5+ds1-1+b2_amd64.deb",
+      "sha256": "d021b92ec5d647565db6b67e92a7e06e16b35ae6046c0f36d454a0cff88bbd50",
+      "size": 243752
+    },
+    {
+      "name": "libavfilter10",
+      "version": "7:7.1.5-0+deb13u1",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/f/ffmpeg/libavfilter10_7.1.5-0+deb13u1_amd64.deb",
+      "sha256": "55015c70802ac95c8e14d7cba5f6051c649bd8d2dd4971312b754378edff5867",
+      "size": 4120684
+    },
+    {
+      "name": "libcaca0",
+      "version": "0.99.beta20-5+deb13u1",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/libc/libcaca/libcaca0_0.99.beta20-5+deb13u1_amd64.deb",
+      "sha256": "29d212b4b137aa8cfb0d98d496cf0aca65a2e8832b4c4d38ce1ea276d77c97a0",
+      "size": 202116
+    },
+    {
+      "name": "libcdio19t64",
+      "version": "2.2.0-4.1~deb13u1",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/libc/libcdio/libcdio19t64_2.2.0-4.1~deb13u1_amd64.deb",
+      "sha256": "bddfa8b7eca542379962152216d3414e999bca809a4a25543a193b4d1acc4ba1",
+      "size": 61640
+    },
+    {
+      "name": "libcdio-cdda2t64",
+      "version": "10.2+2.0.2-1+b1",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/libc/libcdio-paranoia/libcdio-cdda2t64_10.2+2.0.2-1+b1_amd64.deb",
+      "sha256": "3d6cb8220d4e67719bb84feb35022656e6b6ca3dec88e823906fc72b57c83e6f",
+      "size": 17704
+    },
+    {
+      "name": "libcdio-paranoia2t64",
+      "version": "10.2+2.0.2-1+b1",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/libc/libcdio-paranoia/libcdio-paranoia2t64_10.2+2.0.2-1+b1_amd64.deb",
+      "sha256": "8721c897d6f70d694d4b5f09e66ce00a98d236b2746664a8e27635532b7695b8",
+      "size": 17356
+    },
+    {
+      "name": "libusb-1.0-0",
+      "version": "2:1.0.28-1",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/libu/libusb-1.0/libusb-1.0-0_1.0.28-1_amd64.deb",
+      "sha256": "bb6467a002915c4ac464aa1b22204907951a30e43bcb86596ebd3539e84458e9",
+      "size": 59552
+    },
+    {
+      "name": "libdc1394-25",
+      "version": "2.2.6-5",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/libd/libdc1394/libdc1394-25_2.2.6-5_amd64.deb",
+      "sha256": "b8ac6c3a3b397085bcd80cf457c602cc3860caa1bb6dc9bc242bbde6b38d3d79",
+      "size": 110728
+    },
+    {
+      "name": "libjack-jackd2-0",
+      "version": "1.9.22~dfsg-4",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/j/jackd2/libjack-jackd2-0_1.9.22~dfsg-4_amd64.deb",
+      "sha256": "64ec8d64ae0149bfa17b43d414cc8ae9032a27f76123864d185b275681666c45",
+      "size": 286512
+    },
+    {
+      "name": "libopenal-data",
+      "version": "1:1.24.2-1",
+      "architecture": "all",
+      "pocket": "trixie",
+      "filename": "pool/main/o/openal-soft/libopenal-data_1.24.2-1_all.deb",
+      "sha256": "003fb223f6ccd387adc28357021c243c604591806afb84dc46e906b911d8de38",
+      "size": 167780
+    },
+    {
+      "name": "libopenal1",
+      "version": "1:1.24.2-1",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/o/openal-soft/libopenal1_1.24.2-1_amd64.deb",
+      "sha256": "7b888c0854bdf8e61fb000aa2816ea5ed76cf52da85dba94e463cce5e182662d",
+      "size": 637304
+    },
+    {
+      "name": "libdecor-0-0",
+      "version": "0.2.2-2",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/libd/libdecor-0/libdecor-0-0_0.2.2-2_amd64.deb",
+      "sha256": "e4f228a9d4a38af23fab00f8e20219790b567e2e1f7804b3a215a26294350f82",
+      "size": 15540
+    },
+    {
+      "name": "libxss1",
+      "version": "1:1.2.3-1+b3",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/libx/libxss/libxss1_1.2.3-1+b3_amd64.deb",
+      "sha256": "302d4a97800429fa0d67ae2e0e8e3adc1228b12d25d3d3cca6c9d24eeff40a6c",
+      "size": 16984
+    },
+    {
+      "name": "libsdl2-2.0-0",
+      "version": "2.32.4+dfsg-1",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/libs/libsdl2/libsdl2-2.0-0_2.32.4+dfsg-1_amd64.deb",
+      "sha256": "c61af1033d79fa6a393c49fac987165876de8ff27ebbd6a36cf19f5fc84d7a7a",
+      "size": 669048
+    },
+    {
+      "name": "libavdevice61",
+      "version": "7:7.1.5-0+deb13u1",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/f/ffmpeg/libavdevice61_7.1.5-0+deb13u1_amd64.deb",
+      "sha256": "90a1b5e3256960a9297b9767b230da0ea29281acf9532cc08b0de785c3b901fe",
+      "size": 126504
+    },
+    {
+      "name": "ffmpeg",
+      "version": "7:7.1.5-0+deb13u1",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/f/ffmpeg/ffmpeg_7.1.5-0+deb13u1_amd64.deb",
+      "sha256": "8669bc77e55393c14e0dd257ba9a916007cb6da0e1074c9b5e1d53812024f2af",
+      "size": 2001944
+    },
+    {
+      "name": "gir1.2-glib-2.0",
+      "version": "2.84.4-3~deb13u5",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/g/glib2.0/gir1.2-glib-2.0_2.84.4-3~deb13u5_amd64.deb",
+      "sha256": "90f674a980f28f0062cf7bf74a77a8dce728aa57d0915eb12c9cf6ea85ed774e",
+      "size": 200680
+    },
+    {
+      "name": "libgirepository-1.0-1",
+      "version": "1.84.0-1",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/g/gobject-introspection/libgirepository-1.0-1_1.84.0-1_amd64.deb",
+      "sha256": "2168c5d833295d7cb298ce0161529932dc1cba5330c0d02e48bd0ae776fd2f79",
+      "size": 115648
+    },
+    {
+      "name": "gir1.2-girepository-2.0",
+      "version": "1.84.0-1",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/g/gobject-introspection/gir1.2-girepository-2.0_1.84.0-1_amd64.deb",
+      "sha256": "1e9f0336c0e547740880fa2e183f7ea075cf0f54bd842ae5df9010c403271db7",
+      "size": 39724
+    },
+    {
+      "name": "python3-gi",
+      "version": "3.50.0-4+b1",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/p/pygobject/python3-gi_3.50.0-4+b1_amd64.deb",
+      "sha256": "c1a63f7fd1ca15f5ae7483136a7ee736d97955133ec11796a744cedfa7b3aca5",
+      "size": 235504
+    },
+    {
+      "name": "distro-info-data",
+      "version": "0.66+deb13u2",
+      "architecture": "all",
+      "pocket": "trixie",
+      "filename": "pool/main/d/distro-info-data/distro-info-data_0.66+deb13u2_all.deb",
+      "sha256": "91bf35d6efa2a12e0d81abea1819e87fef2d292899f41c40a7ee1085e92cba60",
+      "size": 6792
+    },
+    {
+      "name": "python-apt-common",
+      "version": "3.0.0",
+      "architecture": "all",
+      "pocket": "trixie",
+      "filename": "pool/main/p/python-apt/python-apt-common_3.0.0_all.deb",
+      "sha256": "9aacb635fa04e01ab56a0af4869a034a94aadcd564d662a91048cd19fe7d6e0c",
+      "size": 68248
+    },
+    {
+      "name": "python3-apt",
+      "version": "3.0.0",
+      "architecture": "amd64",
+      "pocket": "trixie",
+      "filename": "pool/main/p/python-apt/python3-apt_3.0.0_amd64.deb",
+      "sha256": "e7d7ab8ddb63da8410288b902c4d2237b8689a12ba000851af37ae429e90e618",
+      "size": 164280
+    }
+  ],
+  "baseline_policy": "additions-only-compatible",
+  "qualified_before_sha256": "f3512994ec388390b9c5cff072b0385ca52704a154fa1eb06f2ee0805a29522b"
+}
