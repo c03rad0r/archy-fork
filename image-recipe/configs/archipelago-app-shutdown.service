@@ -10,7 +10,9 @@ Type=oneshot
 ExecStart=/usr/bin/true
 RemainAfterExit=yes
 ExecStop=/usr/bin/python3 /opt/archipelago/scripts/drain-rootless-apps.py
-TimeoutStopSec=390
+# Covers both Bitcoin variants (2x615s unit budgets), LND345s, Tor45s,
+# legacy120s, Cloud45s and metadata probes. Individual app grace is unchanged.
+TimeoutStopSec=2400
 
 [Install]
 WantedBy=multi-user.target
