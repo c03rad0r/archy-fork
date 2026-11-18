@@ -2,7 +2,7 @@
 
 ## Reproduced failure
 
-On allshookup (`100.100.84.95`), `package.install indeedhub` fails because the
+On an installed 2.1.26 node, `package.install indeedhub` fails because the
 image has no signature claim. The 2.1.26 runtime rejects both absent claims and
 the `cosign://...` placeholder. The node has neither `cosign` nor the fleet
 public key. Its cached App Store catalog is release-root-signed and refreshes;
@@ -33,7 +33,7 @@ OTA/ISO publication qualification rejects an incompatible feed.
   repairs installed 2.1.26 nodes; a binary OTA and a new signed digest-pinned
   catalog must be delivered together.
 - A partial **unsigned, do-not-sign** digest conversion and registry audit are
-  at `/home/archipelago/Reports/beta-release-completion-20261109/beta2127-app-store-incident-20261118/`.
+  are retained in the operator’s private incident evidence directory.
   The partial file leaves 11 gate failures: unsigned plus Podsteadr's four
   image-backed components and Qortal missing from the signed catalog. These
   five components need real, reviewed registry images and catalog entries.
