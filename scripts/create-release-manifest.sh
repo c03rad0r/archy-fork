@@ -18,6 +18,7 @@ RELEASE_DATE=""
 OUTPUT_FILE="manifest.json"
 BACKEND_BINARY=""
 FRONTEND_ARCHIVE=""
+PREREQUISITE_BUNDLE=""
 OS_PLAN=""
 TARGET_SPECIFIC=0
 APPLICATION_ONLY=0
@@ -34,6 +35,7 @@ usage() {
     echo "  --architecture ARCH   x86_64 (default) or aarch64; separate signed feed/assets"
     echo "  --backend PATH       Path to backend binary [default: auto-detect]"
     echo "  --frontend PATH      Path to frontend archive [default: auto-detect]"
+    echo "  --prerequisite-bundle DIR  Generated Debian bundle matching the reviewed architecture plan"
     echo "  --os-plan PATH       Exact release-bound OS plan [required unless --application-only]"
     echo "  --application-only   Public application OTA; no target-bound OS transaction"
     echo "  --target-specific    Use a content-addressed OS-plan asset (shared app artifacts)"
@@ -50,6 +52,7 @@ while [[ $# -gt 0 ]]; do
         --architecture) ARCHITECTURE="$2"; shift 2 ;;
         --backend) BACKEND_BINARY="$2"; shift 2 ;;
         --frontend) FRONTEND_ARCHIVE="$2"; shift 2 ;;
+        --prerequisite-bundle) PREREQUISITE_BUNDLE="$2"; shift 2 ;;
         --os-plan) OS_PLAN="$2"; shift 2 ;;
         --target-specific) TARGET_SPECIFIC=1; shift ;;
         --application-only) APPLICATION_ONLY=1; shift ;;
@@ -196,7 +199,11 @@ if [ -z "$FRONTEND_ARCHIVE" ]; then
         find "$RUNTIME_DIR" -type f \( -name '*.bak' -o -name '*.bak-*' -o -name '._*' -o -name '*.log' -o -name '*.pyc' \) -delete
         # Complete helper/config domain, including C01 network and typed helpers.
         # This is delivery only; it does not grant installation authority.
-        python3 "$SCRIPT_DIR/release_payload.py" stage "$STAGING_DIR" --version "$VERSION" --commit "$SOURCE_COMMIT"
+        prerequisite_args=()
+        if [ -n "$PREREQUISITE_BUNDLE" ]; then
+            prerequisite_args=(--prerequisite-bundle "$PREREQUISITE_BUNDLE")
+        fi
+        python3 "$SCRIPT_DIR/release_payload.py" stage "$STAGING_DIR" --version "$VERSION" --commit "$SOURCE_COMMIT" --architecture "$ARCHITECTURE" "${prerequisite_args[@]}"
         # Force world-readable perms on every entry BEFORE tar, so the
         # archive's internal mode bits are 755/644 regardless of what
         # the staging dir's umask gave us. Without this, mktemp -d

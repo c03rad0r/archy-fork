@@ -108,6 +108,65 @@ class PayloadTests(unittest.TestCase):
     def test_complete_flat_archive(self):
         self.check()
 
+    def prerequisite_bundle(self):
+        bundle = self.root / 'bundle'
+        blobs = {'mirror/trixie/dists/trixie/InRelease': b'signed metadata',
+                 'mirror/trixie/dists/trixie/main/binary-amd64/Packages': b'package metadata',
+                 'mirror/trixie/pool/main/p/example.deb': b'package bytes'}
+        plan = {'architecture': 'amd64', 'repositories': [
+            {'pocket': 'trixie', 'inrelease_sha256': payload.digest(blobs['mirror/trixie/dists/trixie/InRelease']),
+             'indexes': [{'path': 'main/binary-amd64/Packages', 'sha256': payload.digest(b'package metadata'), 'size': len(b'package metadata')}]}],
+            'packages': [{'architecture': 'amd64', 'pocket': 'trixie', 'filename': 'pool/main/p/example.deb',
+                          'sha256': payload.digest(b'package bytes'), 'size': len(b'package bytes')}]}
+        raw = json.dumps(plan).encode()
+        source = self.source / 'release-inputs/runtime-prerequisites/amd64.json'
+        source.parent.mkdir(parents=True)
+        source.write_bytes(raw)
+        for name, value in {'plan.json': raw, **blobs}.items():
+            path = bundle / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(value)
+        return bundle
+
+    def test_prerequisite_bundle_required_and_bound_to_source(self):
+        bundle = self.prerequisite_bundle()
+        with self.assertRaisesRegex(ValueError, 'bundle required'):
+            payload.stage(self.source, self.dist, VERSION, COMMIT)
+        payload.stage(self.source, self.dist, VERSION, COMMIT, prerequisite_bundle=bundle)
+        self.check()
+        installed = self.dist / 'archipelago-runtime/scripts/runtime-prerequisites/mirror/trixie/pool/main/p/example.deb'
+        installed.write_bytes(b'changed bytes')
+        with self.assertRaisesRegex(ValueError, 'hash/size mismatch'):
+            self.check()
+
+    def test_prerequisite_bundle_tamper_missing_and_undeclared_rejected(self):
+        bundle = self.prerequisite_bundle()
+        package = bundle / 'mirror/trixie/pool/main/p/example.deb'
+        package.write_bytes(b'corrupt bytes')
+        with self.assertRaisesRegex(ValueError, 'identity mismatch'):
+            payload.stage(self.source, self.dist, VERSION, COMMIT, prerequisite_bundle=bundle)
+        package.write_bytes(b'package bytes')
+        payload.stage(self.source, self.dist, VERSION, COMMIT, prerequisite_bundle=bundle)
+        with self.assertRaisesRegex(ValueError, 'missing payload'):
+            self.check(omit='archipelago-runtime/scripts/runtime-prerequisites/plan.json')
+        extra = self.dist / 'archipelago-runtime/scripts/runtime-prerequisites/extra.deb'
+        extra.write_bytes(b'not reviewed')
+        with self.assertRaisesRegex(ValueError, 'undeclared prerequisite'):
+            self.check()
+
+    def test_prerequisite_plan_path_escape_and_architecture_rejected(self):
+        self.prerequisite_bundle()
+        path = self.source / 'release-inputs/runtime-prerequisites/amd64.json'
+        plan = json.loads(path.read_bytes())
+        plan['packages'][0]['filename'] = 'pool/../../escape.deb'
+        path.write_text(json.dumps(plan))
+        with self.assertRaisesRegex(ValueError, 'artifact identity'):
+            payload.prerequisite_files(self.source)
+        plan['architecture'] = 'arm64'
+        path.write_text(json.dumps(plan))
+        with self.assertRaisesRegex(ValueError, 'architecture mismatch'):
+            payload.prerequisite_files(self.source)
+
     def test_staging_filters_private_apps_without_changing_source_or_public_apps(self):
         for domain in ('apps', 'docker'):
             for name in ('kithmoot', 'V4V', 'node-demo-v4v', 'public-app'):
