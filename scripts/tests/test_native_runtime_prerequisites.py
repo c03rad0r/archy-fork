@@ -51,7 +51,7 @@ class NativeRuntimePrerequisites(unittest.TestCase):
         result, commands = self.run_case(missing='all')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(commands, ['apt-get update -qq',
-            'apt-get install -y --no-install-recommends python3-gi gir1.2-glib-2.0 ffmpeg', 'gi', 'ffmpeg', 'ffprobe'])
+            'apt-get install -y --no-install-recommends python3-gi gir1.2-glib-2.0 ffmpeg python3-apt', 'gi', 'ffmpeg', 'ffprobe'])
 
     def test_failed_package_transaction_stops_before_runtime_or_replacement(self):
         result, commands = self.run_case(missing='all', apt_status='1')

@@ -180,7 +180,7 @@ ensure_ngit_runtime
 # Native Network Settings and Film need these system runtimes on existing
 # installations too. This runs only on the apply path, before replacing code.
 native_runtime_packages=()
-for pkg in python3-gi gir1.2-glib-2.0 ffmpeg; do
+for pkg in python3-gi gir1.2-glib-2.0 ffmpeg python3-apt; do
     if [ "$(dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null || true)" != 'install ok installed' ]; then
         native_runtime_packages+=("$pkg")
     fi
@@ -193,7 +193,7 @@ if [ "${#native_runtime_packages[@]}" -gt 0 ]; then
         exit 1
     fi
 fi
-if ! /usr/bin/python3 -I -c 'from gi.repository import Gio, GLib; assert Gio.DBusProxy and GLib.MainLoop' 2>>"$LOG_FILE" ||
+if ! /usr/bin/python3 -I -c 'import apt_pkg; from gi.repository import Gio, GLib; assert Gio.DBusProxy and GLib.MainLoop; apt_pkg.init_system()' 2>>"$LOG_FILE" ||
    ! /usr/bin/ffmpeg -version >>"$LOG_FILE" 2>&1 ||
    ! /usr/bin/ffprobe -version >>"$LOG_FILE" 2>&1; then
     err "Native runtime prerequisites failed validation; update stopped before replacing code"
