@@ -9,6 +9,9 @@ User=root
 ExecStartPre=/usr/bin/python3 /opt/archipelago/scripts/dashboard-public-guard.py
 ExecStart=/usr/bin/python3 /opt/archipelago/scripts/npm-public-bridge.py
 TimeoutStartSec=120
+# A normal stop may interrupt this periodic scan. Durable pending transactions
+# recover on the next run; nonzero exits and pre-start guard failures stay errors.
+SuccessExitStatus=SIGTERM
 UMask=0077
 Nice=10
 StandardOutput=journal
