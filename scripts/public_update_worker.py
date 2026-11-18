@@ -1003,6 +1003,18 @@ def worker_main():
                 recovery(tx, state, True)
     elif sys.argv[1:] == ['status']:
         _, state = current()
+        try:
+            prerequisites = _runtime_prerequisites.status(owner=globals())
+            if prerequisites.get('phase') == 'waiting-for-commit':
+                prerequisites['phase'] = 'pending'
+        except Exception:
+            # Query errors cannot turn an incomplete package transaction into
+            # a successful application update. Do not expose protected errors.
+            prerequisites = dict(required=True, phase='blocked',
+                                 transaction=state.get('id') if state else None)
+        if state is not None or prerequisites['required']:
+            state = dict(state or dict(schema=1, phase='prerequisites-blocked'))
+            state['runtime_prerequisites'] = prerequisites
         print(json.dumps(state))
     elif sys.argv[1:] == ['retire-completed-staging']:
         print(json.dumps(retire_completed_download_staging()))

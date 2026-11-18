@@ -54,6 +54,23 @@ describe('System Update OS status polling', () => {
     wrapper.unmount()
   })
 
+  it.each(['pending', 'applying', 'blocked', 'reconciliation-required', 'complete'])('shows runtime prerequisite phase %s without package mutations', async phase => {
+    status.runtime_prerequisites = { required: true, phase }
+    status.update_in_progress = phase !== 'complete'
+    const wrapper = shallowMount(SystemUpdate, { global: {
+      mocks: { $ver: (v: string) => v }, stubs: { Teleport: true },
+    } })
+    await flushPromises()
+    const text = wrapper.get('[data-testid="runtime-prerequisites"]').text()
+    expect(text).toContain(phase === 'reconciliation-required' ? 'Reconciliation is required' : phase === 'applying' ? 'Installing runtime packages' : phase === 'complete' ? 'Runtime packages completed' : phase)
+    expect(text).toContain('rollback does not undo Debian package changes')
+    mocks.connection?.('disconnected')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="runtime-prerequisites"]').text()).toContain('unknown')
+    expect(mocks.call.mock.calls.every(([request]) => !/apply|rollback/.test(request.method))).toBe(true)
+    wrapper.unmount()
+  })
+
   it('shows the actionable legacy refusal from the apply handler', async () => {
     const wrapper = shallowMount(SystemUpdate, { global: {
       mocks: { $ver: (v: string) => v }, stubs: { OsUpdateStatus: false, Teleport: true },

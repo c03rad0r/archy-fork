@@ -511,6 +511,9 @@ pub struct UpdateState {
     pub available_update: Option<UpdateManifest>,
     pub update_in_progress: bool,
     pub rollback_available: bool,
+    /// Fresh projection from the privileged application owner, never cached authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_prerequisites: Option<serde_json::Value>,
     #[serde(default)]
     pub schedule: UpdateSchedule,
     /// URL of the mirror whose manifest populated `available_update`.
@@ -539,6 +542,7 @@ impl Default for UpdateState {
             manifest_mirror: None,
             manifest_signed: false,
             manifest_document: None,
+            runtime_prerequisites: None,
         }
     }
 }
@@ -2136,11 +2140,16 @@ pub(crate) fn public_update_owner(args: &[String]) -> Result<()> {
         .rsplit_once("\nif __name__ == '__main__':")
         .context("preparation entry point missing")?
         .0;
+    let prerequisites = format!(
+        "import types\n_runtime_prerequisites = types.ModuleType('embedded_runtime_prerequisites')\nexec({}, _runtime_prerequisites.__dict__)\n",
+        serde_json::to_string(include_str!("../../../scripts/runtime_prerequisites.py"))?
+    );
     let bundle = format!(
-        "{}\n{}\n{}\n{}",
+        "{}\n{}\n{}\n{}\n{}",
         preparation,
         include_str!("../../../scripts/public_update_runtime.py"),
         include_str!("../../../scripts/public_update_adopt.py"),
+        prerequisites,
         include_str!("../../../scripts/public_update_worker.py")
     );
     let code = format!("BUNDLE = {}\n{}", serde_json::to_string(&bundle)?, bundle);
@@ -2964,6 +2973,7 @@ mod tests {
             manifest_mirror: None,
             manifest_signed: false,
             manifest_document: None,
+            runtime_prerequisites: None,
         };
         let json = serde_json::to_string(&state).unwrap();
         let deserialized: UpdateState = serde_json::from_str(&json).unwrap();
@@ -3099,6 +3109,7 @@ mod tests {
             ),
             manifest_signed: false,
             manifest_document: None,
+            runtime_prerequisites: None,
         };
         save_state(dir.path(), &state).await.unwrap();
         let loaded = load_state(dir.path()).await.unwrap();
@@ -3259,6 +3270,7 @@ mod tests {
                 update_in_progress: true,
                 manifest_signed: false,
                 manifest_document: None,
+                runtime_prerequisites: None,
                 ..UpdateState::default()
             },
         )

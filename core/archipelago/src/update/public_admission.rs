@@ -204,22 +204,80 @@ fn decode_owner_status(success: bool, raw: &[u8]) -> Result<Value> {
     Ok(owner)
 }
 
+fn prerequisite_projection(owner: &Value) -> Result<Option<Value>> {
+    if owner.is_null() {
+        return Ok(None);
+    }
+    let value = owner
+        .get("runtime_prerequisites")
+        .context("public owner omitted runtime prerequisite status")?;
+    let required = value
+        .get("required")
+        .and_then(Value::as_bool)
+        .context("invalid runtime prerequisite requirement")?;
+    let phase = value
+        .get("phase")
+        .and_then(Value::as_str)
+        .context("invalid runtime prerequisite phase")?;
+    ensure!(
+        matches!(
+            phase,
+            "not-required"
+                | "pending"
+                | "applying"
+                | "complete"
+                | "blocked"
+                | "reconciliation-required"
+        ),
+        "unknown runtime prerequisite phase"
+    );
+    ensure!(
+        required == (phase != "not-required"),
+        "inconsistent runtime prerequisite requirement"
+    );
+    if required {
+        ensure!(
+            value.get("transaction").unwrap_or(&Value::Null)
+                == owner.get("id").unwrap_or(&Value::Null),
+            "runtime prerequisite transaction mismatch"
+        );
+        ensure!(
+            phase == "blocked" || owner.get("id").and_then(Value::as_str).is_some(),
+            "runtime prerequisite transaction missing"
+        );
+    }
+    // Expose only fixed vocabulary; journal error text and package details are
+    // protected diagnostic evidence, not arbitrary UI content.
+    Ok(Some(
+        json!({"required": required, "phase": phase, "transaction": owner.get("id")}),
+    ))
+}
+
 async fn status_from_owner(data_dir: &Path, owner: Value) -> Result<super::UpdateState> {
     use sha2::{Digest, Sha256};
-    let Ok(_lock) = super::UPDATE_OP_LOCK.try_lock() else {
-        return match tokio::fs::read(data_dir.join(super::UPDATE_STATE_FILE)).await {
-            Ok(raw) => Ok(serde_json::from_slice(&raw)?),
+    let lock = super::UPDATE_OP_LOCK.try_lock().ok();
+    let mut state = if lock.is_some() {
+        super::load_state(data_dir).await?
+    } else {
+        match tokio::fs::read(data_dir.join(super::UPDATE_STATE_FILE)).await {
+            Ok(raw) => serde_json::from_slice(&raw)?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                Ok(super::UpdateState::default())
+                super::UpdateState::default()
             }
-            Err(error) => Err(error.into()),
-        };
+            Err(error) => return Err(error.into()),
+        }
     };
-    let mut state = super::load_state(data_dir).await?;
+    // A downloaded application pair does not establish that its native runtime
+    // requirements were applied. Refresh this even while a download holds the lock.
+    state.runtime_prerequisites = prerequisite_projection(&owner)?;
+    let prerequisites_pending = state
+        .runtime_prerequisites
+        .as_ref()
+        .is_some_and(|value| value["required"] == true && value["phase"] != "complete");
     if let Some(phase) = owner.get("phase").and_then(Value::as_str) {
         let terminal = matches!(phase, "committed" | "restored" | "aborted");
         state.rollback_available = phase == "committed";
-        if !terminal {
+        if !terminal || prerequisites_pending {
             state.update_in_progress = true;
         } else if let Some(marker) =
             super::completed_staging_generation(&data_dir.join("update-staging")).await
@@ -237,7 +295,9 @@ async fn status_from_owner(data_dir: &Path, owner: Value) -> Result<super::Updat
                 }
             }
         }
-        super::save_state(data_dir, &state).await?;
+        if lock.is_some() {
+            super::save_state(data_dir, &state).await?;
+        }
     }
     Ok(state)
 }
@@ -598,18 +658,58 @@ mod tests {
         let _serial = super::super::tests::APPLY_TEST_SERIAL.lock().await;
         let directory = tempfile::tempdir().unwrap();
         let observed =
-            status_from_owner(directory.path(), json!({"schema":1,"phase":"installing"}))
+            status_from_owner(directory.path(), json!({"schema":1,"phase":"installing","runtime_prerequisites":{"required":false,"phase":"not-required"}}))
                 .await
                 .unwrap();
         assert!(observed.update_in_progress);
         assert!(!observed.rollback_available);
-        let observed = status_from_owner(directory.path(), json!({"schema":1,"phase":"committed"}))
+        let observed = status_from_owner(directory.path(), json!({"schema":1,"phase":"committed","runtime_prerequisites":{"required":false,"phase":"not-required"}}))
             .await
             .unwrap();
         assert!(observed.rollback_available);
         // No matching download marker: do not invent completion or remove
         // another operation's staging state just because the owner is done.
         assert!(observed.update_in_progress);
+    }
+
+    #[test]
+    fn prerequisite_projection_refuses_missing_malformed_and_mismatched_status() {
+        for prerequisites in [
+            Value::Null,
+            json!({"required":true,"phase":"complete","transaction":"other"}),
+            json!({"required":false,"phase":"complete"}),
+            json!({"required":true,"phase":"invented"}),
+        ] {
+            assert!(prerequisite_projection(
+                &json!({"id":"selected", "runtime_prerequisites":prerequisites})
+            )
+            .is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn prerequisite_pending_survives_committed_pair_and_busy_download_lock() {
+        let _serial = super::super::tests::APPLY_TEST_SERIAL.lock().await;
+        let directory = tempfile::tempdir().unwrap();
+        let _download = super::super::UPDATE_OP_LOCK.lock().await;
+        // No timer or package job is running. Absence of a prerequisite receipt
+        // is explicitly pending, never inferred complete from the pair commit.
+        for phase in ["pending", "applying", "blocked", "reconciliation-required"] {
+            let observed = status_from_owner(
+                directory.path(),
+                json!({"schema":1,"id":"selected","phase":"committed",
+                "runtime_prerequisites":{"required":true,"phase":phase,"transaction":"selected"}}),
+            )
+            .await
+            .unwrap();
+            assert!(observed.update_in_progress);
+            assert!(observed.rollback_available);
+            assert_eq!(observed.runtime_prerequisites.unwrap()["phase"], phase);
+            assert!(!directory
+                .path()
+                .join(super::super::UPDATE_STATE_FILE)
+                .exists());
+        }
     }
 
     #[test]

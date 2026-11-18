@@ -221,6 +221,7 @@ impl RpcHandler {
             "update_available": state.available_update.is_some(),
             "update_in_progress": state.update_in_progress,
             "rollback_available": state.rollback_available,
+            "runtime_prerequisites": state.runtime_prerequisites,
             "manifest_mirror": state.manifest_mirror,
             "terminal_workspace": terminal_workspace,
             "os_update": os_update,
