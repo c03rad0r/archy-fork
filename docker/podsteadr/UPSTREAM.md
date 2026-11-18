@@ -38,6 +38,11 @@ provider hash receipt remains outside writable data. The manifest binds exact
 LAN-IP and mDNS HTTP origins; request Host/forwarded headers never add trust.
 Remote aliases require explicit trusted-origin configuration and separate UAT.
 
+The pinned slim base lacks a system CA bundle. Initial snapshot HTTPS uses the
+pinned Node runtime’s bundled Mozilla roots, then installs `ca-certificates`
+alongside ffmpeg from the signed dated snapshot. TLS and apt signature checks
+remain enabled; the temporary bootstrap bundle is removed from the image.
+
 Current-source build, install/restart and signature/catalog qualification must
 be recorded separately. The historical fixture results below are retained as
 context, not acceptance of this changed source or its image.

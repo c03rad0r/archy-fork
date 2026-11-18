@@ -21,8 +21,11 @@ RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/debian.sources && \
       'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/20261109T224401Z bookworm main' \
       'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian-security/20261109T173309Z bookworm-security main' \
       > /etc/apt/sources.list.d/archipelago-snapshot.list && \
-    apt-get update && apt-get install -y --no-install-recommends ffmpeg \
+    node -e 'require("fs").writeFileSync("/tmp/podsteadr-bootstrap-ca.pem",require("tls").rootCertificates.join("\n"))' && \
+    apt-get -o Acquire::https::CaInfo=/tmp/podsteadr-bootstrap-ca.pem update && \
+    apt-get -o Acquire::https::CaInfo=/tmp/podsteadr-bootstrap-ca.pem install -y --no-install-recommends ca-certificates ffmpeg \
     && dpkg-query -W > /usr/local/share/podsteadr-package-versions.txt \
+    && rm -f /tmp/podsteadr-bootstrap-ca.pem \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=server /build/server/node_modules ./node_modules
