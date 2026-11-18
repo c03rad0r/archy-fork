@@ -1,0 +1,16 @@
+[Unit]
+Description=Drain Archipelago apps before rootless runtime shutdown
+Requires=user@1000.service
+After=user@1000.service network.target NetworkManager.service
+Before=archipelago.service archipelago-first-boot-containers.service
+RequiresMountsFor=/var/lib/archipelago
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/true
+RemainAfterExit=yes
+ExecStop=/usr/bin/python3 /opt/archipelago/scripts/drain-rootless-apps.py
+TimeoutStopSec=390
+
+[Install]
+WantedBy=multi-user.target

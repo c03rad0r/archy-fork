@@ -160,6 +160,7 @@ if [ -z "$FRONTEND_ARCHIVE" ]; then
                 "$RUNTIME_DIR/image-recipe/configs/$d09_asset"
         done
         for unit in archipelago-doctor.service archipelago-doctor.timer \
+                    archipelago-app-shutdown.service \
                     archipelago-host-secrets-audit.service \
                     archipelago-npm-bridge.service archipelago-npm-bridge.timer; do
             if [ -f "$PROJECT_ROOT/image-recipe/configs/$unit" ]; then

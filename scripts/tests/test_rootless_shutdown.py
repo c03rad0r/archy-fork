@@ -1,0 +1,74 @@
+import importlib.util
+from pathlib import Path
+import json
+import unittest
+
+spec = importlib.util.spec_from_file_location('drain', Path(__file__).resolve().parents[1] / 'drain-rootless-apps.py')
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+
+
+class ShutdownTests(unittest.TestCase):
+    def test_only_active_quadlets_are_stopped(self):
+        rows = [dict(unit=n, active=a) for n, a in [
+            ('bitcoin-core.service', 'active'), ('lnd.service', 'activating'),
+            ('removed.service', 'inactive'), ('dbus.service', 'active'),
+            ('--bad.service', 'active')]]
+        paths = {'bitcoin-core.service': '/home/a/.config/containers/systemd/bitcoin-core.container',
+                 'lnd.service': '/home/a/.config/containers/systemd/lnd.container',
+                 'dbus.service': '/usr/lib/systemd/user/dbus.service'}
+        self.assertEqual(module.quadlet_units(rows, paths.__getitem__), ['bitcoin-core.service', 'lnd.service'])
+
+    def test_managed_transaction_precedes_legacy_stop(self):
+        calls = []
+        def run(args, **kwargs):
+            calls.append(args)
+            if 'list-units' in args:
+                return json.dumps([dict(unit=n, active='active') for n in ['bitcoin-core.service', 'lnd.service', 'podman-restart.service']])
+            if 'Result' in args:
+                return 'success'
+            if 'show' in args:
+                return '/units/app.container' if args[3] != 'podman-restart.service' else ''
+            return ''
+        module.drain(run)
+        stops = [c for c in calls if 'stop' in c]
+        self.assertEqual(stops, [['systemctl', '--user', 'stop', 'bitcoin-core.service', 'lnd.service'],
+                                 ['systemctl', '--user', 'stop', 'podman-restart.service']])
+        self.assertFalse(any('start' in c or 'enable' in c or 'rm' in c for c in calls))
+
+    def test_failed_stop_is_not_reported_as_success_or_forced(self):
+        calls = []
+        def run(args, **kwargs):
+            calls.append(args)
+            if 'list-units' in args:
+                return json.dumps([dict(unit='bitcoin-core.service', active='active')])
+            if 'show' in args:
+                return '/units/core.container'
+            raise RuntimeError('stop failed')
+        with self.assertRaises(RuntimeError):
+            module.drain(run)
+        self.assertFalse(any('kill' in c or 'rm' in c for c in calls))
+
+    def test_daemon_failure_is_not_hidden_by_successful_stop_job(self):
+        def run(args, **kwargs):
+            if 'list-units' in args:
+                return json.dumps([dict(unit='lnd.service', active='active')])
+            if 'SourcePath' in args:
+                return '/units/lnd.container'
+            if 'Result' in args:
+                return 'exit-code'
+            return ''
+        with self.assertRaisesRegex(RuntimeError, 'lnd.service'):
+            module.drain(run)
+
+    def test_no_installed_apps_never_starts_or_stops_unrelated_services(self):
+        calls = []
+        def run(args, **kwargs):
+            calls.append(args)
+            return json.dumps([dict(unit='dbus.service', active='active')]) if 'list-units' in args else ''
+        module.drain(run)
+        self.assertFalse(any('stop' in c for c in calls))
+
+
+if __name__ == '__main__':
+    unittest.main()
