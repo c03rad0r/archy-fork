@@ -2330,10 +2330,10 @@ cp "$SCRIPT_DIR/../../scripts/container-doctor.sh" "$ARCH_DIR/scripts/"
 cp "$SCRIPT_DIR/../../scripts/ota-crash-guard.sh" "$ARCH_DIR/scripts/"
 cp "$SCRIPT_DIR/../configs/archipelago-doctor.service" "$ARCH_DIR/scripts/"
 cp "$SCRIPT_DIR/../configs/archipelago-doctor.timer" "$ARCH_DIR/scripts/"
-for npm_file in dashboard-public-guard.py npm-public-bridge.py sync-npm-public-hosts.sh filebrowser-credentials.py; do
+for npm_file in dashboard-public-guard.py npm-public-bridge.py sync-npm-public-hosts.sh filebrowser-credentials.py drain-rootless-apps.py; do
     cp "$SCRIPT_DIR/../../scripts/$npm_file" "$ARCH_DIR/scripts/"
 done
-for npm_unit in archipelago-npm-bridge.service archipelago-npm-bridge.timer; do
+for npm_unit in archipelago-npm-bridge.service archipelago-npm-bridge.timer archipelago-app-shutdown.service; do
     cp "$SCRIPT_DIR/../configs/$npm_unit" "$ARCH_DIR/scripts/"
 done
 
@@ -3029,13 +3029,13 @@ install -m 755 "$BOOT_MEDIA/archipelago/scripts/ota-crash-guard.sh" /mnt/target/
 for doctor_unit in archipelago-doctor.service archipelago-doctor.timer; do
     install -m 644 "$BOOT_MEDIA/archipelago/scripts/$doctor_unit" "/mnt/target/etc/systemd/system/$doctor_unit" || exit 1
 done
-for npm_file in dashboard-public-guard.py npm-public-bridge.py sync-npm-public-hosts.sh filebrowser-credentials.py; do
+for npm_file in dashboard-public-guard.py npm-public-bridge.py sync-npm-public-hosts.sh filebrowser-credentials.py drain-rootless-apps.py; do
     install -m 755 "$BOOT_MEDIA/archipelago/scripts/$npm_file" "/mnt/target/opt/archipelago/scripts/$npm_file" || exit 1
 done
-for npm_unit in archipelago-npm-bridge.service archipelago-npm-bridge.timer; do
+for npm_unit in archipelago-npm-bridge.service archipelago-npm-bridge.timer archipelago-app-shutdown.service; do
     install -m 644 "$BOOT_MEDIA/archipelago/scripts/$npm_unit" "/mnt/target/etc/systemd/system/$npm_unit" || exit 1
 done
-systemctl --root=/mnt/target enable archipelago-npm-bridge.timer || exit 1
+systemctl --root=/mnt/target enable archipelago-npm-bridge.timer archipelago-app-shutdown.service || exit 1
 # END DOCTOR OVERLAY
 
 # Copy self-update script
