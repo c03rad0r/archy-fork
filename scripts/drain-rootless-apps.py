@@ -27,18 +27,32 @@ def quadlet_units(rows, source_path):
 def drain(run):
     rows = json.loads(run(['systemctl', '--user', 'list-units', '--all', '--type=service', '--output=json']))
     units = quadlet_units(rows, lambda name: run(['systemctl', '--user', 'show', name, '-p', 'SourcePath', '--value']))
+    errors = []
     if units:
         # One transaction preserves declared inter-app ordering and allows
         # independent services to stop concurrently with their existing grace.
-        run(['systemctl', '--user', 'stop', *units], timeout=240)
-        failed = [name for name in units if run(
-            ['systemctl', '--user', 'show', name, '-p', 'Result', '--value']).strip() != 'success']
-        if failed:
-            raise RuntimeError('Managed app stop reported failure: ' + ', '.join(failed))
-    # The packaged restart service owns legacy always-restart containers.
-    # Stop it while the user manager, DBus and rootless network are still alive.
+        try:
+            run(['systemctl', '--user', 'stop', *units], timeout=240)
+        except (RuntimeError, OSError, subprocess.SubprocessError):
+            errors.append('managed stop transaction failed')
+        for name in units:
+            try:
+                result = run(['systemctl', '--user', 'show', name, '-p', 'Result', '--value']).strip()
+                if result != 'success':
+                    errors.append(name)
+            except (RuntimeError, OSError, subprocess.SubprocessError):
+                errors.append(name + ' result unavailable')
+    # Do not let one failed daemon skip the remaining legacy drain. Report all
+    # failures only after both groups had their chance to stop with networking.
     if any(r['unit'] == 'podman-restart.service' and r['active'] == 'active' for r in rows):
-        run(['systemctl', '--user', 'stop', 'podman-restart.service'], timeout=120)
+        try:
+            run(['systemctl', '--user', 'stop', 'podman-restart.service'], timeout=120)
+            if run(['systemctl', '--user', 'show', 'podman-restart.service', '-p', 'Result', '--value']).strip() != 'success':
+                errors.append('podman-restart.service')
+        except (RuntimeError, OSError, subprocess.SubprocessError):
+            errors.append('legacy stop transaction failed')
+    if errors:
+        raise RuntimeError('Managed app stop reported failure: ' + ', '.join(errors))
     print('Managed rootless app shutdown completed.', flush=True)
 
 

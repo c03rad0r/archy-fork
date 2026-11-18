@@ -61,6 +61,33 @@ class ShutdownTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'lnd.service'):
             module.drain(run)
 
+    def test_failed_quadlet_still_drains_legacy_before_reporting(self):
+        for transaction_error in (False, True):
+            calls = []
+            def run(args, **kwargs):
+                calls.append(args)
+                if 'list-units' in args:
+                    return json.dumps([dict(unit=n, active='active') for n in ['lnd.service', 'podman-restart.service']])
+                if 'SourcePath' in args:
+                    return '/units/lnd.container' if args[3] == 'lnd.service' else ''
+                if 'Result' in args:
+                    return 'exit-code'
+                if transaction_error and args == ['systemctl', '--user', 'stop', 'lnd.service']:
+                    raise RuntimeError('failed stop transaction')
+                return ''
+            with self.assertRaisesRegex(RuntimeError, 'lnd.service'):
+                module.drain(run)
+            self.assertIn(['systemctl', '--user', 'stop', 'podman-restart.service'], calls)
+            self.assertEqual(calls[-1], ['systemctl', '--user', 'show', 'podman-restart.service', '-p', 'Result', '--value'])
+
+    def test_legacy_failed_result_is_reported(self):
+        def run(args, **kwargs):
+            if 'list-units' in args:
+                return json.dumps([dict(unit='podman-restart.service', active='active')])
+            return 'exit-code' if 'Result' in args else ''
+        with self.assertRaisesRegex(RuntimeError, 'podman-restart.service'):
+            module.drain(run)
+
     def test_no_installed_apps_never_starts_or_stops_unrelated_services(self):
         calls = []
         def run(args, **kwargs):
