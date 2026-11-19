@@ -1,6 +1,6 @@
 //! Update system: check for updates, download deltas, apply with rollback.
 
-use anyhow::{Context, Result};
+use anyhow::{ensure, Context, Result};
 use chrono::Timelike;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -1941,6 +1941,32 @@ pub(crate) async fn host_sudo_output(args: &[&str]) -> Result<std::process::Outp
     }
 }
 
+fn valid_public_owner_arguments(args: &[&str]) -> bool {
+    matches!(args, [mode] if matches!(*mode,
+        "status" | "request-recovery" | "adopt" | "retire-completed-staging" | "maintain-retention"))
+        || matches!(args, ["check-retention-budget", bytes]
+            if !bytes.is_empty() && bytes.len() <= 20 && bytes.bytes().all(|b| b.is_ascii_digit()))
+        || matches!(args, ["submit", identity]
+            if identity.len() == 64 && identity.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+}
+
+// Only the installed finite CLI is available through the service sudo policy.
+// Root CLI code, not a daemon-selected command, chooses its host worker.
+fn public_owner_sudo_command(args: &[&str]) -> Result<tokio::process::Command> {
+    ensure!(
+        match args {
+            ["/usr/local/bin/archipelago", "public-update-prepare-v1"] => true,
+            ["/usr/local/bin/archipelago", "public-update-owner-v1", owner_args @ ..] =>
+                valid_public_owner_arguments(owner_args),
+            _ => false,
+        },
+        "invalid typed public owner command"
+    );
+    let mut command = tokio::process::Command::new("/usr/bin/sudo");
+    command.args(["-n", "--"]).args(args);
+    Ok(command)
+}
+
 async fn host_sudo_output_with_input(args: &[&str], input: &[u8]) -> Result<std::process::Output> {
     use std::process::Stdio;
     use tokio::io::AsyncWriteExt;
@@ -1961,20 +1987,7 @@ async fn host_sudo_output_with_input(args: &[&str], input: &[u8]) -> Result<std:
         command
     };
     #[cfg(not(test))]
-    let mut command = {
-        let mut command = tokio::process::Command::new("sudo");
-        command.args([
-            "systemd-run",
-            "--wait",
-            "--quiet",
-            "--collect",
-            "--pipe",
-            "--expand-environment=no",
-            "--",
-        ]);
-        command.args(args);
-        command
-    };
+    let mut command = { public_owner_sudo_command(args)? };
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -2107,7 +2120,7 @@ pub(crate) fn prepare_public_update_owner() -> Result<()> {
         unsafe { libc::geteuid() } == 0,
         "root update preparation required"
     );
-    let status = std::process::Command::new("/usr/bin/python3")
+    let status = public_owner_python_command()?
         .args([
             "-I",
             "-c",
@@ -2130,10 +2143,7 @@ pub(crate) fn public_update_owner(args: &[String]) -> Result<()> {
         "root public update owner required"
     );
     anyhow::ensure!(
-        matches!(args, [mode] if mode == "status" || mode == "request-recovery" || mode == "adopt" || mode == "retire-completed-staging" || mode == "maintain-retention")
-            || matches!(args, [mode, bytes] if mode == "check-retention-budget" && !bytes.is_empty() && bytes.len() <= 20 && bytes.bytes().all(|b| b.is_ascii_digit()))
-            || matches!(args, [mode, identity] if mode == "submit" && identity.len() == 64
-            && identity.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))),
+        valid_public_owner_arguments(&args.iter().map(String::as_str).collect::<Vec<_>>()),
         "invalid public update owner command"
     );
     let preparation = include_str!("../../../scripts/public_update_prepare.py")
@@ -2161,14 +2171,57 @@ pub(crate) fn public_update_owner(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+// Sudo inherits the daemon's ProtectSystem mount namespace. The fixed root
+// CLI must cross that boundary itself before touching protected owner custody.
+// No executable, environment assignment or unit option comes from the caller.
+fn public_owner_host_python_command() -> std::process::Command {
+    let mut command = std::process::Command::new("/usr/bin/systemd-run");
+    command.args([
+        "--wait",
+        "--quiet",
+        "--collect",
+        "--pipe",
+        "--expand-environment=no",
+        "--",
+        "/usr/bin/env",
+        "-i",
+        "PATH=/usr/sbin:/usr/bin:/sbin:/bin",
+        "HOME=/nonexistent",
+        "LANG=C",
+        "LC_ALL=C",
+        "/usr/bin/python3",
+    ]);
+    command
+}
+
+fn public_owner_python_command() -> Result<std::process::Command> {
+    #[cfg(not(test))]
+    {
+        ensure!(
+            unsafe { libc::geteuid() } == 0,
+            "root public owner required"
+        );
+        Ok(public_owner_host_python_command())
+    }
+    #[cfg(test)]
+    {
+        // Unit tests never escape the mandatory private execution namespace.
+        ensure!(
+            std::env::var("ARCHY_TEST_ISOLATED").as_deref() == Ok("1"),
+            "Host-operation tests require scripts/test-backend-isolated.sh"
+        );
+        Ok(std::process::Command::new("/usr/bin/python3"))
+    }
+}
+
 fn run_public_owner_python(code: &str, args: &[String]) -> Result<std::process::ExitStatus> {
     use std::io::Write;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     // The bundled owner exceeds Linux's per-argument limit once BUNDLE embeds
     // its recovery source. Keep trusted source in an anonymous pipe, not argv
     // or a mutable executable file. Python retains the same sys.argv[1:] API.
-    let mut child = Command::new("/usr/bin/python3")
+    let mut child = public_owner_python_command()?
         .args(["-I", "-"])
         .args(args)
         .env_clear()
@@ -2193,6 +2246,119 @@ fn run_public_owner_python(code: &str, args: &[String]) -> Result<std::process::
 #[cfg(test)]
 mod public_owner_transport_tests {
     use super::run_public_owner_python;
+
+    #[test]
+    fn public_owner_transport_uses_only_typed_noninteractive_sudo() {
+        let identity = "a".repeat(64);
+        for args in [
+            vec!["/usr/local/bin/archipelago", "public-update-prepare-v1"],
+            vec![
+                "/usr/local/bin/archipelago",
+                "public-update-owner-v1",
+                "status",
+            ],
+            vec![
+                "/usr/local/bin/archipelago",
+                "public-update-owner-v1",
+                "adopt",
+            ],
+            vec![
+                "/usr/local/bin/archipelago",
+                "public-update-owner-v1",
+                "submit",
+                identity.as_str(),
+            ],
+        ] {
+            let command = super::public_owner_sudo_command(&args).unwrap();
+            assert_eq!(command.as_std().get_program(), "/usr/bin/sudo");
+            let mut expected = vec!["-n", "--"];
+            expected.extend(args);
+            assert_eq!(command.as_std().get_args().collect::<Vec<_>>(), expected);
+        }
+    }
+
+    #[test]
+    fn public_owner_transport_rejects_untyped_commands_and_worker_modes() {
+        for args in [
+            vec![],
+            vec!["/bin/sh", "-c", "true"],
+            vec!["/usr/bin/systemd-run", "/usr/bin/true"],
+            vec![
+                "/usr/local/bin/archipelago",
+                "public-update-prepare-v1",
+                "extra",
+            ],
+            vec![
+                "/usr/local/bin/archipelago",
+                "public-update-owner-v1",
+                "apply",
+            ],
+            vec![
+                "/usr/local/bin/archipelago",
+                "public-update-owner-v1",
+                "run",
+            ],
+            vec![
+                "/usr/local/bin/archipelago",
+                "public-update-owner-v1",
+                "status",
+                "extra",
+            ],
+            vec![
+                "/usr/local/bin/archipelago",
+                "public-update-owner-v1",
+                "submit",
+                "../../other",
+            ],
+            vec![
+                "/usr/local/bin/archipelago",
+                "public-update-owner-v1",
+                "check-retention-budget",
+                "-1",
+            ],
+        ] {
+            assert!(super::public_owner_sudo_command(&args).is_err(), "{args:?}");
+        }
+        for identity in ["A".repeat(64), "a".repeat(63), "a".repeat(65)] {
+            assert!(!super::valid_public_owner_arguments(&["submit", &identity]));
+        }
+        assert!(!super::valid_public_owner_arguments(&[
+            "check-retention-budget",
+            &"9".repeat(21)
+        ]));
+    }
+
+    #[test]
+    fn public_owner_host_worker_program_and_environment_are_fixed() {
+        let command = super::public_owner_host_python_command();
+        assert_eq!(command.get_program(), "/usr/bin/systemd-run");
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            [
+                "--wait",
+                "--quiet",
+                "--collect",
+                "--pipe",
+                "--expand-environment=no",
+                "--",
+                "/usr/bin/env",
+                "-i",
+                "PATH=/usr/sbin:/usr/bin:/sbin:/bin",
+                "HOME=/nonexistent",
+                "LANG=C",
+                "LC_ALL=C",
+                "/usr/bin/python3",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn public_owner_preparation_rejects_oversized_input_before_execution() {
+        let error = super::host_sudo_output_with_input(&[], &vec![0; 65537])
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("oversized preparation request"));
+    }
 
     #[test]
     fn owner_source_larger_than_linux_argument_limit_executes() {
