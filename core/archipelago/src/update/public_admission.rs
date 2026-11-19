@@ -179,17 +179,41 @@ pub(super) async fn status(data_dir: &Path) -> Result<super::UpdateState> {
     // manager fails there. Ask the fixed privileged owner, which returns
     // JSON null before the first transaction and refuses corrupt custody.
     // Never widen journal permissions to make an unprivileged probe work.
-    let output = super::host_sudo_output_with_input(
-        &[
-            "/usr/local/bin/archipelago",
-            "public-update-owner-v1",
-            "status",
-        ],
-        b"",
-    )
-    .await?;
+    ensure!(
+        !crate::host_access::installed(),
+        "protected manager requires a typed host operation"
+    );
+    #[cfg(test)]
+    ensure!(
+        std::env::var("ARCHY_TEST_ISOLATED").as_deref() == Ok("1"),
+        "Host-operation tests require scripts/test-backend-isolated.sh"
+    );
+    let output = owner_status_command().output().await?;
+    ensure!(
+        output.stdout.len() <= MAX_DOCUMENT as usize
+            && output.stderr.len() <= MAX_DOCUMENT as usize,
+        "oversized public owner status response"
+    );
     let owner = decode_owner_status(output.status.success(), &output.stdout)?;
     status_from_owner(data_dir, owner).await
+}
+
+// Read-only status needs root custody access, not a new host mount namespace.
+// Match the installed finite sudoers entry; generic systemd-run is deliberately
+// not authorized for the network-facing service account.
+fn owner_status_command() -> tokio::process::Command {
+    let mut command = tokio::process::Command::new("/usr/bin/sudo");
+    command.args([
+        "-n",
+        "--",
+        "/usr/local/bin/archipelago",
+        "public-update-owner-v1",
+        "status",
+    ]);
+    command
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
+    command
 }
 
 fn decode_owner_status(success: bool, raw: &[u8]) -> Result<Value> {
@@ -637,6 +661,26 @@ mod tests {
             std::fs::read(directory.path().join(super::super::UPDATE_STATE_FILE)).unwrap(),
             before
         );
+    }
+
+    #[test]
+    fn public_admission_status_uses_only_the_installed_typed_sudo_entry() {
+        let command = owner_status_command();
+        let command = command.as_std();
+        assert_eq!(command.get_program(), "/usr/bin/sudo");
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            [
+                "-n",
+                "--",
+                "/usr/local/bin/archipelago",
+                "public-update-owner-v1",
+                "status",
+            ]
+        );
+        // In particular, no systemd-run wrapper or password prompt is needed.
+        assert!(decode_owner_status(false, b"null").is_err());
+        assert!(decode_owner_status(false, br#"{"schema":1,"phase":"committed"}"#).is_err());
     }
 
     #[test]
