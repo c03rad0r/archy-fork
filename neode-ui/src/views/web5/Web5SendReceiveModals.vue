@@ -159,6 +159,7 @@
           <input v-model="receiveInvoiceMemo" type="text" placeholder="Payment for..." class="w-full input-glass" />
         </div>
         <div v-if="receiveInvoiceResult" class="mb-3 p-2 bg-white/5 rounded-lg">
+          <LightningInvoiceQr :invoice="receiveInvoiceResult" />
           <p class="text-white/50 text-xs mb-1">Invoice (share with sender):</p>
           <p class="text-xs font-mono text-white/80 break-all">{{ receiveInvoiceResult }}</p>
           <button @click="copyToClipboard(receiveInvoiceResult, 'Invoice copied')" class="mt-2 text-xs text-orange-400 hover:text-orange-300">Copy</button>
@@ -203,6 +204,7 @@
 import { ref, computed, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { rpcClient } from '@/api/rpc-client'
+import LightningInvoiceQr from '@/components/LightningInvoiceQr.vue'
 import PaymentSuccessPane, { type SuccessRow } from '@/components/PaymentSuccessPane.vue'
 import { useLightningRequired } from '@/composables/useLightningRequired'
 import { useTransportStore } from '@/stores/transport'

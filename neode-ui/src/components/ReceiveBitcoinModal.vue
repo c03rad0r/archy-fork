@@ -24,7 +24,7 @@
             <input v-model="invoiceMemo" type="text" :placeholder="t('receiveBitcoin.memoPlaceholder')" class="w-full input-glass" />
           </div>
           <div v-if="invoiceResult" class="mb-3 p-3 bg-white/5 rounded-lg text-center">
-            <canvas ref="lightningQrCanvas" class="mx-auto mb-3 rounded-lg" style="image-rendering: pixelated;"></canvas>
+            <LightningInvoiceQr :invoice="invoiceResult" />
             <p class="text-white/50 text-xs mb-2">{{ t('receiveBitcoin.invoiceShareLabel') }}</p>
             <CopyButton :value="invoiceResult" :label="t('common.copy')" />
           </div>
@@ -144,6 +144,7 @@ const { ready: onchainReady } = useOnchainSetup()
 import { ref, computed, nextTick, watch, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { rpcClient } from '@/api/rpc-client'
+import LightningInvoiceQr from '@/components/LightningInvoiceQr.vue'
 import BaseModal from '@/components/BaseModal.vue'
 import CopyButton from '@/components/CopyButton.vue'
 import EcashSeedBackup from '@/components/EcashSeedBackup.vue'
@@ -220,7 +221,6 @@ const receiveSuccess = ref<{
   note?: string
 } | null>(null)
 const onchainQrCanvas = ref<HTMLCanvasElement | null>(null)
-const lightningQrCanvas = ref<HTMLCanvasElement | null>(null)
 const arkQrCanvas = ref<HTMLCanvasElement | null>(null)
 const lnAddressQrCanvas = ref<HTMLCanvasElement | null>(null)
 const processing = ref(false)
@@ -547,7 +547,6 @@ async function receive() {
       invoiceRHash.value = res.r_hash_hex || ''
       invoicePaid.value = null
       if (invoiceRHash.value) startWatchingInvoice()
-      nextTick(() => renderQr(res.payment_request, lightningQrCanvas.value, 'lightning:'))
     } else if (receiveMethod.value === 'onchain') {
       if (!onchainReady.value) return
       const res = await rpcClient.call<{ address: string }>({ method: 'lnd.newaddress' })
