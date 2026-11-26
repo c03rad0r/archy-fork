@@ -1,0 +1,420 @@
+{
+  "apps": {
+    "bitcoin-core": {
+      "image": "source.archipelago-foundation.org/lfg2025/bitcoin@sha256:d50888e1db9024e999672316a4910c3c992dca1008984d5f4a40ddfa68101838",
+      "manifest": {
+        "app": {
+          "bitcoin_integration": {
+            "pruning_support": true,
+            "rpc_access": "admin",
+            "sync_required": true,
+            "testnet_support": false
+          },
+          "container": {
+            "custom_args": [
+              "BITCOIND=\"$(command -v bitcoind || true)\"; if [ -z \"$BITCOIND\" ]; then\n  BITCOIND=\"$(find /opt -path '*/bin/bitcoind' -type f 2>/dev/null | sort | tail -n 1)\";\nfi; if [ -z \"$BITCOIND\" ]; then\n  echo \"bitcoind not found in image\" >&2;\n  exit 127;\nfi; RPC_USER=\"$(printenv BITCOIN_RPC_USER)\"; RPC_PASS=\"$(printenv BITCOIN_RPC_PASS)\"; RPC_CONF=\"/tmp/rpc.conf\"; umask 077; { echo \"rpcuser=$RPC_USER\"; echo \"rpcpassword=$RPC_PASS\"; } > \"$RPC_CONF\"; if [ -f /home/bitcoin/.bitcoin/bitcoin.conf ]; then\n  echo \"archipelago: ignoring legacy datadir bitcoin.conf; RPC config comes from $RPC_CONF\" >&2;\nfi; RPC_TXRELAY_AUTH=\"$(printenv BITCOIN_RPC_TXRELAY_RPCAUTH || true)\"; DISK_GB_VALUE=\"$(printenv DISK_GB || true)\"; RPC_HEADROOM=\"-rpcthreads=16 -rpcworkqueue=256\"; RPC_TXRELAY_FLAGS=\"-rpcwhitelistdefault=0\"; if [ -n \"$RPC_TXRELAY_AUTH\" ]; then\n  RPC_TXRELAY_FLAGS=\"$RPC_TXRELAY_FLAGS -rpcauth=$RPC_TXRELAY_AUTH -rpcwhitelist=txrelay:sendrawtransaction,submitpackage,testmempoolaccept,getmempoolinfo,getrawmempool,getmempoolentry,getnetworkinfo,getblockchaininfo,getblockcount,getblockhash,getblock,getblockheader,getrawtransaction,gettxout,gettxspendingprevout,decoderawtransaction,decodescript,estimatesmartfee,uptime,ping,getconnectioncount,getpeerinfo,getindexinfo,getdeploymentinfo,getchaintips\";\nfi; if [ \"${BITCOIN_PRUNE:-0}\" = \"1\" ] || [ \"${DISK_GB_VALUE:-0}\" -lt 1000 ]; then\n  exec \"$BITCOIND\" -datadir=/home/bitcoin/.bitcoin -conf=\"$RPC_CONF\" -allowignoredconf=1 -printtoconsole=0 -server=1 -prune=50000 -rpcallowip=0.0.0.0/0 -rpcbind=0.0.0.0:8332 -listen=1 -bind=0.0.0.0:8333 -dbcache=1024 -par=0 -maxconnections=125 $RPC_HEADROOM $RPC_TXRELAY_FLAGS;\nelse\n  exec \"$BITCOIND\" -datadir=/home/bitcoin/.bitcoin -conf=\"$RPC_CONF\" -allowignoredconf=1 -printtoconsole=0 -server=1 -txindex=1 -rpcallowip=0.0.0.0/0 -rpcbind=0.0.0.0:8332 -listen=1 -bind=0.0.0.0:8333 -dbcache=4096 -par=0 -maxconnections=125 $RPC_HEADROOM $RPC_TXRELAY_FLAGS;\nfi"
+            ],
+            "data_uid": "100101:100101",
+            "derived_env": [
+              {
+                "key": "DISK_GB",
+                "template": "{{DISK_GB}}"
+              }
+            ],
+            "entrypoint": [
+              "sh",
+              "-lc"
+            ],
+            "image": "source.archipelago-foundation.org/lfg2025/bitcoin@sha256:d50888e1db9024e999672316a4910c3c992dca1008984d5f4a40ddfa68101838",
+            "image_signature": "cosign://source.archipelago-foundation.org/lfg2025/bitcoin/sha256-d50888e1db9024e999672316a4910c3c992dca1008984d5f4a40ddfa68101838.sig",
+            "network": "archy-net",
+            "pull_policy": "if-not-present",
+            "secret_env": [
+              {
+                "key": "BITCOIN_RPC_PASS",
+                "secret_file": "bitcoin-rpc-password"
+              },
+              {
+                "key": "BITCOIN_RPC_TXRELAY_RPCAUTH",
+                "secret_file": "bitcoin-rpc-txrelay-rpcauth"
+              }
+            ]
+          },
+          "container_name": "bitcoin-core",
+          "dependencies": [
+            {
+              "storage": "500Gi"
+            }
+          ],
+          "description": "Reference Bitcoin Core node with dynamic prune/full-mode startup based on host disk.",
+          "environment": [
+            "BITCOIN_RPC_USER=archipelago"
+          ],
+          "health_check": {
+            "endpoint": "localhost:8332",
+            "interval": "30s",
+            "retries": 3,
+            "timeout": "5s",
+            "type": "tcp"
+          },
+          "id": "bitcoin-core",
+          "metadata": {
+            "author": "Bitcoin Core contributors",
+            "screenshots": [
+              {
+                "alt": "Bitcoin Core — Node overview",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/bitcoin-core/01-node-ffd6109790cf.webp"
+              },
+              {
+                "alt": "Bitcoin Core — Blockchain insights",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/bitcoin-core/02-insights-cf8cfb5469cc.webp"
+              }
+            ]
+          },
+          "name": "Bitcoin Core",
+          "ports": [
+            {
+              "auth": "local",
+              "bind": "127.0.0.1",
+              "container": 8332,
+              "host": 8332,
+              "protocol": "tcp"
+            },
+            {
+              "auth": "none",
+              "auth_rationale": "Bitcoin p2p gossip. Peers are anonymous by design and speak the Bitcoin wire protocol, not HTTP.",
+              "container": 8333,
+              "host": 8333,
+              "protocol": "tcp"
+            }
+          ],
+          "resources": {
+            "cpu_limit": 0,
+            "disk_limit": "500Gi",
+            "memory_limit": "4Gi"
+          },
+          "security": {
+            "capabilities": [
+              "CHOWN",
+              "FOWNER",
+              "SETUID",
+              "SETGID",
+              "DAC_OVERRIDE"
+            ],
+            "network_policy": "isolated",
+            "readonly_root": false
+          },
+          "upstream": {
+            "kind": "github",
+            "repo": "bitcoin/bitcoin"
+          },
+          "version": "28.4.0",
+          "volumes": [
+            {
+              "options": [
+                "rw"
+              ],
+              "source": "/var/lib/archipelago/bitcoin",
+              "target": "/home/bitcoin/.bitcoin",
+              "type": "bind"
+            }
+          ]
+        }
+      },
+      "version": "28.4.0",
+      "versions": [
+        {
+          "default": true,
+          "image": "source.archipelago-foundation.org/lfg2025/bitcoin@sha256:d50888e1db9024e999672316a4910c3c992dca1008984d5f4a40ddfa68101838",
+          "version": "28.4.0"
+        }
+      ]
+    },
+    "filebrowser": {
+      "image": "source.archipelago-foundation.org/lfg2025/filebrowser@sha256:7d0cc4554c22e7fea65d1e36dfdc7a6f64b674a17b147fa70c8b3baf5959967b",
+      "manifest": {
+        "app": {
+          "bitcoin_integration": {
+            "rpc_access": "none",
+            "sync_required": false
+          },
+          "container": {
+            "custom_args": [
+              "--config",
+              "/data/.filebrowser.json"
+            ],
+            "data_uid": "100000:100000",
+            "image": "source.archipelago-foundation.org/lfg2025/filebrowser@sha256:7d0cc4554c22e7fea65d1e36dfdc7a6f64b674a17b147fa70c8b3baf5959967b",
+            "image_signature": "cosign://source.archipelago-foundation.org/lfg2025/filebrowser/sha256-7d0cc4554c22e7fea65d1e36dfdc7a6f64b674a17b147fa70c8b3baf5959967b.sig",
+            "network": "archy-net",
+            "pull_policy": "if-not-present"
+          },
+          "dependencies": [
+            {
+              "storage": "10Gi"
+            }
+          ],
+          "description": "Baseline Archipelago file manager service.",
+          "environment": [],
+          "health_check": {
+            "endpoint": "http://localhost:80",
+            "interval": "30s",
+            "path": "/health",
+            "retries": 3,
+            "timeout": "5s",
+            "type": "http"
+          },
+          "id": "filebrowser",
+          "metadata": {
+            "author": "File Browser",
+            "screenshots": [
+              {
+                "alt": "File Browser — Library",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/filebrowser/01-library-0b07adac1aee.webp"
+              },
+              {
+                "alt": "File Browser — Photos",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/filebrowser/02-photos-cb8fec5b2f17.webp"
+              },
+              {
+                "alt": "File Browser — Document",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/filebrowser/03-document-e02477fe2451.webp"
+              }
+            ]
+          },
+          "name": "File Browser",
+          "ports": [
+            {
+              "auth": "gated",
+              "bind": "127.0.0.1",
+              "container": 80,
+              "host": 8083,
+              "protocol": "tcp"
+            }
+          ],
+          "resources": {
+            "disk_limit": "10Gi",
+            "memory_limit": "256Mi"
+          },
+          "security": {
+            "capabilities": [
+              "CHOWN",
+              "FOWNER",
+              "SETUID",
+              "SETGID",
+              "DAC_OVERRIDE",
+              "NET_BIND_SERVICE"
+            ],
+            "network_policy": "isolated",
+            "readonly_root": false
+          },
+          "upstream": {
+            "kind": "github",
+            "repo": "filebrowser/filebrowser"
+          },
+          "version": "2.63.23",
+          "volumes": [
+            {
+              "options": [
+                "rw"
+              ],
+              "source": "/var/lib/archipelago/filebrowser",
+              "target": "/srv",
+              "type": "bind"
+            },
+            {
+              "options": [
+                "rw"
+              ],
+              "source": "/var/lib/archipelago/filebrowser-data",
+              "target": "/data",
+              "type": "bind"
+            }
+          ]
+        }
+      },
+      "version": "v2.63.23"
+    },
+    "lnd": {
+      "image": "source.archipelago-foundation.org/lfg2025/lnd@sha256:a24439f013c2d838512488e2077cb871a5325b2eaa78623fb30a5130625cea14",
+      "manifest": {
+        "app": {
+          "bitcoin_integration": {
+            "rpc_access": "admin",
+            "sync_required": true
+          },
+          "container": {
+            "data_uid": "0:0",
+            "derived_env": [
+              {
+                "key": "BITCOIND_HOST",
+                "template": "{{BITCOIN_HOST}}"
+              }
+            ],
+            "image": "source.archipelago-foundation.org/lfg2025/lnd@sha256:a24439f013c2d838512488e2077cb871a5325b2eaa78623fb30a5130625cea14",
+            "image_signature": "cosign://source.archipelago-foundation.org/lfg2025/lnd/sha256-a24439f013c2d838512488e2077cb871a5325b2eaa78623fb30a5130625cea14.sig",
+            "network": "archy-net",
+            "pull_policy": "if-not-present",
+            "secret_env": [
+              {
+                "key": "BITCOIND_RPCPASS",
+                "secret_file": "bitcoin-rpc-password"
+              }
+            ]
+          },
+          "dependencies": [
+            {
+              "app_id": "lnd-tor",
+              "version": ">=1.0.0"
+            },
+            {
+              "app_id": "bitcoin-core",
+              "version": ">=26.0"
+            }
+          ],
+          "description": "Lightning Network implementation by Lightning Labs. Enables instant, low-cost Bitcoin payments.",
+          "environment": [
+            "BITCOIND_RPCUSER=archipelago",
+            "NETWORK=mainnet"
+          ],
+          "health_check": {
+            "endpoint": "localhost:10009",
+            "interval": "30s",
+            "retries": 3,
+            "timeout": "5s",
+            "type": "tcp"
+          },
+          "id": "lnd",
+          "lightning_integration": {
+            "channel_management": true,
+            "payment_routing": true
+          },
+          "metadata": {
+            "author": "Lightning Labs",
+            "screenshots": [
+              {
+                "alt": "LND — Node overview",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/lnd/01-overview-e0ecb3fe5468.webp"
+              },
+              {
+                "alt": "LND — Payment channels",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/lnd/02-channels-37851e5507e7.webp"
+              },
+              {
+                "alt": "LND — Payment activity",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/lnd/03-activity-02adb6412616.webp"
+              }
+            ]
+          },
+          "name": "LND",
+          "ports": [
+            {
+              "auth": "none",
+              "auth_rationale": "Lightning p2p. The BOLT-8 noise handshake authenticates and encrypts the channel itself.",
+              "container": 9735,
+              "host": 9735,
+              "protocol": "tcp"
+            },
+            {
+              "auth": "none",
+              "auth_rationale": "LND gRPC, authenticated by macaroon over TLS. Zeus and other remote wallets depend on reaching this directly.",
+              "container": 10009,
+              "host": 10009,
+              "protocol": "tcp"
+            },
+            {
+              "auth": "none",
+              "auth_rationale": "LND REST, authenticated by macaroon over TLS. A browser login page would break Zeus and every non-browser wallet client.",
+              "container": 8080,
+              "host": 18080,
+              "protocol": "tcp"
+            }
+          ],
+          "resources": {
+            "cpu_limit": 2,
+            "disk_limit": "10Gi",
+            "memory_limit": "1Gi"
+          },
+          "security": {
+            "capabilities": [
+              "CHOWN",
+              "FOWNER",
+              "SETUID",
+              "SETGID",
+              "DAC_OVERRIDE",
+              "NET_RAW"
+            ],
+            "network_policy": "isolated",
+            "readonly_root": false
+          },
+          "upstream": {
+            "kind": "github",
+            "repo": "lightningnetwork/lnd"
+          },
+          "version": "0.21.2",
+          "volumes": [
+            {
+              "options": [
+                "rw"
+              ],
+              "source": "/var/lib/archipelago/lnd",
+              "target": "/root/.lnd",
+              "type": "bind"
+            }
+          ]
+        }
+      },
+      "version": "v0.21.2-beta"
+    },
+    "lnd-tor": {
+      "image": "source.archipelago-foundation.org/lfg2025/lnd-tor@sha256:516de7c9c85e839cd845439b67addf3ec0a8d79d7bd0943aeb0cc7a0f349d1a5",
+      "manifest": {
+        "app": {
+          "container": {
+            "image": "source.archipelago-foundation.org/lfg2025/lnd-tor@sha256:516de7c9c85e839cd845439b67addf3ec0a8d79d7bd0943aeb0cc7a0f349d1a5",
+            "image_signature": "cosign://source.archipelago-foundation.org/lfg2025/lnd-tor/sha256-516de7c9c85e839cd845439b67addf3ec0a8d79d7bd0943aeb0cc7a0f349d1a5.sig",
+            "network": "archy-net",
+            "pull_policy": "if-not-present",
+            "user": 100
+          },
+          "description": "Private outbound Tor SOCKS transport for LND on archy-net. Native ARM64 package with upstream Tor 0.4.9.17.",
+          "health_check": {
+            "endpoint": "localhost:9050",
+            "interval": "30s",
+            "retries": 3,
+            "timeout": "5s",
+            "type": "tcp"
+          },
+          "id": "lnd-tor",
+          "name": "LND Tor transport",
+          "ports": [],
+          "resources": {
+            "cpu_limit": 1,
+            "disk_limit": "512Mi",
+            "memory_limit": "256Mi"
+          },
+          "security": {
+            "capabilities": [],
+            "network_policy": "isolated",
+            "readonly_root": false
+          },
+          "version": "1.0.1"
+        }
+      },
+      "version": "1.0.1"
+    }
+  },
+  "architecture": "aarch64",
+  "schema": 1,
+  "signature": "735bcca3f3ab66925ddb5814a137a23f80075a828cdb6ba343abdba5741c1a3d1d3903a57ffa48586fcf79262058d1fb2cf76d338cad137f1c3069fb1a1ef001",
+  "signed_by": "did:key:z6Mkfu5LT8d4DjETtrkATvHh9Dvcbnr7zBCUwfau8Sw7DLWT",
+  "storefront": {
+    "popular": [
+      "bitcoin-core",
+      "lnd",
+      "filebrowser"
+    ],
+    "promotions": []
+  },
+  "updated": "2026-11-17"
+}
