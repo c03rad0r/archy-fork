@@ -1264,13 +1264,13 @@ fun WebViewScreen(
                                 error: WebResourceError?,
                             ) {
                                 if (request?.isForMainFrame == true) {
-                                    val mesh = meshFallbackUrl
-                                    if (mesh != null && !triedMeshFallback &&
-                                        request.url?.toString()?.startsWith(mesh) != true
-                                    ) {
+                                    val target = meshFallbackUrl?.let { mesh ->
+                                        meshHttpFallbackUrl(serverUrl, mesh, request.url.toString())
+                                    }
+                                    if (target != null && !triedMeshFallback) {
                                         triedMeshFallback = true
                                         isLoading = true
-                                        view?.loadUrl(mesh)
+                                        view?.loadUrl(target)
                                         return
                                     }
                                     val action = loadRecovery.failed(
