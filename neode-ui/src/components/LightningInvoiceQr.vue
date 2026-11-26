@@ -28,7 +28,7 @@ watch(() => props.invoice, async (invoice, _, onCleanup) => {
 </script>
 
 <style scoped>
-.invoice-qr { width: min(100%, 200px); aspect-ratio: 1; }
+.invoice-qr { width: min(100%, 300px); aspect-ratio: 1; }
 @media (max-width: 640px) {
   .invoice-qr { width: min(100%, 400px); }
 }
