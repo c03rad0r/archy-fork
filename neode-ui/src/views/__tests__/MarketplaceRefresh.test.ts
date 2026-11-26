@@ -59,12 +59,10 @@ vi.mock('@/api/rpc-client', () => ({
 }))
 
 vi.mock('../discover/curatedApps', () => ({
-  fetchAppCatalog: vi.fn().mockResolvedValue({
-    apps: ['bitcoin-core', 'bitcoin-knots'].map(id => ({
+  fetchStoreApps: vi.fn().mockResolvedValue(['bitcoin-core', 'bitcoin-knots'].map(id => ({
       id, title: id, version: '29.0', description: 'Bitcoin node',
       dockerImage: `registry.example/${id}:29.0`, source: 'community',
-    })),
-  }),
+    }))),
 }))
 
 describe('Marketplace tracer tab: background refresh failure (D-07)', () => {
