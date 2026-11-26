@@ -724,7 +724,7 @@ fn cuprate_insufficient_disk_message(disk_gb: u64) -> String {
 
 /// Only complete messages generated from bounded public values bypass truncation.
 /// A matching prefix alone must never expose appended internal diagnostics.
-pub(super) fn is_public_storage_requirement(msg: &str) -> bool {
+pub(in crate::api::rpc) fn is_public_storage_requirement(msg: &str) -> bool {
     if let Some(tail) =
         msg.strip_prefix("Cuprate needs a disk of at least 450 GB and this node has ")
     {
