@@ -129,8 +129,9 @@
           :index="index"
           :stagger="showStagger"
           :installed="isInstalled(app.id)"
-          :installing="installingApps.has(app.id)"
+          :installing="installPending(app.id)"
           :install-progress="installingApps.get(app.id)"
+          :install-error="installErrors.get(app.id)"
           :installed-state="getInstalledState(app.id)"
           :starting-up="isStartingUp(app.id)"
           :containers-scanned="containersScanned"
@@ -221,6 +222,7 @@ const categories = computed(() => APP_STORE_CATEGORIES)
 const appStoreSections = computed(() => APP_STORE_SECTIONS)
 
 // Installation state — uses global store so it persists across navigation
+const installErrors = ref(new Map<string, string>())
 const installingApps = server.installingApps
 const showInstallModal = ref(false)
 const installModalApp = ref<MarketplaceApp | null>(null)
@@ -408,10 +410,15 @@ const filteredApps = computed(() => {
   }
 
   // Hide installed, installing, and web-only apps (no dockerImage = not installable)
-  apps = apps.filter(app => !isInstalled(app.id) && !installingApps.has(app.id) && app.dockerImage)
+  apps = apps.filter(app => !isInstalled(app.id) && !installPending(app.id) && app.dockerImage)
 
   return apps
 })
+
+function installPending(appId: string): boolean {
+  const progress = installingApps.get(appId)
+  return progress !== undefined && progress.status !== 'error'
+}
 
 function isInstalled(appId: string): boolean {
   if (appId in installedPackages.value) return true
@@ -505,6 +512,7 @@ onBeforeUnmount(() => {
 })
 
 function queueInstall(app: MarketplaceApp) {
+  installErrors.value.delete(app.id)
   server.setInstallProgress(app.id, {
     id: app.id,
     title: app.title ?? app.id,
@@ -516,7 +524,9 @@ function queueInstall(app: MarketplaceApp) {
 }
 
 function failInstall(app: MarketplaceApp, err: unknown) {
-  const message = "Failed: " + (err instanceof Error ? err.message : String(err))
+  const message = err instanceof Error ? err.message : String(err)
+  installErrors.value.set(app.id, message)
+  toast.error(message)
   server.setInstallProgress(app.id, {
     id: app.id,
     title: app.title ?? app.id,
@@ -525,11 +535,13 @@ function failInstall(app: MarketplaceApp, err: unknown) {
     message,
     attempt: 0,
   })
-  trackTimeout(() => { server.clearInstallProgress(app.id) }, 5000)
+  trackTimeout(() => {
+    if (installingApps.get(app.id)?.status === 'error') server.clearInstallProgress(app.id)
+  }, 5000)
 }
 
 function handleInstall(app: MarketplaceApp) {
-  if (installingApps.has(app.id) || isInstalled(app.id)) return
+  if (installPending(app.id) || isInstalled(app.id)) return
   const blocked = installBlockedReason(app.id)
   if (blocked) {
     toast.error(blocked)
@@ -556,7 +568,7 @@ function onInstallModalConfirm(version: string, prune?: boolean) {
 }
 
 async function installApp(app: MarketplaceApp, versionOverride?: string, prune?: boolean) {
-  if (installingApps.has(app.id) || isInstalled(app.id)) return
+  if (installPending(app.id) || isInstalled(app.id)) return
   const blocked = installBlockedReason(app.id)
   if (blocked) {
     toast.error(blocked)
@@ -583,7 +595,7 @@ async function installApp(app: MarketplaceApp, versionOverride?: string, prune?:
 }
 
 async function installCommunityApp(app: MarketplaceApp, versionOverride?: string, prune?: boolean) {
-  if (installingApps.has(app.id) || isInstalled(app.id) || !app.dockerImage) return
+  if (installPending(app.id) || isInstalled(app.id) || !app.dockerImage) return
   const blocked = installBlockedReason(app.id)
   if (blocked) {
     toast.error(blocked)

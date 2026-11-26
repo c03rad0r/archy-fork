@@ -59,7 +59,7 @@ vi.mock('@/api/rpc-client', () => ({
 }))
 
 vi.mock('../discover/curatedApps', () => ({
-  fetchStoreApps: vi.fn().mockResolvedValue(['bitcoin-core', 'bitcoin-knots'].map(id => ({
+  fetchStoreApps: vi.fn().mockResolvedValue(['bitcoin-core', 'bitcoin-knots', 'cuprate'].map(id => ({
       id, title: id, version: '29.0', description: 'Bitcoin node',
       dockerImage: `registry.example/${id}:29.0`, source: 'community',
     }))),
@@ -127,6 +127,24 @@ describe('Marketplace tracer tab: background refresh failure (D-07)', () => {
     expect(installs()).toHaveLength(1)
     expect(installs()[0]?.[0].params).toMatchObject({ id, version: '29.0', prune: true })
     expect(modal.props('show')).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('keeps a refused install reason visible on the card and allows a retry', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) }))
+    const wrapper = mount(Marketplace, { global: { plugins: [createPinia()] } })
+    await flushPromises()
+    const card = wrapper.findAllComponents(MarketplaceAppCard).find(c => c.props('app').id === 'cuprate')!
+    const reason = 'Cuprate requires 450 GB, but only 34 GB is available'
+    vi.mocked(rpcClient.call).mockRejectedValueOnce(new Error(reason))
+    card.vm.$emit('install', card.props('app'))
+    await flushPromises()
+    expect(card.get('[role="alert"]').text()).toBe(reason)
+    expect(toastErrorMock).toHaveBeenCalledWith(reason)
+    card.vm.$emit('install', card.props('app'))
+    await flushPromises()
+    expect(card.find('[role="alert"]').exists()).toBe(false)
+    expect(vi.mocked(rpcClient.call).mock.calls.filter(([request]) => request.method === 'package.install')).toHaveLength(2)
     wrapper.unmount()
   })
 
