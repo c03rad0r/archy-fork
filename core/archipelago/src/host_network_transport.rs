@@ -214,11 +214,17 @@ impl Transport for Client {
         self.exchange(RequestOperation::Status(ticket)).await
     }
 }
+pub(crate) const UNAVAILABLE_MESSAGE: &str = "Network settings are unavailable on this node. Use the local operating system network settings, or install an update that provisions the protected network settings service. No change was submitted.";
+
+pub(crate) fn available() -> bool {
+    CLIENT.get().is_some()
+}
+
 pub(crate) async fn apply(mutation: Mutation) -> Result<()> {
     mutation.validate()?;
-    let client = CLIENT.get().ok_or_else(|| {
-        anyhow::anyhow!("Supervised network settings capability unavailable; no change submitted")
-    })?;
+    let client = CLIENT
+        .get()
+        .ok_or_else(|| anyhow::anyhow!(UNAVAILABLE_MESSAGE))?;
     let _slot = SLOT
         .try_acquire()
         .map_err(|_| anyhow::anyhow!("Network settings operation already pending"))?;

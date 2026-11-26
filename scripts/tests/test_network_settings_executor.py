@@ -213,6 +213,13 @@ class ExecutorTests(unittest.TestCase):
             self.assertFalse(self.bus.settings[group]['ignore-auto-dns'].unpack())
         self.assertEqual(self.bus.settings['ipv4']['dns-search'].unpack(), ['operator.example'])
 
+    def test_open_wifi_has_no_security_or_secret_settings(self):
+        self.bus.device_type = 2
+        self.assertEqual(self.execute({'Wifi': {'ssid': 'fixture-open', 'password': ''}}), 'Succeeded')
+        self.assertIn('AddConnection2', self.bus.calls)
+        self.assertIn('ActivateConnection', self.bus.calls)
+        self.assertNotIn('802-11-wireless-security', self.bus.settings)
+
     def test_wifi_secret_dbus_profile_and_activation(self):
         self.bus.device_type = 2
         mutation = {'Wifi': {'ssid': 'fixture-only', 'password': 'fixture-secret'}}

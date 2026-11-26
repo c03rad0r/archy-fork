@@ -172,6 +172,19 @@ mod bitcoin_host_tests {
     use super::pick_bitcoin_host;
 
     #[test]
+    fn dependency_storage_errors_survive_rpc_sanitization() {
+        for msg in [
+            super::cuprate_insufficient_disk_message(205),
+            super::archival_bitcoin_required_message("electrs"),
+        ] {
+            assert_eq!(
+                crate::api::rpc::middleware::sanitize_error_message(&msg),
+                msg
+            );
+        }
+    }
+
+    #[test]
     fn picks_knots() {
         let ps = "electrumx\nbitcoin-knots\narchy-mempool-db\n";
         assert_eq!(pick_bitcoin_host(ps).as_deref(), Some("bitcoin-knots"));

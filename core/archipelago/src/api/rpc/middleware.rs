@@ -54,6 +54,10 @@ pub(super) const CACHEABLE_METHODS: &[&str] = &["system.stats", "federation.list
 /// Sanitize error messages before returning to clients.
 /// Keeps user-facing validation errors but strips internal system details.
 pub(super) fn sanitize_error_message(msg: &str) -> String {
+    // The capability error is fixed text, never an untrusted transport diagnostic.
+    if msg == crate::network::dns::settings::transport::UNAVAILABLE_MESSAGE {
+        return msg.to_owned();
+    }
     // Exact messages only: do not expose appended LND/transport diagnostics.
     if matches!(
         msg,
@@ -110,6 +114,7 @@ pub(super) fn sanitize_error_message(msg: &str) -> String {
         // these left users retrying installs blind ("LND install failed" on a
         // fresh node was really "Bitcoin Knots isn't running yet")
         "LND requires",
+        "Cuprate needs a disk of at least ",
         "ElectrumX requires",
         "BTCPay Server requires",
         "Mempool requires",
@@ -248,6 +253,16 @@ mod sanitize_tests {
     /// sanitizer eats them, a bad paste gives no hint and — worse — the
     /// warning about replacing an established phrase never reaches the person
     /// about to do it.
+    #[test]
+    fn network_capability_message_does_not_expose_appended_diagnostics() {
+        let msg = crate::network::dns::settings::transport::UNAVAILABLE_MESSAGE;
+        assert_eq!(sanitize_error_message(msg), msg);
+        assert_eq!(
+            sanitize_error_message(&format!("{msg} private diagnostic")),
+            "Operation failed. Check server logs for details."
+        );
+    }
+
     #[test]
     fn ai_selling_errors_reach_the_operator() {
         let msg =

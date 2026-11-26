@@ -259,6 +259,9 @@
         </button>
       </div>
 
+      <p v-if="!networkSettingsCapability.available" role="status" class="text-sm text-white/70 mb-3">
+        {{ networkSettingsCapability.reason || 'Checking whether network editing is available…' }}
+      </p>
       <template v-if="interfacesLoading">
         <div class="space-y-3">
           <div v-for="i in 3" :key="i" class="p-3 bg-white/5 rounded-lg animate-pulse h-14"></div>
@@ -401,6 +404,8 @@
       :wifi-networks="wifiNetworks"
       :wifi-connecting="wifiConnecting"
       :wifi-submitting="wifiSubmitting"
+      :wifi-editing-available="networkSettingsCapability.available"
+      :wifi-editing-reason="networkSettingsCapability.reason"
       :wifi-selected-ssid="wifiSelectedSsid"
       :wifi-error="wifiError"
       :wifi-scan-error="wifiScanError"
@@ -667,13 +672,15 @@ interface WifiNetwork { ssid: string; signal: number; security: string }
 // TTL 10s (fast tier, alongside network-summary/disk-status) — persist:true:
 // local interface names/MACs/IPs are this node's own hardware info, not
 // peer or VPN identity.
+const networkSettingsCapability = ref<{ available: boolean; reason?: string }>({ available: false })
 const interfacesRes = useCachedResource<NetworkInterface[]>({
   key: 'server.interfaces',
   immediate: false,
   ttlMs: 10_000,
   persist: true,
   fetcher: async (signal) => {
-    const res = await rpcClient.call<{ interfaces: NetworkInterface[] }>({ method: 'network.list-interfaces', signal, dedup: true, maxRetries: 1 })
+    const res = await rpcClient.call<{ interfaces: NetworkInterface[]; settings_capability?: { available: boolean; reason?: string } }>({ method: 'network.list-interfaces', signal, dedup: true, maxRetries: 1 })
+    networkSettingsCapability.value = res.settings_capability ?? { available: false, reason: 'Update this node to check whether network editing is available.' }
     return res.interfaces
   },
 })
@@ -787,6 +794,10 @@ function selectWifi(network: WifiNetwork) {
 
 async function connectToWifi(password: string) {
   if (!wifiSelectedSsid.value) return
+  if (!networkSettingsCapability.value.available) {
+    wifiError.value = networkSettingsCapability.value.reason || 'Network editing is unavailable until the node capability check completes.'
+    return
+  }
   wifiError.value = ''; wifiSubmitting.value = true
   try {
     await rpcClient.call({ method: 'network.configure-wifi', params: { ssid: wifiSelectedSsid.value, password } })
