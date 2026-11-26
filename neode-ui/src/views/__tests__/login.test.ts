@@ -145,7 +145,7 @@ describe('Login View', () => {
 
     await wrapper.get('button[aria-label="Show password"]').trigger('click')
     expect(wrapper.get('#setup-confirm-password').attributes('type')).toBe('text')
-    await wrapper.findAll('button[aria-label="Hide password"]')[1].trigger('click')
+    await wrapper.get('#setup-confirm-password + button[aria-label="Hide password"]').trigger('click')
     expect(wrapper.get('#setup-confirm-password').attributes('type')).toBe('password')
     wrapper.unmount()
   })
