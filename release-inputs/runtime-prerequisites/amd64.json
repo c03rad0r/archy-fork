@@ -10,29 +10,29 @@
   "repositories": [
     {
       "pocket": "trixie",
-      "inrelease_sha256": "0584fba32e13e0ab8285fb16c27adea1ec03a73669c18702821094fd6ca86675",
+      "inrelease_sha256": "bfacad4ca61899ce20d4a0d439f29339f66541561b67506364efb88e27dee870",
       "indexes": [
         {
           "path": "main/binary-amd64/Packages",
-          "sha256": "4f2c68d67001d595fbd343f6dbad44468953a51c4d9dec3a4803249f6e295940",
-          "size": 56620099
+          "sha256": "2efd6103f013081f8118f4c9f228739bc97bff2e4e1de496f80458c7e72a24ac",
+          "size": 56634892
         }
       ]
     },
     {
       "pocket": "trixie-security",
-      "inrelease_sha256": "619dd69e766c1f8ea8dd5bb1741154960804a8b9849b021e14c8fd1c6af269ab",
+      "inrelease_sha256": "3e67f5e32936f3f2324d054e508ed3c9e245fb7a212c7a33cc3e0d3c61374b7b",
       "indexes": [
         {
           "path": "main/binary-amd64/Packages",
-          "sha256": "3ec12d33d4fed3723f744e63328048c847778ce30202d766e28ba6bd1a8a653a",
-          "size": 2219242
+          "sha256": "36c829c46d7a2760d5e0a8ee7e888d1e220d82004fee4b60d9010ddb102ce77a",
+          "size": 2258040
         }
       ]
     },
     {
       "pocket": "trixie-updates",
-      "inrelease_sha256": "46dfaadf0c3b98e5c6a4f69bf032a9e4c052a1b430ae828fab11df0ac4f57cbf",
+      "inrelease_sha256": "5a8ffd26c13fb20c516c10bcb08ac6c7c6c4514162d561daf757f07591e322c5",
       "indexes": [
         {
           "path": "main/binary-amd64/Packages",
@@ -832,6 +832,6 @@
   "archive_policy": {
     "version": 1,
     "mode": "release-authenticated-debian-snapshot",
-    "qualified_at": "2026-11-18T18:13:31Z"
+    "qualified_at": "2026-11-26T19:32:05Z"
   }
 }
