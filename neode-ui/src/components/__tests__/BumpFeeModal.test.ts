@@ -23,7 +23,7 @@ beforeEach(() => {
 describe('Bump review', () => {
   it('defaults to next block and clearly explains CPFP with additional/total preview', async () => {
     const { wrapper } = open(); await flushPromises()
-    expect(wrapper.text()).toContain('CPFP · Spend change')
+    expect(wrapper.text()).toContain('CPFP · Spend wallet output')
     expect(wrapper.text()).toContain('RBF is unavailable')
     expect(wrapper.text()).toContain('618 sats')
     expect(wrapper.text()).toContain('762 sats')
@@ -106,10 +106,10 @@ describe('Bump review', () => {
   })
   it('offers Bump only on pending on-chain rows and stops explorer navigation', async () => {
     const tx = { tx_hash: quote.txid, amount_sats: 161794, direction: 'outgoing', num_confirmations: 0, time_stamp: 1, total_fees: 144, dest_addresses: [], label: '', block_height: 0 }
-    const wrapper = mount(TransactionsModal, { props: { show: true, transactions: [tx, { ...tx, tx_hash: 'b', num_confirmations: 1 }, { ...tx, tx_hash: 'c', kind: 'lightning' }] as any }, global: { stubs: { ...stubs, BumpFeeModal: true } } })
+    const wrapper = mount(TransactionsModal, { props: { show: true, transactions: [tx, { ...tx, direction: 'incoming', tx_hash: 'incoming' }, { ...tx, tx_hash: 'b', num_confirmations: 1 }, { ...tx, tx_hash: 'c', kind: 'lightning' }] as any }, global: { stubs: { ...stubs, BumpFeeModal: true } } })
     const buttons = wrapper.findAll('button').filter(b => b.text() === 'Bump')
-    expect(buttons).toHaveLength(1)
-    await buttons[0]!.trigger('click')
+    expect(buttons).toHaveLength(2)
+    await wrapper.get(`button[aria-label="Bump transaction ${quote.txid}"]`).trigger('click')
     expect(explorer).not.toHaveBeenCalled()
     expect(wrapper.findComponent({ name: 'BumpFeeModal' }).props('txid')).toBe(quote.txid)
     wrapper.unmount()

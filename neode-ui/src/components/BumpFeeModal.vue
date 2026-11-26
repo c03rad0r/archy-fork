@@ -26,12 +26,12 @@
         <p v-if="loading" role="status" class="text-sm text-white/60">Checking the transaction and current fees…</p>
         <template v-if="quote">
           <div class="rounded-lg bg-white/5 p-3 space-y-2">
-            <p class="text-sm font-medium text-white">{{ quote.method === 'rbf' ? 'RBF · Replace sweep' : 'CPFP · Spend change' }}</p>
+            <p class="text-sm font-medium text-white">{{ quote.method === 'rbf' ? 'RBF · Replace sweep' : 'CPFP · Spend wallet output' }}</p>
             <p class="text-xs text-white/55">{{ quote.method === 'rbf'
               ? 'Replaces the wallet’s fee-bump transaction with a higher-fee version. The original payment stays unchanged.'
-              : 'RBF is unavailable for this payment. A child transaction spends your change to accelerate the original payment.' }}</p>
+              : 'RBF is unavailable for this payment. A child transaction spends an output you own and returns it to your wallet, minus the fee.' }}</p>
             <dl class="text-sm space-y-2 pt-2">
-              <div class="flex justify-between gap-3"><dt class="text-white/50">Recipient amount</dt><dd class="text-white">{{ sats(quote.recipient_sats) }}</dd></div>
+              <div class="flex justify-between gap-3"><dt class="text-white/50">Payment amount</dt><dd class="text-white">{{ sats(quote.recipient_sats) }}</dd></div>
               <div class="flex justify-between gap-3"><dt class="text-white/50">Current total fee</dt><dd class="text-white">{{ sats(quote.current_fee_sats) }}</dd></div>
               <div class="flex justify-between gap-3"><dt class="text-white/50">Additional fee · up to</dt><dd class="text-orange-200">{{ sats(quote.additional_fee_sats) }}</dd></div>
               <div class="flex justify-between gap-3"><dt class="text-white/50">New total fee · up to</dt><dd class="text-white font-medium">{{ sats(quote.total_fee_sats) }}</dd></div>
