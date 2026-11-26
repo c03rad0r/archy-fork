@@ -54,6 +54,9 @@ pub(super) const CACHEABLE_METHODS: &[&str] = &["system.stats", "federation.list
 /// Sanitize error messages before returning to clients.
 /// Keeps user-facing validation errors but strips internal system details.
 pub(super) fn sanitize_error_message(msg: &str) -> String {
+    if super::package::is_public_storage_requirement(msg) {
+        return msg.to_owned();
+    }
     // The capability error is fixed text, never an untrusted transport diagnostic.
     if msg == crate::network::dns::settings::transport::UNAVAILABLE_MESSAGE {
         return msg.to_owned();
@@ -114,7 +117,6 @@ pub(super) fn sanitize_error_message(msg: &str) -> String {
         // these left users retrying installs blind ("LND install failed" on a
         // fresh node was really "Bitcoin Knots isn't running yet")
         "LND requires",
-        "Cuprate needs a disk of at least ",
         "ElectrumX requires",
         "BTCPay Server requires",
         "Mempool requires",

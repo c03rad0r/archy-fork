@@ -17,3 +17,6 @@ mod validation;
 // Re-export items needed by sibling modules (container.rs, security.rs, transitional.rs)
 pub(in crate::api::rpc) use install::install_log;
 pub(super) use validation::validate_app_id;
+
+// Canonical public storage refusals contain no host-derived diagnostic text.
+pub(super) use dependencies::is_public_storage_requirement;
