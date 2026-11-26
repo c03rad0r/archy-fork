@@ -3889,6 +3889,8 @@ chown root:root /mnt/target/opt/archipelago || exit 1
 chmod go-w /mnt/target/opt/archipelago || exit 1
 chown -R root:root /mnt/target/opt/archipelago/scripts || exit 1
 chmod -R go-w /mnt/target/opt/archipelago/scripts || exit 1
+# The backend reads the root-owned helper to verify its bytes before requesting shutdown.
+chmod 0755 /mnt/target/opt/archipelago/scripts/tor-helper.sh || exit 1
 mkdir -p /mnt/target/usr/lib/archipelago/host-policy
 cp -a "$BOOT_MEDIA/archipelago/host-policy/." /mnt/target/usr/lib/archipelago/host-policy/
 python3 /mnt/target/usr/lib/archipelago/host-policy/provision.py --root /mnt/target || exit 1
