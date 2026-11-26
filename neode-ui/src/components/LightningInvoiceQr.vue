@@ -17,6 +17,7 @@ watch(() => props.invoice, async (invoice, _, onCleanup) => {
     const QRCode = await import('qrcode')
     const svg = await QRCode.toString(`LIGHTNING:${invoice.toUpperCase()}`, {
       type: 'svg',
+      errorCorrectionLevel: 'Q',
       margin: 4,
       color: { dark: '#000000', light: '#ffffff' },
     })
