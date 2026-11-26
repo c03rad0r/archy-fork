@@ -16,7 +16,7 @@ vi.mock('@aiui/app/stores/memory', () => ({ useMemoryStore: () => ({ buildMemory
 vi.mock('@aiui/app/stores/settings', () => ({ useSettingsStore: () => ({ settings: { useOwnApiKey: false } }) }))
 vi.mock('@aiui/app/services/archyBridge', () => ({ archyBridge: { isInArchy: () => transport.embedded, onPrefill: () => () => {}, onProviderConfigured: () => () => {}, requestAISetup: (...args: unknown[]) => transport.setup(...args), sendChat: (...args: unknown[]) => transport.chat(...args) } }))
 vi.mock('@aiui/app/composables/useArchy', () => ({ useArchy: () => ({ isEmbedded: ref(transport.embedded), buildArchyContext: () => '' }) }))
-vi.mock('@aiui/app/composables/useContentPanel', () => ({ useContentPanel: () => ({ updatePanelFromText: vi.fn(), panelOpen: ref(false), panelFilms: ref([]), panelTitle: ref(''), activeTab: ref(''), availableTabs: ref([]), setActiveTab: vi.fn(), enterDesignSystemMode: vi.fn(), beginArchyContentLoad: vi.fn(), setArchyContent: vi.fn() }) }))
+vi.mock('@aiui/app/composables/useContentPanel', () => ({ useContentPanel: () => ({ updatePanelFromText: vi.fn(), panelOpen: ref(false), panelFilms: ref([]), panelTitle: ref(''), activeTab: ref(''), availableTabs: ref([]), setActiveTab: vi.fn(), enterDesignSystemMode: vi.fn(), beginArchyContentLoad: vi.fn(), setArchyContent: vi.fn(), selectedTurnId: ref(null), clearTurnContent: vi.fn() }) }))
 vi.mock('@aiui/app/composables/useCodeContext', () => ({ useCodeContext: () => ({ isCodeMode: ref(false), activeProject: ref(null), enterCodeMode: vi.fn(), exitCodeMode: vi.fn() }) }))
 vi.mock('@aiui/app/composables/useComparisonMode', () => ({ useComparisonMode: () => ({ isComparing: ref(false), isAnyStreaming: ref(false), stopComparison: vi.fn() }) }))
 vi.mock('@aiui/app/composables/useVisualViewport', () => ({ useVisualViewport: () => ({ isKeyboardOpen: ref(false) }) }))
@@ -139,12 +139,12 @@ describe('C07 real ChatInput → ChatWindow → useAI draft preservation', () =>
     expect(wrapper.get('textarea').element.value).toBe('  Keep this prompt  ')
     expect(submissions()).toHaveLength(1)
   })
-  it('conservatively keeps draft even after a displayed answer (not a settlement acknowledgement)', async () => {
+  it('clears the submitted draft after a displayed answer', async () => {
     const store = await start()
     complete({ ok: true, status: 200, text: async () => JSON.stringify({ choices: [{ message: { content: 'Synthetic answer' } }] }) })
     await flushPromises()
     expect(store.messages.at(-1)?.content).toBe('Synthetic answer')
-    expect(wrapper.get('textarea').element.value).toBe('  Keep this prompt  ')
+    expect(wrapper.get('textarea').element.value).toBe('')
     expect(submissions()).toHaveLength(1)
   })
   it.each(['replacement draft', '', '  Keep this prompt  '])('does not replace newer text %j on delayed failure', async newer => {
@@ -164,12 +164,15 @@ describe('C07 real ChatInput → ChatWindow → useAI draft preservation', () =>
       await vi.waitFor(() => expect(wrapper.findAll('img')).toHaveLength(1))
     }
     const store = await start(false, async () => { await attach('original') })
-    const original = wrapper.get('img').attributes('src')
-    expect(store.messages.find(m => m.role === 'user')?.images).toHaveLength(1)
-    await wrapper.get('[aria-label="Remove image"]').trigger('click')
+    const original = store.messages.find(m => m.role === 'user')?.images?.[0]?.data
+    expect(original).toBeTruthy()
+    const sentBody = JSON.parse(String(submissions()[0]?.[1]?.body))
+    expect(sentBody.messages.at(-1).content).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: 'image_url', image_url: { url: `data:image/png;base64,${original}` } }),
+    ]))
     await attach('newer')
     const newer = wrapper.get('img').attributes('src')
-    expect(newer).not.toBe(original)
+    expect(newer).not.toContain(original)
     complete({ ok: false, status: 503, text: async () => '' })
     await flushPromises()
     expect(wrapper.get('img').attributes('src')).toBe(newer)
@@ -247,7 +250,7 @@ describe('Independent C07 review controls', () => {
     await flushPromises()
     expect(wrapper.findComponent(ChatInput).props('replyTo')).toEqual(action === 'replace' ? { messageId: 'new', excerpt: 'New quote' } : null)
   })
-  it('observes retained image and quote copied into a different next prompt after displayed success', async () => {
+  it('does not copy a sent image or quote into the next prompt', async () => {
     const store = await start(false, async () => {
       ;(wrapper.vm as any).handleReply('old', 'Old quote')
       const input = wrapper.get('input[type=file]')
@@ -262,8 +265,8 @@ describe('Independent C07 review controls', () => {
     await flushPromises()
     const users = store.messages.filter(m => m.role === 'user')
     expect(users).toHaveLength(2)
-    expect(users[1].content).toBe('> Old quote\n\nUnrelated next prompt')
-    expect(users[1].images).toEqual(users[0].images)
+    expect(users[1].content).toBe('Unrelated next prompt')
+    expect(users[1].images).toBeUndefined()
     expect(submissions()).toHaveLength(2)
   })
 })

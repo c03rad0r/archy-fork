@@ -20,21 +20,22 @@
           <!-- Passphrase Input -->
           <div class="path-option-card cursor-default px-4 py-4 sm:px-6 sm:py-6">
             <div class="text-left w-full">
-              <label class="block text-xs sm:text-sm font-semibold text-white/80 mb-2 sm:mb-3 uppercase tracking-wide">
+              <label for="backup-passphrase" class="block text-xs sm:text-sm font-semibold text-white/80 mb-2 sm:mb-3 uppercase tracking-wide">
                 Backup Passphrase
               </label>
               <div class="relative">
-                <div class="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none">
+                <div class="absolute z-10 inset-y-0 left-0 pl-4 flex items-center pointer-events-none">
                   <svg class="w-5 h-5 text-white/60" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
                   </svg>
                 </div>
-                <input
+                <PasswordRevealInput
+                  id="backup-passphrase"
+                  autocomplete="new-password"
                   ref="passphraseInput"
                   v-model="passphrase"
-                  type="password"
                   placeholder="Enter a strong passphrase"
-                  class="w-full bg-black/40 border border-white/10 rounded-lg px-4 py-3 pl-12 text-white/95 placeholder-white/40 focus:outline-none focus:border-white/30 focus:bg-black/50 transition-all"
+                  input-class="w-full bg-black/40 border border-white/10 rounded-lg px-4 py-3 pl-12 pr-12 text-white/95 placeholder-white/40 focus:outline-none focus:border-white/30 focus:bg-black/50 transition-all"
                 />
               </div>
               <p class="text-xs sm:text-sm md:text-base text-white/60 mt-2 sm:mt-3">
@@ -91,12 +92,13 @@
 
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
+import PasswordRevealInput from '@/components/PasswordRevealInput.vue'
 import { useRouter } from 'vue-router'
 import { rpcClient } from '@/api/rpc-client'
 import { playNavSound } from '@/composables/useNavSounds'
 
 const router = useRouter()
-const passphraseInput = ref<HTMLInputElement | null>(null)
+const passphraseInput = ref<InstanceType<typeof PasswordRevealInput> | null>(null)
 const continueButton = ref<HTMLButtonElement | null>(null)
 const passphrase = ref('')
 

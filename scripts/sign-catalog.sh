@@ -9,8 +9,24 @@
 # (never stored, never in shell history, never passed to Claude).
 set -euo pipefail
 
-REPO="/home/archipelago/Projects/archy"
-CATALOG="$REPO/releases/app-catalog.json"
+# Resolve catalog and validation helpers from this exact source checkout.
+# The independently appointed prebuilt signer below remains unchanged.
+REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+ARCHITECTURE=x86_64
+CATALOG=
+while (($#)); do
+  case "$1" in
+    --architecture) ARCHITECTURE=${2:?missing architecture}; shift 2 ;;
+    --catalog) CATALOG=${2:?missing catalog path}; shift 2 ;;
+    *) echo "Usage: $0 [--architecture x86_64|aarch64] [--catalog PATH]" >&2; exit 2 ;;
+  esac
+done
+case "$ARCHITECTURE" in
+  x86_64) CATALOG=${CATALOG:-"$REPO/releases/app-catalog.json"} ;;
+  aarch64) CATALOG=${CATALOG:-"$REPO/releases/app-catalog-arm64.json"} ;;
+  *) echo "Unsupported catalog architecture" >&2; exit 2 ;;
+esac
+[[ "$CATALOG" == /* ]] || CATALOG="$REPO/$CATALOG"
 EXPECTED_DID="did:key:z6Mkfu5LT8d4DjETtrkATvHh9Dvcbnr7zBCUwfau8Sw7DLWT"
 
 # Use ONLY the prebuilt signer. If it isn't ready, stop cleanly — never compile
@@ -24,12 +40,15 @@ fi
 SIGN=("$BIN" ceremony sign "$CATALOG")
 
 # Private testing apps must not become fleet-wide installation authority.
-python3 -B - "$REPO/scripts" "$CATALOG" <<'PY'
+python3 -B - "$REPO/scripts" "$CATALOG" "$ARCHITECTURE" <<'PY'
 import json, sys
 sys.path.insert(0, sys.argv[1])
 from release_payload import check_catalog
 with open(sys.argv[2]) as stream:
-    check_catalog(json.load(stream))
+    value = json.load(stream)
+    check_catalog(value)
+    if value.get('architecture', 'x86_64') != sys.argv[3]:
+        raise ValueError('catalog architecture does not match requested signing target')
 PY
 
 # Preflight BEFORE asking for the mnemonic. Signing is the point of no return:
@@ -37,10 +56,14 @@ PY
 # the on-disk manifests. If it names a registry host the deployed fleet does not
 # trust, every install fails "not from a trusted registry" — so catch that here
 # rather than after publication.
-if ! python3 "$REPO/scripts/check-catalog-registry-trust.py" --repo "$REPO"; then
+if ! python3 "$REPO/scripts/check-catalog-registry-trust.py" --repo "$REPO" --catalog "$CATALOG"; then
   echo
   echo "✋ Refusing to sign. Nothing was changed and your mnemonic was not requested."
   exit 1
+fi
+if [[ "$ARCHITECTURE" == aarch64 ]]; then
+  # Platform inspection does not replace installed-app/release acceptance.
+  python3 "$REPO/scripts/check-arm-catalog-images.py" "$CATALOG"
 fi
 echo
 

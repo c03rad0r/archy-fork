@@ -6,9 +6,24 @@ use super::*;
 // Published in the operator's package namespace with the same verified digest.
 // Image qualification does not substitute for protected-runtime/node acceptance.
 // Archive SHA256: 67996c86b00d4191607c69118059e4a47143c8f09dfee462ca45f1c374dcacf7
-const QUALIFIED_IMAGES: &[&str] = &[
+const QUALIFIED_X86_64_IMAGES: &[&str] = &[
     "source.archipelago-foundation.org/chaum/lnd-tor@sha256:f939e2e18f44fbcd547102e349e575ca70cb8de53716719e7e464ebb774e3904",
 ];
+// Native ARM64 Tor 0.4.9.17, signed Alpine packages, configuration and bootstrap
+// qualified 2026-11-17. The fleet-signed ARM-only index binds the qualified
+// transport child b5a0d809959a5a4bd4ae9a8d0f8ed16b7815f66cba5700e3f200bc67aa6113d9.
+// No tag, arbitrary catalog entry, or other architecture grants admission.
+const QUALIFIED_AARCH64_IMAGES: &[&str] = &[
+    "source.archipelago-foundation.org/lfg2025/lnd-tor@sha256:516de7c9c85e839cd845439b67addf3ec0a8d79d7bd0943aeb0cc7a0f349d1a5",
+];
+
+fn qualified_images_for_arch(architecture: &str) -> &'static [&'static str] {
+    match architecture {
+        "x86_64" => QUALIFIED_X86_64_IMAGES,
+        "aarch64" => QUALIFIED_AARCH64_IMAGES,
+        _ => &[],
+    }
+}
 
 #[cfg(test)]
 tokio::task_local! {
@@ -25,7 +40,7 @@ pub(super) fn qualified_image(manifest: &AppManifest) -> Result<String> {
         require_qualified_image(&image, &[qualified.as_str()])?;
         return Ok(image);
     }
-    require_qualified_image(&image, QUALIFIED_IMAGES)?;
+    require_qualified_image(&image, qualified_images_for_arch(std::env::consts::ARCH))?;
     Ok(image)
 }
 
@@ -37,6 +52,84 @@ fn require_qualified_image(image: &str, qualified: &[&str]) -> Result<()> {
         "LND Tor image has no reviewed immutable qualification; dependency acquisition blocked"
     );
     Ok(())
+}
+
+/// Only explicit lifecycle acquisition calls this bounded readiness wait.
+/// `false` means still bootstrapping; lifecycle/identity/probe errors abort.
+pub(super) async fn wait_for_tor_bootstrap<F, Fut>(
+    budget: std::time::Duration,
+    interval: std::time::Duration,
+    mut probe: F,
+) -> Result<()>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<bool>>,
+{
+    let deadline = tokio::time::Instant::now() + budget;
+    loop {
+        if tokio::time::Instant::now() >= deadline {
+            anyhow::bail!("LND Tor bootstrap timed out; dependency preserved for retry");
+        }
+        match tokio::time::timeout_at(deadline, probe()).await {
+            Ok(Ok(true)) => return Ok(()),
+            Ok(Ok(false)) => {}
+            Ok(Err(error)) => return Err(error),
+            Err(_) => anyhow::bail!("LND Tor bootstrap timed out; dependency preserved for retry"),
+        }
+        if tokio::time::Instant::now() >= deadline {
+            anyhow::bail!("LND Tor bootstrap timed out; dependency preserved for retry");
+        }
+        tokio::time::sleep_until((tokio::time::Instant::now() + interval).min(deadline)).await;
+    }
+}
+
+async fn tor_bootstrapped(name: &str) -> Result<bool> {
+    let logs = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        tokio::process::Command::new("podman")
+            .args(["logs", "--tail", "100", name])
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await??;
+    anyhow::ensure!(logs.status.success(), "LND Tor bootstrap logs unavailable");
+    Ok(
+        String::from_utf8_lossy(&logs.stdout).contains("Bootstrapped 100%")
+            || String::from_utf8_lossy(&logs.stderr).contains("Bootstrapped 100%"),
+    )
+}
+
+/// A legacy system-service caller needs a user scope to enter a container
+/// owned by user@.service. Protected callers already relay to the separate
+/// ordinary runtime; do not bypass its command boundary with systemd-run.
+pub(super) fn tor_request_probe(
+    running: bool,
+    parent_name: &str,
+    image: &str,
+    protected: bool,
+) -> tokio::process::Command {
+    let mut command = if running && !protected {
+        let mut scoped = tokio::process::Command::new("systemd-run");
+        scoped.args(["--user", "--scope", "--quiet", "--collect", "podman"]);
+        scoped
+    } else {
+        tokio::process::Command::new("podman")
+    };
+    if running {
+        command.args(["exec", parent_name, "/bin/sh", "-c"]);
+    } else {
+        command.args([
+            "run",
+            "--rm",
+            "--pull=never",
+            "--network=archy-net",
+            "--entrypoint=/bin/sh",
+            image,
+            "-c",
+        ]);
+    }
+    command.arg("printf '\\005\\001\\000' | nc -w 2 lnd-tor 9050");
+    command
 }
 
 impl ProdContainerOrchestrator {
@@ -179,32 +272,54 @@ impl ProdContainerOrchestrator {
             crate::crash_recovery::mark_installed(&self.data_dir, "lnd-tor").await;
         }
         let image = qualified_image(&dependency.manifest)?;
-        let status = self.runtime.get_container_status(&name).await?;
+        wait_for_tor_bootstrap(
+            std::time::Duration::from_secs(180),
+            std::time::Duration::from_secs(2),
+            || async {
+                self.lnd_tor_startup_guard(parent, &dependency, &name, &image)
+                    .await?;
+                tor_bootstrapped(&name).await
+            },
+        )
+        .await?;
+        // A completed bootstrap log is necessary, never sufficient: retain the
+        // full request-network probe, then recheck lifecycle and actual image.
+        self.lnd_tor_ready(parent, &name, &image).await?;
+        self.lnd_tor_startup_guard(parent, &dependency, &name, &image)
+            .await
+    }
+
+    pub(super) async fn lnd_tor_startup_guard(
+        &self,
+        parent: &LoadedManifest,
+        dependency: &LoadedManifest,
+        name: &str,
+        image: &str,
+    ) -> Result<()> {
+        anyhow::ensure!(
+            self.lnd_dependency_intent(parent).await?.is_none(),
+            "LND startup cancelled by parent lifecycle intent"
+        );
+        anyhow::ensure!(
+            self.lnd_dependency_intent(dependency).await?.is_none()
+                && !crate::app_ops::lifecycle_op_in_flight("lnd-tor"),
+            "LND Tor startup cancelled by dependency lifecycle intent"
+        );
+        let status = self.runtime.get_container_status(name).await?;
         anyhow::ensure!(
             matches!(status.state, ContainerState::Running),
-            "LND Tor is not running"
+            "LND Tor stopped or paused during startup; preserving dependency state"
         );
         self.runtime
-            .verify_container_image(&status.id, &name, &image)
+            .verify_container_image(&status.id, name, image)
             .await?;
-        self.lnd_tor_ready(parent, &name, &image).await
+        Ok(())
     }
 
     async fn lnd_tor_ready(&self, parent: &LoadedManifest, name: &str, image: &str) -> Result<()> {
-        // Bootstrap completion is necessary in addition to a listening SOCKS
-        // socket. Logs alone do not establish request-network reachability.
-        let logs = tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            tokio::process::Command::new("podman")
-                .args(["logs", "--tail", "100", name])
-                .kill_on_drop(true)
-                .output(),
-        )
-        .await??;
+        // Logs alone never establish request-network reachability.
         anyhow::ensure!(
-            logs.status.success()
-                && (String::from_utf8_lossy(&logs.stdout).contains("Bootstrapped 100%")
-                    || String::from_utf8_lossy(&logs.stderr).contains("Bootstrapped 100%")),
+            tor_bootstrapped(name).await?,
             "LND Tor has not completed bootstrap"
         );
         let parent_name = compute_container_name(&parent.manifest);
@@ -213,32 +328,23 @@ impl ProdContainerOrchestrator {
             c.name.trim_start_matches('/') == parent_name
                 && matches!(c.state, ContainerState::Running)
         });
-        let mut command = tokio::process::Command::new("podman");
-        // Running LND: probe from its actual request namespace. Before creation:
-        // use the same declared network, then recheck in LND after activation.
-        if running {
-            command.args(["exec", &parent_name, "/bin/sh", "-c"]);
-        } else {
+        // Running LND: probe its actual request namespace. Before creation:
+        // use the same reviewed network with the already qualified image.
+        if !running {
             anyhow::ensure!(
                 parent.manifest.app.container.network.as_deref() == Some("archy-net"),
                 "LND Tor requires reviewed archy-net request network"
             );
-            command.args([
-                "run",
-                "--rm",
-                "--pull=never",
-                "--network=archy-net",
-                "--entrypoint=/bin/sh",
-                image,
-                "-c",
-            ]);
         }
+        let mut command = tor_request_probe(
+            running,
+            &parent_name,
+            image,
+            crate::host_access::installed(),
+        );
         let probe = tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            command
-                .arg("printf '\\005\\001\\000' | nc -w 2 lnd-tor 9050")
-                .kill_on_drop(true)
-                .output(),
+            command.kill_on_drop(true).output(),
         )
         .await??;
         anyhow::ensure!(
@@ -246,5 +352,36 @@ impl ProdContainerOrchestrator {
             "LND request namespace cannot negotiate Tor SOCKS5"
         );
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod native_qualification_tests {
+    use super::*;
+
+    #[test]
+    fn lnd_dependency_qualification_rejects_cross_architecture_and_unknown_targets() {
+        let x86 = QUALIFIED_X86_64_IMAGES[0];
+        let arm = QUALIFIED_AARCH64_IMAGES[0];
+        for (architecture, accepted, rejected) in [("x86_64", x86, arm), ("aarch64", arm, x86)] {
+            let qualified = qualified_images_for_arch(architecture);
+            assert!(require_qualified_image(accepted, qualified).is_ok());
+            assert!(require_qualified_image(rejected, qualified).is_err());
+            assert!(require_qualified_image(
+                "source.archipelago-foundation.org/lfg2025/lnd-tor:1.0.1",
+                qualified,
+            )
+            .is_err());
+        }
+        // The approved index is the signing/architecture authority; admitting
+        // its raw transport child would silently change that authority.
+        assert!(require_qualified_image(
+            "source.archipelago-foundation.org/lfg2025/lnd-tor@sha256:b5a0d809959a5a4bd4ae9a8d0f8ed16b7815f66cba5700e3f200bc67aa6113d9",
+            qualified_images_for_arch("aarch64"),
+        ).is_err());
+        for architecture in ["arm", "riscv64", "", "amd64"] {
+            assert!(require_qualified_image(x86, qualified_images_for_arch(architecture)).is_err());
+            assert!(require_qualified_image(arm, qualified_images_for_arch(architecture)).is_err());
+        }
     }
 }

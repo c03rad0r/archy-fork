@@ -17,9 +17,20 @@ export interface AIPermissionCategory {
    *  implies actions that do not exist (operator decision, 2026-08-09). Remove
    *  per-category as real tools land. */
   contextOnly?: boolean
+  planningOnly?: boolean
 }
 
 export const AI_PERMISSION_CATEGORIES: AIPermissionCategory[] = [
+  {
+    id: 'modify-os', planningOnly: true, label: 'Modify OS',
+    description: 'Allow AIUI to discuss scoped OS changes. Execution is unavailable until a reviewed, isolated change harness exists; enabling this does not modify the node.',
+    icon: 'M12 3l9 4v5c0 5-3.5 8-9 9-5.5-1-9-4-9-9V7l9-4z', group: 'Development',
+  },
+  {
+    id: 'build-apps', planningOnly: true, label: 'Build Apps',
+    description: 'Allow AIUI to discuss app builds. Execution is unavailable until a reviewed, isolated build harness exists; enabling this does not build or install apps.',
+    icon: 'M4 5h16v14H4zM8 9l2 2-2 2m4 0h4', group: 'Development',
+  },
   {
     id: 'apps',
     label: 'Installed Apps',
@@ -91,7 +102,7 @@ export const AI_PERMISSION_CATEGORIES: AIPermissionCategory[] = [
     id: 'wallet',
     contextOnly: true,
     label: 'Wallet Overview',
-    description: 'Balance, channel count — no private keys, seeds, or addresses',
+    description: 'LND on-chain, channel and pending balances; active channel and peer counts; node alias, block height and sync status. No keys, seed words, addresses or connection details.',
     icon: 'M17 9V7a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2m2 4h10a2 2 0 002-2v-6a2 2 0 00-2-2H9a2 2 0 00-2 2v6a2 2 0 002 2zm7-5a2 2 0 11-4 0 2 2 0 014 0z',
     group: 'Financial',
   },
@@ -194,7 +205,7 @@ export const useAIPermissionsStore = defineStore('aiPermissions', () => {
   }
 
   function enableAll() {
-    enabled.value = new Set(AI_PERMISSION_CATEGORIES.map(c => c.id))
+    enabled.value = new Set(AI_PERMISSION_CATEGORIES.filter(c => c.id !== 'modify-os' && c.id !== 'build-apps').map(c => c.id))
     save()
     void pushToNode()
   }
@@ -206,7 +217,7 @@ export const useAIPermissionsStore = defineStore('aiPermissions', () => {
   }
 
   const enabledCategories = computed(() => [...enabled.value])
-  const allEnabled = computed(() => enabled.value.size === AI_PERMISSION_CATEGORIES.length)
+  const allEnabled = computed(() => AI_PERMISSION_CATEGORIES.filter(c => c.id !== 'modify-os' && c.id !== 'build-apps').every(c => enabled.value.has(c.id)))
   const noneEnabled = computed(() => enabled.value.size === 0)
 
   return {

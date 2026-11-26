@@ -180,6 +180,42 @@ success=1
 '''
 
 
+def run_provisioner(command, env):
+    """Keep cold OCI initialization outside the credential transaction's budget."""
+    runtime = command[0]
+    name = command[command.index('--name') + 1]
+    create = [runtime, 'create', *command[2:]]
+    phase = 'container creation'
+    try:
+        result = subprocess.run(create, env=env, capture_output=True, timeout=90)
+        if result.returncode:
+            raise ProvisionError('File Browser container creation failed; credential record not published')
+        if runtime == 'podman':
+            # On a cold installed node OCI initialization can consume almost the
+            # entire credential budget before its process has even started.
+            phase = 'container initialization'
+            result = subprocess.run([runtime, 'init', name], capture_output=True, timeout=90)
+            if result.returncode:
+                raise ProvisionError('File Browser container initialization failed; credential record not published')
+        phase = 'credential setup'
+        return subprocess.run([runtime, 'start', '--attach', name],
+                              capture_output=True, timeout=90)
+    except subprocess.TimeoutExpired:
+        # Never expose command arguments or output containing private data.
+        raise ProvisionError('File Browser ' + phase +
+                             ' timed out; inspect private backup before retrying') from None
+    finally:
+        # --rm normally removes an exited helper. Failed creation/init also
+        # needs bounded cleanup. Stop first so the transaction can roll back;
+        # never force-remove a process that may still be restoring its backup.
+        try:
+            subprocess.run([runtime, 'stop', '--time', '15', name],
+                           capture_output=True, timeout=30)
+            subprocess.run([runtime, 'rm', name], capture_output=True, timeout=15)
+        except subprocess.TimeoutExpired:
+            raise ProvisionError('File Browser helper cleanup timed out; preserve container and private backup') from None
+
+
 def prepare(args):
     data = Path(args.data_dir).absolute()
     secret_dir = Path(args.secrets_dir).absolute()
@@ -225,13 +261,7 @@ def prepare(args):
                    '-v', str(data) + ':/data:rw', '-v', str(Path(args.srv_root).absolute()) + ':/srv:rw',
                    '--env', 'FB_CLOUD_USERNAME', '--env', 'FB_CLOUD_PASSWORD', '--env', 'FB_LEGACY_PASSWORD',
                    '--entrypoint', '/bin/sh', args.image, '-ec', BOOTSTRAP, 'setup', database, nonce]
-        try:
-            result = subprocess.run(command, env=env, capture_output=True, timeout=90)
-        except subprocess.TimeoutExpired:
-            # Do not print subprocess arguments/environment: they may contain
-            # private data. SIGTERM lets the helper restore the DB before exit.
-            subprocess.run([args.runtime, 'stop', '--time', '15', command[command.index('--name') + 1]], capture_output=True)
-            raise ProvisionError('File Browser credential setup timed out; inspect private backup before retrying') from None
+        result = run_provisioner(command, env)
         if result.returncode:
             raise ProvisionError('File Browser credential setup failed; prior DB/config restored when possible, backup retained')
         if b'DEFAULT_ADMIN_ROTATED' in result.stdout:

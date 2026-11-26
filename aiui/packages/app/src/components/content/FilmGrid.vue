@@ -111,6 +111,8 @@ import type { Film } from '@aiui/core/types/content'
 import { useTheme } from '@aiui/app/composables/useTheme'
 import { useContentImages } from '@aiui/app/composables/useContentImages'
 import { fetchFilmImage, generatePosterFallback } from '@aiui/app/composables/useImageFallback'
+import { videoThumbnail } from '@aiui/app/composables/videoThumbnail'
+import { archyBridge } from '@aiui/app/services/archyBridge'
 
 const props = withDefaults(defineProps<{
   films: Film[]
@@ -129,7 +131,13 @@ const { coverSrc, fallbackSrc, onError, isLoading } = useContentImages({
   items: toRef(props, 'films'),
   id: (f) => f.id,
   existingUrl: (f) => f.posterUrl || f.backdropUrl,
-  fetch: (f) => fetchFilmImage(f.title, f.year).then((r) => r.posterUrl),
+  fetch: async (f) => {
+    const local = f.sources.find(source => ['nextcloud', 'plex'].includes(source.type) && source.url.startsWith('/'))
+    if (local) return videoThumbnail(local.url)
+    // Node results never acquire an unrelated external poster by title.
+    if (archyBridge.isInArchy()) return null
+    return fetchFilmImage(f.title, f.year).then(r => r.posterUrl)
+  },
   fallback: (f) => generatePosterFallback(f.title, f.year),
 })
 

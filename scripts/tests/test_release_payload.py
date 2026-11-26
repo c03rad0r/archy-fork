@@ -1,5 +1,6 @@
 """Disposable artifact tests: exercise byte validation, never privileged runtime."""
 import ast
+import datetime
 import importlib.util
 import io
 import json
@@ -12,6 +13,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
@@ -29,6 +31,7 @@ class PayloadTests(unittest.TestCase):
         self.source = self.root / 'source'
         self.dist = self.root / 'dist'
         for name, raw in {
+            'scripts/cosign.pub': (SCRIPTS.parent/'scripts/cosign.pub').read_bytes(),
             'scripts/d09_handoff.py': b'handoff',
             'scripts/c01_network_owner.py': b'network',
             'scripts/host_future_capability.py': b'new typed helper',
@@ -39,6 +42,12 @@ class PayloadTests(unittest.TestCase):
             path = self.source / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(raw)
+        from elf_fixture import elf_fixture
+        self.verifier_pin=patch.dict(payload.image_verifier_inputs.VERIFIER_SHA256,
+            amd64=payload.digest(elf_fixture('x86_64')), arm64=payload.digest(elf_fixture('aarch64')))
+        self.verifier_pin.start(); self.addCleanup(self.verifier_pin.stop)
+        verifier=self.dist/'archipelago-runtime/scripts/cosign-native.sh'
+        verifier.parent.mkdir(parents=True); verifier.write_bytes(elf_fixture('x86_64'))
         payload.stage(self.source, self.dist, VERSION, COMMIT)
         for name, raw in {
             'index.html': b'dashboard', 'aiui/index.html': b'AIUI',
@@ -48,6 +57,33 @@ class PayloadTests(unittest.TestCase):
             path = self.dist / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(raw)
+
+    def test_arm_archive_requires_native_radio_tools_and_refuses_x86_bytes(self):
+        from elf_fixture import elf_fixture
+        (self.dist/'archipelago-runtime/scripts/cosign-native.sh').write_bytes(elf_fixture('aarch64'))
+        with self.assertRaisesRegex(ValueError, 'missing native runtime tools'):
+            payload.check_archive(self.source, self.archive(), VERSION, COMMIT, 'aarch64')
+        radio = self.dist / 'archipelago-runtime/radio-tools'
+        radio.mkdir()
+        for name in ('archy-reticulum-daemon', 'archy-rnodeconf', 'archy-esptool'):
+            (radio / name).write_bytes(elf_fixture('aarch64'))
+        payload.check_archive(self.source, self.archive(), VERSION, COMMIT, 'aarch64')
+        (radio / 'archy-rnodeconf').write_bytes(elf_fixture('x86_64'))
+        with self.assertRaisesRegex(ValueError, 'native aarch64 ELF'):
+            payload.check_archive(self.source, self.archive(), VERSION, COMMIT, 'aarch64')
+
+    def test_missing_or_changed_verifier_refused(self):
+        with self.assertRaisesRegex(ValueError,'missing native image verifier'):
+            self.check(omit='archipelago-runtime/scripts/cosign-native.sh')
+        binary=self.dist/'archipelago-runtime/scripts/cosign-native.sh'
+        binary.write_bytes(binary.read_bytes()+b'unapproved')
+        with self.assertRaisesRegex(ValueError,'unapproved native image verifier'):
+            self.check()
+    def test_arm_catalog_filename_cannot_hide_private_apps(self):
+        raw = json.dumps({'architecture': 'aarch64', 'apps': {'node-demo-v4v': {'version': '1'}}}).encode()
+        with self.assertRaisesRegex(ValueError, 'private test app'):
+            payload.check_member('releases/app-catalog-arm64.json', raw)
+        payload.check_member('releases/app-catalog-arm64.json', json.dumps({'architecture': 'aarch64', 'apps': {'public-native': {'version': '1'}}}).encode())
 
     def archive(self, omit=None, duplicate=None, prefix='', link=None):
         path = self.root / 'frontend.tar.gz'
@@ -72,6 +108,79 @@ class PayloadTests(unittest.TestCase):
 
     def test_complete_flat_archive(self):
         self.check()
+
+    def test_snapshot_freshness_is_a_build_publication_gate_not_archive_expiry(self):
+        plan = {'version': 3, 'archive_policy': {'version': 1,
+            'mode': 'release-authenticated-debian-snapshot', 'qualified_at': '2026-11-18T12:00:00Z'}}
+        now = datetime.datetime(2026, 11, 18, 13, tzinfo=datetime.timezone.utc)
+        payload.check_snapshot_qualification(plan, now=now, fresh=True)
+        with self.assertRaisesRegex(ValueError, 'recent'):
+            payload.check_snapshot_qualification(plan, now=now - datetime.timedelta(hours=2))
+        with self.assertRaisesRegex(ValueError, 'recent'):
+            payload.check_snapshot_qualification(plan, now=now + datetime.timedelta(days=2), fresh=True)
+        payload.check_snapshot_qualification(plan, now=now + datetime.timedelta(days=60))
+        plan['archive_policy']['mode'] = 'ignore-signatures'
+        with self.assertRaisesRegex(ValueError, 'snapshot policy'):
+            payload.check_snapshot_qualification(plan, now=now)
+
+    def prerequisite_bundle(self):
+        bundle = self.root / 'bundle'
+        blobs = {'mirror/trixie/dists/trixie/InRelease': b'signed metadata',
+                 'mirror/trixie/dists/trixie/main/binary-amd64/Packages': b'package metadata',
+                 'mirror/trixie/pool/main/p/example.deb': b'package bytes'}
+        plan = {'architecture': 'amd64', 'repositories': [
+            {'pocket': 'trixie', 'inrelease_sha256': payload.digest(blobs['mirror/trixie/dists/trixie/InRelease']),
+             'indexes': [{'path': 'main/binary-amd64/Packages', 'sha256': payload.digest(b'package metadata'), 'size': len(b'package metadata')}]}],
+            'packages': [{'architecture': 'amd64', 'pocket': 'trixie', 'filename': 'pool/main/p/example.deb',
+                          'sha256': payload.digest(b'package bytes'), 'size': len(b'package bytes')}]}
+        raw = json.dumps(plan).encode()
+        source = self.source / 'release-inputs/runtime-prerequisites/amd64.json'
+        source.parent.mkdir(parents=True)
+        source.write_bytes(raw)
+        for name, value in {'plan.json': raw, **blobs}.items():
+            path = bundle / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(value)
+        return bundle
+
+    def test_prerequisite_bundle_required_and_bound_to_source(self):
+        bundle = self.prerequisite_bundle()
+        with self.assertRaisesRegex(ValueError, 'bundle required'):
+            payload.stage(self.source, self.dist, VERSION, COMMIT)
+        payload.stage(self.source, self.dist, VERSION, COMMIT, prerequisite_bundle=bundle)
+        self.check()
+        installed = self.dist / 'archipelago-runtime/scripts/runtime-prerequisites/mirror/trixie/pool/main/p/example.deb'
+        installed.write_bytes(b'changed bytes')
+        with self.assertRaisesRegex(ValueError, 'hash/size mismatch'):
+            self.check()
+
+    def test_prerequisite_bundle_tamper_missing_and_undeclared_rejected(self):
+        bundle = self.prerequisite_bundle()
+        package = bundle / 'mirror/trixie/pool/main/p/example.deb'
+        package.write_bytes(b'corrupt bytes')
+        with self.assertRaisesRegex(ValueError, 'identity mismatch'):
+            payload.stage(self.source, self.dist, VERSION, COMMIT, prerequisite_bundle=bundle)
+        package.write_bytes(b'package bytes')
+        payload.stage(self.source, self.dist, VERSION, COMMIT, prerequisite_bundle=bundle)
+        with self.assertRaisesRegex(ValueError, 'missing payload'):
+            self.check(omit='archipelago-runtime/scripts/runtime-prerequisites/plan.json')
+        extra = self.dist / 'archipelago-runtime/scripts/runtime-prerequisites/extra.deb'
+        extra.write_bytes(b'not reviewed')
+        with self.assertRaisesRegex(ValueError, 'undeclared prerequisite'):
+            self.check()
+
+    def test_prerequisite_plan_path_escape_and_architecture_rejected(self):
+        self.prerequisite_bundle()
+        path = self.source / 'release-inputs/runtime-prerequisites/amd64.json'
+        plan = json.loads(path.read_bytes())
+        plan['packages'][0]['filename'] = 'pool/../../escape.deb'
+        path.write_text(json.dumps(plan))
+        with self.assertRaisesRegex(ValueError, 'artifact identity'):
+            payload.prerequisite_files(self.source)
+        plan['architecture'] = 'arm64'
+        path.write_text(json.dumps(plan))
+        with self.assertRaisesRegex(ValueError, 'architecture mismatch'):
+            payload.prerequisite_files(self.source)
 
     def test_staging_filters_private_apps_without_changing_source_or_public_apps(self):
         for domain in ('apps', 'docker'):
@@ -266,6 +375,10 @@ class ManifestIntegrationTests(unittest.TestCase):
         scripts = self.source / 'scripts'
         for name in ('create-release-manifest.sh', 'release_payload.py'):
             shutil.copyfile(SCRIPTS / name, scripts / name)
+        helper=(SCRIPTS/'image_verifier_inputs.py').read_text()
+        helper=helper.replace('4fed14e55f861dc2ca99a76f43609da58f3f8f1b8159166f751e9d2f6680287a',
+                              payload.image_verifier_inputs.VERIFIER_SHA256['amd64'])
+        (scripts/'image_verifier_inputs.py').write_text(helper)
         for name in ('ota-crash-guard.sh', 'd09-lifecycle-client.py', 'd09-lifecycle-owner.py',
                      'provision-d09-lifecycle.py', 'd09_wire.py', 'd09_store.py', 'd09_worker.py', 'd09-wire-schema.json'):
             (scripts / name).write_text('fixture')
@@ -298,8 +411,13 @@ class ManifestIntegrationTests(unittest.TestCase):
         from test_os_update import candidate
         plan = self.root / 'os-update-plan.json'
         plan.write_text(json.dumps(candidate()))
+        # This fixture exercises the legacy x86 OS plan on any test host.
+        # The backend is inspected as bytes, never executed.
+        from elf_fixture import elf_fixture
+        backend = self.root / 'archipelago-x86-fixture'
+        backend.write_bytes(elf_fixture('x86_64'))
         command = ['bash', str(scripts / 'create-release-manifest.sh'), '--version', VERSION,
-                   '--backend', '/bin/true', '--frontend', str(archive), '--output', str(output),
+                   '--backend', str(backend), '--frontend', str(archive), '--output', str(output),
                    '--os-plan', str(plan)]
         env = dict(os.environ, AAPT=str(aapt), APKSIGNER=str(signer), PYTHONDONTWRITEBYTECODE='1')
         result = subprocess.run(command, env=env, capture_output=True, text=True)

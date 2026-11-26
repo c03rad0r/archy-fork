@@ -80,6 +80,26 @@ pub async fn auto_pay_token(
     accepted_mints: &[String],
     price_sats: u64,
 ) -> Result<Option<String>> {
+    auto_pay_token_with_label(data_dir, policy, accepted_mints, price_sats, false).await
+}
+
+/// Token for an AIUI Routstr request, recorded with its purpose in wallet history.
+pub async fn auto_pay_aiui_token(
+    data_dir: &Path,
+    policy: &PaymentPolicy,
+    accepted_mints: &[String],
+    price_sats: u64,
+) -> Result<Option<String>> {
+    auto_pay_token_with_label(data_dir, policy, accepted_mints, price_sats, true).await
+}
+
+async fn auto_pay_token_with_label(
+    data_dir: &Path,
+    policy: &PaymentPolicy,
+    accepted_mints: &[String],
+    price_sats: u64,
+    aiui: bool,
+) -> Result<Option<String>> {
     if !policy.affords(price_sats) {
         debug!(
             "auto-pay: price {} sats over budget {} (or zero) — using origin",
@@ -88,9 +108,13 @@ pub async fn auto_pay_token(
         return Ok(None);
     }
 
-    match ecash::build_payment_token(data_dir, accepted_mints, price_sats, policy.max_fee_sats)
-        .await
-    {
+    let payment = if aiui {
+        ecash::build_aiui_payment_token(data_dir, accepted_mints, price_sats, policy.max_fee_sats)
+            .await
+    } else {
+        ecash::build_payment_token(data_dir, accepted_mints, price_sats, policy.max_fee_sats).await
+    };
+    match payment {
         Ok(token) => Ok(Some(token)),
         Err(e) => {
             // Unpayable within balance/trust/fee — not an error, just decline.

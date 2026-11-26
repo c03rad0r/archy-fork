@@ -229,7 +229,7 @@ function initPlayer(url: string) {
     video.style.cssText = 'width:100%;height:100%;object-fit:contain'
     video.setAttribute('aria-label', store.title || 'Video')
     let active = true
-    const listeners: [string, EventListener][] = []
+    const listeners: [string, () => void][] = []
     const on = (name: string, handler: () => void) => { listeners.push([name, handler]); video.addEventListener(name, handler) }
     const play = () => { void video.play().catch(() => { if (active) { isPlaying.value = false; isBuffering.value = false; controlsVisible.value = true } }) }
     on('playing', () => { isPlaying.value = true; isBuffering.value = false; playerError.value = '' })
@@ -297,7 +297,7 @@ function destroyPlayer() {
   stopPolling()
   playerError.value = ''
   if (ytPlayer?.destroy) {
-    try { ytPlayer.destroy() } catch {}
+    try { ytPlayer.destroy() } catch { /* already torn down */ }
   }
   ytPlayer = null
   if (playerRef.value) playerRef.value.innerHTML = ''

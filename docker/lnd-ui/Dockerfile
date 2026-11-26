@@ -1,4 +1,4 @@
-FROM source.archipelago-foundation.org/lfg2025/nginx:1.27.4-alpine
+FROM source.archipelago-foundation.org/lfg2025/nginx@sha256:1f2cab2b10a4a1245826ccf7aa2cb49a1568087106bcdba7d3d06005b25a4c6a
 
 # Copy the HTML file
 COPY index.html /usr/share/nginx/html/

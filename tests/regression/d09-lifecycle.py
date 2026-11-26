@@ -18,6 +18,8 @@ from unittest.mock import patch
 
 SCRIPTS = pathlib.Path(__file__).resolve().parents[2] / 'scripts'
 sys.path.insert(0, str(SCRIPTS))
+sys.path.insert(0, str(SCRIPTS / 'tests'))
+from elf_fixture import elf_fixture
 import d09_store as store
 import d09_wire as wire
 import d09_worker as worker
@@ -420,7 +422,7 @@ class Lifecycle(unittest.TestCase):
         paths['frontend'].mkdir(mode=0o755)
         (paths['frontend'] / 'index.html').write_text('old frontend')
         (paths['frontend'] / 'index.html').chmod(0o644)
-        paths['backend'].write_text('old backend')
+        paths['backend'].write_bytes(elf_fixture() + b'old backend')
         paths['backend'].chmod(0o755)
         objects = {}
         for name, dest in paths.items():
@@ -434,7 +436,7 @@ class Lifecycle(unittest.TestCase):
                 (new / 'index.html').chmod(0o644)
             elif name == 'backend':
                 shutil.copy2(dest, restore)
-                new.write_text('new backend')
+                new.write_bytes(elf_fixture() + b'new backend')
                 new.chmod(0o755)
             else:
                 new.write_text('[Service]\nReadWritePaths=/home/archipelago/Work\n')
@@ -478,14 +480,14 @@ class Lifecycle(unittest.TestCase):
             w.execute(key, request)
             self.assertEqual(w.value['receipt']['phase'], 'AWAITING_OBSERVATION')
             self.assertEqual((paths['frontend'] / 'index.html').read_text(), 'new frontend')
-            self.assertEqual(paths['backend'].read_text(), 'new backend')
+            self.assertEqual(paths['backend'].read_bytes(), elf_fixture() + b'new backend')
             self.assertTrue(paths['config'].exists())
             recovery = self.request('RECOVER', '6' * 32)
             self.submit(recovery)
             w.value = self.o.store.value
             w.execute(w.value['inbox'][0], recovery)
         self.assertEqual((paths['frontend'] / 'index.html').read_text(), 'old frontend')
-        self.assertEqual(paths['backend'].read_text(), 'old backend')
+        self.assertEqual(paths['backend'].read_bytes(), elf_fixture() + b'old backend')
         self.assertFalse(paths['config'].exists())
         self.assertEqual(w.value['receipt']['backend_restoration'], 'SUCCEEDED')
         self.assertEqual(w.value['receipt']['frontend_restoration'], 'SUCCEEDED')

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PasswordRevealInput from '@/components/PasswordRevealInput.vue'
 import { ref, computed, onMounted, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { rpcClient } from '@/api/rpc-client'
@@ -526,11 +527,10 @@ onMounted(() => {
           </div>
           <div>
             <label class="block text-xs text-white/40 mb-1">Password</label>
-            <input
+            <PasswordRevealInput
               v-model="sshPassword"
-              type="password"
               placeholder="(blank for none)"
-              class="w-full px-4 py-3 bg-transparent border border-white/20 rounded-lg text-white placeholder-white/30 focus:outline-none focus:border-white/40 focus:ring-1 focus:ring-white/20 transition-colors"
+              input-class="pr-12 w-full px-4 py-3 bg-transparent border border-white/20 rounded-lg text-white placeholder-white/30 focus:outline-none focus:border-white/40 focus:ring-1 focus:ring-white/20 transition-colors"
             />
           </div>
         </div>
@@ -764,12 +764,11 @@ onMounted(() => {
           <p class="text-sm text-white mb-3">
             Connect to <span class="font-semibold">{{ selectedNetwork?.ssid }}</span>
           </p>
-          <input
+          <PasswordRevealInput wrapper-class="mb-3"
             v-if="selectedNetwork?.encryption !== 'none'"
             v-model="wanPassword"
-            type="password"
             placeholder="WiFi password"
-            class="w-full px-4 py-3 mb-3 bg-transparent border border-white/20 rounded-lg text-white placeholder-white/30 focus:outline-none focus:border-white/40 transition-colors"
+            input-class="pr-12 w-full px-4 py-3 bg-transparent border border-white/20 rounded-lg text-white placeholder-white/30 focus:outline-none focus:border-white/40 transition-colors"
             @keyup.enter="wanStep = 'dhcp'"
           />
           <div class="flex items-center gap-2">

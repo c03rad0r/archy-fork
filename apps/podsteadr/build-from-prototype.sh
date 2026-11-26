@@ -1,65 +1,32 @@
-#!/bin/bash
-# Build the podsteadr and podsteadr-player container images locally, under the
-# exact tags their manifests reference, so a node can install the stack
-# without pulling them (pull_policy: if-not-present).
-#
-# Usage: ./build-from-prototype.sh [path-to-podsteadr-repo] [path-to-podsteadr-player-repo]
-
-set -e
-
+#!/usr/bin/env bash
+# Build reviewed, exact source exports locally. This does not admit catalog images.
+set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ARCHY_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 REPO_DIR="${1:-$HOME/podsteadr}"
 PLAYER_DIR="${2:-$HOME/podsteadr-player}"
-REGISTRY_PATH="source.archipelago-foundation.org/lfg2025"
-VERSION="1.0.0"
-
-if [ ! -f "$REPO_DIR/server/package.json" ] || [ ! -f "$REPO_DIR/frontend/package.json" ]; then
-    echo "podsteadr repo not found at: $REPO_DIR (expected server/ and frontend/)"
-    echo "   Usage: $0 /path/to/podsteadr /path/to/podsteadr-player"
-    exit 1
-fi
-if [ ! -f "$PLAYER_DIR/Dockerfile" ] || [ ! -f "$PLAYER_DIR/njs/fips.js" ]; then
-    echo "podsteadr-player repo not found at: $PLAYER_DIR (expected Dockerfile and njs/fips.js)"
-    echo "   Usage: $0 /path/to/podsteadr /path/to/podsteadr-player"
-    exit 1
-fi
-
-RUNTIME="podman"
-if ! command -v podman >/dev/null 2>&1; then
-    RUNTIME="docker"
-fi
-
-# On Archipelago hosts rootless podman stages builds and pulls in /var/tmp,
-# which it sees read-only (its namespace comes from the sandboxed archipelago
-# service, so a writability test from this shell can't detect it). Stage in
-# the home directory instead unless TMPDIR is already set.
-if [ "$RUNTIME" = "podman" ] && [ -z "${TMPDIR:-}" ]; then
-    export TMPDIR="$HOME/.cache/podman-build-tmp"
-    mkdir -p "$TMPDIR"
-fi
-
-# Build, then tag by image id. `build -t` re-tags a fully cached image by
-# copying it through a temp dir that ignores TMPDIR (/var/tmp, read-only on
-# Archipelago hosts), so re-running a build fails; `tag` is metadata-only.
-build_and_tag() {
-    local tag="$1"; shift
-    local iidfile
-    iidfile="$(mktemp)"
-    $RUNTIME build --iidfile "$iidfile" "$@"
-    $RUNTIME tag "$(cat "$iidfile")" "$tag"
-    rm -f "$iidfile"
-}
-
-echo "Building podsteadr from $REPO_DIR using $SCRIPT_DIR/Dockerfile"
-build_and_tag "$REGISTRY_PATH/podsteadr:$VERSION" -f "$SCRIPT_DIR/Dockerfile" "$REPO_DIR"
-
-# The player's Dockerfile, nginx.conf and FIPS gateway (njs/) live in its own
-# repo and are used as-is.
-echo "Building podsteadr-player from $PLAYER_DIR"
-build_and_tag "$REGISTRY_PATH/podsteadr-player:$VERSION" "$PLAYER_DIR"
-
-echo ""
-echo "Built $REGISTRY_PATH/podsteadr:$VERSION"
-echo "Built $REGISTRY_PATH/podsteadr-player:$VERSION"
-echo ""
-echo "You can now install podsteadr from the App Store in Archipelago on this node."
+REGISTRY="${REGISTRY:-source.archipelago-foundation.org}"
+NAMESPACE="${NAMESPACE:-lfg2025}"
+VERSION="${VERSION:-1.0.0}"
+command -v podman >/dev/null
+export TMPDIR="${TMPDIR:-$HOME/.cache/podman-build-tmp}"
+mkdir -p "$TMPDIR"
+work=$(mktemp -d "$TMPDIR/podsteadr-reviewed.XXXXXX")
+echo "Preserving build contexts and receipts in $work"
+bash "$ARCHY_DIR/docker/podsteadr/prepare-source.sh" "$REPO_DIR" "$work/app"
+bash "$ARCHY_DIR/docker/podsteadr-player/prepare-source.sh" "$PLAYER_DIR" "$work/player"
+cp "$ARCHY_DIR/docker/podsteadr/Dockerfile" "$work/app/Dockerfile.archipelago"
+cp "$ARCHY_DIR/neode-ui/public/nostr-provider.js" "$work/app/.archipelago-nostr-provider.js"
+sha256sum "$work/app/.archipelago-nostr-provider.js" | cut -d' ' -f1 > "$work/app/.archipelago-provider-sha256"
+printf '.git\n**/node_modules\n**/data\n.env\n**/.env\n' > "$work/app/.containerignore"
+for component in app player; do
+    image=podsteadr
+    [[ "$component" != player ]] || image=podsteadr-player
+    podman build --format=docker --pull=never --http-proxy=false \
+        --network=slirp4netns:allow_host_loopback=false --jobs=1 \
+        --cpu-period=100000 --cpu-quota=200000 --memory=2g --memory-swap=2g \
+        --iidfile "$work/$component.image.id" \
+        --file "$work/$component/Dockerfile.archipelago" "$work/$component"
+    podman tag "$(cat "$work/$component.image.id")" "$REGISTRY/$NAMESPACE/$image:$VERSION"
+done
+echo 'Local images built; digest publication, signed catalog and installed acceptance remain required.'

@@ -29,4 +29,7 @@ ENV BARKD_DATADIR=/data \
 EXPOSE 3535
 VOLUME /data
 
+# Match the managed bind mount's data_uid without elevated capabilities.
+USER 1000:1000
+
 ENTRYPOINT ["/entrypoint.sh"]

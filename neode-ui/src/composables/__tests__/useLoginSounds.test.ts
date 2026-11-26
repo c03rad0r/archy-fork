@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 // Mock Audio globally
 class MockAudio {
+  static instances: MockAudio[] = []
   src = ''
   volume = 1
   loop = false
@@ -9,6 +10,10 @@ class MockAudio {
   play = vi.fn().mockResolvedValue(undefined)
   pause = vi.fn()
   addEventListener = vi.fn()
+  constructor(src = '') {
+    this.src = src
+    MockAudio.instances.push(this)
+  }
 }
 
 vi.stubGlobal('Audio', MockAudio)
@@ -74,11 +79,17 @@ import {
   playLoopStart,
   playKeyboardTypingSound,
   playDashboardLoadOomph,
+  stopTypingSound,
+  enableCinematicSounds,
+  disableCinematicSounds,
 } from '../useLoginSounds'
 
 describe('useLoginSounds', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    stopTypingSound()
+    MockAudio.instances = []
+    localStorage.removeItem('neode_onboarding_complete')
   })
 
   describe('playPop', () => {
@@ -100,8 +111,19 @@ describe('useLoginSounds', () => {
   })
 
   describe('playTypingSound', () => {
-    it('does not throw', () => {
-      expect(() => playTypingSound()).not.toThrow()
+    it('uses one quiet typing clip after onboarding', () => {
+      localStorage.setItem('neode_onboarding_complete', '1')
+      playTypingSound()
+      playTypingSound()
+      expect(MockAudio.instances).toHaveLength(1)
+      expect(MockAudio.instances[0]?.src).toBe('/assets/audio/typing.mp3')
+      expect(MockAudio.instances[0]?.volume).toBe(0.12)
+    })
+
+    it('does not start the returning-login clip during first install', () => {
+      localStorage.removeItem('neode_onboarding_complete')
+      playTypingSound()
+      expect(MockAudio.instances).toHaveLength(0)
     })
   })
 
@@ -152,6 +174,14 @@ describe('useLoginSounds', () => {
   })
 
   describe('startSynthwave', () => {
+    it('does not replay the long intro on a completed install even after a splash', () => {
+      localStorage.setItem('neode_onboarding_complete', '1')
+      enableCinematicSounds()
+      resumeAudioContext()
+      startSynthwave()
+      expect(MockAudio.instances).toHaveLength(0)
+      disableCinematicSounds()
+    })
     it('does not throw when no audio context', () => {
       // Without calling resumeAudioContext first, context might be null
       expect(() => startSynthwave()).not.toThrow()

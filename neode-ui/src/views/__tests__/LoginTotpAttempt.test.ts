@@ -24,7 +24,7 @@ beforeEach(async () => {
   pinia = createPinia(); setActivePinia(pinia); auth = useAuthStore()
   clearAppLaunchPolicy(); resumeAppLaunchPolicy()
   vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ apps: {} }) })))
-  wrapper = shallowMount(Login, { global: { plugins: [pinia] } }); await flushPromises()
+  wrapper = shallowMount(Login, { global: { plugins: [pinia], stubs: { PasswordRevealInput: false } } }); await flushPromises()
 })
 afterEach(() => { wrapper.unmount(); disposePinia(pinia); clearAppLaunchPolicy(); resumeAppLaunchPolicy(); vi.unstubAllGlobals(); vi.useRealTimers() })
 it('does not adopt a signer approval after logout or a replacement attempt', async () => {
@@ -74,4 +74,24 @@ it.each([false, true])('actual Login callback cannot consume fresh post-logout c
   const fresh = state.handleTotpVerify(); await flushPromises(); await vi.runAllTimersAsync(); await fresh
   expect(auth.isAuthenticated).toBe(true); expect(auth.sessionClosed).toBe(false)
   expect(localStorage.getItem('neode-auth')).toBe('true'); expect(await ensureAppLaunchPolicy()).toBe(true)
+})
+
+it('setup reveals each field independently and explains a mismatched confirmation', async () => {
+  const state = (wrapper.vm as any).$.setupState
+  state.serverReady = true; state.isSetupMode = true; state.isSetup = false
+  state.installerPasswordPending = false; state.serverChecking = false
+  await flushPromises()
+  const password = wrapper.get('#setup-password')
+  const confirmation = wrapper.get('#setup-confirm-password')
+  await password.setValue('example-password')
+  await confirmation.setValue('example-typo')
+  expect(confirmation.attributes('aria-invalid')).toBe('true')
+  expect(wrapper.get('#setup-password-mismatch').text()).toBe('login.errorMismatch')
+  await wrapper.get('button[aria-label="Show password"]').trigger('click')
+  expect(password.attributes('type')).toBe('text')
+  expect(confirmation.attributes('type')).toBe('password')
+  expect(rpcClient.login).not.toHaveBeenCalled()
+  await confirmation.setValue('example-password')
+  expect(wrapper.find('#setup-password-mismatch').exists()).toBe(false)
+  expect(confirmation.attributes('aria-invalid')).toBe('false')
 })

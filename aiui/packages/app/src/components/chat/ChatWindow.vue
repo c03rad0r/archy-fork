@@ -180,14 +180,15 @@ withDefaults(
   }
 )
 
-defineEmits<{
+const emit = defineEmits<{
   switchSide: []
   close: []
+  showContent: []
 }>()
 
 const chatStore = useChatStore()
 const { sendMessage, stopGeneration, editAndResend, regenerateLastResponse, activeModel, needsApiKey, needsFunding } = useAI()
-const { updatePanelFromText, panelOpen, panelFilms, panelTitle, activeTab, availableTabs, setActiveTab, enterDesignSystemMode } = useContentPanel()
+const { updatePanelFromText, panelOpen, panelFilms, panelTitle, activeTab, availableTabs, setActiveTab, enterDesignSystemMode, clearTurnContent, selectedTurnId, setArchyContent } = useContentPanel()
 import { archyBridge } from '@aiui/app/services/archyBridge'
 import { useCodeContext } from '@aiui/app/composables/useCodeContext'
 import { useVisualViewport } from '@aiui/app/composables/useVisualViewport'
@@ -295,12 +296,16 @@ function getTriggeringQuery(msgs: typeof messages.value, idx: number): string {
 }
 
 function handleNewChat() {
+  clearTurnContent()
   chatStore.createConversation('New Chat', personaStore.defaultPersona?.id)
   chatStore.showHistory = false
 }
 
 function handleHistorySelect(id: string) {
+  clearTurnContent()
   chatStore.setActiveConversation(id)
+  const latest = [...chatStore.messages].reverse().find(message => message.role === 'assistant')
+  if (latest?.nodeContent) setArchyContent(latest.nodeContent)
   chatStore.showHistory = false
 }
 
@@ -408,6 +413,28 @@ async function handleSend(text: string, images: ImageAttachment[] = []) {
     return
   }
 
+  if (trimmed === '/freefilms' && archyBridge.isInArchy()) {
+    clearTurnContent()
+    try {
+      const result = await archyBridge.requestArchyContent('films', 'films')
+      if (!result.permitted) throw new Error('Enable Media Libraries in Settings → AI Data Access.')
+      setArchyContent({ films: result.films as typeof panelFilms.value })
+      const convId = chatStore.activeConversationId ?? chatStore.createConversation()
+      chatStore.addMessage(convId, { role: 'user', content: '/freefilms' })
+      const assistant = chatStore.addMessage(convId, { role: 'assistant', content: result.films.length ? `Found ${result.films.length} films in this node’s configured IndeeHub sources.` : 'No films found in this node’s configured IndeeHub sources.' })
+      if (assistant) {
+        chatStore.setMessageNodeContent(convId, assistant.id, { films: result.films as typeof panelFilms.value, songs: [], podcasts: [], images: [] })
+        selectedTurnId.value = assistant.id
+      }
+      panelOpen.value = true
+      emit('showContent')
+    } catch (error) {
+      const convId = chatStore.activeConversationId ?? chatStore.createConversation()
+      chatStore.addMessage(convId, { role: 'assistant', content: error instanceof Error ? error.message : 'Film sources unavailable.' })
+    }
+    return true
+  }
+
   if (trimmed === '/freefilms') {
     const { freeFilms } = await import('@aiui/app/data/freeFilms')
     panelFilms.value = freeFilms
@@ -455,10 +482,15 @@ async function handleSend(text: string, images: ImageAttachment[] = []) {
     return
   }
 
-  await sendMessage(finalText, images.length > 0 ? images : undefined)
+  clearTurnContent()
+  const sent = await sendMessage(finalText, images.length > 0 ? images : undefined)
+  if (sent) replyTo.value = null
+  return sent
 }
 
 function handlePromptSelect(_userMsg: Message, assistantMsg: Message | null) {
+  clearTurnContent(assistantMsg?.id)
+  if (assistantMsg?.nodeContent) setArchyContent(assistantMsg.nodeContent)
   const userText = _userMsg.content?.trim().toLowerCase() ?? ''
   if (userText === '/code') {
     codeContext.enterCodeMode()
@@ -467,11 +499,22 @@ function handlePromptSelect(_userMsg: Message, assistantMsg: Message | null) {
       availableTabs.value = [...availableTabs.value, 'code']
     }
     setActiveTab('code')
+    emit('showContent')
     return
   }
   if (assistantMsg?.content) {
     updatePanelFromText(assistantMsg.content, _userMsg.content, assistantMsg.webResults ?? [])
+  } else {
+    panelOpen.value = true
   }
+  if (assistantMsg?.webResults?.length) {
+    const panel = useContentPanel()
+    panel.panelWebResults.value = assistantMsg.webResults
+    if (!panel.availableTabs.value.includes('news')) panel.availableTabs.value = [...panel.availableTabs.value, 'news']
+    panel.setActiveTab('news')
+    panel.panelTitle.value = `Web results for “${_userMsg.content}”`
+  }
+  emit('showContent')
 }
 
 function scrollToBottom() {
@@ -536,6 +579,7 @@ watch(
     if (val?.content) {
       const msgs = messages.value
       const lastMsg = msgs[msgs.length - 1]
+      if (selectedTurnId.value && lastMsg?.id !== selectedTurnId.value) return
       const lastUser = [...msgs].reverse().find((m) => m.role === 'user')
       // Skip panel updates for command messages (e.g. /code, /exit)
       const userText = lastUser?.content?.trim() ?? ''

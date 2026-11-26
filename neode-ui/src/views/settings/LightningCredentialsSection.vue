@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PasswordRevealInput from '@/components/PasswordRevealInput.vue'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { rpcClient, type LndMacaroonStatus, type LndRotationProgress } from '@/api/rpc-client'
 
@@ -379,12 +380,11 @@ onUnmounted(stopPolling)
         <form class="space-y-4" @submit.prevent="rotate">
           <label class="block">
             <span class="text-xs text-white/60">Confirm with your node password</span>
-            <input
+            <PasswordRevealInput wrapper-class="mt-1"
               v-model="password"
-              type="password"
               required
               autocomplete="current-password"
-              class="mt-1 w-full px-3 py-2 rounded-lg bg-white/10 text-white border border-white/20 focus:border-orange-500 focus:ring-1 focus:ring-orange-500"
+              input-class="pr-12 w-full px-3 py-2 rounded-lg bg-white/10 text-white border border-white/20 focus:border-orange-500 focus:ring-1 focus:ring-orange-500"
               placeholder="Node password"
             />
           </label>

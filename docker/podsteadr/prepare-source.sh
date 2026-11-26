@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-readonly SOURCE_COMMIT=eb20e88f582e1ddb0f32e8acf90cd9e77ec63b8f
-readonly SOURCE_TREE=be6cf1d033f17ab53f23e5b8e5c7f4492f18e2f8
-readonly PATCHED_TREE=29e47624ba86572d278411d229e24f4822046021
+readonly SOURCE_COMMIT=05cb17b67c20ec2ba6b0974f8ba4f3febe06813a
+readonly SOURCE_TREE=804c098fe0fca0db78a3f4a2b0c8b9265640c177
+readonly PATCHED_TREE=870b7dbe856074399ff7054f0be37e751c719078
 readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-readonly PATCH_FILE="$SCRIPT_DIR/podsteadr-archipelago.patch"
+readonly PATCH_FILE="$SCRIPT_DIR/podsteadr-current-hardening.patch"
 
 if [[ $# -ne 2 ]]; then
   echo "usage: $0 SOURCE_GIT_DIR NEW_OUTPUT_DIR" >&2
@@ -34,14 +34,6 @@ git -C "$source_git" archive "$SOURCE_COMMIT" | tar -x -C "$staging"
 git -C "$staging" init -q
 git -C "$staging" apply --check "$PATCH_FILE"
 git -C "$staging" apply "$PATCH_FILE"
-git -C "$staging" apply --check "$SCRIPT_DIR/podsteadr-lifecycle.patch"
-git -C "$staging" apply "$SCRIPT_DIR/podsteadr-lifecycle.patch"
-git -C "$staging" apply --check "$SCRIPT_DIR/podsteadr-responsive.patch"
-git -C "$staging" apply "$SCRIPT_DIR/podsteadr-responsive.patch"
-git -C "$staging" apply --check "$SCRIPT_DIR/podsteadr-native-bridge.patch"
-git -C "$staging" apply "$SCRIPT_DIR/podsteadr-native-bridge.patch"
-git -C "$staging" apply --check "$SCRIPT_DIR/podsteadr-server-key.patch"
-git -C "$staging" apply "$SCRIPT_DIR/podsteadr-server-key.patch"
 git -C "$staging" add -A
 patched_tree=$(git -C "$staging" write-tree)
 [[ "$patched_tree" == "$PATCHED_TREE" ]] || {

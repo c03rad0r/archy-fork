@@ -17,6 +17,20 @@ elif [ "$#" -ne 0 ]; then
     exit 64
 else
 
+# Chromium command-line feature names do not enforce password-manager policy.
+# This OS browser is the kiosk; use the supported mandatory browser policy,
+# preserving its profile and any existing credentials without displaying them.
+install -d -m 0755 /etc/chromium/policies/managed
+cat > /etc/chromium/policies/managed/archipelago-kiosk.json <<'KIOSK_POLICY'
+{
+  "PasswordManagerEnabled": false,
+  "PasswordLeakDetectionEnabled": false,
+  "AutofillAddressEnabled": false,
+  "AutofillCreditCardEnabled": false
+}
+KIOSK_POLICY
+chmod 0644 /etc/chromium/policies/managed/archipelago-kiosk.json
+
 # TearFree BEFORE X starts: bare Xorg with the stock modesetting driver has
 # no vsync and no compositor, so video page-flips land mid-scanout — visible
 # tearing on every kiosk (reported 2026-08-11, "really bad" on IndeedHub

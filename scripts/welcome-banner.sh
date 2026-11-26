@@ -1,13 +1,4 @@
 #!/bin/bash
-# Console welcome banner (/etc/profile.d/archipelago.sh).
-#
-# CANONICAL COPY. Two consumers keep nodes in lockstep with it:
-#   - bootstrap::run_welcome_banner_sync embeds it (include_str!) and
-#     installs it at startup on ISO-installed nodes, so banner fixes
-#     actually reach the deployed fleet via OTA;
-#   - the ISO builder (image-recipe/_archived/build-auto-installer-iso.sh,
-#     PROFILE heredoc) inlines the same content for fresh installs.
-#
 # Ensure /sbin and /usr/sbin are in PATH (needed for reboot, shutdown, etc.)
 case ":$PATH:" in
     *:/sbin:*) ;; *) export PATH="$PATH:/sbin:/usr/sbin" ;;
@@ -40,15 +31,13 @@ if [ -t 0 ] && [ -z "$ARCHIPELAGO_WELCOMED" ]; then
     W='\033[1;37m'
     N='\033[0m'
 
-    # The logo uses UTF-8 block-drawing glyphs. Switching back from the kiosk
-    # (Xorg on vt1) can leave the console VT out of UTF-8 mode, which renders
-    # them as garbage bytes ("sometimes corrupt"). ESC % G forces the VT into
-    # UTF-8 mode so the logo always draws correctly.
-    printf '\033%%G' 2>/dev/null || true
+    # Keep the original block wordmark. Restore UTF-8 after switching from
+    # the kiosk; changing the artwork only hid the terminal encoding problem.
     clear
-    echo -e "  ${O}▄▀█ █▀▄ █▀▀ █ █ █ █▀█ █▀▀ █   ▄▀█ █▀▀ █▀█${N}"
-    echo -e "  ${O}█▀█ █▀▄ █   █▀█ █ █▀▀ ██▀ █   █▀█ █ █ █ █${N}"
-    echo -e "  ${O}▀ ▀ ▀ ▀ ▀▀▀ ▀ ▀ ▀ ▀   ▀▀▀ ▀▀▀ ▀ ▀ ▀▀▀ ▀▀▀${N}"
+    printf '\033%%G'
+    printf '  %b%s%b\n' "$O" '▄▀█ █▀▄ █▀▀ █ █ █ █▀█ █▀▀ █   ▄▀█ █▀▀ █▀█' "$N"
+    printf '  %b%s%b\n' "$O" '█▀█ █▀▄ █   █▀█ █ █▀▀ ██▀ █   █▀█ █ █ █ █' "$N"
+    printf '  %b%s%b\n' "$O" '▀ ▀ ▀ ▀ ▀▀▀ ▀ ▀ ▀ ▀   ▀▀▀ ▀▀▀ ▀ ▀ ▀▀▀ ▀▀▀' "$N"
     echo -e "                              ${OD}bitcoin node os${N}"
     if [ -n "$IP" ]; then
         echo -e "  ${W}web ui    http://$IP${N}"
@@ -57,9 +46,10 @@ if [ -t 0 ] && [ -z "$ARCHIPELAGO_WELCOMED" ]; then
         if systemctl is-active avahi-daemon >/dev/null 2>&1; then
             echo -e "  ${W}          http://$(hostname).local${N}"
         fi
-        echo -e "  ${W}ssh       archipelago@$IP${N}"
-        echo -e "  ${W}password  archipelago (SSH)${N}"
-        echo -e "  ${OD}web ui asks you to create a password on first visit${N}"
+        OWNER=$(cat /etc/archipelago/owner-account 2>/dev/null || true)
+        if [ -n "$OWNER" ]; then
+            echo -e "  ${OD}ssh       ${OWNER}@$IP (manage access in Settings)${N}"
+        fi
     else
         echo -e "  ${OD}Waiting for network...${N}"
     fi
@@ -73,7 +63,7 @@ if [ -t 0 ] && [ -z "$ARCHIPELAGO_WELCOMED" ]; then
     if systemctl is-active archipelago-kiosk.service >/dev/null 2>&1; then
         echo -e "  ${OD}display   Kiosk active (Ctrl+Alt+F2 for terminal)${N}"
     else
-        echo -e "  ${OD}display   Console (Ctrl+Alt+F1 for kiosk)${N}"
+        echo -e "  ${OD}display   Console (kiosk is not running)${N}"
     fi
     echo ""
 fi

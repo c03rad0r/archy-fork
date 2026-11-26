@@ -18,9 +18,11 @@ RELEASE_DATE=""
 OUTPUT_FILE="manifest.json"
 BACKEND_BINARY=""
 FRONTEND_ARCHIVE=""
+PREREQUISITE_BUNDLE=""
 OS_PLAN=""
 TARGET_SPECIFIC=0
 APPLICATION_ONLY=0
+ARCHITECTURE=x86_64
 BASE_URL="https://source.archipelago-foundation.org/lfg2025/archy/releases/download"
 
 usage() {
@@ -30,8 +32,10 @@ usage() {
     echo "  --version VERSION    Release version (e.g., 0.2.0) [required]"
     echo "  --date DATE          Release date (YYYY-MM-DD) [default: today]"
     echo "  --output FILE        Output manifest path [default: manifest.json]"
+    echo "  --architecture ARCH   x86_64 (default) or aarch64; separate signed feed/assets"
     echo "  --backend PATH       Path to backend binary [default: auto-detect]"
     echo "  --frontend PATH      Path to frontend archive [default: auto-detect]"
+    echo "  --prerequisite-bundle DIR  Generated Debian bundle matching the reviewed architecture plan"
     echo "  --os-plan PATH       Exact release-bound OS plan [required unless --application-only]"
     echo "  --application-only   Public application OTA; no target-bound OS transaction"
     echo "  --target-specific    Use a content-addressed OS-plan asset (shared app artifacts)"
@@ -45,8 +49,10 @@ while [[ $# -gt 0 ]]; do
         --version) VERSION="$2"; shift 2 ;;
         --date) RELEASE_DATE="$2"; shift 2 ;;
         --output) OUTPUT_FILE="$2"; shift 2 ;;
+        --architecture) ARCHITECTURE="$2"; shift 2 ;;
         --backend) BACKEND_BINARY="$2"; shift 2 ;;
         --frontend) FRONTEND_ARCHIVE="$2"; shift 2 ;;
+        --prerequisite-bundle) PREREQUISITE_BUNDLE="$2"; shift 2 ;;
         --os-plan) OS_PLAN="$2"; shift 2 ;;
         --target-specific) TARGET_SPECIFIC=1; shift ;;
         --application-only) APPLICATION_ONLY=1; shift ;;
@@ -55,6 +61,16 @@ while [[ $# -gt 0 ]]; do
         *) echo "Unknown option: $1"; usage ;;
     esac
 done
+
+case "$ARCHITECTURE" in x86_64|aarch64) ;; *) echo 'Invalid architecture' >&2; exit 2 ;; esac
+BACKEND_ASSET=archipelago
+FRONTEND_ASSET="archipelago-frontend-${VERSION}.tar.gz"
+if [ "$ARCHITECTURE" = aarch64 ]; then
+    [ "$APPLICATION_ONLY" = 1 ] || { echo 'ARM OS-plan publication is not qualified' >&2; exit 2; }
+    BACKEND_ASSET=archipelago-aarch64
+    FRONTEND_ASSET="archipelago-frontend-${VERSION}-aarch64.tar.gz"
+    [ "$OUTPUT_FILE" != manifest.json ] || OUTPUT_FILE=manifest-arm64.json
+fi
 
 if [ -z "$VERSION" ]; then
     echo "Error: --version is required"
@@ -90,7 +106,7 @@ python3 "$SCRIPT_DIR/release_payload.py" companion
 if [ -z "$BACKEND_BINARY" ]; then
     BACKEND_BINARY="$PROJECT_ROOT/core/target/release/archipelago"
 fi
-python3 "$SCRIPT_DIR/release_payload.py" native "$BACKEND_BINARY"
+python3 "$SCRIPT_DIR/release_payload.py" native "$BACKEND_BINARY" --architecture "$ARCHITECTURE"
 
 # Auto-detect frontend archive.
 # Layout: flat tarball (`./index.html`, `./assets/…`, `./aiui/…`) so the
@@ -101,7 +117,7 @@ python3 "$SCRIPT_DIR/release_payload.py" native "$BACKEND_BINARY"
 if [ -z "$FRONTEND_ARCHIVE" ]; then
     FRONTEND_DIST="$PROJECT_ROOT/web/dist/neode-ui"
     if [ -d "$FRONTEND_DIST" ]; then
-        FRONTEND_ARCHIVE="/tmp/archipelago-frontend-${VERSION}.tar.gz"
+        FRONTEND_ARCHIVE="/tmp/$FRONTEND_ASSET"
         STAGING_DIR=$(mktemp -d -t archipelago-frontend.XXXXXX)
         echo "Staging frontend archive in $STAGING_DIR..."
         cp -r "$FRONTEND_DIST/." "$STAGING_DIR/"
@@ -147,6 +163,7 @@ if [ -z "$FRONTEND_ARCHIVE" ]; then
                 "$RUNTIME_DIR/image-recipe/configs/$d09_asset"
         done
         for unit in archipelago-doctor.service archipelago-doctor.timer \
+                    archipelago-app-shutdown.service \
                     archipelago-host-secrets-audit.service \
                     archipelago-npm-bridge.service archipelago-npm-bridge.timer; do
             if [ -f "$PROJECT_ROOT/image-recipe/configs/$unit" ]; then
@@ -182,7 +199,11 @@ if [ -z "$FRONTEND_ARCHIVE" ]; then
         find "$RUNTIME_DIR" -type f \( -name '*.bak' -o -name '*.bak-*' -o -name '._*' -o -name '*.log' -o -name '*.pyc' \) -delete
         # Complete helper/config domain, including C01 network and typed helpers.
         # This is delivery only; it does not grant installation authority.
-        python3 "$SCRIPT_DIR/release_payload.py" stage "$STAGING_DIR" --version "$VERSION" --commit "$SOURCE_COMMIT"
+        prerequisite_args=()
+        if [ -n "$PREREQUISITE_BUNDLE" ]; then
+            prerequisite_args=(--prerequisite-bundle "$PREREQUISITE_BUNDLE")
+        fi
+        python3 "$SCRIPT_DIR/release_payload.py" stage "$STAGING_DIR" --version "$VERSION" --commit "$SOURCE_COMMIT" --architecture "$ARCHITECTURE" "${prerequisite_args[@]}"
         # Force world-readable perms on every entry BEFORE tar, so the
         # archive's internal mode bits are 755/644 regardless of what
         # the staging dir's umask gave us. Without this, mktemp -d
@@ -263,7 +284,7 @@ c.append({
     'name': 'archipelago',
     'current_version': '$CURRENT_VERSION',
     'new_version': '$VERSION',
-    'download_url': '$BASE_URL/v$VERSION/archipelago',
+    'download_url': '$BASE_URL/v$VERSION/$BACKEND_ASSET',
     'sha256': '$HASH',
     'size_bytes': $SIZE
 })
@@ -274,10 +295,10 @@ else
 fi
 
 if [ -n "$FRONTEND_ARCHIVE" ] && [ -f "$FRONTEND_ARCHIVE" ]; then
-    [ "$(basename "$FRONTEND_ARCHIVE")" = "archipelago-frontend-${VERSION}.tar.gz" ] || {
+    [ "$(basename "$FRONTEND_ARCHIVE")" = "$FRONTEND_ASSET" ] || {
         echo 'Error: frontend filename must match the exact release version' >&2; exit 1;
     }
-    python3 "$SCRIPT_DIR/release_payload.py" archive "$FRONTEND_ARCHIVE" --version "$VERSION" --commit "$SOURCE_COMMIT"
+    python3 "$SCRIPT_DIR/release_payload.py" archive "$FRONTEND_ARCHIVE" --version "$VERSION" --commit "$SOURCE_COMMIT" --architecture "$ARCHITECTURE"
     # Both explicit and automatically assembled archives must deliver the
     # lifecycle assets. Older updaters carry these via the frontend payload;
     # hashing an archive alone does not establish that the helpers are inside.
@@ -345,7 +366,7 @@ PY
 import sys, json
 c = json.load(sys.stdin)
 c.append({
-    'name': '$ARCHIVE_NAME',
+    'name': 'archipelago-frontend-${VERSION}.tar.gz',
     'current_version': '$CURRENT_VERSION',
     'new_version': '$VERSION',
     'download_url': '$BASE_URL/v$VERSION/$ARCHIVE_NAME',
@@ -412,6 +433,7 @@ import json
 manifest = {
     'version': '$VERSION',
     'source_commit': '$SOURCE_COMMIT',
+    'architecture': '$ARCHITECTURE',
     'release_date': '$RELEASE_DATE',
     'changelog': $CHANGELOG,
     'components': $COMPONENTS

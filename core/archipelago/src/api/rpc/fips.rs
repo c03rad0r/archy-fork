@@ -321,4 +321,22 @@ impl RpcHandler {
             "preflights": preflights,
         }))
     }
+    pub(super) async fn handle_ssh_access(
+        &self,
+        action: &str,
+        params: &serde_json::Value,
+    ) -> Result<serde_json::Value> {
+        anyhow::ensure!(!crate::host_access::installed(),
+            "SSH settings require an admitted access-policy transaction on this protected deployment");
+        let mut operation = params
+            .as_object()
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("SSH settings parameters must be an object"))?;
+        operation.insert("action".into(), serde_json::json!(action));
+        let bytes = fips::legacy_owner::request(fips::legacy_owner::Request::SshAccess {
+            operation: serde_json::Value::Object(operation),
+        })
+        .await?;
+        Ok(serde_json::from_slice(&bytes)?)
+    }
 }

@@ -17,6 +17,13 @@
 
 set -u
 
+# Signed runtime-v2 installs this protected helper before this root startup hook.
+# Activation is finite/asynchronous; Debian work waits for durable app commit.
+# Never turn admission failure into a backend startup failure.
+if [ -f /opt/archipelago/scripts/runtime_prerequisites.py ]; then
+    /usr/bin/python3 -I -B /opt/archipelago/scripts/runtime_prerequisites.py activate || true
+fi
+
 DATA_DIR=/var/lib/archipelago
 MARKER="$DATA_DIR/update-pending-verify.json"
 COUNT_FILE="$DATA_DIR/ota-crash-guard.count"

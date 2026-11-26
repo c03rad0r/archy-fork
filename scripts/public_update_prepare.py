@@ -71,7 +71,39 @@ def version(value):
     return tuple(map(int, value.split('-')[0].split('.')))
 
 
+def validate_manifest_architecture(document, target=None):
+    target = os.uname().machine if target is None else target
+    if target not in ('x86_64', 'aarch64'):
+        raise ValueError('OTA is unavailable for this architecture')
+    # Missing metadata is the historical x86 feed, never an ARM release.
+    offered = document.get('architecture', 'x86_64')
+    if type(offered) is not str or offered != target:
+        raise ValueError('signed update architecture does not match this node')
+
+
+def validate_backend_fd(fd, target=None):
+    target = os.uname().machine if target is None else target
+    machine = {'x86_64': 62, 'aarch64': 183}.get(target)
+    header = os.pread(fd, 64, 0)
+    if (machine is None or not stat.S_ISREG(os.fstat(fd).st_mode) or
+            len(header) != 64 or header[:7] != b'\x7fELF\x02\x01\x01' or
+            int.from_bytes(header[16:18], 'little') not in (2, 3) or
+            int.from_bytes(header[18:20], 'little') != machine or
+            header[20:24] != b'\x01\x00\x00\x00' or
+            int.from_bytes(header[52:54], 'little') != 64):
+        raise ValueError('update backend is not a compatible ELF64 executable')
+
+
+def require_backend_architecture(path):
+    fd = trusted_open(path)
+    try:
+        validate_backend_fd(fd)
+    finally:
+        os.close(fd)
+
+
 def validate_document(document, running_version):
+    validate_manifest_architecture(document)
     if (document.get('signed_by') != RELEASE_ROOT or
             not isinstance(document.get('signature'), str) or
             not re.fullmatch('[0-9a-f]{128}', document['signature'])):
@@ -181,6 +213,8 @@ def copy_component(source_dir, destination, component):
         before = os.fstat(fd)
         if not stat.S_ISREG(before.st_mode) or before.st_size != component['size_bytes']:
             raise ValueError('staged component type/size mismatch')
+        if component['name'] == 'archipelago':
+            validate_backend_fd(fd)
         digest = hashlib.sha256(); size = 0
         with os.fdopen(os.dup(fd), 'rb') as source, destination.open('xb') as target:
             os.fchmod(target.fileno(), 0o600)
@@ -285,6 +319,7 @@ def main():
                             raise ValueError('prepared artifact digest changed')
                 finally:
                     os.close(fd)
+            require_backend_architecture(ready / 'archipelago')
             manifest_fd = trusted_open(ready / 'signed-manifest.json')
             try:
                 if os.fstat(manifest_fd).st_mode & 0o222:

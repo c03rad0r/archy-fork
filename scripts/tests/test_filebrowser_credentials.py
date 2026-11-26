@@ -4,6 +4,8 @@ import json
 import os
 import tempfile
 import unittest
+from unittest.mock import patch
+import subprocess
 
 spec = importlib.util.spec_from_file_location('filebrowser_credentials', Path(__file__).resolve().parents[1] / 'filebrowser-credentials.py')
 module = importlib.util.module_from_spec(spec)
@@ -56,6 +58,67 @@ class CredentialTests(unittest.TestCase):
             (root / 'filebrowser.db').symlink_to(root / 'elsewhere')
             with self.assertRaises(module.ProvisionError):
                 module.database_path(root)
+
+
+class ProvisionLifecycleTests(unittest.TestCase):
+    command = ['podman', 'run', '--rm', '--name', 'credential_fixture',
+               '--network', 'none', '--env', 'FB_CLOUD_PASSWORD', 'pinned-image']
+
+    def test_cold_initialization_does_not_consume_credential_budget(self):
+        elapsed = []
+        def runtime(argv, **kwargs):
+            duration = {'create': 13, 'init': 75, 'start': 6}.get(argv[1], 0)
+            elapsed.append(duration)
+            self.assertLess(duration, kwargs['timeout'])
+            if argv[1] == 'create':
+                self.assertEqual(kwargs['env']['FB_CLOUD_PASSWORD'], 'private-test-value')
+            else:
+                self.assertNotIn('env', kwargs)
+            return subprocess.CompletedProcess(argv, 0, b'DEFAULT_ADMIN_ROTATED' if argv[1] == 'start' else b'', b'')
+        with patch.object(module.subprocess, 'run', side_effect=runtime) as run:
+            result = module.run_provisioner(self.command, {'FB_CLOUD_PASSWORD': 'private-test-value'})
+        self.assertGreater(sum(elapsed), 90)
+        self.assertEqual(result.stdout, b'DEFAULT_ADMIN_ROTATED')
+        self.assertEqual([c.args[0][1] for c in run.call_args_list], ['create', 'init', 'start', 'stop', 'rm'])
+        self.assertTrue(all('--force' not in c.args[0] for c in run.call_args_list))
+
+    def test_failed_initialization_never_starts_credential_transaction(self):
+        def runtime(argv, **kwargs):
+            return subprocess.CompletedProcess(argv, 1 if argv[1] == 'init' else 0, b'private-secret', b'private-secret')
+        with patch.object(module.subprocess, 'run', side_effect=runtime) as run:
+            with self.assertRaises(module.ProvisionError) as error:
+                module.run_provisioner(self.command, {})
+        self.assertNotIn('private-secret', str(error.exception))
+        self.assertNotIn('start', [c.args[0][1] for c in run.call_args_list])
+
+    def test_each_timeout_is_fail_closed_and_cleanup_is_bounded(self):
+        for phase in ['create', 'init', 'start']:
+            with self.subTest(phase=phase):
+                def runtime(argv, **kwargs):
+                    if argv[1] == phase:
+                        raise subprocess.TimeoutExpired(['private-secret'], kwargs['timeout'])
+                    return subprocess.CompletedProcess(argv, 0, b'', b'')
+                with patch.object(module.subprocess, 'run', side_effect=runtime) as run:
+                    with self.assertRaises(module.ProvisionError) as error:
+                        module.run_provisioner(self.command, {})
+                self.assertNotIn('private-secret', str(error.exception))
+                self.assertEqual([c.args[0][1] for c in run.call_args_list][-2:], ['stop', 'rm'])
+                self.assertTrue(all(c.kwargs.get('timeout', 0) > 0 for c in run.call_args_list))
+
+    def test_cleanup_timeout_preserves_container_without_force_removal(self):
+        def runtime(argv, **kwargs):
+            if argv[1] == 'stop':
+                raise subprocess.TimeoutExpired(argv, kwargs['timeout'])
+            return subprocess.CompletedProcess(argv, 0, b'', b'')
+        with patch.object(module.subprocess, 'run', side_effect=runtime) as run:
+            with self.assertRaisesRegex(module.ProvisionError, 'preserve container'):
+                module.run_provisioner(self.command, {})
+        self.assertNotIn('rm', [c.args[0][1] for c in run.call_args_list])
+
+    def test_docker_path_does_not_invoke_podman_only_init(self):
+        with patch.object(module.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, b'', b'')) as run:
+            module.run_provisioner(['docker', *self.command[1:]], {})
+        self.assertEqual([c.args[0][1] for c in run.call_args_list], ['create', 'start', 'stop', 'rm'])
 
 
 if __name__ == '__main__':

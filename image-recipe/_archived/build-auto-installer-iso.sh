@@ -97,6 +97,7 @@ case "$ARCH" in
         GRUB_BIOS_TARGET="i386-pc"
         CONTAINER_PLATFORM="linux/amd64"
         LIB_DIR="x86_64-linux-gnu"
+        ARCH_PACKAGES=(intel-microcode amd64-microcode intel-media-va-driver i965-va-driver)
         ;;
     arm64|aarch64)
         ARCH="arm64"
@@ -110,6 +111,7 @@ case "$ARCH" in
         GRUB_BIOS_TARGET=""
         CONTAINER_PLATFORM="linux/arm64"
         LIB_DIR="aarch64-linux-gnu"
+        ARCH_PACKAGES=()
         ;;
     *)
         echo "❌ Unsupported architecture: $ARCH (use x86_64 or arm64)"
@@ -181,7 +183,7 @@ check_tools() {
         fi
     done
     # Check for isolinux MBR (needed for hybrid USB boot)
-    if [ ! -f /usr/lib/ISOLINUX/isohdpfx.bin ] && [ ! -f /usr/share/syslinux/isohdpfx.bin ]; then
+    if [ "$DEB_ARCH" = amd64 ] && [ ! -f /usr/lib/ISOLINUX/isohdpfx.bin ] && [ ! -f /usr/share/syslinux/isohdpfx.bin ]; then
         missing="$missing isolinux"
     fi
 
@@ -222,9 +224,16 @@ check_tools
 mkdir -p "$WORK_DIR"
 cp "$SCRIPT_DIR/../../scripts/kernel-security.py" "$WORK_DIR/kernel-security.py"
 cp "$SCRIPT_DIR/../../scripts/secure_boot.py" "$WORK_DIR/secure_boot.py"
+cp "$SCRIPT_DIR/../../scripts/check-console-wordmark-font.py" "$WORK_DIR/check-console-wordmark-font.py"
 cp "$SCRIPT_DIR/../../scripts/uat_kernel.py" "$WORK_DIR/uat_kernel.py"
 cp "$SCRIPT_DIR/../configs/build-snapshot-sources.sh" "$WORK_DIR/build-snapshot-sources.sh"
+cp "$SCRIPT_DIR/../configs/90-alsa-restore.rules" "$WORK_DIR/90-alsa-restore.rules"
 cp "$INPUT_STAGE/artifacts/fips.deb" "$INPUT_STAGE/artifacts/tailscale.deb" "$WORK_DIR/"
+cp "$INPUT_STAGE/artifacts/cosign" "$WORK_DIR/cosign"
+cp "$SCRIPT_DIR/../../scripts/cosign.pub" "$WORK_DIR/cosign.pub"
+cp "$SCRIPT_DIR/../configs/live-shutdown.py" "$WORK_DIR/live-shutdown.py"
+cp "$SCRIPT_DIR/../configs/archipelago-live-shutdown.service" "$WORK_DIR/archipelago-live-shutdown.service"
+cp "$SCRIPT_DIR/../../scripts/image_verifier_inputs.py" "$WORK_DIR/image_verifier_inputs.py"
 
 if [ -n "$UAT_KERNEL" ]; then cp "$UAT_KERNEL" "$WORK_DIR/uat-kernel.json"; else : > "$WORK_DIR/uat-kernel.json"; fi
 mkdir -p "$OUTPUT_DIR"
@@ -250,6 +259,7 @@ RECIPE_HASH=$(
         cat "$SCRIPT_DIR/../configs/install-ngit.sh"
         cat "$WORK_DIR/kernel-security.py"
         cat "$WORK_DIR/secure_boot.py"
+        cat "$WORK_DIR/check-console-wordmark-font.py"
         cat "$WORK_DIR/uat_kernel.py"
         cat "$WORK_DIR/uat-kernel.json"
         cat "$INPUT_STAGE/inputs.json"
@@ -291,8 +301,8 @@ RUN echo "keyboard-configuration keyboard-configuration/layoutcode string us" | 
     echo "keyboard-configuration keyboard-configuration/model select Generic 105-key PC" | debconf-set-selections && \
     echo "console-setup console-setup/charmap47 select UTF-8" | debconf-set-selections && \
     echo "console-setup console-setup/codeset47 select Uni2" | debconf-set-selections && \
-    echo "console-setup console-setup/fontface47 select Terminus" | debconf-set-selections && \
-    echo "console-setup console-setup/fontsize-fb47 select 16" | debconf-set-selections
+    echo "console-setup console-setup/fontface47 select VGA" | debconf-set-selections && \
+    echo "console-setup console-setup/fontsize-fb47 select 14" | debconf-set-selections
 
 COPY build-snapshot-sources.sh /tmp/build-snapshot-sources.sh
 RUN sh /tmp/build-snapshot-sources.sh /
@@ -311,7 +321,7 @@ DOCKERFILE_HEAD
     # The ONLY build-time interpolation in the entire Dockerfile: the kernel and
     # GRUB package names, which vary by architecture and Debian suite.
     printf '    %s \\\n' \
-        "$LINUX_IMAGE_PKG" "$GRUB_EFI_PKG" "$GRUB_EFI_SIGNED_PKG" "$SHIM_HELPERS_PKG" "$GRUB_PC_PKG" \
+        "$LINUX_IMAGE_PKG" "$GRUB_EFI_PKG" "$GRUB_EFI_SIGNED_PKG" "$SHIM_HELPERS_PKG" ${GRUB_PC_PKG:+"$GRUB_PC_PKG"} "${ARCH_PACKAGES[@]}" \
         >> "$WORK_DIR/Dockerfile.rootfs"
 
     cat >> "$WORK_DIR/Dockerfile.rootfs" <<'DOCKERFILE_TAIL'
@@ -345,6 +355,8 @@ DOCKERFILE_HEAD
     tor \
     python3 \
     python3-apt \
+    python3-gi \
+    gir1.2-glib-2.0 \
     curl \
     git \
     tmux \
@@ -370,14 +382,10 @@ DOCKERFILE_HEAD
     firmware-linux-nonfree \
     firmware-intel-graphics \
     firmware-amd-graphics \
-    intel-microcode \
-    amd64-microcode \
     xorg \
     xdotool \
     chromium \
     mesa-va-drivers \
-    intel-media-va-driver \
-    i965-va-driver \
     vainfo \
     pipewire \
     pipewire-pulse \
@@ -400,6 +408,27 @@ DOCKERFILE_HEAD
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
+# NetworkSettingsOwner uses system PyGObject for its Gio D-Bus adapter.
+# Film uses the system ffmpeg binary. Verify runtime dependencies in the image
+# before spending time constructing the live installer and final ISO.
+RUN /usr/bin/python3 -I -c 'import apt_pkg; from gi.repository import Gio, GLib; assert Gio.DBusProxy and GLib.MainLoop; apt_pkg.init_system()' && \
+    /usr/bin/ffmpeg -version >/dev/null && \
+    /usr/bin/ffprobe -version >/dev/null
+
+# Uni2-Terminus16 lacks the upper/lower half-block glyphs in the wordmark.
+# Check the actual packaged font, not only successful console-setup execution.
+COPY check-console-wordmark-font.py /usr/local/lib/archipelago/check-console-wordmark-font.py
+RUN python3 /usr/local/lib/archipelago/check-console-wordmark-font.py /usr/share/consolefonts/Uni2-VGA14.psf.gz
+
+# alsa-utils 1.2.14-1 repeats the entry label instead of defining its restore
+# target. Preserve the package file; same-name /etc rules override it. Fail if
+# Debian changes this known input so the override is reviewed, not carried blindly.
+COPY 90-alsa-restore.rules /tmp/90-alsa-restore.rules
+RUN echo "78db137bced7b3e9ea57659d098f49ee8636e665bb856af929164cbf80b67880  /usr/lib/udev/rules.d/90-alsa-restore.rules" | sha256sum -c - && \
+    install -D -m 0644 /tmp/90-alsa-restore.rules /etc/udev/rules.d/90-alsa-restore.rules && \
+    udevadm verify --no-style /etc/udev/rules.d/90-alsa-restore.rules && \
+    rm /tmp/90-alsa-restore.rules
+
 COPY kernel-security.py /usr/local/lib/archipelago/kernel-security.py
 COPY secure_boot.py /usr/local/lib/archipelago/secure_boot.py
 # CVE-2026-98432: fail the rootfs build if the signed Debian package floor
@@ -421,6 +450,10 @@ RUN find /usr/share/doc -depth -type f ! -name copyright -delete 2>/dev/null || 
     find /usr/share/locale -maxdepth 1 -mindepth 1 ! -name 'en_US' ! -name 'locale.alias' -exec rm -rf {} + 2>/dev/null || true
 
 # Exact reviewed package artifacts; dependencies resolve only from build snapshots.
+COPY cosign /opt/archipelago/scripts/cosign-native.sh
+COPY cosign.pub /opt/archipelago/scripts/cosign.pub
+COPY image_verifier_inputs.py /opt/archipelago/scripts/image_verifier_inputs.py
+RUN chmod 0755 /opt/archipelago/scripts/cosign-native.sh && chmod 0644 /opt/archipelago/scripts/cosign.pub
 COPY tailscale.deb fips.deb /tmp/
 RUN apt-get update && apt-get install -y --no-install-recommends /tmp/tailscale.deb /tmp/fips.deb && \
     apt-get clean && rm -rf /var/lib/apt/lists/* /tmp/tailscale.deb /tmp/fips.deb
@@ -561,7 +594,7 @@ RUN mkdir -p /etc/polkit-1/rules.d && \
 # already-deployed nodes over OTA (idempotent no-op here once applied).
 RUN set -eu; \
     apt-get update; \
-    apt-get install -y --no-install-recommends kdump-tools kexec-tools makedumpfile rasdaemon; \
+    apt-get install -y --no-install-recommends kdump-tools kexec-tools makedumpfile rasdaemon dmidecode; \
     apt-get clean; rm -rf /var/lib/apt/lists/*; \
     CONF=/etc/default/kdump-tools; \
     sed -i 's|^#\?USE_KDUMP=.*|USE_KDUMP="1"|' "$CONF"; \
@@ -922,8 +955,16 @@ APT_V4='-o Acquire::ForceIPv4=true'
 sh /output/build-snapshot-sources.sh /
 
 apt-get $APT_V4 update -qq
+BIOS_PACKAGES=()
+BIOS_INCLUDE=""
+BCJ=()
+case "$DEB_ARCH" in
+    amd64) BIOS_PACKAGES=(grub-pc-bin isolinux syslinux-common); BIOS_INCLUDE="grub-pc-bin,"; BCJ=(-Xbcj x86) ;;
+    arm64) ;; # UEFI only; no x86 BIOS code or x86 compression filter.
+    *) echo 'Unsupported installer architecture' >&2; exit 2 ;;
+esac
 apt-get $APT_V4 install -y -qq debootstrap squashfs-tools initramfs-tools dosfstools mtools python3 \
-    grub-efi-amd64-bin grub-pc-bin grub-common isolinux syslinux-common sbsigntool
+    "grub-efi-${DEB_ARCH}-bin" grub-common sbsigntool "${BIOS_PACKAGES[@]}"
 
 # wget gets its v4 pin AFTER its package is installed — editing /etc/wgetrc
 # beforehand makes dpkg's conffile prompt fatal on a non-interactive shell
@@ -946,7 +987,7 @@ debootstrap --variant=minbase --arch=${DEB_ARCH} \
     --include=systemd,systemd-sysv,udev,dbus,bash,coreutils,mount,util-linux,\
 kmod,procps,iproute2,ca-certificates,gdisk,python3,\
 cryptsetup,cryptsetup-initramfs,parted,dosfstools,e2fsprogs,\
-${KERNEL_INCLUDE}grub-efi-${DEB_ARCH},grub-efi-${DEB_ARCH}-signed,shim-signed,shim-helpers-${DEB_ARCH}-signed,sbsigntool,grub-pc-bin,\
+${KERNEL_INCLUDE}grub-efi-${DEB_ARCH},grub-efi-${DEB_ARCH}-signed,shim-signed,shim-helpers-${DEB_ARCH}-signed,sbsigntool,${BIOS_INCLUDE}\
 ifupdown,isc-dhcp-client,\
 network-manager,wpasupplicant,wireless-regdb,iw,rfkill,\
 pciutils,usbutils,less,nano \
@@ -958,7 +999,12 @@ echo "   [container] Installing live-boot for squashfs root support..."
 cp /etc/resolv.conf /installer/etc/resolv.conf 2>/dev/null || true
 mount --bind /proc /installer/proc
 mount --bind /sys /installer/sys
-mount --bind /dev /installer/dev
+# Rootless Podman bind-mounts devices beneath /dev. A nonrecursive bind
+# exposes empty placeholders instead, breaking sandboxed package downloads.
+mount --rbind /dev /installer/dev
+mount --make-rslave /installer/dev
+test -c /installer/dev/null && test -c /installer/dev/urandom
+chroot /installer /usr/sbin/runuser -u _apt -- /bin/sh -ec 'test -r /dev/urandom; test -w /dev/null'
 # Same v6-blackhole discipline inside the chroot (its apt reads the
 # chroot's own config, not the container's).
 sh /output/build-snapshot-sources.sh /installer
@@ -977,7 +1023,7 @@ cp /output/secure_boot.py /installer/usr/local/lib/archipelago/secure_boot.py
 chroot /installer python3 /usr/local/lib/archipelago/secure_boot.py record --architecture "$DEB_ARCH"
 chroot /installer python3 /usr/local/lib/archipelago/kernel-security.py --installed --record-provenance
 chroot /installer apt-get clean
-umount /installer/dev 2>/dev/null || true
+umount -R /installer/dev
 umount /installer/sys 2>/dev/null || true
 umount /installer/proc 2>/dev/null || true
 
@@ -1021,6 +1067,7 @@ export INSTALLER_STARTED=1
 sleep 1
 clear
 echo ""
+printf '\033%%G'
 echo -e "\033[91m  ▄▀█ █▀▄ █▀▀ █ █ █ █▀█ █▀▀ █   ▄▀█ █▀▀ █▀█\033[0m"
 echo -e "\033[91m  █▀█ █▀▄ █   █▀█ █ █▀▀ ██▀ █   █▀█ █ █ █ █\033[0m"
 echo -e "\033[91m  ▀ ▀ ▀ ▀ ▀▀▀ ▀ ▀ ▀ ▀   ▀▀▀ ▀▀▀ ▀ ▀ ▀▀▀ ▀▀▀\033[0m"
@@ -1068,6 +1115,21 @@ else
 fi
 PROFILE
 chmod +x /installer/etc/profile.d/z99-archipelago-installer.sh
+
+# The live root is backed by the medium's squashfs/loop device. Stock shutdown
+# cannot release its own backing root. Stage the same systemd shutdown engine
+# and libraries in RAM so its documented exitrd pivot can release oldroot first.
+cp /output/live-shutdown.py /installer/usr/local/lib/archipelago/live-shutdown.py
+cp /output/archipelago-live-shutdown.service /installer/etc/systemd/system/
+chroot /installer python3 /usr/local/lib/archipelago/live-shutdown.py build
+mkdir -p /installer/etc/systemd/system/sysinit.target.wants
+ln -s ../archipelago-live-shutdown.service /installer/etc/systemd/system/sysinit.target.wants/archipelago-live-shutdown.service
+# These mounts are still in use by the live root until the exitrd pivot. Leave
+# their real unmount to the shutdown engine after it leaves that root.
+for unit in run-live-medium.mount run-live-rootfs-filesystem.squashfs.mount run-archiso.mount run-initramfs.mount; do
+    mkdir -p "/installer/etc/systemd/system/$unit.d"
+    printf '[Unit]\nDefaultDependencies=no\n' > "/installer/etc/systemd/system/$unit.d/live-exitrd.conf"
+done
 
 # Custom initramfs hook: mount ISO boot media at /run/archiso
 mkdir -p /installer/etc/initramfs-tools/hooks
@@ -1134,7 +1196,12 @@ cp /installer/boot/vmlinuz-$KVER /output/vmlinuz
 # Mount virtual filesystems for proper initramfs generation
 mount --bind /proc /installer/proc
 mount --bind /sys /installer/sys
-mount --bind /dev /installer/dev
+# Rootless Podman bind-mounts devices beneath /dev. A nonrecursive bind
+# exposes empty placeholders instead, breaking sandboxed package downloads.
+mount --rbind /dev /installer/dev
+mount --make-rslave /installer/dev
+test -c /installer/dev/null && test -c /installer/dev/urandom
+chroot /installer /usr/sbin/runuser -u _apt -- /bin/sh -ec 'test -r /dev/urandom; test -w /dev/null'
 
 # Build initramfs with live-boot hooks + our custom hooks
 chroot /installer update-initramfs -c -k $KVER
@@ -1144,13 +1211,17 @@ if [ -s /output/uat-kernel.json ]; then
 fi
 
 # Cleanup mounts
-umount /installer/dev 2>/dev/null || true
+umount -R /installer/dev
 umount /installer/sys 2>/dev/null || true
 umount /installer/proc 2>/dev/null || true
 
 # Create squashfs
 echo "   [container] Creating installer squashfs..."
-mksquashfs /installer /output/filesystem.squashfs -comp xz -Xbcj x86 -noappend -quiet
+if findmnt -rn -o TARGET | grep -q '^/installer/'; then
+    echo 'Unexpected nested mount remains before installer compression' >&2
+    exit 1
+fi
+mksquashfs /installer /output/filesystem.squashfs -comp xz "${BCJ[@]}" -noappend -quiet
 
 # Preserve the Debian shim -> signed GRUB -> signed kernel chain on the media.
 # Authentication was recorded from APT before its indexes were removed. The
@@ -1164,7 +1235,8 @@ dd if=/dev/zero of=/output/efi.img bs=1M count=20 2>/dev/null
 mkfs.vfat /output/efi.img >/dev/null
 mcopy -s -i /output/efi.img /output/efi-tree/EFI ::/
 
-# Copy ISOLINUX files for legacy BIOS boot
+# Copy ISOLINUX files only for x86 legacy BIOS boot.
+if [ "$DEB_ARCH" = amd64 ]; then
 cp /usr/lib/ISOLINUX/isolinux.bin /output/isolinux.bin
 cp /usr/lib/syslinux/modules/bios/ldlinux.c32 /output/ldlinux.c32
 cp /usr/lib/syslinux/modules/bios/menu.c32 /output/menu.c32 2>/dev/null || true
@@ -1172,6 +1244,7 @@ cp /usr/lib/syslinux/modules/bios/vesamenu.c32 /output/vesamenu.c32 2>/dev/null 
 cp /usr/lib/syslinux/modules/bios/libutil.c32 /output/libutil.c32 2>/dev/null || true
 cp /usr/lib/syslinux/modules/bios/libcom32.c32 /output/libcom32.c32 2>/dev/null || true
 cp /usr/lib/ISOLINUX/isohdpfx.bin /output/isohdpfx.bin
+fi
 
 # Generate GRUB fonts for theme
 echo "   [container] Generating GRUB fonts..."
@@ -1194,7 +1267,9 @@ $CONTAINER_CMD run --rm --privileged --platform $CONTAINER_PLATFORM \
     docker.io/library/debian:trixie@sha256:9c6e381421d0f48d1b8133e573f33c185ee16cbf505eda9c4a8a4791b25ea8a6 bash /installer-env.sh
 
 # Verify artifacts
-for artifact in vmlinuz initrd.img filesystem.squashfs efi.img isolinux.bin isohdpfx.bin; do
+artifacts=(vmlinuz initrd.img filesystem.squashfs efi.img)
+if [ "$DEB_ARCH" = amd64 ]; then artifacts+=(isolinux.bin isohdpfx.bin); fi
+for artifact in "${artifacts[@]}"; do
     if [ ! -f "$WORK_DIR/$artifact" ]; then
         echo "   FATAL: Missing build artifact: $artifact"
         exit 1
@@ -1207,12 +1282,14 @@ cp "$WORK_DIR/initrd.img" "$INSTALLER_ISO/live/initrd.img"
 cp "$WORK_DIR/filesystem.squashfs" "$INSTALLER_ISO/live/filesystem.squashfs"
 cp -a "$WORK_DIR/efi-tree/EFI/." "$INSTALLER_ISO/EFI/"
 cp "$WORK_DIR/efi.img" "$INSTALLER_ISO/boot/grub/efi.img"
+if [ "$DEB_ARCH" = amd64 ]; then
 cp "$WORK_DIR/isolinux.bin" "$INSTALLER_ISO/isolinux/isolinux.bin"
 cp "$WORK_DIR/ldlinux.c32" "$INSTALLER_ISO/isolinux/ldlinux.c32"
 cp "$WORK_DIR/menu.c32" "$INSTALLER_ISO/isolinux/menu.c32" 2>/dev/null || true
 cp "$WORK_DIR/vesamenu.c32" "$INSTALLER_ISO/isolinux/vesamenu.c32" 2>/dev/null || true
 cp "$WORK_DIR/libutil.c32" "$INSTALLER_ISO/isolinux/libutil.c32" 2>/dev/null || true
 cp "$WORK_DIR/libcom32.c32" "$INSTALLER_ISO/isolinux/libcom32.c32" 2>/dev/null || true
+fi
 
 # Install GRUB theme
 THEME_SRC="$SCRIPT_DIR/branding/grub-theme"
@@ -2040,15 +2117,16 @@ else
     fi
 fi
 
-# Wait for Tor to create hostname files (~30-60s), then chmod so archipelago user can read
+# Wait for Tor to create public hostnames. Keep identity directories private;
+# the separate tor-hostnames copies below provide backend read access.
 for i in 1 2 3 4 5 6 7 8 9 10; do
     sleep 6
     if [ -f "$TOR_DIR/hidden_service_archipelago/hostname" ]; then
-        chmod 750 "$TOR_DIR"/hidden_service_*/ 2>/dev/null || true
+        chmod 700 "$TOR_DIR"/hidden_service_*/ 2>/dev/null || true
         for f in "$TOR_DIR"/hidden_service_*/hostname; do
-            [ -f "$f" ] && chmod 640 "$f" && echo "$(date): chmod hostname $f" >> "$LOG"
+            [ -f "$f" ] && chmod 600 "$f" && echo "$(date): protected hostname $f" >> "$LOG"
         done
-        echo "$(date): Tor hostname files readable by archipelago" >> "$LOG"
+        echo "$(date): Tor identity directories remain private" >> "$LOG"
         break
     fi
 done
@@ -2261,10 +2339,10 @@ cp "$SCRIPT_DIR/../../scripts/container-doctor.sh" "$ARCH_DIR/scripts/"
 cp "$SCRIPT_DIR/../../scripts/ota-crash-guard.sh" "$ARCH_DIR/scripts/"
 cp "$SCRIPT_DIR/../configs/archipelago-doctor.service" "$ARCH_DIR/scripts/"
 cp "$SCRIPT_DIR/../configs/archipelago-doctor.timer" "$ARCH_DIR/scripts/"
-for npm_file in dashboard-public-guard.py npm-public-bridge.py sync-npm-public-hosts.sh filebrowser-credentials.py; do
+for npm_file in dashboard-public-guard.py npm-public-bridge.py sync-npm-public-hosts.sh filebrowser-credentials.py drain-rootless-apps.py; do
     cp "$SCRIPT_DIR/../../scripts/$npm_file" "$ARCH_DIR/scripts/"
 done
-for npm_unit in archipelago-npm-bridge.service archipelago-npm-bridge.timer; do
+for npm_unit in archipelago-npm-bridge.service archipelago-npm-bridge.timer archipelago-app-shutdown.service; do
     cp "$SCRIPT_DIR/../configs/$npm_unit" "$ARCH_DIR/scripts/"
 done
 
@@ -2411,6 +2489,7 @@ if [ "${TUI_AVAILABLE:-}" = "1" ]; then
 else
     clear
     echo ""
+    printf '\033%%G'
     echo -e "${PADS}${ORANGE}▄▀█ █▀▄ █▀▀ █ █ █ █▀█ █▀▀ █   ▄▀█ █▀▀ █▀█${NC}"
     echo -e "${PADS}${ORANGE}█▀█ █▀▄ █   █▀█ █ █▀▀ ██▀ █   █▀█ █ █ █ █${NC}"
     echo -e "${PADS}${ORANGE}▀ ▀ ▀ ▀ ▀▀▀ ▀ ▀ ▀ ▀   ▀▀▀ ▀▀▀ ▀ ▀ ▀▀▀ ▀▀▀${NC}"
@@ -2819,16 +2898,24 @@ HandleLidSwitchExternalPower=ignore
 HandleLidSwitchDocked=ignore
 LIDCONF
 
-# Kiosk appliance: a short press or accidental brush of the power button used
-# to shut the node down instantly (confirmed on a Framework node — "Power key
-# pressed short -> Powering off"). Ignore the short press; keep a deliberate
-# long press (hold ~2s) as the intentional power-off, so the node isn't taken
-# down by accident but can still be shut down on purpose without a keyboard.
-cat > /mnt/target/etc/systemd/logind.conf.d/power-key.conf <<'PWRCONF'
+# BEGIN installer power-key policy
+# Physical appliances ignore accidental short presses. Hypervisor shutdown sends
+# an ACPI short press, so VMs must honor it. Probe the live installer (not the
+# unbooted target chroot); unknown/failed detection retains physical protection.
+installer_power_key_action() {
+    if systemd-detect-virt --vm --quiet >/dev/null 2>&1; then
+        printf '%s\n' poweroff
+    else
+        printf '%s\n' ignore
+    fi
+}
+POWER_KEY_ACTION=$(installer_power_key_action)
+cat > /mnt/target/etc/systemd/logind.conf.d/power-key.conf <<PWRCONF
 [Login]
-HandlePowerKey=ignore
+HandlePowerKey=$POWER_KEY_ACTION
 HandlePowerKeyLongPress=poweroff
 PWRCONF
+# END installer power-key policy
 
 # Copy Archipelago binaries and files
 if [ -d "$BOOT_MEDIA/archipelago/bin" ]; then
@@ -2951,13 +3038,13 @@ install -m 755 "$BOOT_MEDIA/archipelago/scripts/ota-crash-guard.sh" /mnt/target/
 for doctor_unit in archipelago-doctor.service archipelago-doctor.timer; do
     install -m 644 "$BOOT_MEDIA/archipelago/scripts/$doctor_unit" "/mnt/target/etc/systemd/system/$doctor_unit" || exit 1
 done
-for npm_file in dashboard-public-guard.py npm-public-bridge.py sync-npm-public-hosts.sh filebrowser-credentials.py; do
+for npm_file in dashboard-public-guard.py npm-public-bridge.py sync-npm-public-hosts.sh filebrowser-credentials.py drain-rootless-apps.py; do
     install -m 755 "$BOOT_MEDIA/archipelago/scripts/$npm_file" "/mnt/target/opt/archipelago/scripts/$npm_file" || exit 1
 done
-for npm_unit in archipelago-npm-bridge.service archipelago-npm-bridge.timer; do
+for npm_unit in archipelago-npm-bridge.service archipelago-npm-bridge.timer archipelago-app-shutdown.service; do
     install -m 644 "$BOOT_MEDIA/archipelago/scripts/$npm_unit" "/mnt/target/etc/systemd/system/$npm_unit" || exit 1
 done
-systemctl --root=/mnt/target enable archipelago-npm-bridge.timer || exit 1
+systemctl --root=/mnt/target enable archipelago-npm-bridge.timer archipelago-app-shutdown.service || exit 1
 # END DOCTOR OVERLAY
 
 # Copy self-update script
@@ -3028,16 +3115,14 @@ if [ -t 0 ] && [ -z "$ARCHIPELAGO_WELCOMED" ]; then
     W='\033[1;37m'
     N='\033[0m'
 
-    # The logo uses UTF-8 block-drawing glyphs. Switching back from the kiosk
-    # (Xorg on vt1) can leave the console VT out of UTF-8 mode, which renders
-    # them as garbage bytes ("sometimes corrupt"). ESC % G forces the VT into
-    # UTF-8 mode so the logo always draws correctly.
-    printf '\033%%G' 2>/dev/null || true
+    # Keep the original block wordmark. Restore UTF-8 after switching from
+    # the kiosk; changing the artwork only hid the terminal encoding problem.
     clear
-    echo -e "  ${O}▄▀█ █▀▄ █▀▀ █ █ █ █▀█ █▀▀ █   ▄▀█ █▀▀ █▀█${N}"
-    echo -e "  ${O}█▀█ █▀▄ █   █▀█ █ █▀▀ ██▀ █   █▀█ █ █ █ █${N}"
-    echo -e "  ${O}▀ ▀ ▀ ▀ ▀▀▀ ▀ ▀ ▀ ▀   ▀▀▀ ▀▀▀ ▀ ▀ ▀▀▀ ▀▀▀${N}"
-    echo -e "  ${OD}bitcoin node os${N}"
+    printf '\033%%G'
+    printf '  %b%s%b\n' "$O" '▄▀█ █▀▄ █▀▀ █ █ █ █▀█ █▀▀ █   ▄▀█ █▀▀ █▀█' "$N"
+    printf '  %b%s%b\n' "$O" '█▀█ █▀▄ █   █▀█ █ █▀▀ ██▀ █   █▀█ █ █ █ █' "$N"
+    printf '  %b%s%b\n' "$O" '▀ ▀ ▀ ▀ ▀▀▀ ▀ ▀ ▀ ▀   ▀▀▀ ▀▀▀ ▀ ▀ ▀▀▀ ▀▀▀' "$N"
+    echo -e "                              ${OD}bitcoin node os${N}"
     if [ -n "$IP" ]; then
         echo -e "  ${W}web ui    http://$IP${N}"
         # The mDNS name survives any DHCP change — it is the address to
@@ -3047,7 +3132,7 @@ if [ -t 0 ] && [ -z "$ARCHIPELAGO_WELCOMED" ]; then
         fi
         OWNER=$(cat /etc/archipelago/owner-account 2>/dev/null || true)
         if [ -n "$OWNER" ]; then
-            echo -e "  ${OD}ssh       ${OWNER}@$IP (key only, after adding your key)${N}"
+            echo -e "  ${OD}ssh       ${OWNER}@$IP (manage access in Settings)${N}"
         fi
     else
         echo -e "  ${OD}Waiting for network...${N}"
@@ -3069,13 +3154,14 @@ fi
 PROFILE
 chmod +x /mnt/target/etc/profile.d/archipelago.sh
 
-# Force UTF-8 console with Terminus font (supports Unicode block chars for ASCII logo)
+# Keep the original wordmark: this Uni2 font includes U+2580/U+2584/U+2588.
+# The previous Uni2-Terminus16 font replaced its missing half-blocks with diamonds.
 cat > /mnt/target/etc/default/console-setup <<'CONSOLESETUP'
 ACTIVE_CONSOLES="/dev/tty[1-6]"
 CHARMAP="UTF-8"
 CODESET="Uni2"
-FONTFACE="Terminus"
-FONTSIZE="16"
+FONTFACE="VGA"
+FONTSIZE="14"
 CONSOLESETUP
 
 # Suppress default Debian MOTD (our profile.d script handles the welcome)
@@ -3797,6 +3883,14 @@ DIAGSVC
 chroot /mnt/target systemctl enable archipelago-diag.service 2>/dev/null || true
 
 # Last policy step: service enables above must never undo these masks/dependencies.
+# Match the signed OTA scripts domain: executable code and the fleet verifier
+# remain root-owned after the legacy broad data ownership setup above.
+chown root:root /mnt/target/opt/archipelago || exit 1
+chmod go-w /mnt/target/opt/archipelago || exit 1
+chown -R root:root /mnt/target/opt/archipelago/scripts || exit 1
+chmod -R go-w /mnt/target/opt/archipelago/scripts || exit 1
+# The backend reads the root-owned helper to verify its bytes before requesting shutdown.
+chmod 0755 /mnt/target/opt/archipelago/scripts/tor-helper.sh || exit 1
 mkdir -p /mnt/target/usr/lib/archipelago/host-policy
 cp -a "$BOOT_MEDIA/archipelago/host-policy/." /mnt/target/usr/lib/archipelago/host-policy/
 python3 /mnt/target/usr/lib/archipelago/host-policy/provision.py --root /mnt/target || exit 1
@@ -3963,11 +4057,29 @@ menuentry "Boot from local disk" --hotkey=b {
 }
 GRUBCFG
 
+# ARM UEFI has no BIOS partition boot sector to chainload. Preserve the x86
+# menu and offer a truthful firmware return on ARM; retain both serial types.
+if [ "$DEB_ARCH" = arm64 ]; then
+    python3 - "$INSTALLER_ISO/boot/grub/grub.cfg" <<'ARM_GRUB'
+from pathlib import Path
+import sys
+path = Path(sys.argv[1])
+config = path.read_text()
+legacy = 'menuentry "Boot from local disk" --hotkey=b {\n    set root=(hd0)\n    chainloader +1\n}'
+if legacy not in config:
+    raise SystemExit('Expected local-boot menu changed; review ARM firmware entry')
+config = config.replace(legacy, 'menuentry "Return to UEFI firmware" --hotkey=b {\n    exit\n}')
+config = config.replace('console=ttyS0,115200', 'console=ttyS0,115200 console=ttyAMA0,115200')
+path.write_text(config)
+ARM_GRUB
+fi
+
 # The verified EFI tree already contains a bootstrap grub.cfg in EFI/BOOT and
 # EFI/debian, on both the ISO and FAT image. Keep that label-based indirection;
 # the full themed menu above lives on the ISO at /boot/grub/grub.cfg.
 
-# Create ISOLINUX configuration (legacy BIOS boot)
+# Create ISOLINUX configuration (x86 legacy BIOS boot only)
+if [ "$DEB_ARCH" = amd64 ]; then
 echo "   Writing ISOLINUX config..."
 # Copy vesamenu.c32 for the legacy BIOS menu.
 if [ -f "$WORK_DIR/vesamenu.c32" ]; then
@@ -4018,6 +4130,7 @@ LABEL local
     MENU LABEL Boot from local disk
     LOCALBOOT 0x80
 ISOCFG
+fi
 
 echo "   Step 5 complete (GRUB + ISOLINUX configured)"
 
@@ -4087,7 +4200,16 @@ normalize_public_iso_tree() {
 }
 normalize_public_iso_tree "$INSTALLER_ISO"
 
-if [ ! -f "$EFI_IMG" ]; then
+if [ "$DEB_ARCH" = arm64 ]; then
+    # Generic ARM64 UEFI media; not a Raspberry Pi firmware-boot image.
+    [ -f "$EFI_IMG" ] || { echo 'ARM64 requires the verified EFI boot image' >&2; exit 1; }
+    xorriso -as mkisofs -o "$OUTPUT_ISO" \
+        -volid "ARCHIPELAGO" -iso-level 3 -J -joliet-long -R \
+        -e --interval:appended_partition_2:all:: -no-emul-boot \
+        -appended_part_as_gpt \
+        -append_partition 2 C12A7328-F81F-11D2-BA4B-00A0C93EC93B "$EFI_IMG" \
+        -partition_offset 16 "$INSTALLER_ISO"
+elif [ ! -f "$EFI_IMG" ]; then
     echo "   WARNING: No EFI boot image — ISO will only support Legacy BIOS boot"
     xorriso -as mkisofs -o "$OUTPUT_ISO" \
         -volid "ARCHIPELAGO" \

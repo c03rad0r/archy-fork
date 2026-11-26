@@ -31,7 +31,8 @@ use crate::api::rpc::RpcHandler;
 /// authored. Every other tool result is left unwrapped: wrapping everything
 /// would dilute the signal until the model stops distinguishing untrusted
 /// content from its own operator-authored context (AI-SPEC §4b.3).
-const UNTRUSTED_CONTENT_TOOLS: &[&str] = &["content_list", "app_logs", "mesh_status"];
+const UNTRUSTED_CONTENT_TOOLS: &[&str] =
+    &["content_list", "app_logs", "mesh_status", "app_catalog"];
 
 /// D-10's enforcement point: wrap a tool result's content in
 /// [`untrusted::wrap_untrusted`] if, and only if, this tool name is known to
@@ -242,10 +243,12 @@ impl ToolDef {
             "content_list" => serde_json::from_value(raw.clone())
                 .map(ToolArgs::ContentList)
                 .context("tool arguments did not match the declared schema"),
-            "system_disk_status" | "system_stats" | "apps_list" | "bitcoin_status"
-            | "network_status" | "mesh_status" => serde_json::from_value(raw.clone())
-                .map(ToolArgs::Empty)
-                .context("tool arguments did not match the declared schema"),
+            "system_disk_status" | "system_stats" | "apps_list" | "app_catalog"
+            | "bitcoin_status" | "network_status" | "mesh_status" => {
+                serde_json::from_value(raw.clone())
+                    .map(ToolArgs::Empty)
+                    .context("tool arguments did not match the declared schema")
+            }
             "app_logs" => serde_json::from_value(raw.clone())
                 .map(ToolArgs::AppLogs)
                 .context("tool arguments did not match the declared schema"),
@@ -315,6 +318,72 @@ pub fn apps_list_tool() -> ToolDef {
         category: PermissionCategory::Apps,
         destructive: false,
     }
+}
+
+/// `app_catalog` — node's authenticated catalog entries, not installed-app state.
+pub fn app_catalog_tool() -> ToolDef {
+    ToolDef {
+        name: "app_catalog",
+        description: "List apps offered by this node's authenticated App Store catalog. Use this when asked what apps can be found or installed; apps_list only lists installed apps.",
+        parameters: json!({"type": "object", "properties": {}, "required": []}),
+        category: PermissionCategory::Apps,
+        destructive: false,
+    }
+}
+
+// Match the dashboard App Store's serviceNames.isStoreListedApp filter. The
+// signed catalog contains infrastructure manifests for installation too, but
+// those must not be presented as standalone apps to the assistant.
+fn is_store_listed_app(id: &str) -> bool {
+    if id.starts_with("archy-")
+        || id.starts_with("indeedhub-build_")
+        || id.ends_with("_db")
+        || [
+            "-db",
+            "-postgres",
+            "-postgresql",
+            "-redis",
+            "-valkey",
+            "-mariadb",
+            "-mysql",
+            "-cache",
+        ]
+        .iter()
+        .any(|suffix| id.ends_with(suffix))
+    {
+        return false;
+    }
+    !matches!(
+        id,
+        "dwn"
+            | "fedimint-clientd"
+            | "nostr-rs-relay"
+            | "meshtastic"
+            | "immich_postgres"
+            | "immich_redis"
+            | "mysql-mempool"
+            | "mempool-api"
+            | "bitcoin-ui"
+            | "lnd-ui"
+            | "electrs-ui"
+            | "cuprate-ui"
+            | "netbird-dashboard"
+            | "netbird-server"
+            | "indeedhub-api"
+            | "indeedhub-ffmpeg"
+            | "indeedhub-relay"
+            | "pine-whisper"
+            | "pine-piper"
+            | "pine-openwakeword"
+            | "podsteadr-blossom"
+            | "podsteadr-mediamtx"
+            | "aiui"
+            | "fips-ui"
+            | "strfry"
+            | "web5-dwn"
+            | "router"
+            | "core-lightning"
+    )
 }
 
 /// `app_logs` — category `Apps`, read-only. Recent log lines for one app.
@@ -649,6 +718,7 @@ pub fn registry() -> ToolRegistry {
         system_disk_status_tool(),
         system_stats_tool(),
         apps_list_tool(),
+        app_catalog_tool(),
         app_logs_tool(),
         bitcoin_status_tool(),
         network_status_tool(),
@@ -834,6 +904,19 @@ pub async fn dispatch(
                 other => other,
             })
             .map_err(|e| format!("tool execution failed: {e}")),
+        "app_catalog" => {
+            let items: Vec<Value> = crate::container::app_catalog::catalog_manifest_values()
+                .into_iter()
+                .filter(|(id, _)| is_store_listed_app(id))
+                .map(|(id, manifest)| json!({
+                    "id": id,
+                    "name": manifest.pointer("/app/name").and_then(Value::as_str).unwrap_or(&id),
+                    "description": manifest.pointer("/app/description").and_then(Value::as_str).unwrap_or(""),
+                    "version": manifest.pointer("/app/version").and_then(Value::as_str).unwrap_or(""),
+                }))
+                .collect();
+            Ok(json!({ "items": items }))
+        }
         "app_logs" => {
             let ToolArgs::AppLogs(a) = args else {
                 return Err("internal error: args/tool mismatch for app_logs".to_string());
@@ -1093,6 +1176,25 @@ mod tests {
     use crate::assistant::loop_::{execute_tool, run_loop, MAX_TURNS};
     use crate::assistant::{CallerScope, ToolExecCtx};
     use std::sync::Arc;
+
+    #[test]
+    fn app_catalog_lists_store_apps_without_node_components() {
+        for id in ["mempool", "indeedhub", "podsteadr", "cuprate"] {
+            assert!(is_store_listed_app(id), "{id} should be listed");
+        }
+        for id in [
+            "aiui",
+            "mempool-api",
+            "indeedhub-redis",
+            "archy-lnd-ui",
+            "pine-piper",
+            "web5-dwn",
+        ] {
+            assert!(!is_store_listed_app(id), "{id} is a component");
+        }
+        assert_eq!(app_catalog_tool().category, PermissionCategory::Apps);
+        assert!(app_catalog_tool().validate(&json!({})).is_ok());
+    }
 
     /// A minimal but real `RpcHandler` for tests, matching
     /// `loop_::tests::test_rpc_handler` — a fresh temp `data_dir`, no
@@ -1483,8 +1585,8 @@ mod tests {
         let all = reg.all();
         assert_eq!(
             all.len(),
-            15,
-            "expected exactly 15 hand-written tools in the curated registry"
+            16,
+            "expected exactly 16 hand-written tools in the curated registry"
         );
         let destructive_count = all.iter().filter(|t| t.destructive).count();
         assert_eq!(

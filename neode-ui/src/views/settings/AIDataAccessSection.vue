@@ -72,9 +72,10 @@ const aiCategoryGroups = computed(() => {
                 <!-- Honest-copy rule: these categories grant the assistant
                      visibility only — it has no tools to act on them yet, and
                      the toggle must not imply otherwise. -->
-                <span v-if="cat.contextOnly" class="shrink-0 px-1.5 py-0.5 text-[10px] rounded bg-white/10 text-white/50" title="The assistant can see this information but has no actions for it yet">context only</span>
+                <span v-if="cat.planningOnly" class="shrink-0 px-1.5 py-0.5 text-[10px] rounded bg-white/10 text-white/50" title="Planning only; no OS or app build actions are available.">planning only</span>
+                <span v-if="cat.contextOnly" class="shrink-0 px-1.5 py-0.5 text-[10px] rounded bg-white/10 text-white/50" title="When enabled, this summary can be shared with AIUI. This permission does not enable actions.">read-only</span>
               </div>
-              <p class="text-xs text-white/50 mt-0.5">{{ cat.description }}<template v-if="cat.contextOnly"> — the assistant can see this but can't take actions with it yet</template></p>
+              <p class="text-xs text-white/50 mt-0.5">{{ cat.description }}<template v-if="cat.contextOnly"> When enabled, this summary can be shared with AIUI. This permission does not enable actions.</template></p>
             </div>
             <ToggleSwitch :model-value="aiPermissions.isEnabled(cat.id)" @update:model-value="aiPermissions.toggle(cat.id)" @click.stop />
           </button>

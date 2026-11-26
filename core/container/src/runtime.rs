@@ -50,6 +50,11 @@ pub trait ContainerRuntime: Send + Sync {
     }
 
     async fn pull_image(&self, image: &str, signature: Option<&str>) -> Result<()>;
+    /// Pull an immutable digest already authorized by a release-root-signed
+    /// catalog. Callers must establish that catalog proof before invoking it.
+    async fn pull_release_catalog_image(&self, _image: &str) -> Result<()> {
+        anyhow::bail!("runtime does not support release-catalog image pulls")
+    }
     async fn create_container(
         &self,
         manifest: &AppManifest,
@@ -188,6 +193,10 @@ impl ContainerRuntime for PodmanRuntime {
 
     async fn pull_image(&self, image: &str, signature: Option<&str>) -> Result<()> {
         self.client.pull_image(image, signature).await
+    }
+
+    async fn pull_release_catalog_image(&self, image: &str) -> Result<()> {
+        self.client.pull_release_catalog_image(image).await
     }
 
     async fn ensure_env_secrets(&self, refs: &[crate::manifest::SecretEnvRef]) -> Result<()> {
@@ -783,6 +792,11 @@ impl ContainerRuntime for DockerRuntime {
 
     async fn pull_image(&self, image: &str, signature: Option<&str>) -> Result<()> {
         crate::image_verify::enforce_signature_claim(image, signature, false).await?;
+        self.pull_release_catalog_image(image).await
+    }
+
+    async fn pull_release_catalog_image(&self, image: &str) -> Result<()> {
+        crate::image_verify::require_immutable_image(image)?;
         require_non_loopback_registry(image).await?;
         let output = tokio::time::timeout(
             std::time::Duration::from_secs(15),
@@ -1141,6 +1155,10 @@ impl ContainerRuntime for AutoRuntime {
 
     async fn pull_image(&self, image: &str, signature: Option<&str>) -> Result<()> {
         self.runtime.pull_image(image, signature).await
+    }
+
+    async fn pull_release_catalog_image(&self, image: &str) -> Result<()> {
+        self.runtime.pull_release_catalog_image(image).await
     }
 
     async fn ensure_env_secrets(&self, refs: &[crate::manifest::SecretEnvRef]) -> Result<()> {

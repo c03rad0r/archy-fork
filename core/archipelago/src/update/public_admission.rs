@@ -179,17 +179,41 @@ pub(super) async fn status(data_dir: &Path) -> Result<super::UpdateState> {
     // manager fails there. Ask the fixed privileged owner, which returns
     // JSON null before the first transaction and refuses corrupt custody.
     // Never widen journal permissions to make an unprivileged probe work.
-    let output = super::host_sudo_output_with_input(
-        &[
-            "/usr/local/bin/archipelago",
-            "public-update-owner-v1",
-            "status",
-        ],
-        b"",
-    )
-    .await?;
+    ensure!(
+        !crate::host_access::installed(),
+        "protected manager requires a typed host operation"
+    );
+    #[cfg(test)]
+    ensure!(
+        std::env::var("ARCHY_TEST_ISOLATED").as_deref() == Ok("1"),
+        "Host-operation tests require scripts/test-backend-isolated.sh"
+    );
+    let output = owner_status_command().output().await?;
+    ensure!(
+        output.stdout.len() <= MAX_DOCUMENT as usize
+            && output.stderr.len() <= MAX_DOCUMENT as usize,
+        "oversized public owner status response"
+    );
     let owner = decode_owner_status(output.status.success(), &output.stdout)?;
     status_from_owner(data_dir, owner).await
+}
+
+// Read-only status needs root custody access, not a new host mount namespace.
+// Match the installed finite sudoers entry; generic systemd-run is deliberately
+// not authorized for the network-facing service account.
+fn owner_status_command() -> tokio::process::Command {
+    let mut command = tokio::process::Command::new("/usr/bin/sudo");
+    command.args([
+        "-n",
+        "--",
+        "/usr/local/bin/archipelago",
+        "public-update-owner-v1",
+        "status",
+    ]);
+    command
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
+    command
 }
 
 fn decode_owner_status(success: bool, raw: &[u8]) -> Result<Value> {
@@ -204,22 +228,80 @@ fn decode_owner_status(success: bool, raw: &[u8]) -> Result<Value> {
     Ok(owner)
 }
 
+fn prerequisite_projection(owner: &Value) -> Result<Option<Value>> {
+    if owner.is_null() {
+        return Ok(None);
+    }
+    let value = owner
+        .get("runtime_prerequisites")
+        .context("public owner omitted runtime prerequisite status")?;
+    let required = value
+        .get("required")
+        .and_then(Value::as_bool)
+        .context("invalid runtime prerequisite requirement")?;
+    let phase = value
+        .get("phase")
+        .and_then(Value::as_str)
+        .context("invalid runtime prerequisite phase")?;
+    ensure!(
+        matches!(
+            phase,
+            "not-required"
+                | "pending"
+                | "applying"
+                | "complete"
+                | "blocked"
+                | "reconciliation-required"
+        ),
+        "unknown runtime prerequisite phase"
+    );
+    ensure!(
+        required == (phase != "not-required"),
+        "inconsistent runtime prerequisite requirement"
+    );
+    if required {
+        ensure!(
+            value.get("transaction").unwrap_or(&Value::Null)
+                == owner.get("id").unwrap_or(&Value::Null),
+            "runtime prerequisite transaction mismatch"
+        );
+        ensure!(
+            phase == "blocked" || owner.get("id").and_then(Value::as_str).is_some(),
+            "runtime prerequisite transaction missing"
+        );
+    }
+    // Expose only fixed vocabulary; journal error text and package details are
+    // protected diagnostic evidence, not arbitrary UI content.
+    Ok(Some(
+        json!({"required": required, "phase": phase, "transaction": owner.get("id")}),
+    ))
+}
+
 async fn status_from_owner(data_dir: &Path, owner: Value) -> Result<super::UpdateState> {
     use sha2::{Digest, Sha256};
-    let Ok(_lock) = super::UPDATE_OP_LOCK.try_lock() else {
-        return match tokio::fs::read(data_dir.join(super::UPDATE_STATE_FILE)).await {
-            Ok(raw) => Ok(serde_json::from_slice(&raw)?),
+    let lock = super::UPDATE_OP_LOCK.try_lock().ok();
+    let mut state = if lock.is_some() {
+        super::load_state(data_dir).await?
+    } else {
+        match tokio::fs::read(data_dir.join(super::UPDATE_STATE_FILE)).await {
+            Ok(raw) => serde_json::from_slice(&raw)?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                Ok(super::UpdateState::default())
+                super::UpdateState::default()
             }
-            Err(error) => Err(error.into()),
-        };
+            Err(error) => return Err(error.into()),
+        }
     };
-    let mut state = super::load_state(data_dir).await?;
+    // A downloaded application pair does not establish that its native runtime
+    // requirements were applied. Refresh this even while a download holds the lock.
+    state.runtime_prerequisites = prerequisite_projection(&owner)?;
+    let prerequisites_pending = state
+        .runtime_prerequisites
+        .as_ref()
+        .is_some_and(|value| value["required"] == true && value["phase"] != "complete");
     if let Some(phase) = owner.get("phase").and_then(Value::as_str) {
         let terminal = matches!(phase, "committed" | "restored" | "aborted");
         state.rollback_available = phase == "committed";
-        if !terminal {
+        if !terminal || prerequisites_pending {
             state.update_in_progress = true;
         } else if let Some(marker) =
             super::completed_staging_generation(&data_dir.join("update-staging")).await
@@ -237,7 +319,9 @@ async fn status_from_owner(data_dir: &Path, owner: Value) -> Result<super::Updat
                 }
             }
         }
-        super::save_state(data_dir, &state).await?;
+        if lock.is_some() {
+            super::save_state(data_dir, &state).await?;
+        }
     }
     Ok(state)
 }
@@ -459,6 +543,7 @@ mod tests {
 
     fn document() -> Value {
         json!({
+            "architecture": std::env::consts::ARCH,
             "version": "2.0.4-alpha", "release_date": "2026-11-09", "changelog": ["Public application update"],
             "application_update": {"version": 1, "mode": "signed-application-only"},
             "components": [
@@ -551,6 +636,7 @@ mod tests {
 
     #[tokio::test]
     async fn public_admission_status_during_download_is_read_only_and_nonblocking() {
+        let _serial = super::super::tests::APPLY_TEST_SERIAL.lock().await;
         let directory = tempfile::tempdir().unwrap();
         let state = super::super::UpdateState {
             current_version: "1.0.0-alpha".into(),
@@ -578,6 +664,26 @@ mod tests {
     }
 
     #[test]
+    fn public_admission_status_uses_only_the_installed_typed_sudo_entry() {
+        let command = owner_status_command();
+        let command = command.as_std();
+        assert_eq!(command.get_program(), "/usr/bin/sudo");
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            [
+                "-n",
+                "--",
+                "/usr/local/bin/archipelago",
+                "public-update-owner-v1",
+                "status",
+            ]
+        );
+        // In particular, no systemd-run wrapper or password prompt is needed.
+        assert!(decode_owner_status(false, b"null").is_err());
+        assert!(decode_owner_status(false, br#"{"schema":1,"phase":"committed"}"#).is_err());
+    }
+
+    #[test]
     fn public_admission_owner_status_distinguishes_absence_from_failure() {
         assert!(decode_owner_status(true, b"null").unwrap().is_null());
         assert!(decode_owner_status(false, b"null").is_err());
@@ -593,20 +699,61 @@ mod tests {
 
     #[tokio::test]
     async fn public_admission_owner_status_preserves_active_transaction() {
+        let _serial = super::super::tests::APPLY_TEST_SERIAL.lock().await;
         let directory = tempfile::tempdir().unwrap();
         let observed =
-            status_from_owner(directory.path(), json!({"schema":1,"phase":"installing"}))
+            status_from_owner(directory.path(), json!({"schema":1,"phase":"installing","runtime_prerequisites":{"required":false,"phase":"not-required"}}))
                 .await
                 .unwrap();
         assert!(observed.update_in_progress);
         assert!(!observed.rollback_available);
-        let observed = status_from_owner(directory.path(), json!({"schema":1,"phase":"committed"}))
+        let observed = status_from_owner(directory.path(), json!({"schema":1,"phase":"committed","runtime_prerequisites":{"required":false,"phase":"not-required"}}))
             .await
             .unwrap();
         assert!(observed.rollback_available);
         // No matching download marker: do not invent completion or remove
         // another operation's staging state just because the owner is done.
         assert!(observed.update_in_progress);
+    }
+
+    #[test]
+    fn prerequisite_projection_refuses_missing_malformed_and_mismatched_status() {
+        for prerequisites in [
+            Value::Null,
+            json!({"required":true,"phase":"complete","transaction":"other"}),
+            json!({"required":false,"phase":"complete"}),
+            json!({"required":true,"phase":"invented"}),
+        ] {
+            assert!(prerequisite_projection(
+                &json!({"id":"selected", "runtime_prerequisites":prerequisites})
+            )
+            .is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn prerequisite_pending_survives_committed_pair_and_busy_download_lock() {
+        let _serial = super::super::tests::APPLY_TEST_SERIAL.lock().await;
+        let directory = tempfile::tempdir().unwrap();
+        let _download = super::super::UPDATE_OP_LOCK.lock().await;
+        // No timer or package job is running. Absence of a prerequisite receipt
+        // is explicitly pending, never inferred complete from the pair commit.
+        for phase in ["pending", "applying", "blocked", "reconciliation-required"] {
+            let observed = status_from_owner(
+                directory.path(),
+                json!({"schema":1,"id":"selected","phase":"committed",
+                "runtime_prerequisites":{"required":true,"phase":phase,"transaction":"selected"}}),
+            )
+            .await
+            .unwrap();
+            assert!(observed.update_in_progress);
+            assert!(observed.rollback_available);
+            assert_eq!(observed.runtime_prerequisites.unwrap()["phase"], phase);
+            assert!(!directory
+                .path()
+                .join(super::super::UPDATE_STATE_FILE)
+                .exists());
+        }
     }
 
     #[test]
@@ -632,7 +779,7 @@ mod tests {
         assert_eq!(std::env::var("ARCHY_TEST_ISOLATED").as_deref(), Ok("1"));
         // Real HTTP and filesystem exercise, only inside the isolated runner.
         // These bytes are deliberately non-executable download fixtures.
-        let backend = b"public backend download fixture".to_vec();
+        let backend = super::super::architecture::tests::elf(std::env::consts::ARCH);
         let frontend = b"public frontend download fixture".to_vec();
         let mut value = document();
         let (major, minor, patch) =

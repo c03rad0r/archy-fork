@@ -652,10 +652,10 @@ class RPCClient {
     })
   }
 
-  async sendMessageToPeer(onion: string, message: string): Promise<{ ok: boolean; sent_to: string }> {
+  async sendMessageToPeer(onion: string, message: string, preferFips = false): Promise<{ ok: boolean; sent_to: string }> {
     return this.call({
       method: 'node-send-message',
-      params: { onion, message },
+      params: { onion, message, prefer_fips: preferFips },
       timeout: 90000,
     })
   }

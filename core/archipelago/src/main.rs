@@ -658,11 +658,13 @@ async fn run(c01_application: Option<c01_launcher::ApplicationLaunch>) -> Result
     // iframe on kiosk nodes (docs/tv-input-iframe-apps.md).
     tokio::spawn(bootstrap::ensure_gamepad_keys());
 
-    // Host-level fixups (#144 + docs/system-level-ota-design.md): kdump +
-    // rasdaemon — crash/hardware-error capture delivered to already-deployed
-    // nodes over the signed binary OTA. Idempotent, non-fatal, background;
+    // Host-level fixups: exact signed FIPS package handoff plus kdump and
+    // rasdaemon delivered to already-deployed public-profile nodes. The
+    // package handoff retains an intent and refuses uncertain retries;
+    // everything here is idempotent, non-fatal and background;
     // the crashkernel= GRUB edit lands on the next reboot.
-    tokio::spawn(host_fixups::ensure_host_fixups());
+    let host_fixup_data_dir = config.data_dir.clone();
+    tokio::spawn(async move { host_fixups::ensure_host_fixups(&host_fixup_data_dir).await });
 
     // Mesh access: mirror IPv4-published app ports onto [::] so direct-port
     // app URLs (http://[<fips0 ULA>]:<port>) work from the companion.

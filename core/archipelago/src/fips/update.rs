@@ -19,6 +19,7 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use tokio::io::AsyncWriteExt;
 
 use super::{service, UPSTREAM_REPO};
 
@@ -196,6 +197,22 @@ pub async fn apply() -> Result<()> {
         );
     }
 
+    install_verified_deb(&deb.name, &deb_bytes).await
+}
+
+/// Install package bytes that were authenticated by the caller. Both the
+/// user-triggered upstream updater and the signed-OTA FIPS fixup use this
+/// identical service-conflict and dpkg path.
+pub(crate) async fn install_verified_deb(name: &str, deb_bytes: &[u8]) -> Result<()> {
+    anyhow::ensure!(
+        name.starts_with("fips_")
+            && name.ends_with(".deb")
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._+-".contains(&byte)),
+        "Invalid FIPS package filename"
+    );
+
     // Resolve the owner before dpkg's maintainer scripts can start another
     // daemon. Upstream 0.5.3 starts fips.service on upgrade even when our
     // managed unit owns the ports and TUN. Two daemons then collide, the
@@ -210,10 +227,23 @@ pub async fn apply() -> Result<()> {
 
     // Stage the verified .deb in /tmp (shared with the host — the
     // service runs with PrivateTmp=no) and install it.
-    let dest = std::env::temp_dir().join(&deb.name);
-    tokio::fs::write(&dest, &deb_bytes)
+    let dest = std::env::temp_dir().join(format!(
+        "{}-{}.deb",
+        name.trim_end_matches(".deb"),
+        uuid::Uuid::new_v4()
+    ));
+    let mut staged = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&dest)
         .await
-        .with_context(|| format!("write {}", dest.display()))?;
+        .with_context(|| format!("stage {}", dest.display()))?;
+    staged
+        .write_all(deb_bytes)
+        .await
+        .context("write FIPS package")?;
+    staged.sync_all().await.context("sync FIPS package")?;
+    drop(staged);
 
     // Run dpkg via `systemd-run` rather than `sudo dpkg` directly. The
     // archipelago service runs under `ProtectSystem=strict`, so `/usr`
@@ -267,7 +297,7 @@ pub async fn apply() -> Result<()> {
     if !dpkg.status.success() {
         anyhow::bail!(
             "dpkg -i {} exited {}: {}",
-            deb.name,
+            name,
             dpkg.status,
             String::from_utf8_lossy(&dpkg.stderr).trim()
         );

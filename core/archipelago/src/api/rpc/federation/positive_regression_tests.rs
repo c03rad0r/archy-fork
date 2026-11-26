@@ -89,6 +89,7 @@ async fn handler(dir: &Path, relay: Option<&str>) -> (HandlerFixture, String) {
         crate::nostr_relays::save_relays(
             dir,
             &crate::nostr_relays::RelayStore {
+                defaults_version: 1,
                 relays: vec![crate::nostr_relays::RelayConfig {
                     url: url.into(),
                     enabled: true,

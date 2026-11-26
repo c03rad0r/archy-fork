@@ -8,7 +8,13 @@ impl RpcHandler {
     pub(super) async fn handle_network_list_interfaces(&self) -> Result<serde_json::Value> {
         debug!("Listing network interfaces");
         let interfaces = list_interfaces().await?;
-        Ok(serde_json::json!({ "interfaces": interfaces }))
+        let available = dns::settings::transport::available();
+        Ok(
+            serde_json::json!({ "interfaces": interfaces, "settings_capability": {
+            "available": available,
+            "reason": if available { None } else { Some(dns::settings::transport::UNAVAILABLE_MESSAGE) }
+        } }),
+        )
     }
 
     /// network.scan-wifi — scan for available WiFi networks.

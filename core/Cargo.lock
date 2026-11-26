@@ -95,7 +95,7 @@ dependencies = [
 
 [[package]]
 name = "archipelago"
-version = "2.1.26"
+version = "2.1.27"
 dependencies = [
  "anyhow",
  "archipelago-container",
@@ -234,15 +234,20 @@ name = "archipelago-publishing-tests"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "chrono",
  "hyper 0.14.32",
+ "libc",
+ "nostr-sdk",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
+ "serde_yaml",
  "sha2 0.10.9",
  "tempfile",
  "tokio",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]

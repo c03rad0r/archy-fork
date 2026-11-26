@@ -407,6 +407,13 @@ export async function fetchAppCatalog(): Promise<AppCatalog | null> {
   } }
 }
 
+/** A failed catalog request must remain an error, not a cached empty store. */
+export async function fetchStoreApps(): Promise<MarketplaceApp[]> {
+  const catalog = await fetchAppCatalog()
+  if (!catalog) throw new Error('The App Store is temporarily unavailable. Please retry.')
+  return catalog.apps
+}
+
 /** Fetch the daemon-verified catalog. Cache authenticated results in memory;
  * missing verification never falls back to unsigned or persisted install data. */
 async function fetchBaseAppCatalog(): Promise<AppCatalog | null> {

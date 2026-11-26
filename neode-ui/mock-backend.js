@@ -7,6 +7,7 @@
  */
 
 import express from 'express'
+import { aiSetupRpc } from './mock/ai-setup.js'
 import { createCloudSourcesMock } from './mock/cloud-sources.js'
 import cors from 'cors'
 import cookieParser from 'cookie-parser'
@@ -250,8 +251,8 @@ const MOCK_PASSWORD = DEMO ? 'entertoexit' : 'password123'
 const SEED_WALLET = {
   onchain_sats: 2_350_000,
   channel_sats: 8_250_000,
-  ecash_sats: 250_000,
-  ecash_tokens: 12,
+  ecash_sats: process.env.MOCK_AI_FIRST_USE === '1' ? 0 : 250_000,
+  ecash_tokens: process.env.MOCK_AI_FIRST_USE === '1' ? 0 : 12,
   // Ark (barkd sidecar) demo balances — signet defaults
   ark_sats: 75_000,
   ark_pending_sats: 0,
@@ -1184,7 +1185,18 @@ const staticDevApps = {
 }
 
 function mergePackageData(dockerApps) {
-  return { ...dockerApps, ...staticDevApps }
+  const packages = { ...dockerApps, ...staticDevApps }
+  if (process.env.MOCK_WALLET_SETUP === '1') for (const id of ['bitcoin', 'bitcoin-core', 'bitcoin-knots', 'lnd']) delete packages[id]
+  return packages
+}
+
+// Preserve the complete normal mock manifest and launch metadata.
+function walletSetupPackage(id, state, version = 'latest') {
+  const pkg = structuredClone(staticDevApps[id === 'bitcoin-core' ? 'bitcoin' : id])
+  pkg.manifest.id = id
+  pkg.state = pkg.status = pkg.installed.status = state
+  if (version && version !== 'latest') pkg.version = pkg.manifest.version = version
+  return pkg
 }
 
 // Initialize package data from Docker on startup
@@ -1192,6 +1204,17 @@ async function initializePackageData() {
   console.log('[Docker] Querying running containers...')
   const dockerApps = await getDockerContainers()
   mockData['package-data'] = mergePackageData(dockerApps)
+  // Local UAT checkpoint: preserve simulated progress across mock fixes.
+  if (process.env.MOCK_WALLET_SETUP === '1' && process.env.MOCK_WALLET_SETUP_SNAPSHOT) {
+    const saved = JSON.parse(await fs.readFile(process.env.MOCK_WALLET_SETUP_SNAPSHOT, 'utf8'))
+    for (const id of ['bitcoin-knots', 'bitcoin-core', 'lnd']) {
+      if (saved.packages?.[id]) mockData['package-data'][id] = walletSetupPackage(id, saved.packages[id].state, saved.packages[id].manifest?.version)
+    }
+    walletState.preview_channel = saved.channel
+    walletState.ibd_started_at = Date.now() - Math.max(0, (saved.sync - 0.982) / 0.018) * 90000
+    walletState.ecash_sats = saved.ecash
+    mockState.aiSetup = { settings: saved.ai.settings, claude_configured: saved.ai.claude_configured, openai_configured: saved.ai.openai_configured, allowance_sats: saved.budget.allowance_sats, spent_sats: saved.budget.spent_sats }
+  }
   
   const appCount = Object.keys(mockData['package-data']).length
   const runningCount = Object.values(mockData['package-data']).filter(app => app.state === 'running').length
@@ -1896,6 +1919,8 @@ app.post('/rpc/v1', async (req, res) => {
 
   try {
     if (method.startsWith('cloud.sources.') || ['content.list-mine', 'content.configure', 'content.remove'].includes(method)) return res.json({ result: cloudSourcesMock.rpc(method, params, currentStore()) })
+    const aiSetup = aiSetupRpc(method, params, mockState, walletState)
+    if (aiSetup !== undefined) return res.json({ result: aiSetup })
     switch (method) {
       case 'publishing.status':
         return res.json({ result: mockPublishingStatus() })
@@ -2308,6 +2333,19 @@ app.post('/rpc/v1', async (req, res) => {
 
       case 'package.install': {
         const { id, url, dockerImage, version } = params
+        // Explicit wallet preview: never invoke a real container runtime.
+        if (process.env.MOCK_WALLET_SETUP === '1' && ['bitcoin-knots', 'bitcoin-core', 'lnd'].includes(id)) {
+          if (mockData['package-data'][id]) return res.json({ result: 'already-requested' })
+          const pkg = walletSetupPackage(id, 'installing', version)
+          mockData['package-data'][id] = pkg
+          broadcastUpdate([{ op: 'add', path: `/package-data/${id}`, value: pkg }])
+          setTimeout(() => {
+            pkg.state = pkg.status = pkg.installed.status = 'running'
+            if (id !== 'lnd') walletState.ibd_started_at = Date.now()
+            broadcastUpdate([{ op: 'replace', path: `/package-data/${id}`, value: pkg }])
+          }, 8000)
+          return res.json({ result: `mock-install-${id}` })
+        }
 
         installPackage(id, url, { dockerImage, version }).catch(err => {
           console.error(`[RPC] Installation failed:`, err.message)
@@ -4076,6 +4114,11 @@ app.post('/rpc/v1', async (req, res) => {
       }
 
       case 'lnd.listchannels': {
+        if (process.env.MOCK_WALLET_SETUP === '1') {
+          const channel = walletState.preview_channel
+          if (channel && Date.now() - channel.opened_at >= 8000) { channel.active = true; channel.status = 'active' }
+          return res.json({ result: { channels: channel ? [channel] : [], total_outbound: channel?.active ? channel.local_balance : 0, total_inbound: 0 } })
+        }
         // Shape matches the real backend: status + channel_point are required
         // by the channels panel; totals feed the liquidity summary tiles.
         const channels = [
@@ -4186,6 +4229,10 @@ app.post('/rpc/v1', async (req, res) => {
         return res.json({ error: { code: -32000, message: 'Demo node: live peer connections and channel purchases are disabled. Use the isolated Lightning preview to explore the purchase dialog.' } })
       }
       case 'lnd.openchannel': {
+        if (process.env.MOCK_WALLET_SETUP === '1') {
+          walletState.preview_channel ??= { chan_id: 'preview-channel', remote_pubkey: params.pubkey || params.node_pubkey || params.peer_pubkey || '02' + 'a'.repeat(64), capacity: Number(params.amount || params.local_funding_amount || params.amount_sats || 150000), local_balance: Number(params.amount || params.local_funding_amount || params.amount_sats || 150000), remote_balance: 0, active: false, status: 'pending_open', channel_point: randomHex(32) + ':0', opened_at: Date.now() }
+          return res.json({ result: { funding_txid: walletState.preview_channel.channel_point.split(':')[0], output_index: 0 } })
+        }
         return res.json({
           result: {
             funding_txid: Array.from({length: 32}, () => Math.floor(Math.random()*256).toString(16).padStart(2,'0')).join(''),
@@ -4364,6 +4411,7 @@ app.post('/rpc/v1', async (req, res) => {
         // (The real backend returns { block_height, sync_progress } — a 0–1
         // fraction — which is what the frontend reads; the bitcoin-core-style
         // fields are kept for any legacy consumers.)
+        if (process.env.MOCK_WALLET_SETUP === '1' && !['bitcoin-knots', 'bitcoin-core'].some(id => mockData['package-data'][id]?.state === 'running')) return res.json({ error: { code: -32603, message: 'Bitcoin node is not running' } })
         if (!walletState.ibd_started_at) walletState.ibd_started_at = Date.now()
         const IBD_RAMP_MS = 90_000
         const elapsed = Date.now() - walletState.ibd_started_at
@@ -6404,7 +6452,7 @@ const stateContext = new AsyncLocalStorage()
 function makeSessionStore() {
   const md = structuredClone(SEED_MOCKDATA)
   // No real runtime in DEMO → package list is the curated static app set.
-  md['package-data'] = structuredClone(staticDevApps)
+  md['package-data'] = structuredClone(mergePackageData({}))
   return {
     mockData: md,
     publishingState: { schema: 1, version: 0, connections: [], projects: {} },
@@ -6821,7 +6869,7 @@ server.listen(PORT, process.env.MOCK_BACKEND_HOST || '0.0.0.0', async () => {
   
   // Periodically update package data from Docker (merge with static dev apps)
   // Only poll if container runtime is available (avoids log spam in demo/Docker deployments)
-  if (runtime.available) {
+  if (runtime.available && process.env.MOCK_WALLET_SETUP !== '1') {
     setInterval(async () => {
       const dockerApps = await getDockerContainers()
       mockData['package-data'] = mergePackageData(dockerApps)

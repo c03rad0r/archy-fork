@@ -21,7 +21,7 @@ MANIFEST="${1:?explicit pending manifest path required}"
 [[ "$MANIFEST" = /* ]] || MANIFEST="$REPO/$MANIFEST"
 [ -f "$MANIFEST" ] || { echo "Manifest not found: $MANIFEST" >&2; exit 1; }
 case "$(realpath "$MANIFEST")" in
-    "$REPO/releases/pending/"*/manifest.json) ;;
+    "$REPO/releases/pending/"*/manifest.json|"$REPO/releases/pending/"*/manifest-arm64.json) ;;
     *) echo 'Only pending manifests may be signed' >&2; exit 1 ;;
 esac
 bash "$REPO/scripts/check-release-manifest.sh" "$MANIFEST"
@@ -32,7 +32,13 @@ BIN=""
 VERSION=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$MANIFEST")
 SOURCE_COMMIT=$(python3 "$REPO/scripts/release_payload.py" source --version "$VERSION")
 test "$SOURCE_COMMIT" = "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["source_commit"])' "$MANIFEST")"
-for candidate in "$REPO/releases/v$VERSION/archipelago"; do
+SIGNER_ASSET=archipelago
+case "$(uname -m)" in
+    x86_64) ;;
+    aarch64) SIGNER_ASSET=archipelago-aarch64 ;;
+    *) echo 'Unsupported signing host architecture' >&2; exit 1 ;;
+esac
+for candidate in "$REPO/releases/v$VERSION/$SIGNER_ASSET"; do
     if [[ -x "$candidate" ]]; then BIN="$candidate"; break; fi
 done
 if [[ -z "$BIN" ]]; then
@@ -42,6 +48,7 @@ if [[ -z "$BIN" ]]; then
     exit 1
 fi
 
+python3 "$REPO/scripts/release_payload.py" native "$BIN" --architecture "$(uname -m)"
 echo "════════════════════════════════════════════════════════════════"
 echo "  Paste your 24-word release master mnemonic below, press Enter,"
 echo "  then press Ctrl-D on a new line."

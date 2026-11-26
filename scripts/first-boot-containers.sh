@@ -175,7 +175,7 @@ if [ -f "$UNBUNDLED_MARKER" ]; then
             --network archy-net \
             --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID --cap-add DAC_OVERRIDE \
             --security-opt no-new-privileges:true \
-            --health-cmd='curl -sf http://localhost:8080/health || exit 1' \
+            --health-cmd='bash -c "exec 3<>/dev/tcp/127.0.0.1/8080"' \
             --health-interval=120s --health-timeout=10s --health-retries=3 \
             --memory=256m \
             -p 8178:8080 \

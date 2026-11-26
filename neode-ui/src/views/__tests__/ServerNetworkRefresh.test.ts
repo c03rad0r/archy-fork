@@ -43,6 +43,43 @@ function mountServer(options: { renderTorServices?: boolean } = {}) {
 }
 
 describe('Server network refresh states', () => {
+  it('submits an empty password for an open network when editing is available', async () => {
+    sessionStorage.clear()
+    vi.mocked(rpcClient.call).mockClear()
+    vi.mocked(rpcClient.call).mockImplementation((request: { method: string }) => {
+      if (request.method === 'network.list-interfaces') return Promise.resolve({ interfaces: [], settings_capability: { available: true } })
+      return Promise.resolve({})
+    })
+    vi.mocked(rpcClient.vpnStatus).mockResolvedValue({ connected: false } as never)
+    vi.mocked(rpcClient.dnsStatus).mockResolvedValue({ provider: 'system', resolv_conf_servers: [], doh_enabled: false } as never)
+    vi.mocked(rpcClient.diskStatus).mockResolvedValue({ encrypted: false, warnings: [] } as never)
+    const wrapper = mountServer()
+    await flushPromises()
+    wrapper.findComponent({ name: 'ServerModals' }).vm.$emit('selectWifi', { ssid: 'Open fixture', security: '--', signal: 70 })
+    await flushPromises()
+    expect(rpcClient.call).toHaveBeenCalledWith({ method: 'network.configure-wifi', params: { ssid: 'Open fixture', password: '' } })
+    wrapper.unmount()
+  })
+
+  it('reports unavailable network editing and does not submit an open-network connection', async () => {
+    sessionStorage.clear()
+    vi.mocked(rpcClient.call).mockClear()
+    vi.mocked(rpcClient.call).mockImplementation((request: { method: string }) => {
+      if (request.method === 'network.list-interfaces') return Promise.resolve({ interfaces: [], settings_capability: { available: false, reason: 'Use local operating system network settings.' } })
+      return Promise.resolve({})
+    })
+    vi.mocked(rpcClient.vpnStatus).mockResolvedValue({ connected: false } as never)
+    vi.mocked(rpcClient.dnsStatus).mockResolvedValue({ provider: 'system', resolv_conf_servers: [], doh_enabled: false } as never)
+    vi.mocked(rpcClient.diskStatus).mockResolvedValue({ encrypted: false, warnings: [] } as never)
+    const wrapper = mountServer()
+    await flushPromises()
+    expect(wrapper.text()).toContain('Use local operating system network settings.')
+    wrapper.findComponent({ name: 'ServerModals' }).vm.$emit('selectWifi', { ssid: 'Open fixture', security: '', signal: 70 })
+    await flushPromises()
+    expect(vi.mocked(rpcClient.call).mock.calls.some(([request]) => request.method === 'network.configure-wifi')).toBe(false)
+    wrapper.unmount()
+  })
+
   it('shows an interface fetch failure without claiming hardware is absent, then retries', async () => {
     sessionStorage.clear()
     let failed = true

@@ -148,6 +148,12 @@
       <p class="text-xs text-white/60 mt-2">{{ terminalWorkspaceReason }}</p>
     </div>
 
+    <div v-if="runtimePrerequisites?.required" class="glass-card p-6 mb-6" data-testid="runtime-prerequisites">
+      <h2 class="text-lg font-semibold text-white mb-2">Required system packages</h2>
+      <p class="text-sm text-white/70">{{ runtimePrerequisiteLabel }}</p>
+      <p v-if="runtimePrerequisites.required" class="text-xs text-white/60 mt-2">Application rollback does not undo Debian package changes.</p>
+    </div>
+
     <!-- Download Progress -->
     <div v-if="downloading" class="glass-card p-6 mb-6">
       <h2 class="text-lg font-semibold text-white mb-4">{{ t('systemUpdate.downloading') }}</h2>
@@ -588,6 +594,15 @@ const updateInfo = ref<UpdateDetail | null>(null)
 const updateMethod = ref<'git' | 'manifest' | null>(null)
 const rollbackAvailable = ref(false)
 const updateInProgress = ref(false)
+const runtimePrerequisites = ref<{ required: boolean; phase: string } | null>(null)
+const runtimePrerequisiteLabel = computed(() => ({
+  'not-required': 'No additional runtime packages required.',
+  pending: 'Required system packages are pending. The application update is not ready.',
+  applying: 'Installing required system packages. The application update is not ready.',
+  complete: 'Required system packages installed.',
+  blocked: 'Required system packages could not be verified. Review update diagnostics before continuing.',
+  'reconciliation-required': 'System package installation was interrupted. Review update diagnostics to recover safely.',
+} as Record<string, string>)[runtimePrerequisites.value?.phase ?? ''] ?? 'Required system package status is unknown.')
 const osUpdate = ref<unknown>(null)
 const hostOs = ref<HostOsInfo | null>(null)
 const checkingHostOs = ref(false)
@@ -624,6 +639,7 @@ const unsubscribeWorkspace = wsClient.onConnectionStateChange((state) => {
   hostOsRequest++
   hostOs.value = null
   checkingHostOs.value = false
+  runtimePrerequisites.value = { required: true, phase: 'unknown' }
   osUpdate.value = null
   terminalWorkspace.value = { ...terminalWorkspace.value, state: 'UNKNOWN', reason: 'CONNECTION_CHANGED', observed_at: null }
   if (state === 'connected') { void loadStatus(); void loadHostOs() }
@@ -1017,6 +1033,7 @@ async function loadStatus() {
       update_in_progress: boolean
       rollback_available: boolean
       manifest_mirror: string | null
+      runtime_prerequisites?: { required: boolean; phase: string }
       terminal_workspace: TerminalWorkspaceStatus
       os_update?: unknown
     }>({ method: 'update.status' })
@@ -1026,6 +1043,7 @@ async function loadStatus() {
     rollbackAvailable.value = res.rollback_available
     manifestMirror.value = res.manifest_mirror ?? null
     if (request === workspaceRequest) {
+      runtimePrerequisites.value = res.runtime_prerequisites ?? null
       terminalWorkspace.value = checkedWorkspaceStatus(res.terminal_workspace)
       osUpdate.value = res.os_update ?? null
     }
@@ -1037,6 +1055,7 @@ async function loadStatus() {
   } catch (e) {
     if (request !== workspaceRequest) return
     osUpdate.value = null
+    runtimePrerequisites.value = { required: true, phase: 'unknown' }
     terminalWorkspace.value = {
       schema_version: 1,
       state: 'UNKNOWN',

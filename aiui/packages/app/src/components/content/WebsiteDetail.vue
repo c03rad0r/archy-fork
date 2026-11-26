@@ -5,7 +5,8 @@
            ? 'border-bottom: 1px solid rgba(255, 255, 255, 0.08)'
            : 'border-bottom: 1px solid rgba(0, 0, 0, 0.06)'">
       <button
-        class="absolute top-3 left-3 p-2 rounded-lg path-glass-icon z-10 transition-colors hover:bg-white/10"
+        aria-label="Back to websites"
+        class="min-w-[44px] min-h-[44px] p-2 rounded-lg path-glass-icon z-10 transition-colors hover:bg-white/10"
         @click="$emit('back')"
       >
         <svg class="w-4 h-4 text-white/90" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -37,16 +38,10 @@
         </svg>
       </a>
     </div>
-    <div class="flex-1 min-h-0 relative bg-black/20">
-      <iframe v-if="safeUrl"
-        sandbox="allow-scripts"
-        referrerpolicy="no-referrer"
-        :key="website.url"
-        :src="safeUrl"
-        class="absolute inset-0 w-full h-full border-0"
-        style="-ms-overflow-style: none; scrollbar-width: none;"
-        title="Website content"
-      />
+    <div class="flex-1 min-h-0 flex flex-col items-center justify-center gap-4 p-6 text-center bg-black/20">
+      <p class="text-sm" :class="isDark ? 'text-white/70' : 'text-gray-600'">This website may block embedded viewing. Open it in a browser to read it.</p>
+      <a v-if="safeUrl" :href="safeLinkUrl(safeUrl)" target="_blank" rel="noopener noreferrer"
+        class="min-h-[44px] inline-flex items-center rounded-xl px-4 bg-white/10 text-sm text-white">Open website</a>
     </div>
   </div>
 </template>

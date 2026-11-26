@@ -54,6 +54,13 @@ pub(super) const CACHEABLE_METHODS: &[&str] = &["system.stats", "federation.list
 /// Sanitize error messages before returning to clients.
 /// Keeps user-facing validation errors but strips internal system details.
 pub(super) fn sanitize_error_message(msg: &str) -> String {
+    if super::package::is_public_storage_requirement(msg) {
+        return msg.to_owned();
+    }
+    // The capability error is fixed text, never an untrusted transport diagnostic.
+    if msg == crate::network::dns::settings::transport::UNAVAILABLE_MESSAGE {
+        return msg.to_owned();
+    }
     // Exact messages only: do not expose appended LND/transport diagnostics.
     if matches!(
         msg,
@@ -248,6 +255,16 @@ mod sanitize_tests {
     /// sanitizer eats them, a bad paste gives no hint and — worse — the
     /// warning about replacing an established phrase never reaches the person
     /// about to do it.
+    #[test]
+    fn network_capability_message_does_not_expose_appended_diagnostics() {
+        let msg = crate::network::dns::settings::transport::UNAVAILABLE_MESSAGE;
+        assert_eq!(sanitize_error_message(msg), msg);
+        assert_eq!(
+            sanitize_error_message(&format!("{msg} private diagnostic")),
+            "Operation failed. Check server logs for details."
+        );
+    }
+
     #[test]
     fn ai_selling_errors_reach_the_operator() {
         let msg =

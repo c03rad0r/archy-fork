@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PasswordRevealInput from '@/components/PasswordRevealInput.vue'
 import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { rpcClient } from '@/api/rpc-client'
@@ -110,34 +111,31 @@ function closeChangePasswordModal() {
         <form @submit.prevent="handleChangePassword" class="space-y-4">
           <div>
             <label class="block text-sm font-medium text-white/80 mb-2">{{ t('settings.currentPassword') }}</label>
-            <input
+            <PasswordRevealInput
               v-model="changePasswordForm.currentPassword"
-              type="password"
               required
               autocomplete="current-password"
-              class="w-full px-3 py-2 rounded-lg bg-white/10 text-white border border-white/20 focus:border-orange-500 focus:ring-1 focus:ring-orange-500"
+              input-class="pr-12 w-full px-3 py-2 rounded-lg bg-white/10 text-white border border-white/20 focus:border-orange-500 focus:ring-1 focus:ring-orange-500"
               :placeholder="t('login.enterPasswordPlaceholder')"
             />
           </div>
           <div>
             <label class="block text-sm font-medium text-white/80 mb-2">{{ t('settings.newPassword') }}</label>
-            <input
+            <PasswordRevealInput
               v-model="changePasswordForm.newPassword"
-              type="password"
               required
               autocomplete="new-password"
-              class="w-full px-3 py-2 rounded-lg bg-white/10 text-white border border-white/20 focus:border-orange-500 focus:ring-1 focus:ring-orange-500"
+              input-class="pr-12 w-full px-3 py-2 rounded-lg bg-white/10 text-white border border-white/20 focus:border-orange-500 focus:ring-1 focus:ring-orange-500"
               :placeholder="t('settings.passwordPlaceholder')"
             />
           </div>
           <div>
             <label class="block text-sm font-medium text-white/80 mb-2">{{ t('settings.confirmNewPassword') }}</label>
-            <input
+            <PasswordRevealInput
               v-model="changePasswordForm.confirmPassword"
-              type="password"
               required
               autocomplete="new-password"
-              class="w-full px-3 py-2 rounded-lg bg-white/10 text-white border border-white/20 focus:border-orange-500 focus:ring-1 focus:ring-orange-500"
+              input-class="pr-12 w-full px-3 py-2 rounded-lg bg-white/10 text-white border border-white/20 focus:border-orange-500 focus:ring-1 focus:ring-orange-500"
               :placeholder="t('settings.confirmNewPassword')"
             />
           </div>

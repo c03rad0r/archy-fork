@@ -11,7 +11,9 @@
 //! bypass. A digest binds verification to the exact bytes the runtime pulls.
 
 use anyhow::{bail, Context, Result};
-use std::path::PathBuf;
+use sha2::{Digest, Sha256};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 
 /// The literal placeholder every pre-ceremony manifest carries.
 pub const SIGNATURE_PLACEHOLDER: &str = "cosign://...";
@@ -19,7 +21,62 @@ pub const SIGNATURE_PLACEHOLDER: &str = "cosign://...";
 /// Env override for the pinned cosign public key path (tests, staging).
 pub const COSIGN_PUBKEY_ENV: &str = "ARCHIPELAGO_COSIGN_PUBKEY";
 
-const DEFAULT_PUBKEY_PATH: &str = "/etc/archipelago/cosign.pub";
+const DEFAULT_PUBKEY_PATH: &str = "/opt/archipelago/scripts/cosign.pub";
+// Compatibility filename: the .26 signed scripts transaction marks *.sh
+// executable and restores the entire directory on rollback. These bytes are
+// a pinned native ELF, never interpreted as shell or trusted by their suffix.
+const PACKAGED_VERIFIER: &str = "/opt/archipelago/scripts/cosign-native.sh";
+const FLEET_KEY_SHA256: &str = "a5338686c3c831b1b0a13b7bc99c416fb5fc69c735042b04934f2586c7ef02fc";
+
+fn require_root_custody(path: &Path) -> Result<()> {
+    for entry in path.ancestors() {
+        let metadata = std::fs::symlink_metadata(entry)?;
+        anyhow::ensure!(
+            !metadata.file_type().is_symlink()
+                && metadata.uid() == 0
+                && metadata.mode() & 0o022 == 0,
+            "image verifier inputs require immutable root custody"
+        );
+    }
+    Ok(())
+}
+
+fn check_verifier_bytes(raw: &[u8], architecture: &str, expected: &str) -> Result<()> {
+    let machine: u16 = match architecture {
+        "x86_64" => 62,
+        "aarch64" => 183,
+        _ => bail!("unsupported image verifier architecture"),
+    };
+    anyhow::ensure!(
+        raw.len() >= 64
+            && raw[..6] == *b"\x7fELF\x02\x01"
+            && u16::from_le_bytes([raw[18], raw[19]]) == machine,
+        "image verifier is not a native ELF"
+    );
+    anyhow::ensure!(
+        format!("{:x}", Sha256::digest(raw)) == expected,
+        "image verifier differs from qualified Debian input"
+    );
+    Ok(())
+}
+
+fn validate_packaged_verifier() -> Result<()> {
+    let binary = Path::new(PACKAGED_VERIFIER);
+    let key = Path::new(DEFAULT_PUBKEY_PATH);
+    require_root_custody(binary)?;
+    require_root_custody(key)?;
+    let expected = match std::env::consts::ARCH {
+        "x86_64" => "4fed14e55f861dc2ca99a76f43609da58f3f8f1b8159166f751e9d2f6680287a",
+        "aarch64" => "bbdb4fb5d3dfc525df8016efb9de0c940a9511f82451d69ce18864ebe8a3e4fb",
+        _ => bail!("unsupported image verifier architecture"),
+    };
+    check_verifier_bytes(&std::fs::read(binary)?, std::env::consts::ARCH, expected)?;
+    anyhow::ensure!(
+        format!("{:x}", Sha256::digest(std::fs::read(key)?)) == FLEET_KEY_SHA256,
+        "unapproved fleet public key"
+    );
+    Ok(())
+}
 
 const COSIGN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -88,7 +145,8 @@ async fn verify_with_key_path(
     // Self-managed key => signatures aren't in the public Rekor transparency
     // log, so tlog verification must be disabled explicitly (cosign v2
     // defaults it on and would fail every private-key signature otherwise).
-    verify_with_command(image, sig_ref, key_path, "cosign", COSIGN_TIMEOUT).await
+    tokio::task::spawn_blocking(validate_packaged_verifier).await??;
+    verify_with_command(image, sig_ref, key_path, PACKAGED_VERIFIER, COSIGN_TIMEOUT).await
 }
 
 async fn verify_with_command(
@@ -201,6 +259,18 @@ mod tests {
             classify_signature(Some("  cosign://...  ")),
             SignatureClaim::Placeholder
         );
+    }
+
+    #[test]
+    fn packaged_elf_requires_native_architecture_and_exact_hash() {
+        let mut raw = [0u8; 64];
+        raw[..6].copy_from_slice(b"\x7fELF\x02\x01");
+        raw[18..20].copy_from_slice(&62u16.to_le_bytes());
+        let hash = format!("{:x}", Sha256::digest(raw));
+        check_verifier_bytes(&raw, "x86_64", &hash).unwrap();
+        assert!(check_verifier_bytes(&raw, "aarch64", &hash).is_err());
+        assert!(check_verifier_bytes(&raw, "x86_64", &"0".repeat(64)).is_err());
+        assert!(check_verifier_bytes(b"#!/bin/sh", "x86_64", &hash).is_err());
     }
 
     #[test]

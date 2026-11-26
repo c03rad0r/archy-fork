@@ -195,7 +195,7 @@ import {
   getAppTier,
   categorizeCommunityApp,
 } from './marketplace/marketplaceData'
-import { fetchAppCatalog } from './discover/curatedApps'
+import { fetchStoreApps } from './discover/curatedApps'
 import { isServiceContainer } from './apps/serviceNames'
 
 const uiMode = useUIModeStore()
@@ -270,11 +270,7 @@ watch(() => route.query.category, (category) => {
 // not proof of a release-root signature and cannot supply install entries.
 const catalogResource = useCachedResource<MarketplaceApp[]>({
   key: 'authenticated-app-catalog',
-  fetcher: async () => {
-    const catalog = await fetchAppCatalog()
-    if (catalog && catalog.apps.length) return catalog.apps
-    return []
-  },
+  fetcher: fetchStoreApps,
   ttlMs: 300_000,
   persist: false,
 })
@@ -309,7 +305,8 @@ const { collapsed: collapseCategories } = useCollapsingHeaderTabs(
   marketplaceHeaderRef,
   marketplacePrimaryRef,
   marketplaceCategoryProbeRef,
-  144
+  144,
+  0
 )
 
 // Nostr community marketplace state

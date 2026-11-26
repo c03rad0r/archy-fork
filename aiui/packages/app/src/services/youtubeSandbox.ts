@@ -49,7 +49,7 @@ const report=data=>parent.postMessage({type:'aiui:video-state',...data},targetOr
 window.onYouTubeIframeAPIReady=()=>{player=new YT.Player('player',{videoId:${JSON.stringify(videoId)},width:'100%',height:'100%',playerVars:{autoplay:1,controls:0,rel:0,iv_load_policy:3,fs:0,playsinline:1},events:{onReady:()=>report({ready:true}),onStateChange:event=>report({state:event.data})}});};
 window.addEventListener('message',event=>{if(event.source!==parent||event.origin!==targetOrigin||event.data?.type!=='aiui:video-command'||!player)return;const {command,seconds}=event.data;if(command==='play')player.playVideo();else if(command==='pause')player.pauseVideo();else if(command==='seek'&&typeof seconds==='number'&&Number.isFinite(seconds)&&seconds>=0)player.seekTo(Math.min(seconds,31536000),true);});
 setInterval(()=>{if(player?.getCurrentTime&&player?.getDuration)report({time:player.getCurrentTime(),duration:player.getDuration()});},250);
-<\/script><script src="https://www.youtube.com/iframe_api"><\/script></body></html>`
+</script><script src="https://www.youtube.com/iframe_api"></script></body></html>`
   container.replaceChildren(frame)
   return {
     playVideo: () => send('play'), pauseVideo: () => send('pause'),

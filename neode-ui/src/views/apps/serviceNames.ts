@@ -21,6 +21,9 @@ export const SERVICE_NAMES = new Set([
   // Headless backends with no user-facing UI: the Fedimint ecash client daemon,
   // the Nostr relay, and the Meshtastic LoRa daemon (its chat UI lives in the
   // built-in Mesh tab) belong in Services, not My Apps.
+  // LND provisions and supervises its private Tor transport automatically.
+  // Keep its runtime visible in Services, never as a separate installable app.
+  'lnd-tor',
   'fedimint-clientd', 'nostr-rs-relay', 'meshtastic',
   'immich_postgres', 'immich_redis',
   // immich is now a manifest-driven stack (app_id-named, hyphen). The server is

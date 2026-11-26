@@ -1004,6 +1004,9 @@ async fn start_stopped_containers_for(
     data_dir: &Path,
     include_stack_members: bool,
 ) -> RecoveryReport {
+    if !include_stack_members {
+        repair_orphaned_filebrowser(data_dir).await;
+    }
     let mut cmd = tokio::process::Command::new("podman");
     cmd.args([
         "ps",
@@ -1401,9 +1404,102 @@ async fn podman_output(args: &[&str], timeout: Duration) -> Result<Output> {
     {
         return Ok(output);
     }
-    let mut cmd = tokio::process::Command::new("podman");
-    cmd.args(args);
+    let cmd = recovery_podman_command(args);
     command_with_timeout(cmd, timeout, &format!("podman {}", args.join(" "))).await
+}
+
+// Narrow legacy-OTA repair: an old backend can die with its helper processes,
+// leaving an internally healthy File Browser container without its host port.
+fn filebrowser_helper_identity(value: &serde_json::Value) -> Option<(String, u32)> {
+    let c = value.as_array()?.first()?;
+    if c.get("Name")?.as_str()?.trim_start_matches('/') != "filebrowser"
+        || c.pointer("/State/Status")?.as_str()? != "running"
+        || c.pointer("/State/Running")?.as_bool()? != true
+    {
+        return None;
+    }
+    let id = c.get("Id")?.as_str()?;
+    if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let pid = u32::try_from(c.pointer("/State/ConmonPid")?.as_u64()?).ok()?;
+    if pid == 0 {
+        return None;
+    }
+    let ports = c.pointer("/NetworkSettings/Ports/80~1tcp")?.as_array()?;
+    if !ports
+        .iter()
+        .any(|p| p["HostIp"] == "127.0.0.1" && p["HostPort"] == "8083")
+    {
+        return None;
+    }
+    Some((id.to_owned(), pid))
+}
+
+async fn orphaned_filebrowser_identity() -> Option<(String, u32)> {
+    let output = podman_output(&["inspect", "filebrowser"], Duration::from_secs(10))
+        .await
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let identity = filebrowser_helper_identity(&serde_json::from_slice(&output.stdout).ok()?)?;
+    // Any existing/reused PID or inaccessible proc metadata is ambiguous.
+    match fs::metadata(format!("/proc/{}", identity.1)).await {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        _ => return None,
+    }
+    match tokio::time::timeout(
+        Duration::from_secs(1),
+        tokio::net::TcpStream::connect("127.0.0.1:8083"),
+    )
+    .await
+    {
+        Ok(Err(e)) if e.kind() == std::io::ErrorKind::ConnectionRefused => Some(identity),
+        _ => None,
+    }
+}
+
+async fn repair_orphaned_filebrowser(data_dir: &Path) {
+    let Some(_admission) = automatic_recovery_admission(data_dir, &["filebrowser"]).await else {
+        return;
+    };
+    let Some(identity) = orphaned_filebrowser_identity().await else {
+        return;
+    };
+    // Re-inspect under the lifecycle lease immediately before mutation; never
+    // restart a replacement, a newly recovered helper, or an intentional stop.
+    if orphaned_filebrowser_identity().await.as_ref() != Some(&identity)
+        || !automatic_recovery_intent_allowed(data_dir, &["filebrowser"]).await
+    {
+        return;
+    }
+    match podman_output(&["restart", "filebrowser"], Duration::from_secs(90)).await {
+        Ok(output) if output.status.success() => {
+            info!("Recovered orphaned File Browser host listener in user scope")
+        }
+        result => warn!(
+            ?result,
+            "File Browser orphan recovery failed; original data retained"
+        ),
+    }
+}
+
+fn recovery_podman_command(args: &[&str]) -> tokio::process::Command {
+    // Legacy containers recovered during backend startup have no Quadlet owner.
+    // A direct start leaves conmon/rootlessport in archipelago.service: stopping
+    // the backend kills those helpers even if the container survives. Match the
+    // health monitor's existing user-scope boundary so helper lifetime belongs
+    // to the user manager. Read-only probes retain their ordinary command path.
+    let mut cmd = if matches!(args.first(), Some(&"start" | &"restart")) {
+        let mut scoped = tokio::process::Command::new("systemd-run");
+        scoped.args(["--user", "--scope", "--quiet", "--collect", "podman"]);
+        scoped
+    } else {
+        tokio::process::Command::new("podman")
+    };
+    cmd.args(args);
+    cmd
 }
 
 /// Simple tier ordering for boot recovery (mirrors health_monitor tiers).
@@ -2008,5 +2104,170 @@ mod stack_recovery_overlay_tests {
             assert!(stack_member_needs_recovery(Some(state), false));
             assert!(!stack_member_needs_recovery(Some(state), true));
         }
+    }
+}
+
+#[cfg(test)]
+mod recovery_helper_ownership_tests {
+    use super::recovery_podman_command;
+
+    #[test]
+    fn recovery_start_is_owned_outside_the_backend_service() {
+        let command = recovery_podman_command(&["start", "filebrowser"]);
+        let command = command.as_std();
+        assert_eq!(command.get_program(), "systemd-run");
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            [
+                "--user",
+                "--scope",
+                "--quiet",
+                "--collect",
+                "podman",
+                "start",
+                "filebrowser"
+            ]
+        );
+    }
+
+    #[test]
+    fn recovery_inspection_does_not_create_a_runtime_scope() {
+        let command = recovery_podman_command(&["inspect", "filebrowser"]);
+        let command = command.as_std();
+        assert_eq!(command.get_program(), "podman");
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            ["inspect", "filebrowser"]
+        );
+    }
+}
+
+#[cfg(test)]
+mod orphan_filebrowser_recovery_tests {
+    use super::*;
+    use std::{cell::RefCell, os::unix::process::ExitStatusExt, rc::Rc};
+
+    static PORT_PROBE_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    fn inspection(id: &str, pid: u32) -> serde_json::Value {
+        serde_json::json!([{"Id": id, "Name": "/filebrowser",
+            "State": {"Status": "running", "Running": true, "ConmonPid": pid},
+            "NetworkSettings": {"Ports": {"80/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8083"}]}}}])
+    }
+
+    #[test]
+    fn incomplete_or_unrelated_inspection_never_authorizes_repair() {
+        let valid = inspection(&"a".repeat(64), u32::MAX);
+        assert!(filebrowser_helper_identity(&valid).is_some());
+        for (pointer, value) in [
+            ("/0/State/ConmonPid", serde_json::json!(0)),
+            ("/0/State/Status", serde_json::json!("exited")),
+            ("/0/State/Running", serde_json::json!(false)),
+            ("/0/Name", serde_json::json!("other")),
+            ("/0/Id", serde_json::json!("invalid")),
+            ("/0/NetworkSettings/Ports", serde_json::json!({})),
+        ] {
+            let mut changed = valid.clone();
+            *changed.pointer_mut(pointer).unwrap() = value;
+            assert!(filebrowser_helper_identity(&changed).is_none());
+        }
+    }
+
+    async fn exercise(
+        first: serde_json::Value,
+        second: serde_json::Value,
+        marker: Option<&str>,
+        held: bool,
+    ) -> Vec<Vec<String>> {
+        let dir = tempfile::tempdir().unwrap();
+        if let Some(marker) = marker {
+            fs::write(dir.path().join(marker), br#"["filebrowser"]"#)
+                .await
+                .unwrap();
+        }
+        let _lease =
+            held.then(|| crate::container::update_transaction::Guard::acquire(dir.path()).unwrap());
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let captured = calls.clone();
+        let mut inspected = 0;
+        RECOVERY_PODMAN_TEST.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |args| {
+                captured
+                    .borrow_mut()
+                    .push(args.iter().map(|s| s.to_string()).collect());
+                let stdout = if args.first() == Some(&"inspect") {
+                    inspected += 1;
+                    serde_json::to_vec(if inspected == 1 { &first } else { &second }).unwrap()
+                } else {
+                    Vec::new()
+                };
+                Output {
+                    status: std::process::ExitStatus::from_raw(0),
+                    stdout,
+                    stderr: Vec::new(),
+                }
+            }))
+        });
+        repair_orphaned_filebrowser(dir.path()).await;
+        RECOVERY_PODMAN_TEST.with(|hook| *hook.borrow_mut() = None);
+        let result = calls.borrow().clone();
+        result
+    }
+
+    #[tokio::test]
+    async fn orphan_repair_preserves_managed_update_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let holds = dir.path().join("update-transactions/holds");
+        fs::create_dir_all(&holds).await.unwrap();
+        fs::write(holds.join("filebrowser"), uuid::Uuid::new_v4().to_string())
+            .await
+            .unwrap();
+        RECOVERY_PODMAN_TEST.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(|_| panic!("held app must not reach Podman")))
+        });
+        repair_orphaned_filebrowser(dir.path()).await;
+        fs::write(holds.join("filebrowser"), b"damaged")
+            .await
+            .unwrap();
+        repair_orphaned_filebrowser(dir.path()).await;
+        RECOVERY_PODMAN_TEST.with(|hook| *hook.borrow_mut() = None);
+    }
+
+    #[tokio::test]
+    async fn live_listener_prevents_orphan_restart_even_with_missing_helper() {
+        let _serial = PORT_PROBE_TEST.lock().await;
+        let _listener = tokio::net::TcpListener::bind("127.0.0.1:8083")
+            .await
+            .unwrap();
+        let a = inspection(&"a".repeat(64), u32::MAX);
+        let calls = exercise(a.clone(), a, None, false).await;
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0][0], "inspect");
+    }
+
+    #[tokio::test]
+    async fn orphan_repair_rechecks_identity_and_respects_intent_and_update_lease() {
+        let _serial = PORT_PROBE_TEST.lock().await;
+        // The isolated runner supplies a private network namespace. No real app
+        // listener or service command is reached; command calls are captured.
+        let a = inspection(&"a".repeat(64), u32::MAX);
+        let b = inspection(&"b".repeat(64), u32::MAX);
+        for marker in [Some(USER_STOPPED_FILE), Some(USER_UNINSTALLED_FILE)] {
+            assert!(exercise(a.clone(), a.clone(), marker, false)
+                .await
+                .is_empty());
+        }
+        assert!(exercise(a.clone(), a.clone(), None, true).await.is_empty());
+        let healthy_helper = inspection(&"a".repeat(64), std::process::id());
+        assert_eq!(
+            exercise(healthy_helper.clone(), healthy_helper, None, false)
+                .await
+                .len(),
+            1
+        );
+        let stale = exercise(a.clone(), b, None, false).await;
+        assert!(!stale.iter().any(|args| args[0] == "restart"));
+        let repaired = exercise(a.clone(), a, None, false).await;
+        assert_eq!(repaired.last().unwrap(), &["restart", "filebrowser"]);
     }
 }

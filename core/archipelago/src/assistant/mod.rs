@@ -34,7 +34,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::api::rpc::RpcHandler;
 
-/// D-16's ten permission categories. All default-closed on a fresh node —
+/// D-16's twelve permission categories. All default-closed on a fresh node —
 /// nothing is shared with the model until deliberately granted. Serialized
 /// with `rename_all = "kebab-case"` so the wire form (`"ai-local"`, etc.)
 /// matches `neode-ui/src/stores/aiPermissions.ts`'s category ids
@@ -53,12 +53,14 @@ pub enum PermissionCategory {
     AiLocal,
     Notes,
     Bitcoin,
+    ModifyOs,
+    BuildApps,
 }
 
 impl PermissionCategory {
-    /// All ten categories, for grants-get/list-tools enumeration and for
+    /// All twelve categories, for grants-get/list-tools enumeration and for
     /// tests that need to assert over the whole set.
-    pub const ALL: [PermissionCategory; 10] = [
+    pub const ALL: [PermissionCategory; 12] = [
         PermissionCategory::Apps,
         PermissionCategory::System,
         PermissionCategory::Network,
@@ -69,6 +71,8 @@ impl PermissionCategory {
         PermissionCategory::AiLocal,
         PermissionCategory::Notes,
         PermissionCategory::Bitcoin,
+        PermissionCategory::ModifyOs,
+        PermissionCategory::BuildApps,
     ];
 }
 

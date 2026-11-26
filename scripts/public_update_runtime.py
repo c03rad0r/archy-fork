@@ -144,11 +144,29 @@ def runtime_resume_units(state):
             command('/usr/bin/systemctl', 'start', unit)
 
 
+RUNTIME_VERIFIER_SHA256 = {
+    'x86_64': '4fed14e55f861dc2ca99a76f43609da58f3f8f1b8159166f751e9d2f6680287a',
+    'aarch64': 'bbdb4fb5d3dfc525df8016efb9de0c940a9511f82451d69ce18864ebe8a3e4fb',
+}
+
+def runtime_validate_image_verifier(payload):
+    # Fixed reviewed pins, independent of metadata supplied by the candidate.
+    binary = payload / 'scripts/cosign-native.sh'
+    public_key = payload / 'scripts/cosign.pub'
+    require_backend_architecture(binary)
+    if digest_file(binary) != RUNTIME_VERIFIER_SHA256.get(os.uname().machine):
+        raise ValueError('unapproved native image verifier')
+    key = secure_read(public_key, 4096)
+    if hashlib.sha256(key).hexdigest() != 'a5338686c3c831b1b0a13b7bc99c416fb5fc69c735042b04934f2586c7ef02fc':
+        raise ValueError('unapproved fleet public key')
+
+
 def runtime_prepare(tx, state):
     """Freeze exact old and new images before allowing any runtime replacement."""
     payload = tx / 'new-frontend/archipelago-runtime'
     if not payload.is_dir():
         raise ValueError('public application archive lacks its runtime payload')
+    runtime_validate_image_verifier(payload)
     old_dir, new_dir = tx / 'old-runtime', tx / 'new-runtime'
     old_dir.mkdir(mode=0o700); new_dir.mkdir(mode=0o700)
     # Preserve accepted routing inside the incoming frontend, so ordinary
@@ -218,7 +236,11 @@ def runtime_replace(tx, state, label):
     for name, (destination, _, _, _) in RUNTIME_OBJECTS.items():
         target = Path(destination)
         wanted = state['runtime'][name][label]
-        if runtime_identity(target) == wanted:
+        # Legacy adoption may accept an app-owned routing file. Its bytes
+        # deliberately stay identical, but it must still be installed through
+        # the root worker's protected temporary file before an ordinary update.
+        adopt_routing = name == 'routing' and state.get('adoption') and label == 'new' and wanted is not None
+        if runtime_identity(target) == wanted and not adopt_routing:
             continue
         if not target.parent.exists():
             if target.parent != RUNTIME_RECORD.parent:

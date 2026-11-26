@@ -90,53 +90,7 @@ impl LanTransport {
 
         info!("LAN transport started — advertising {}", SERVICE_TYPE);
 
-        // Spawn background discovery listener
-        let registry_clone = registry;
-        tokio::spawn(async move {
-            while let Ok(event) = receiver.recv() {
-                match event {
-                    ServiceEvent::ServiceResolved(info) => {
-                        let did = info
-                            .get_properties()
-                            .get("did")
-                            .map(|v| v.val_str().to_string());
-                        let pubkey = info
-                            .get_properties()
-                            .get("pubkey")
-                            .map(|v| v.val_str().to_string());
-                        let addresses = info.get_addresses();
-
-                        let fips_npub = info
-                            .get_properties()
-                            .get("fips")
-                            .map(|v| v.val_str().to_string());
-
-                        if let (Some(did), Some(pubkey)) = (did, pubkey) {
-                            if let Some(scoped_ip) = addresses.iter().next() {
-                                let ip: std::net::IpAddr = match scoped_ip.to_string().parse() {
-                                    Ok(ip) => ip,
-                                    Err(_) => continue,
-                                };
-                                let socket_addr = std::net::SocketAddr::new(ip, info.get_port());
-                                info!(did = %did, addr = %socket_addr, "Discovered LAN peer via mDNS");
-                                registry_clone
-                                    .register_peer(&did, &pubkey, PeerSource::LanDiscovery)
-                                    .await;
-                                registry_clone.set_lan_address(&did, socket_addr).await;
-                                registry_clone.set_name(&did, info.get_fullname()).await;
-                                if let Some(npub) = fips_npub.as_deref() {
-                                    registry_clone.set_fips_npub(&did, npub).await;
-                                }
-                            }
-                        }
-                    }
-                    ServiceEvent::ServiceRemoved(_, name) => {
-                        debug!(name = %name, "LAN peer removed");
-                    }
-                    _ => {}
-                }
-            }
-        });
+        spawn_discovery_listener(receiver, registry);
 
         Ok(())
     }
@@ -181,11 +135,60 @@ impl LanTransport {
     }
 }
 
+fn spawn_discovery_listener(
+    receiver: mdns_sd::Receiver<ServiceEvent>,
+    registry_clone: Arc<PeerRegistry>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        while let Ok(event) = receiver.recv_async().await {
+            match event {
+                ServiceEvent::ServiceResolved(info) => {
+                    let did = info
+                        .get_properties()
+                        .get("did")
+                        .map(|v| v.val_str().to_string());
+                    let pubkey = info
+                        .get_properties()
+                        .get("pubkey")
+                        .map(|v| v.val_str().to_string());
+                    let addresses = info.get_addresses();
+
+                    let fips_npub = info
+                        .get_properties()
+                        .get("fips")
+                        .map(|v| v.val_str().to_string());
+
+                    if let (Some(did), Some(pubkey)) = (did, pubkey) {
+                        if let Some(scoped_ip) = addresses.iter().next() {
+                            let ip: std::net::IpAddr = match scoped_ip.to_string().parse() {
+                                Ok(ip) => ip,
+                                Err(_) => continue,
+                            };
+                            let socket_addr = std::net::SocketAddr::new(ip, info.get_port());
+                            info!(did = %did, addr = %socket_addr, "Discovered LAN peer via mDNS");
+                            registry_clone
+                                .register_peer(&did, &pubkey, PeerSource::LanDiscovery)
+                                .await;
+                            registry_clone.set_lan_address(&did, socket_addr).await;
+                            registry_clone.set_name(&did, info.get_fullname()).await;
+                            if let Some(npub) = fips_npub.as_deref() {
+                                registry_clone.set_fips_npub(&did, npub).await;
+                            }
+                        }
+                    }
+                }
+                ServiceEvent::ServiceRemoved(_, name) => {
+                    debug!(name = %name, "LAN peer removed");
+                }
+                _ => {}
+            }
+        }
+    })
+}
+
 impl Drop for LanTransport {
-    // The mdns_sd daemon runs on its own OS thread and the browse
-    // listener task blocks on a sync channel. Without this call both
-    // keep the process alive past SIGTERM, long enough for systemd to
-    // SIGKILL us — which makes a normal update look like a crash.
+    // Stop the daemon's OS thread and close the async browse channel so the
+    // discovery listener can finish when the transport is dropped.
     fn drop(&mut self) {
         if let Some(daemon) = self.daemon.take() {
             let _ = daemon.shutdown();
@@ -208,5 +211,43 @@ impl NodeTransport for LanTransport {
         message: &'a TransportMessage,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>> {
         Box::pin(async move { self.send_impl(address, message).await })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn idle_discovery_does_not_starve_single_worker_runtime() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Arc::new(PeerRegistry::load(dir.path()).await.unwrap());
+        let daemon = ServiceDaemon::new().unwrap();
+        // Exercise the real mDNS receiver without advertising or browsing LAN.
+        daemon.disable_interface(mdns_sd::IfKind::All).unwrap();
+        let receiver = daemon.browse("_archy-test._tcp.local.").unwrap();
+        let (done, watchdog) = std::sync::mpsc::channel();
+        let watchdog_daemon = daemon.clone();
+        // A sync-recv regression must fail, not hang the test/runtime forever.
+        let guard = std::thread::spawn(move || {
+            if watchdog.recv_timeout(Duration::from_secs(2)).is_err() {
+                let _ = watchdog_daemon.shutdown();
+            }
+        });
+        let listener = spawn_discovery_listener(receiver, registry);
+        let started = std::time::Instant::now();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let elapsed = started.elapsed();
+        let _ = done.send(());
+        let _ = daemon.shutdown();
+        guard.join().unwrap();
+        tokio::time::timeout(Duration::from_secs(2), listener)
+            .await
+            .expect("discovery listener must finish after daemon shutdown")
+            .unwrap();
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "idle discovery blocked the only runtime worker for {elapsed:?}"
+        );
     }
 }

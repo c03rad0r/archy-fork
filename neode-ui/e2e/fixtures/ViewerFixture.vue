@@ -12,6 +12,7 @@
   </main>
 </template>
 <script setup lang="ts">
+import { INTRO_VIDEO_URL } from '../../src/utils/introVideo'
 import { ref } from 'vue'
 import MediaLightbox from '../../src/components/cloud/MediaLightbox.vue'
 import type { FileBrowserItem } from '../../src/api/filebrowser-client'
@@ -24,7 +25,7 @@ const items: FileBrowserItem[] = [
 ].map(item => ({ ...item, isDir: false, size: 2048, modified: '', extension: item.name.split('.').pop()! }))
 function open(index: number) { selected.value = index }
 async function fileUrl(path: string) {
-  if (path === '/movie') return '/assets/video/video-intro.mp4'
+  if (path === '/movie') return INTRO_VIDEO_URL
   if (path !== '/photo') throw new Error('Documents must not auto-fetch')
   return 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="800"><rect width="1280" height="800" fill="#31576c"/><path d="M0 500 380 100 680 460 900 160 1280 530v270H0" fill="#758d95"/><path d="M0 560h1280v240H0" fill="#193e51"/></svg>')
 }

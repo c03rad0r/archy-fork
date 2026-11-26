@@ -25,3 +25,13 @@ export function isChannelMessage(message: MeshMessage, channelIndex: number): bo
     : message.peer_contact_id === channelContactId(channelIndex)
 }
 
+/** MeshCore includes the sender's advert name in public channel text. */
+export function publicChannelSenderPrefix(text: string): { name: string; body: string } | null {
+  const match = /^([^:\n]{1,48}):[ \t]*([^\n][\s\S]*)$/.exec(text)
+  if (!match) return null
+  const name = match[1]?.trim() ?? ''
+  const body = match[2]?.trim() ?? ''
+  if (!name || !body || !/[\p{L}\p{N}]/u.test(name) || body.startsWith('//')) return null
+  return { name, body }
+}
+

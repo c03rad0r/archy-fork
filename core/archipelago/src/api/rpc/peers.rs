@@ -139,6 +139,10 @@ impl RpcHandler {
             recipient_pubkey.as_deref(),
             node_name.as_deref(),
             Some(&self.config.data_dir),
+            params
+                .get("prefer_fips")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
         )
         .await?;
         Ok(serde_json::json!({ "ok": true, "sent_to": onion }))

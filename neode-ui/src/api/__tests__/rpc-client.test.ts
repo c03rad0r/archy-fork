@@ -400,8 +400,10 @@ describe('RPCClient convenience methods', () => {
 
   it('sendMessageToPeer calls node-send-message', async () => {
     mockSuccess({ ok: true, sent_to: 'abc.onion' })
-    await rpcClient.sendMessageToPeer('abc.onion', 'hello')
+    await rpcClient.sendMessageToPeer('abc.onion', 'hello', true)
     expect(getLastMethod()).toBe('node-send-message')
+    const payload = JSON.parse(mockFetch.mock.calls[mockFetch.mock.calls.length - 1]![1].body)
+    expect(payload.params).toEqual({ onion: 'abc.onion', message: 'hello', prefer_fips: true })
   })
 
   it('checkPeerReachable calls node-check-peer', async () => {

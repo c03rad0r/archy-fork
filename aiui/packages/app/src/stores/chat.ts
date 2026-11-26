@@ -272,6 +272,14 @@ export const useChatStore = defineStore('aiui:chat', () => {
     debouncedIDBSave(conv)
   }
 
+  function setMessageNodeContent(conversationId: string, messageId: string, bundle: NonNullable<Message['nodeContent']>) {
+    const conv = conversations.value.get(conversationId)
+    const msg = conv?.messages.find(m => m.id === messageId)
+    if (!conv || !msg) return
+    msg.nodeContent = bundle
+    debouncedIDBSave(conv)
+  }
+
   function setMessageWebResults(conversationId: string, messageId: string, results: WebSearchResult[]) {
     const conv = conversations.value.get(conversationId)
     if (!conv) return
@@ -533,6 +541,7 @@ export const useChatStore = defineStore('aiui:chat', () => {
     addMessage,
     appendToLastMessage,
     setMessageWebResults,
+    setMessageNodeContent,
     setMessageFeedback,
     switchSide,
     toggleChatCollapse,

@@ -105,8 +105,8 @@ const route = useRoute()
 const aiuiConnected = ref(false)
 const connectionSetup = ref<InstanceType<typeof AIConnectionModal> | null>(null)
 const showConnectionSetup = ref(false)
-function providerConfigured(provider: 'claude' | 'openai' | 'routstr' | 'auto' | 'local', model?: string) {
-  archyBridge.receiveNative({ type: 'ai:provider-configured', provider, model })
+function providerConfigured(provider: 'claude' | 'openai' | 'routstr' | 'auto' | 'local', model?: string, configured?: ('claude' | 'openai' | 'local')[]) {
+  archyBridge.receiveNative({ type: 'ai:provider-configured', provider, model, configured })
 }
 onMounted(async () => { if (!IS_DEMO && await connectionSetup.value?.checkNeeded()) showConnectionSetup.value = true })
 // Belt-and-suspenders backstop (2026-07-30 live-testing follow-up): the
@@ -223,8 +223,9 @@ function openAISettings() {
 
 function onNativeRequest(message: NativeRequest) {
   if (message.type === 'ai:setup-request') {
-    showConnectionSetup.value = true
     if (message.reason === 'funding') connectionSetup.value?.showRoutstr()
+    else connectionSetup.value?.showProviders()
+    showConnectionSetup.value = true
     return
   }
   broker?.receiveNative(message)

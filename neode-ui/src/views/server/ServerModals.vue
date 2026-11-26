@@ -120,6 +120,7 @@
             :key="net.ssid"
             class="w-full flex items-center justify-between p-3 bg-white/5 rounded-lg hover:bg-white/10 transition-colors text-left"
             @click="$emit('selectWifi', net)"
+            :disabled="wifiEditingAvailable === false"
           >
             <div>
               <p class="text-sm font-medium text-white">{{ net.ssid }}</p>
@@ -144,6 +145,7 @@
         <p class="text-sm text-white/50 text-center py-8">No networks found</p>
       </template>
 
+      <p v-if="wifiEditingAvailable === false" role="status" class="text-sm text-white/70 mt-3">{{ wifiEditingReason || 'Network editing is unavailable on this node.' }}</p>
       <!-- WiFi password prompt -->
       <div v-if="wifiConnecting" class="mt-4 pt-4 border-t border-white/10">
         <p class="text-sm text-white/80 mb-2">Connect to <span class="font-medium text-white">{{ wifiSelectedSsid }}</span></p>
@@ -157,7 +159,7 @@
         <p v-if="wifiError" class="text-sm text-red-400 mb-3">{{ wifiError }}</p>
         <div class="flex gap-2">
           <button @click="$emit('cancelWifiConnect')" :disabled="wifiSubmitting" class="flex-1 px-3 py-2 glass-button rounded-lg text-sm">Cancel</button>
-          <button @click="$emit('connectWifi', localWifiPassword)" class="flex-1 px-3 py-2 glass-button rounded-lg text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed" :disabled="!localWifiPassword || wifiSubmitting">{{ wifiSubmitting ? 'Connecting...' : 'Connect' }}</button>
+          <button @click="$emit('connectWifi', localWifiPassword)" class="flex-1 px-3 py-2 glass-button rounded-lg text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed" :disabled="wifiEditingAvailable === false || !localWifiPassword || wifiSubmitting">{{ wifiSubmitting ? 'Connecting...' : 'Connect' }}</button>
         </div>
       </div>
     </div>
@@ -244,6 +246,8 @@ defineProps<{
   wifiNetworks: { ssid: string; signal: number; security: string }[]
   wifiConnecting: boolean
   wifiSubmitting: boolean
+  wifiEditingAvailable?: boolean
+  wifiEditingReason?: string
   wifiSelectedSsid: string
   wifiError: string
   wifiScanError: string

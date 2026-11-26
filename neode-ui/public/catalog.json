@@ -23,7 +23,7 @@
         "id": "archipelago-source",
         "banner": "/assets/img/featured/archipelago-source-banner.webp",
         "eyebrow": "open source",
-        "headline": "Your node. Your source.",
+        "headline": "Your Node. Your Code",
         "description": "Install GitWorkshop to browse Archipelago's code from your own node, clone it with ngit, and contribute issues, patches, and reviews over Nostr.",
         "tag": "NGIT // NOSTR // NO SILO",
         "path": "/npub1w3sqdkrhn0gyuvsex32effzgnfpyde6qrrc4u467flg5e9txh4wsfn5vjg/relay.ngit.dev/archy",
@@ -691,6 +691,18 @@
           "RELAY_DESCRIPTION=Self-hosted Nostr relay on Archipelago"
         ]
       }
+    },
+    {
+      "id": "listings-relay",
+      "title": "Listings Relay",
+      "version": "0.10.0-archy1",
+      "description": "Nostr relay for Archipelago hardware listings. Only the configured seller may publish; anyone may read.",
+      "icon": "/assets/img/app-icons/nostrudel.svg",
+      "author": "Nostr RS Relay / Archipelago",
+      "category": "community",
+      "tier": "optional",
+      "dockerImage": "docker.io/scsibug/nostr-rs-relay:0.10.0@sha256:48d54c2d2781577cf3ed2951112f0953dc2c5e7c9d2ea20c64e8c0fa37d16e4d",
+      "repoUrl": "https://github.com/scsibug/nostr-rs-relay"
     },
     {
       "id": "ollama",

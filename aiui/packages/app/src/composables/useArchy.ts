@@ -9,7 +9,7 @@ import {
   mockArchyWallet, mockArchyBitcoin, mockArchyFiles,
 } from '@aiui/app/mocks/archy'
 
-type AIContextCategory = 'apps' | 'system' | 'network' | 'wallet' | 'files' | 'bitcoin' | 'media' | 'search' | 'ai-local' | 'notes'
+type AIContextCategory = 'apps' | 'system' | 'network' | 'wallet' | 'files' | 'bitcoin' | 'media' | 'search' | 'ai-local' | 'notes' | 'modify-os' | 'build-apps'
 
 interface ArchyApp {
   id: string
@@ -115,8 +115,8 @@ export function useArchy() {
       permissions.value = cats
       // Auto-fetch context for newly permitted categories
       void fetchPermittedContext(cats)
-      void requestArchyAllContent()
-      void requestArchyLibrary('own')
+      // Content is requested for a specific prompt; never paint all node media on activation.
+      // Song library content is also requested for the selected turn only.
     })
     cleanups.push(unsubPerms)
 

@@ -65,7 +65,7 @@ object ServerQrParser {
         val host = server.host
         if (host.isNullOrBlank()) return PairResult.Invalid
 
-        val fips = parseFips(uri)
+        val fips = parseFips(uri, host)
         val credential = uri.getQueryParameter("pw")?.takeIf { it.isNotBlank() }
             ?: uri.getQueryParameter("tok")
             ?: ""
@@ -86,10 +86,14 @@ object ServerQrParser {
         )
     }
 
-    private fun parseFips(uri: Uri): FipsPairInfo? {
+    private fun parseFips(uri: Uri, serverHost: String): FipsPairInfo? {
         val npub = uri.getQueryParameter("fnpub")?.trim()
         var host = uri.getQueryParameter("fhost")?.trim()
-        if (npub.isNullOrBlank() || host.isNullOrBlank()) return null
+        // fhost is an optional optimization in the pairing contract. If the
+        // QR advertises mesh identity but omits a mesh dial hint, the URL host
+        // is still a valid bootstrap address for FIPS discovery.
+        if (npub.isNullOrBlank()) return null
+        if (host.isNullOrBlank()) host = serverHost
         // A .fips fhost is a dead dial hint: Android's system DNS can't
         // resolve .fips, so every handshake send fails and first connect
         // falls back to slow anchor discovery. If the QR's `url` host is a

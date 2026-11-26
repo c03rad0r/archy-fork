@@ -160,6 +160,7 @@
       >
         <ErrorBoundary title="Chat error">
           <ChatWindow
+            @show-content="mobileTab = 'content'"
             :side="panelSide"
             @switch-side="chatStore.switchSide()"
           />
@@ -174,6 +175,7 @@
         <div class="flex-1 min-h-0 path-glass-card flex flex-col rounded-2xl overflow-hidden">
           <ErrorBoundary title="Chat error">
             <ChatWindow
+            @show-content="mobileTab = 'content'"
               variant="standalone"
               :show-close="false"
             />

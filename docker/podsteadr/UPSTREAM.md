@@ -1,3 +1,54 @@
+# Podsteadr current-source release adapter
+
+The .27 install candidate is exported from canonical ngit Podsteadr commit
+`05cb17b67c20ec2ba6b0974f8ba4f3febe06813a`, tree
+`804c098fe0fca0db78a3f4a2b0c8b9265640c177`. The source was fetched from
+`nostr://npub1krldcq2laqxeslseue8uyk24vg6mhmv0ra6ldc52hyfwdx5azd8se5j65x/relay.ngit.dev/podsteadr`.
+
+`podsteadr-current-hardening.patch` carries the earlier explicit administrator,
+Origin/NIP-98, paid-quote no-repay, graceful lifecycle, responsive layout, native
+provider and durable server-key protections onto that current source. It keeps
+upstream's login allowlist and current Blossom/MediaMTX integration. The reviewed upstream provider-file route from `4db6f9e` satisfies the
+manifest’s existing writable-provider contract. Exactly one
+canonical provider script is loaded inside the node iframe, with `data-app-id="podsteadr"` and
+`data-no-nip98`; Podsteadr owns its authentication request.
+
+`prepare-source.sh` checks the upstream tree, applies that exact patch, verifies
+result tree `870b7dbe856074399ff7054f0be37e751c719078`, and exports only source
+and provenance receipts. The production manifest obtains
+`PODSTEADR_ADMIN_PUBKEYS` from existing `{{NODE_IDENTITY_PUBKEYS}}`. The platform
+refuses missing user identities with the Web5 → Identities setup instruction;
+no installer-generated identity or unauthenticated first-login default is used.
+Existing administrators and persistent server-key bytes remain unchanged.
+
+Managed first-install bootstrap explicitly permits only an empty dependency-created
+`recordings/` directory and, if present, a provider file matching the root-owned
+image receipt. Other pre-existing data still refuses identity generation. A
+private, fsynced `config/identity-established.json` records the established public
+key. A valid key repairs a missing marker without changing the key; any existing
+malformed marker or a missing established key fails closed.
+
+Startup is the only automatic key writer. The post-install hook stages the host
+provider in a dedicated tmpfs, waits for local health, validates the existing
+identity, and atomically publishes the complete provider file. Host-copy 0664
+mode is tightened only on the app-owned UID/GID staged descriptor; world-writable
+or foreign-group-writable input is refused. It cannot create
+an identity or expose a partially copied provider during bootstrap. The image's
+provider hash receipt remains outside writable data. The manifest binds exact
+LAN-IP and mDNS HTTP origins; request Host/forwarded headers never add trust.
+Remote aliases require explicit trusted-origin configuration and separate UAT.
+
+The pinned slim base lacks a system CA bundle. Initial snapshot HTTPS uses the
+pinned Node runtime’s bundled Mozilla roots, then installs `ca-certificates`
+alongside ffmpeg from the signed dated snapshot. TLS and apt signature checks
+remain enabled; the temporary bootstrap bundle is removed from the image.
+
+Current-source build, install/restart and signature/catalog qualification must
+be recorded separately. The historical fixture results below are retained as
+context, not acceptance of this changed source or its image.
+
+## Historical adapter evidence
+
 # Podsteadr exact-source adapter
 
 This adapter is based only on the frozen, read-only Podsteadr Git object:

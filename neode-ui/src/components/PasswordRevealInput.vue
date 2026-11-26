@@ -1,18 +1,22 @@
 <template>
-  <div class="relative">
+  <div class="relative" :class="wrapperClass">
     <input
+      ref="input"
+      v-bind="$attrs"
       :type="revealed ? 'text' : 'password'"
       :value="modelValue"
       :placeholder="placeholder"
       :disabled="disabled"
       :autocomplete="autocomplete"
-      class="w-full px-3 py-2 pr-10 bg-white/5 border border-white/10 rounded-lg text-white text-sm placeholder-white/30 focus:outline-none focus:border-white/30 disabled:opacity-50 disabled:cursor-not-allowed"
+      :class="inputClass || 'w-full px-3 py-2 pr-12 bg-white/5 border border-white/10 rounded-lg text-white text-sm placeholder-white/30 focus:outline-none focus:border-white/30 disabled:opacity-50 disabled:cursor-not-allowed'"
       @input="$emit('update:modelValue', ($event.target as HTMLInputElement).value)"
       @keyup.enter="$emit('enter')"
     >
     <button
       type="button"
-      class="absolute inset-y-0 right-0 px-3 text-white/40 hover:text-white/80 transition-colors"
+      class="absolute inset-y-0 right-0 min-w-11 px-3 text-white/40 hover:text-white/80 transition-colors"
+      :disabled="disabled"
+      :aria-pressed="revealed"
       :aria-label="revealed ? 'Hide password' : 'Show password'"
       :title="revealed ? 'Hide password' : 'Show password'"
       @click="revealed = !revealed"
@@ -31,7 +35,9 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
+
+defineOptions({ inheritAttrs: false })
 
 /**
  * Password input with a reveal toggle (#145). Introduced for the WiFi SSID
@@ -39,7 +45,9 @@ import { ref } from 'vue'
  * across the room needs to see what they typed — and written reusable so
  * other password fields can adopt it without re-deriving the eye icon.
  */
-defineProps<{
+const props = defineProps<{
+  wrapperClass?: string
+  inputClass?: string
   modelValue: string
   placeholder?: string
   disabled?: boolean
@@ -52,4 +60,8 @@ defineEmits<{
 }>()
 
 const revealed = ref(false)
+const input = ref<HTMLInputElement | null>(null)
+defineExpose({ focus: (options?: FocusOptions) => input.value?.focus(options) })
+watch(() => props.disabled, disabled => { if (disabled) revealed.value = false })
+watch(() => props.modelValue, value => { if (!value) revealed.value = false })
 </script>

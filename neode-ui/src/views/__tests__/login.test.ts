@@ -102,6 +102,7 @@ describe('Login View', () => {
       global: {
         plugins: [createPinia(), i18n],
         stubs: {
+          PasswordRevealInput: false,
           AnimatedLogo: defineComponent({ render: () => h('div') }),
           Transition: true,
         },
@@ -119,6 +120,34 @@ describe('Login View', () => {
     await flushPromises()
     const input = wrapper.find('input[type="password"]')
     expect(input.exists()).toBe(true)
+  })
+
+  it('lets a fresh-node owner reveal each setup password independently', async () => {
+    mockedRpc.call.mockImplementation(async (opts: any) => {
+      if (opts.method === 'server.echo') return { message: 'pong' }
+      if (opts.method === 'auth.isSetup') return false
+      if (opts.method === 'auth.isInstallerPasswordPending') return false
+      return null
+    })
+    const wrapper = mountLogin()
+    await flushPromises()
+
+    const password = wrapper.find('#setup-password')
+    const confirmation = wrapper.find('#setup-confirm-password')
+    expect(password.exists()).toBe(true)
+    expect(confirmation.exists()).toBe(true)
+    expect(password.attributes('type')).toBe('password')
+    expect(confirmation.attributes('type')).toBe('password')
+
+    await wrapper.get('button[aria-label="Show password"]').trigger('click')
+    expect(wrapper.get('#setup-password').attributes('type')).toBe('text')
+    expect(wrapper.get('#setup-confirm-password').attributes('type')).toBe('password')
+
+    await wrapper.get('button[aria-label="Show password"]').trigger('click')
+    expect(wrapper.get('#setup-confirm-password').attributes('type')).toBe('text')
+    await wrapper.get('#setup-confirm-password + button[aria-label="Hide password"]').trigger('click')
+    expect(wrapper.get('#setup-confirm-password').attributes('type')).toBe('password')
+    wrapper.unmount()
   })
 
   it('shows title text', async () => {

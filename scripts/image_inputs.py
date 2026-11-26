@@ -10,7 +10,12 @@ import shutil
 import subprocess
 import tarfile
 
-REQUIRED = {'archipelago', 'archy-reticulum-daemon', 'archy-rnodeconf', 'archy-esptool',
+try:
+    from . import image_verifier_inputs
+except ImportError:
+    import image_verifier_inputs
+
+REQUIRED = {'cosign', 'archipelago', 'archy-reticulum-daemon', 'archy-rnodeconf', 'archy-esptool',
             'nostr-rs-relay', 'fips.deb', 'tailscale.deb', 'web-ui.tar'}
 SHA = re.compile(r'[0-9a-f]{64}')
 REF = re.compile(r'[0-9a-f]{40}')
@@ -56,6 +61,7 @@ def validate(manifest, repo, source_ref, architecture):
         if path.is_symlink() or not path.is_file() or digest(path) != entry['sha256']:
             raise ValueError('artifact hash mismatch or unsafe file: ' + name)
         verified[name] = path
+    image_verifier_inputs.validate(verified['cosign'], repo/'scripts/cosign.pub', architecture)
     return data, verified
 
 def unpack_web(archive, dest):
@@ -88,6 +94,10 @@ def stage(manifest, repo, source_ref, architecture, dest):
         entry = data['container_archives'].get(name, data['artifacts'].get(name))
         if digest(target) != entry['sha256']: raise ValueError('input changed during copy: ' + name)
     unpack_web(dest/'artifacts/web-ui.tar', dest/'web-ui')
+    # The retained OTA runtime is architecture-specific too; it must never
+    # replace the native rootfs verifier with another architecture later.
+    runtime = dest/'web-ui/archipelago-runtime/scripts'
+    image_verifier_inputs.validate(runtime/'cosign-native.sh', runtime/'cosign.pub', architecture)
     subprocess.run(['git', '-C', str(repo), 'archive', '--format=tar', '-o', str(dest/'source.tar'), source_ref], check=True)
     (dest/'inputs.json').write_text(json.dumps(data, indent=2)+'\n')
     (dest/'build-number').write_text(str(data['build_number']))

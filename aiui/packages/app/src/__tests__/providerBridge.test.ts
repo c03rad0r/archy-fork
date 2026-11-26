@@ -25,4 +25,22 @@ describe('trusted provider setup bridge', () => {
     const listener = vi.fn(); const unsubscribe = archyBridge.onProviderConfigured(listener)
     expect(listener).toHaveBeenCalledExactlyOnceWith({ provider: 'local', model: '' }); unsubscribe()
   })
+  it('accepts only known configured provider names from the trusted host', () => {
+    const parent = { postMessage: vi.fn() }; Object.defineProperty(window, 'parent', { value: parent, configurable: true })
+    archyBridge.init(origin)
+    const listener = vi.fn(); const unsubscribe = archyBridge.onProviderConfigured(listener)
+    window.dispatchEvent(new MessageEvent('message', { source: parent as unknown as Window, origin,
+      data: { type: 'ai:provider-configured', provider: 'routstr', configured: ['claude', 'local', 'untrusted'] } }))
+    expect(listener).toHaveBeenCalledWith({ provider: 'routstr', model: '', configured: ['claude', 'local'] })
+    unsubscribe()
+  })
+  it('delivers web search action data to the requesting turn', async () => {
+    const parent = { postMessage: vi.fn() }; Object.defineProperty(window, 'parent', { value: parent, configurable: true })
+    archyBridge.init(origin)
+    const pending = archyBridge.requestAction('search-web', { query: 'node films' })
+    const request = parent.postMessage.mock.calls.at(-1)?.[0] as { id: string }
+    window.dispatchEvent(new MessageEvent('message', { source: parent as unknown as Window, origin,
+      data: { type: 'action:response', id: request.id, success: true, data: { results: [{ title: 'Example', url: 'https://example.com' }] } } }))
+    await expect(pending).resolves.toMatchObject({ success: true, data: { results: [{ title: 'Example', url: 'https://example.com' }] } })
+  })
 })

@@ -64,11 +64,6 @@
           <RouterLink v-if="!uiMode.isEasy" to="/dashboard/apps?tab=goals" class="mode-switcher-btn">Goals</RouterLink>
             <RouterLink to="/dashboard/apps?tab=web" class="mode-switcher-btn">Web</RouterLink>
         </div>
-        <div class="flex items-center gap-2 mb-3">
-          <span class="discover-terminal-tag">discover</span>
-          <h1 class="text-lg font-bold text-white">App Store</h1>
-          <RefreshIndicator :state="catalogResource.entry.loadState" label="Refreshing app store catalog" />
-        </div>
         <div class="mobile-category-strip mb-3" aria-label="App Store categories">
           <button
             v-for="section in appStoreSections"
@@ -80,6 +75,7 @@
           >{{ section.name }}</button>
         </div>
         <AppSearchField v-model="searchQuery" placeholder="Search apps..." label="Search apps" />
+        <RefreshIndicator :state="catalogResource.entry.loadState" label="Refreshing app store catalog" />
       </div>
     </div>
 
@@ -362,7 +358,7 @@ import CompanionBanner from './discover/CompanionBanner.vue'
 import AppGrid from './discover/AppGrid.vue'
 import InstallVersionModal from '@/components/InstallVersionModal.vue'
 import type { MarketplaceApp, FeaturedApp } from './discover/types'
-import { INSTALLED_ALIASES, FEATURED_DEFINITIONS, categorizeCommunityApp, fetchAppCatalog, type CatalogFeatured, type CatalogStorefront } from './discover/curatedApps'
+import { INSTALLED_ALIASES, FEATURED_DEFINITIONS, categorizeCommunityApp, fetchAppCatalog, fetchStoreApps, type CatalogFeatured, type CatalogStorefront } from './discover/curatedApps'
 import { isServiceContainer } from './apps/serviceNames'
 
 const uiMode = useUIModeStore()
@@ -389,7 +385,7 @@ const searchQuery = ref('')
 // fetcher ran, only the resulting cached value.
 const catalogResource = useCachedResource<MarketplaceApp[]>({
   key: 'authenticated-app-catalog',
-  fetcher: async () => (await fetchAppCatalog())?.apps ?? [],
+  fetcher: fetchStoreApps,
   ttlMs: 300_000,
   persist: false,
 })
@@ -440,7 +436,8 @@ const { collapsed: collapseCategories } = useCollapsingHeaderTabs(
   discoverHeaderRef,
   discoverPrimaryRef,
   discoverCategoryProbeRef,
-  144
+  144,
+  0
 )
 
 const appStoreSections = computed(() => APP_STORE_SECTIONS)

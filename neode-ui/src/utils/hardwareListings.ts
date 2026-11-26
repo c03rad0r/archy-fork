@@ -45,6 +45,8 @@ function imageUrl(value: string): string {
 
 /** One bounded search, including tombstones, shared across its configured relays. */
 export class HardwareInventory {
+  private readonly allowedAuthors?: ReadonlySet<string>
+  constructor(allowedAuthors?: ReadonlySet<string>) { this.allowedAuthors = allowedAuthors }
   private latest = new Map<string, { event: Event; relay: string }>()
   private deletedIds = new Set<string>()
   private deletedAddresses = new Map<string, number>()
@@ -55,6 +57,7 @@ export class HardwareInventory {
     // Bound all expensive verification and rendering before doing cryptography.
     if (![30402, 5].includes(event.kind) || typeof event.id !== 'string' || !/^[a-f0-9]{64}$/.test(event.id)
       || typeof event.pubkey !== 'string' || !/^[a-f0-9]{64}$/.test(event.pubkey)
+      || (this.allowedAuthors !== undefined && !this.allowedAuthors.has(event.pubkey))
       || typeof event.sig !== 'string' || !/^[a-f0-9]{128}$/.test(event.sig)
       || typeof event.content !== 'string' || event.content.length > 65536
       || !Number.isSafeInteger(event.created_at) || event.created_at < 0 || event.created_at > now + 300

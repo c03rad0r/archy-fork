@@ -1,6 +1,6 @@
 //! Update system: check for updates, download deltas, apply with rollback.
 
-use anyhow::{Context, Result};
+use anyhow::{ensure, Context, Result};
 use chrono::Timelike;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tokio::fs;
 use tracing::{debug, info, warn};
 
+mod architecture;
 mod public_admission;
 pub(crate) use public_admission::{
     admit_legacy_startup, initialize_runtime as initialize_public_runtime,
@@ -87,8 +88,12 @@ fn is_newer(candidate: &str, current: &str) -> bool {
 /// signature is what establishes trust (see `trust::anchor`), not the
 /// transport, but HTTPS also stops a network observer seeing which version
 /// a node runs.
+#[cfg(not(target_arch = "aarch64"))]
 const DEFAULT_UPDATE_MANIFEST_URL: &str =
     "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/releases/manifest.json";
+#[cfg(target_arch = "aarch64")]
+const DEFAULT_UPDATE_MANIFEST_URL: &str =
+    "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/releases/manifest-arm64.json";
 
 // The previous IP-based origin (http://146.59.87.168:3000/…) was an automatic
 // DNS/TLS-broken fallback until 2026-08-11, when bare-IP origins were retired
@@ -393,6 +398,7 @@ fn parse_and_verify_manifest(raw: serde_json::Value) -> Result<(UpdateManifest, 
         ),
         "Updates require a signed release manifest anchored to the release root"
     );
+    architecture::validate_document(&raw, std::env::consts::ARCH)?;
     let manifest: UpdateManifest = serde_json::from_value(raw).context("parse update manifest")?;
     validate_os_release(&manifest)?;
     Ok((manifest, true))
@@ -432,6 +438,8 @@ fn update_manifest_url() -> String {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateManifest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub architecture: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub os_update: Option<OsUpdateRequirement>,
     pub version: String,
@@ -503,6 +511,9 @@ pub struct UpdateState {
     pub available_update: Option<UpdateManifest>,
     pub update_in_progress: bool,
     pub rollback_available: bool,
+    /// Fresh projection from the privileged application owner, never cached authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_prerequisites: Option<serde_json::Value>,
     #[serde(default)]
     pub schedule: UpdateSchedule,
     /// URL of the mirror whose manifest populated `available_update`.
@@ -531,6 +542,7 @@ impl Default for UpdateState {
             manifest_mirror: None,
             manifest_signed: false,
             manifest_document: None,
+            runtime_prerequisites: None,
         }
     }
 }
@@ -1725,6 +1737,9 @@ async fn verify_staged_components(staging_dir: &Path, manifest: &UpdateManifest)
                     component.name
                 )
             })?;
+        if component.name == "archipelago" {
+            architecture::validate_backend(&dest)?;
+        }
     }
     Ok(())
 }
@@ -1926,6 +1941,32 @@ pub(crate) async fn host_sudo_output(args: &[&str]) -> Result<std::process::Outp
     }
 }
 
+fn valid_public_owner_arguments(args: &[&str]) -> bool {
+    matches!(args, [mode] if matches!(*mode,
+        "status" | "request-recovery" | "adopt" | "retire-completed-staging" | "maintain-retention"))
+        || matches!(args, ["check-retention-budget", bytes]
+            if !bytes.is_empty() && bytes.len() <= 20 && bytes.bytes().all(|b| b.is_ascii_digit()))
+        || matches!(args, ["submit", identity]
+            if identity.len() == 64 && identity.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+}
+
+// Only the installed finite CLI is available through the service sudo policy.
+// Root CLI code, not a daemon-selected command, chooses its host worker.
+fn public_owner_sudo_command(args: &[&str]) -> Result<tokio::process::Command> {
+    ensure!(
+        match args {
+            ["/usr/local/bin/archipelago", "public-update-prepare-v1"] => true,
+            ["/usr/local/bin/archipelago", "public-update-owner-v1", owner_args @ ..] =>
+                valid_public_owner_arguments(owner_args),
+            _ => false,
+        },
+        "invalid typed public owner command"
+    );
+    let mut command = tokio::process::Command::new("/usr/bin/sudo");
+    command.args(["-n", "--"]).args(args);
+    Ok(command)
+}
+
 async fn host_sudo_output_with_input(args: &[&str], input: &[u8]) -> Result<std::process::Output> {
     use std::process::Stdio;
     use tokio::io::AsyncWriteExt;
@@ -1946,20 +1987,7 @@ async fn host_sudo_output_with_input(args: &[&str], input: &[u8]) -> Result<std:
         command
     };
     #[cfg(not(test))]
-    let mut command = {
-        let mut command = tokio::process::Command::new("sudo");
-        command.args([
-            "systemd-run",
-            "--wait",
-            "--quiet",
-            "--collect",
-            "--pipe",
-            "--expand-environment=no",
-            "--",
-        ]);
-        command.args(args);
-        command
-    };
+    let mut command = { public_owner_sudo_command(args)? };
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -2092,7 +2120,7 @@ pub(crate) fn prepare_public_update_owner() -> Result<()> {
         unsafe { libc::geteuid() } == 0,
         "root update preparation required"
     );
-    let status = std::process::Command::new("/usr/bin/python3")
+    let status = public_owner_python_command()?
         .args([
             "-I",
             "-c",
@@ -2115,21 +2143,23 @@ pub(crate) fn public_update_owner(args: &[String]) -> Result<()> {
         "root public update owner required"
     );
     anyhow::ensure!(
-        matches!(args, [mode] if mode == "status" || mode == "request-recovery" || mode == "adopt" || mode == "retire-completed-staging" || mode == "maintain-retention")
-            || matches!(args, [mode, bytes] if mode == "check-retention-budget" && !bytes.is_empty() && bytes.len() <= 20 && bytes.bytes().all(|b| b.is_ascii_digit()))
-            || matches!(args, [mode, identity] if mode == "submit" && identity.len() == 64
-            && identity.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))),
+        valid_public_owner_arguments(&args.iter().map(String::as_str).collect::<Vec<_>>()),
         "invalid public update owner command"
     );
     let preparation = include_str!("../../../scripts/public_update_prepare.py")
         .rsplit_once("\nif __name__ == '__main__':")
         .context("preparation entry point missing")?
         .0;
+    let prerequisites = format!(
+        "import types\n_runtime_prerequisites = types.ModuleType('embedded_runtime_prerequisites')\nexec({}, _runtime_prerequisites.__dict__)\n",
+        serde_json::to_string(include_str!("../../../scripts/runtime_prerequisites.py"))?
+    );
     let bundle = format!(
-        "{}\n{}\n{}\n{}",
+        "{}\n{}\n{}\n{}\n{}",
         preparation,
         include_str!("../../../scripts/public_update_runtime.py"),
         include_str!("../../../scripts/public_update_adopt.py"),
+        prerequisites,
         include_str!("../../../scripts/public_update_worker.py")
     );
     let code = format!("BUNDLE = {}\n{}", serde_json::to_string(&bundle)?, bundle);
@@ -2141,14 +2171,57 @@ pub(crate) fn public_update_owner(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+// Sudo inherits the daemon's ProtectSystem mount namespace. The fixed root
+// CLI must cross that boundary itself before touching protected owner custody.
+// No executable, environment assignment or unit option comes from the caller.
+fn public_owner_host_python_command() -> std::process::Command {
+    let mut command = std::process::Command::new("/usr/bin/systemd-run");
+    command.args([
+        "--wait",
+        "--quiet",
+        "--collect",
+        "--pipe",
+        "--expand-environment=no",
+        "--",
+        "/usr/bin/env",
+        "-i",
+        "PATH=/usr/sbin:/usr/bin:/sbin:/bin",
+        "HOME=/nonexistent",
+        "LANG=C",
+        "LC_ALL=C",
+        "/usr/bin/python3",
+    ]);
+    command
+}
+
+fn public_owner_python_command() -> Result<std::process::Command> {
+    #[cfg(not(test))]
+    {
+        ensure!(
+            unsafe { libc::geteuid() } == 0,
+            "root public owner required"
+        );
+        Ok(public_owner_host_python_command())
+    }
+    #[cfg(test)]
+    {
+        // Unit tests never escape the mandatory private execution namespace.
+        ensure!(
+            std::env::var("ARCHY_TEST_ISOLATED").as_deref() == Ok("1"),
+            "Host-operation tests require scripts/test-backend-isolated.sh"
+        );
+        Ok(std::process::Command::new("/usr/bin/python3"))
+    }
+}
+
 fn run_public_owner_python(code: &str, args: &[String]) -> Result<std::process::ExitStatus> {
     use std::io::Write;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     // The bundled owner exceeds Linux's per-argument limit once BUNDLE embeds
     // its recovery source. Keep trusted source in an anonymous pipe, not argv
     // or a mutable executable file. Python retains the same sys.argv[1:] API.
-    let mut child = Command::new("/usr/bin/python3")
+    let mut child = public_owner_python_command()?
         .args(["-I", "-"])
         .args(args)
         .env_clear()
@@ -2173,6 +2246,119 @@ fn run_public_owner_python(code: &str, args: &[String]) -> Result<std::process::
 #[cfg(test)]
 mod public_owner_transport_tests {
     use super::run_public_owner_python;
+
+    #[test]
+    fn public_owner_transport_uses_only_typed_noninteractive_sudo() {
+        let identity = "a".repeat(64);
+        for args in [
+            vec!["/usr/local/bin/archipelago", "public-update-prepare-v1"],
+            vec![
+                "/usr/local/bin/archipelago",
+                "public-update-owner-v1",
+                "status",
+            ],
+            vec![
+                "/usr/local/bin/archipelago",
+                "public-update-owner-v1",
+                "adopt",
+            ],
+            vec![
+                "/usr/local/bin/archipelago",
+                "public-update-owner-v1",
+                "submit",
+                identity.as_str(),
+            ],
+        ] {
+            let command = super::public_owner_sudo_command(&args).unwrap();
+            assert_eq!(command.as_std().get_program(), "/usr/bin/sudo");
+            let mut expected = vec!["-n", "--"];
+            expected.extend(args);
+            assert_eq!(command.as_std().get_args().collect::<Vec<_>>(), expected);
+        }
+    }
+
+    #[test]
+    fn public_owner_transport_rejects_untyped_commands_and_worker_modes() {
+        for args in [
+            vec![],
+            vec!["/bin/sh", "-c", "true"],
+            vec!["/usr/bin/systemd-run", "/usr/bin/true"],
+            vec![
+                "/usr/local/bin/archipelago",
+                "public-update-prepare-v1",
+                "extra",
+            ],
+            vec![
+                "/usr/local/bin/archipelago",
+                "public-update-owner-v1",
+                "apply",
+            ],
+            vec![
+                "/usr/local/bin/archipelago",
+                "public-update-owner-v1",
+                "run",
+            ],
+            vec![
+                "/usr/local/bin/archipelago",
+                "public-update-owner-v1",
+                "status",
+                "extra",
+            ],
+            vec![
+                "/usr/local/bin/archipelago",
+                "public-update-owner-v1",
+                "submit",
+                "../../other",
+            ],
+            vec![
+                "/usr/local/bin/archipelago",
+                "public-update-owner-v1",
+                "check-retention-budget",
+                "-1",
+            ],
+        ] {
+            assert!(super::public_owner_sudo_command(&args).is_err(), "{args:?}");
+        }
+        for identity in ["A".repeat(64), "a".repeat(63), "a".repeat(65)] {
+            assert!(!super::valid_public_owner_arguments(&["submit", &identity]));
+        }
+        assert!(!super::valid_public_owner_arguments(&[
+            "check-retention-budget",
+            &"9".repeat(21)
+        ]));
+    }
+
+    #[test]
+    fn public_owner_host_worker_program_and_environment_are_fixed() {
+        let command = super::public_owner_host_python_command();
+        assert_eq!(command.get_program(), "/usr/bin/systemd-run");
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            [
+                "--wait",
+                "--quiet",
+                "--collect",
+                "--pipe",
+                "--expand-environment=no",
+                "--",
+                "/usr/bin/env",
+                "-i",
+                "PATH=/usr/sbin:/usr/bin:/sbin:/bin",
+                "HOME=/nonexistent",
+                "LANG=C",
+                "LC_ALL=C",
+                "/usr/bin/python3",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn public_owner_preparation_rejects_oversized_input_before_execution() {
+        let error = super::host_sudo_output_with_input(&[], &vec![0; 65537])
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("oversized preparation request"));
+    }
 
     #[test]
     fn owner_source_larger_than_linux_argument_limit_executes() {
@@ -2485,6 +2671,7 @@ mod tests {
 
     fn sample_manifest_value() -> serde_json::Value {
         serde_json::json!({
+            "architecture": std::env::consts::ARCH,
             "version": "9.9.9",
             "release_date": "2026-07-02",
             "changelog": ["test release"],
@@ -2497,6 +2684,132 @@ mod tests {
                 "size_bytes": 1
             }]
         })
+    }
+
+    #[test]
+    fn architecture_rejects_signed_cross_target_offers_and_cached_mirrors() {
+        let mut raw = sample_manifest_value();
+        raw["architecture"] = if std::env::consts::ARCH == "aarch64" {
+            "x86_64"
+        } else {
+            "aarch64"
+        }
+        .into();
+        let signed = sign_value(&test_release_key(), raw);
+        assert!(parse_and_verify_manifest(signed.clone())
+            .unwrap_err()
+            .to_string()
+            .contains("architecture"));
+        for mirror in [
+            None,
+            Some("https://operator-mirror.invalid/manifest.json".to_string()),
+        ] {
+            let mut offered: UpdateManifest = serde_json::from_value(signed.clone()).unwrap();
+            if let Some(url) = &mirror {
+                rewrite_manifest_origins(&mut offered, url);
+            }
+            let state = UpdateState {
+                available_update: Some(offered),
+                manifest_signed: true,
+                manifest_document: Some(signed.clone()),
+                manifest_mirror: mirror,
+                ..UpdateState::default()
+            };
+            assert!(authenticated_state_manifest(&state)
+                .unwrap_err()
+                .to_string()
+                .contains("architecture"));
+        }
+    }
+
+    #[tokio::test]
+    async fn architecture_rejects_correctly_signed_wrong_elf_before_apply() {
+        use sha2::Digest;
+        let _serial = APPLY_TEST_SERIAL.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let stage = dir.path().join("update-staging");
+        fs::create_dir(&stage).await.unwrap();
+        let other = if std::env::consts::ARCH == "aarch64" {
+            "x86_64"
+        } else {
+            "aarch64"
+        };
+        let bytes = architecture::tests::elf(other);
+        let mut raw = sample_manifest_value();
+        raw["components"][0]["sha256"] = hex::encode(sha2::Sha256::digest(&bytes)).into();
+        raw["components"][0]["size_bytes"] = (bytes.len() as u64).into();
+        let signed = sign_value(&test_release_key(), raw);
+        let (offered, _) = parse_and_verify_manifest(signed.clone()).unwrap();
+        let state = UpdateState {
+            available_update: Some(offered),
+            manifest_signed: true,
+            manifest_document: Some(signed),
+            ..UpdateState::default()
+        };
+        save_state(dir.path(), &state).await.unwrap();
+        fs::write(stage.join("archipelago"), &bytes).await.unwrap();
+        fs::write(stage.join(STAGED_COMPLETE_MARKER), b"complete")
+            .await
+            .unwrap();
+        let before = fs::read(dir.path().join(UPDATE_STATE_FILE)).await.unwrap();
+        assert!(apply_update(dir.path())
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("compatible ELF64"));
+        assert_eq!(fs::read(stage.join("archipelago")).await.unwrap(), bytes);
+        assert_eq!(
+            fs::read(dir.path().join(UPDATE_STATE_FILE)).await.unwrap(),
+            before
+        );
+    }
+
+    #[test]
+    fn architecture_operator_url_override_cannot_bypass_target_check() {
+        assert_eq!(std::env::var("ARCHY_TEST_ISOLATED").as_deref(), Ok("1"));
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "update::tests::architecture_override_child",
+                "--ignored",
+                "--test-threads=1",
+            ])
+            .env("ARCHY_ARCH_OVERRIDE_CHILD", "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "isolated subprocess owns its URL override environment"]
+    async fn architecture_override_child() {
+        assert_eq!(
+            std::env::var("ARCHY_ARCH_OVERRIDE_CHILD").as_deref(),
+            Ok("1")
+        );
+        let mut offer = d09_manifest("999.0.0");
+        offer.architecture = Some(
+            if std::env::consts::ARCH == "aarch64" {
+                "x86_64"
+            } else {
+                "aarch64"
+            }
+            .into(),
+        );
+        let (url, _, release, server) = d09_offer_server(&offer).await;
+        std::env::set_var("ARCHIPELAGO_UPDATE_URL", url);
+        release.send(()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let state = check_for_updates(dir.path()).await.unwrap();
+        assert!(state.available_update.is_none());
+        assert!(!dir.path().join("update-staging").exists());
+        server.await.unwrap();
+        std::env::remove_var("ARCHIPELAGO_UPDATE_URL");
     }
 
     /// Same key + env-pin convention as `trust::signed_doc::tests` — every
@@ -2581,7 +2894,8 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let staging = dir.path().join("update-staging");
             fs::create_dir_all(&staging).await.unwrap();
-            let bytes = b"authenticated test-only release bytes";
+            let elf = architecture::tests::elf(std::env::consts::ARCH);
+            let bytes = elf.as_slice();
             let mut raw = sample_manifest_value();
             raw["components"][0]["sha256"] = hex::encode(sha2::Sha256::digest(bytes)).into();
             raw["components"][0]["size_bytes"] = (bytes.len() as u64).into();
@@ -2678,6 +2992,7 @@ mod tests {
     #[test]
     fn test_rewrite_manifest_origins_swaps_all_components() {
         let mut manifest = UpdateManifest {
+            architecture: Some(std::env::consts::ARCH.into()),
             os_update: None,
             version: "1.7.26-alpha".into(),
             release_date: "2026-04-21".into(),
@@ -2824,6 +3139,7 @@ mod tests {
             manifest_mirror: None,
             manifest_signed: false,
             manifest_document: None,
+            runtime_prerequisites: None,
         };
         let json = serde_json::to_string(&state).unwrap();
         let deserialized: UpdateState = serde_json::from_str(&json).unwrap();
@@ -2888,6 +3204,7 @@ mod tests {
         let stale = UpdateState {
             current_version: "1.7.16-alpha".to_string(),
             available_update: Some(UpdateManifest {
+                architecture: Some(std::env::consts::ARCH.into()),
                 version: "1.7.17-alpha".to_string(),
                 os_update: None,
                 release_date: "2026-04-20".to_string(),
@@ -2934,6 +3251,7 @@ mod tests {
             current_version: "1.0.0".to_string(),
             last_check: Some("2025-06-15T12:00:00Z".to_string()),
             available_update: Some(UpdateManifest {
+                architecture: Some(std::env::consts::ARCH.into()),
                 version: "1.1.0".to_string(),
                 os_update: None,
                 release_date: "2025-06-20".to_string(),
@@ -2957,6 +3275,7 @@ mod tests {
             ),
             manifest_signed: false,
             manifest_document: None,
+            runtime_prerequisites: None,
         };
         save_state(dir.path(), &state).await.unwrap();
         let loaded = load_state(dir.path()).await.unwrap();
@@ -2991,6 +3310,7 @@ mod tests {
 
     fn d09_manifest(version: &str) -> UpdateManifest {
         UpdateManifest {
+            architecture: Some(std::env::consts::ARCH.into()),
             version: version.into(),
             os_update: None,
             release_date: "fixture".into(),
@@ -3116,6 +3436,7 @@ mod tests {
                 update_in_progress: true,
                 manifest_signed: false,
                 manifest_document: None,
+                runtime_prerequisites: None,
                 ..UpdateState::default()
             },
         )
@@ -3531,7 +3852,7 @@ mod tests {
     /// apply_update takes the global single-flight UPDATE_OP_LOCK, so tests
     /// that call it must not run concurrently — one would see the other's
     /// lock and fail with "another update operation is already running".
-    static APPLY_TEST_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    pub(super) static APPLY_TEST_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     #[tokio::test]
     async fn test_apply_refuses_unmarked_staging() {
@@ -3570,6 +3891,7 @@ mod tests {
             .unwrap();
         let mut state = UpdateState {
             available_update: Some(UpdateManifest {
+                architecture: Some(std::env::consts::ARCH.into()),
                 version: "999.0.0".to_string(),
                 os_update: None,
                 release_date: "2026-07-18".to_string(),
@@ -3620,12 +3942,14 @@ mod tests {
         fs::write(staging.join(STAGED_COMPLETE_MARKER), b"1")
             .await
             .unwrap();
-        let bytes = b"verified fixture bytes";
+        let elf = architecture::tests::elf(std::env::consts::ARCH);
+        let bytes = elf.as_slice();
         fs::write(staging.join("archipelago"), bytes).await.unwrap();
         let mut state = UpdateState {
             // load_state would repair this version and erase the manifest.
             current_version: "old-fixture-version".into(),
             available_update: Some(UpdateManifest {
+                architecture: Some(std::env::consts::ARCH.into()),
                 version: "999.0.0".into(),
                 os_update: None,
                 release_date: "2026-10-26".into(),
@@ -3677,6 +4001,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let state = UpdateState {
             available_update: Some(UpdateManifest {
+                architecture: Some(std::env::consts::ARCH.into()),
                 version: "2.0.0".to_string(),
                 os_update: None,
                 release_date: "2025-07-01".to_string(),

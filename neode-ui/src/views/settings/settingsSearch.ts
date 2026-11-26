@@ -17,7 +17,7 @@ export const SETTINGS_SEARCH: SettingsSearchEntry[] = [
   { id: 'updates', tab: 'system', title: 'System updates', keywords: 'current application check update version release channel alpha beta stable rollback recovery os firmware' },
   { id: 'registries', tab: 'system', title: 'App registries', keywords: 'store sources catalog repository packages install apps' },
   { id: 'backup', tab: 'system', title: 'Backup and recovery', keywords: 'seed phrase words restore export import download verify encrypted passphrase usb lightning channels' },
-  { id: 'ssh', tab: 'system', title: 'SSH over mesh', keywords: 'remote terminal access peers allowed sources command port 22' },
+  { id: 'ssh', tab: 'system', title: 'SSH access', keywords: 'remote terminal password login public key keys fingerprint owner mesh peers allowed sources command port 22' },
   { id: 'webhooks', tab: 'system', title: 'Webhook notifications', keywords: 'url secret events alerts crash container update available disk space warning backup complete test' },
   { id: 'maintenance', tab: 'system', title: 'Node maintenance', keywords: 'network diagnostics reboot restart shutdown power factory reset erase delete' },
   { id: 'feedback', tab: 'help', title: 'Send beta feedback', keywords: 'help support signal community group qr report issue bug diagnostics private review screenshot publish' },

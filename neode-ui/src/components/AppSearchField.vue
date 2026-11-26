@@ -1,5 +1,5 @@
 <template>
-  <div class="relative min-w-0 flex-1">
+  <div class="app-search-field relative min-w-0 flex-1">
     <input
       ref="input"
       v-model="query"
@@ -35,3 +35,21 @@ async function clear() {
   input.value?.focus()
 }
 </script>
+
+<style scoped>
+.app-search-field {
+  max-width: 100%;
+}
+@media (min-width: 921px) {
+  .app-search-field {
+    flex: 1 0 9rem;
+    min-width: 9rem;
+  }
+}
+.app-search-field > input {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding-right: 2.5rem;
+}
+</style>

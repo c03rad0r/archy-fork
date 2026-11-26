@@ -19,7 +19,7 @@ app:
     # run the podsteadr repo's scripts/fix-blossom-sizes.py against
     # data/ with this app stopped — 4.4.1 sometimes stored wrong blob sizes,
     # which 6.x serves as Content-Length.
-    image: ghcr.io/hzrd149/blossom-server:6.4.1
+    image: ghcr.io/hzrd149/blossom-server@sha256:446fa6c4b0ca529a1fbceabf5ea75839b5b76dfb0d0e1d150f3bae5f9a52b3b8
     pull_policy: if-not-present
     network: podsteadr-net
     network_aliases: [blossom]

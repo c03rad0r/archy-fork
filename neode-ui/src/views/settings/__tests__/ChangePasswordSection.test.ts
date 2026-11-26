@@ -40,10 +40,9 @@ describe('ChangePasswordSection', () => {
     })
 
     await wrapper.find('button').trigger('click')
-    const inputs = wrapper.findAll('input')
-    await inputs[0]!.setValue('password123')
-    await inputs[1]!.setValue('MyP@ssw0rd!123')
-    await inputs[2]!.setValue('MyP@ssw0rd!123')
+    await wrapper.get('input[autocomplete="current-password"]').setValue('password123')
+    await wrapper.findAll('input[autocomplete="new-password"]')[0]!.setValue('MyP@ssw0rd!123')
+    await wrapper.findAll('input[autocomplete="new-password"]')[1]!.setValue('MyP@ssw0rd!123')
     await wrapper.find('form').trigger('submit.prevent')
 
     expect(changePassword).toHaveBeenCalledWith({

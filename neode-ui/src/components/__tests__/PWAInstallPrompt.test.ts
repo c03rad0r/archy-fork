@@ -1,11 +1,16 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { shallowMount } from '@vue/test-utils'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { shallowMount, enableAutoUnmount } from '@vue/test-utils'
 import PWAInstallPrompt from '../PWAInstallPrompt.vue'
+
+enableAutoUnmount(afterEach)
 
 describe('PWAInstallPrompt', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     sessionStorage.clear()
+    localStorage.clear()
+    window.history.replaceState({}, '', '/')
+    document.documentElement.classList.remove('kiosk-mode')
     // Mock matchMedia to return non-standalone
     Object.defineProperty(window, 'matchMedia', {
       writable: true,
@@ -100,4 +105,28 @@ describe('PWAInstallPrompt', () => {
 
     expect(wrapper.text()).not.toContain('Install Archipelago')
   })
+  it.each(['/kiosk', '/?kiosk=true'])('suppresses browser and app prompts on first boot at %s', async (url) => {
+    window.history.replaceState({}, '', url)
+    const wrapper = shallowMount(PWAInstallPrompt, {
+      global: { stubs: { Teleport: true, Transition: true } },
+    })
+    const event = new Event('beforeinstallprompt', { cancelable: true })
+    window.dispatchEvent(event)
+    await wrapper.vm.$nextTick()
+    expect(event.defaultPrevented).toBe(true)
+    expect(wrapper.text()).not.toContain('Install Archipelago')
+  })
+
+  it('suppresses a prompt after the kiosk route sets its marker', async () => {
+    const wrapper = shallowMount(PWAInstallPrompt, {
+      global: { stubs: { Teleport: true, Transition: true } },
+    })
+    localStorage.setItem('kiosk', 'true')
+    const event = new Event('beforeinstallprompt', { cancelable: true })
+    window.dispatchEvent(event)
+    await wrapper.vm.$nextTick()
+    expect(event.defaultPrevented).toBe(true)
+    expect(wrapper.text()).not.toContain('Install Archipelago')
+  })
+
 })

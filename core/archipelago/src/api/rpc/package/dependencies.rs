@@ -172,6 +172,22 @@ mod bitcoin_host_tests {
     use super::pick_bitcoin_host;
 
     #[test]
+    fn dependency_storage_errors_survive_rpc_sanitization() {
+        for msg in [
+            super::cuprate_insufficient_disk_message(205),
+            super::archival_bitcoin_required_message("electrs"),
+        ] {
+            assert_eq!(
+                crate::api::rpc::middleware::sanitize_error_message(&msg),
+                msg
+            );
+            assert!(!super::is_public_storage_requirement(&format!(
+                "{msg} private diagnostic"
+            )));
+        }
+    }
+
+    #[test]
     fn picks_knots() {
         let ps = "electrumx\nbitcoin-knots\narchy-mempool-db\n";
         assert_eq!(pick_bitcoin_host(ps).as_deref(), Some("bitcoin-knots"));
@@ -704,6 +720,31 @@ fn cuprate_insufficient_disk_message(disk_gb: u64) -> String {
          pruned on smaller disks; Monero currently cannot.",
         CUPRATE_MIN_DISK_GB, disk_gb
     )
+}
+
+/// Only complete messages generated from bounded public values bypass truncation.
+/// A matching prefix alone must never expose appended internal diagnostics.
+pub(in crate::api::rpc) fn is_public_storage_requirement(msg: &str) -> bool {
+    if let Some(tail) =
+        msg.strip_prefix("Cuprate needs a disk of at least 450 GB and this node has ")
+    {
+        if let Some((disk, _)) = tail.split_once(" GB.") {
+            if let Ok(disk) = disk.parse::<u64>() {
+                if msg == cuprate_insufficient_disk_message(disk) {
+                    return true;
+                }
+            }
+        }
+    }
+    [
+        "electrumx",
+        "mempool-electrs",
+        "electrs",
+        "mempool",
+        "mempool-web",
+    ]
+    .iter()
+    .any(|id| msg == archival_bitcoin_required_message(id))
 }
 
 /// Pure decision half of the cuprate disk gate — testable without df.

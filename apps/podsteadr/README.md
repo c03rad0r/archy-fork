@@ -25,49 +25,34 @@ My Apps shows two cards: **podsteadr** (publishing) and **podsteadr player**
 
 ## Building the Images
 
-Both images are built from their own repos, hosted on nostr git (ngit):
+Source repositories are canonical ngit repositories:
 
-- podsteadr: `nostr://npub1krldcq2laqxeslseue8uyk24vg6mhmv0ra6ldc52hyfwdx5azd8se5j65x/relay.ngit.dev/podsteadr`,
-  built with the vendored `apps/podsteadr/Dockerfile`
-- podsteadr-player: `nostr://npub1krldcq2laqxeslseue8uyk24vg6mhmv0ra6ldc52hyfwdx5azd8se5j65x/relay.ngit.dev/podsteadr-player`,
-  built with that repo's own `Dockerfile` (it carries the player's `nginx.conf`
-  and FIPS gateway code)
+- `nostr://npub1krldcq2laqxeslseue8uyk24vg6mhmv0ra6ldc52hyfwdx5azd8se5j65x/relay.ngit.dev/podsteadr`
+- `nostr://npub1krldcq2laqxeslseue8uyk24vg6mhmv0ra6ldc52hyfwdx5azd8se5j65x/relay.ngit.dev/podsteadr-player`
 
-Clone them with `git clone nostr://...` (needs ngit's `git-remote-nostr`) or
-browse them on gitworkshop.dev. The podsteadr repo's
-`.claude/skills/archy-integration/SKILL.md` lists which files here follow
-which files there.
+`./apps/podsteadr/build-from-prototype.sh /path/to/podsteadr /path/to/podsteadr-player`
+exports only the exact commits/tree hashes recorded by
+`docker/podsteadr/prepare-source.sh` and
+`docker/podsteadr-player/prepare-source.sh`. It applies the administrator,
+Origin and lifecycle protections, copies the platform's canonical signer, and
+uses digest-pinned base images. Podsteadr's runtime Debian packages come from a
+dated snapshot; npm uses the committed lockfiles. The script retains source
+contexts and image-ID receipts. It never builds arbitrary checkout contents.
+The player source includes the FIPS gateway required by this manifest; its
+proposal disposition and operator UI review remain separate release gates.
 
-### Option 1: Use the build script
+The image builder requires the pinned base images in local storage
+(`--pull=never`). Pull those exact digests from their upstream repositories when
+preparing a build machine. Local images are not sufficient for admission:
+the actual pushed digest must be reviewed and included in the signed catalog.
+`push-to-registry.sh` is an explicit publication helper and is used only with
+release publication authority. It records pushed image digests.
 
-```bash
-# From archy repo root; builds both images under the tags the manifests use
-./apps/podsteadr/build-from-prototype.sh ~/podsteadr ~/podsteadr-player
-```
-
-The manifests use `pull_policy: if-not-present`, so a node with these images
-built locally installs without pulling.
-
-### Option 2: Build from source directories
-
-```bash
-cd ~/podsteadr
-podman build -t source.archipelago-foundation.org/lfg2025/podsteadr:1.0.0 -f ~/archy/apps/podsteadr/Dockerfile .
-cd ~/podsteadr-player
-podman build -t source.archipelago-foundation.org/lfg2025/podsteadr-player:1.0.0 .
-```
-
-On Archipelago hosts rootless podman sees `/var/tmp` read-only; run podman
-with `TMPDIR=$HOME/.cache/podman-build-tmp` (the scripts do this for you).
-
-### Publishing to the shared registry
-
-```bash
-./apps/podsteadr/push-to-registry.sh 1.0.0
-```
-
-Nodes without the images built locally pull them from there. Bump
-`container.image` in both manifests if you push a new version.
+Podsteadr administration is bound to existing user Nostr identities through
+`{{NODE_IDENTITY_PUBKEYS}}`. If no eligible identity exists, installation stops
+with the Web5 → Identities setup instruction. An arbitrary first visitor cannot
+claim administration. An existing administrator and persistent server identity
+are preserved on reinstall and restart.
 
 ## FIPS mesh
 
@@ -109,9 +94,22 @@ podsteadr's frontend vendors a copy of Archipelago's `nostr-provider.js` shim
 and references it directly from `index.html` (its Fastify server isn't the
 nginx-served SPA shape the platform auto-patches — see "Nostr Signer Bridge"
 in `docs/app-developer-guide.md`). `apps/podsteadr/manifest.yml` declares a
-`post_install` hook that re-copies the canonical
-`/opt/archipelago/web-ui/nostr-provider.js` over the vendored copy on every
-install/reinstall, so it doesn't go stale across OTA releases.
+`post_install` hook that stages the canonical
+`/opt/archipelago/web-ui/nostr-provider.js` in a dedicated tmpfs and atomically
+publishes it into `/data` after server health and existing-identity checks.
+The writable copy is served ahead of the image's fallback copy on every
+install/reinstall. The hook never creates or replaces a server identity.
+
+Managed first startup allows the dependency's empty `recordings/` directory.
+Other existing application data, an invalid identity marker, or a missing
+established key stops startup without regenerating identity. A durable public-key
+marker is repaired only from a valid existing key. Source tests and disposable
+package tests do not replace actual managed installation acceptance.
+
+The manifest trusts the node's exact LAN-IP and mDNS HTTP origins for login and
+mutations. FIPS/Tor/custom aliases require explicitly configured origins; Host
+and forwarded headers cannot expand that list. HTTPS embedding of a direct HTTP
+app still requires separate browser/device acceptance.
 
 ## Data
 

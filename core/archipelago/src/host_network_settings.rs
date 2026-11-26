@@ -748,11 +748,12 @@ mod tests {
     }
     #[tokio::test]
     async fn network_settings_unintegrated_refuses() {
-        assert!(apply(Mutation::dhcp("eth0").unwrap())
+        let message = apply(Mutation::dhcp("eth0").unwrap())
             .await
             .unwrap_err()
-            .to_string()
-            .contains("no change submitted"));
+            .to_string();
+        assert!(message.contains("Use the local operating system network settings"));
+        assert!(message.ends_with("No change was submitted."));
     }
 
     struct Hung;

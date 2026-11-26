@@ -163,11 +163,13 @@ describe('Home tab cache (Task 2): system/update/storage groups + wallet freshne
     await wrapper.vm.$nextTick()
     expect(transition.startWelcomeTyping).toBe(false)
     expect(wrapper.find('.typing-caret').exists()).toBe(true)
+    expect(wrapper.find('.home-card-animate').exists()).toBe(true)
 
     await toggleTab(wrapper, false)
     expect(transition.pendingWelcomeTyping).toBe(false)
     await toggleTab(wrapper, true)
     expect(wrapper.find('.typing-caret').exists()).toBe(false)
+    expect(wrapper.find('.home-card-animate').exists()).toBe(false)
     expect(wrapper.find('.home-welcome-title').text()).toBe('home.title')
     wrapper.unmount()
   })

@@ -25,6 +25,9 @@ pub(crate) enum Request {
         enabled: bool,
         sources: Vec<String>,
     },
+    SshAccess {
+        operation: serde_json::Value,
+    },
     Peers,
     Connect {
         public: String,
@@ -74,6 +77,12 @@ fn validate(request: &Request) -> Result<()> {
         Request::SshRule { sources, .. } => {
             ensure!(sources.len() <= 64, "too many SSH mesh sources");
             super::ssh_mesh::validate_sources(sources)?;
+        }
+        Request::SshAccess { operation } => {
+            ensure!(
+                operation.is_object(),
+                "SSH settings request must be an object"
+            );
         }
         Request::Cleanup | Request::Peers => {}
     }
@@ -243,6 +252,36 @@ pub(crate) fn run() -> Result<()> {
                         .await?;
                     use std::io::Write;
                     std::io::stdout().write_all(&serde_json::to_vec(&result)?)?;
+                }
+                Request::SshAccess { operation } => {
+                    let mut child = Command::new("/usr/bin/python3")
+                        .env_clear()
+                        .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+                        .args([
+                            "-I",
+                            "-c",
+                            include_str!("../../../../scripts/ssh-access-owner.py"),
+                        ])
+                        .stdin(Stdio::piped())
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::piped())
+                        .kill_on_drop(true)
+                        .spawn()?;
+                    let mut input = child.stdin.take().context("SSH owner stdin")?;
+                    input.write_all(&serde_json::to_vec(&operation)?).await?;
+                    drop(input);
+                    let result = tokio::time::timeout(
+                        std::time::Duration::from_secs(25),
+                        child.wait_with_output(),
+                    )
+                    .await??;
+                    ensure!(
+                        result.status.success(),
+                        "SSH settings refused: {}",
+                        String::from_utf8_lossy(&result.stderr).trim()
+                    );
+                    use std::io::Write;
+                    std::io::stdout().write_all(&result.stdout)?;
                 }
                 Request::Peers => {
                     output(&["show", "peers"]).await?;
