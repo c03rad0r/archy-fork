@@ -122,6 +122,34 @@ describe('Login View', () => {
     expect(input.exists()).toBe(true)
   })
 
+  it('lets a fresh-node owner reveal each setup password independently', async () => {
+    mockedRpc.call.mockImplementation(async (opts: any) => {
+      if (opts.method === 'server.echo') return { message: 'pong' }
+      if (opts.method === 'auth.isSetup') return false
+      if (opts.method === 'auth.isInstallerPasswordPending') return false
+      return null
+    })
+    const wrapper = mountLogin()
+    await flushPromises()
+
+    const password = wrapper.find('#setup-password')
+    const confirmation = wrapper.find('#setup-confirm-password')
+    expect(password.exists()).toBe(true)
+    expect(confirmation.exists()).toBe(true)
+    expect(password.attributes('type')).toBe('password')
+    expect(confirmation.attributes('type')).toBe('password')
+
+    await wrapper.get('button[aria-label="Show password"]').trigger('click')
+    expect(wrapper.get('#setup-password').attributes('type')).toBe('text')
+    expect(wrapper.get('#setup-confirm-password').attributes('type')).toBe('password')
+
+    await wrapper.get('button[aria-label="Show password"]').trigger('click')
+    expect(wrapper.get('#setup-confirm-password').attributes('type')).toBe('text')
+    await wrapper.findAll('button[aria-label="Hide password"]')[1].trigger('click')
+    expect(wrapper.get('#setup-confirm-password').attributes('type')).toBe('password')
+    wrapper.unmount()
+  })
+
   it('shows title text', async () => {
     const wrapper = mountLogin()
     await flushPromises()
