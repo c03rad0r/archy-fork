@@ -110,21 +110,30 @@ fun RemoteInputScreen(
     // Connect on server change + reconnect when app resumes from background
     DisposableEffect(lifecycleOwner, activeServer) {
         val server = activeServer
-        if (server != null) {
-            ws.connect(server.toUrl(), server.password)
+        var routeJob: kotlinx.coroutines.Job? = null
+        fun connect() {
+            if (server == null || routeJob?.isActive == true) return
+            routeJob = scope.launch {
+                val meshUrl = server.toMeshUrl()
+                if (meshUrl != null) FipsManager.autoStartIfReady(context)
+                val url = pickStartUrl(context, server.toUrl(), meshUrl)
+                ws.connect(url, server.password)
+            }
         }
+        connect()
 
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME && server != null) {
                 val state = ws.state.value
                 if (state != ConnectionState.CONNECTED && state != ConnectionState.CONNECTING) {
-                    ws.connect(server.toUrl(), server.password)
+                    connect()
                 }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
 
         onDispose {
+            routeJob?.cancel()
             lifecycleOwner.lifecycle.removeObserver(observer)
             ws.disconnect()
         }

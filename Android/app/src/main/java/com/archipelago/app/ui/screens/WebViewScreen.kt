@@ -625,7 +625,7 @@ private object StartUrlCache {
  *  If nothing answers, fall back to the mesh URL when we have one — off-LAN
  *  the LAN IP is unreachable, and loading it just produced a confusing
  *  "can't reach 192.168.x.x" error page (user-reported 2026-07-27). */
-private suspend fun pickStartUrl(
+internal suspend fun pickStartUrl(
     context: android.content.Context,
     lanUrl: String,
     meshUrl: String?,
