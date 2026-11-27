@@ -5494,6 +5494,10 @@ impl ContainerOrchestrator for ProdContainerOrchestrator {
         anyhow::ensure!(super::staged_update::load(&self.data_dir, app_id).await?.is_none(),
             "An update is staged; use explicit start, or uninstall before selecting another installation");
         let lm = self.loaded(app_id).await?;
+        // Explicit installs prepare volumes and credentials before reconciliation.
+        self.runtime
+            .preflight_confinement(&lm.manifest.app.security)
+            .await?;
         if app_id == "lnd-tor"
             || (app_id == "lnd"
                 && manifest_dependency_app_ids(&lm.manifest)
@@ -6900,6 +6904,7 @@ mod tests {
     /// the exact sequence of side effects.
     #[derive(Default)]
     struct MockRuntime {
+        reject_apparmor: bool,
         calls: StdMutex<Vec<String>>,
         /// container_name -> ContainerState. Absence = "doesn't exist".
         containers: StdMutex<HashMap<String, ContainerState>>,
@@ -6973,6 +6978,13 @@ mod tests {
 
     #[async_trait]
     impl ContainerRuntimeTrait for MockRuntime {
+        async fn preflight_confinement(&self, policy: &archipelago_container::SecurityPolicy) -> Result<()> {
+            if self.reject_apparmor && policy.apparmor_profile.is_some() {
+                anyhow::bail!("runtime cannot enforce AppArmor");
+            }
+            Ok(())
+        }
+
         async fn pull_image(&self, image: &str, _sig: Option<&str>) -> Result<()> {
             self.record(format!("pull_image:{image}"));
             if let Some(msg) = self.fail_pull.lock().unwrap().clone() {
@@ -7361,6 +7373,30 @@ app:
         orch.set_bitcoin_ui_paths(test_bitcoin_ui_paths());
         orch.set_filebrowser_paths(test_filebrowser_paths());
         orch
+    }
+
+    #[tokio::test]
+    async fn explicit_install_refuses_apparmor_before_app_data_and_secrets() {
+        let runtime = Arc::new(MockRuntime {
+            reject_apparmor: true,
+            ..Default::default()
+        });
+        let mut orch = orch_with(runtime.clone()).await;
+        let root = tempfile::tempdir_in("/var/lib/archipelago").unwrap();
+        let data = root.path().join("botfights");
+        let secrets = root.path().join("secrets");
+        std::fs::create_dir(&secrets).unwrap();
+        orch.set_secrets_dir(secrets.clone());
+        let mut manifest = AppManifest::parse(include_str!(
+            "../../../../apps/botfights/manifest.yml"
+        )).unwrap();
+        manifest.app.volumes[0].source = data.to_string_lossy().into_owned();
+        orch.insert_manifest_for_test(manifest, root.path().to_path_buf()).await;
+        let error = orch.install("botfights").await.unwrap_err();
+        assert!(error.to_string().contains("cannot enforce AppArmor"));
+        assert!(!data.exists());
+        assert!(!secrets.join("botfights-jwt-secret").exists());
+        assert!(runtime.calls().is_empty());
     }
 
     #[tokio::test]
