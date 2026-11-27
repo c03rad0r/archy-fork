@@ -71,6 +71,7 @@ export interface SignedAppEntry {
       description?: string
       category?: string
       container?: { image?: string; build?: { tag?: string } }
+      dependencies?: (string | { app_id?: string; storage?: string; version?: string })[]
       credentials?: { prompt_before_launch?: boolean; items?: unknown[] }
       metadata?: { screenshots?: AppScreenshot[]; icon?: string; author?: string; repo?: string; launch?: { media_controls?: string; video_pip?: string; iframe_permissions?: unknown; requires_host_frame?: boolean; open_in_new_tab?: boolean } }
       ports?: { host?: number | string; container?: number | string; auth?: string }[]
@@ -131,6 +132,24 @@ function verifiedLaunchEntry(id: string): SignedAppEntry | undefined {
     ? (nodeAppIsAvailable(id) ? nodeCatalogCache.value?.apps[id] : undefined)
     : signedCatalogCache.value?.apps[id]
   return entry?.manifest?.app?.id === id ? entry : undefined
+}
+/** Resolve declared package dependencies against the complete verified catalog,
+ * including components that are hidden from the Store listing. */
+export function signedAppDependencies(id: string) {
+  const manifest = verifiedLaunchEntry(id)?.manifest?.app
+  if (!manifest) return undefined
+  const result: { id: string; title: string; dockerImage: string }[] = []
+  for (const dep of manifest.dependencies ?? []) {
+    if (typeof dep !== 'object' || !dep?.app_id) continue
+    const target = verifiedLaunchEntry(dep.app_id)
+    const image = target?.image || target?.manifest?.app?.container?.image || ''
+    result.push({
+      id: dep.app_id,
+      title: target?.manifest?.app?.name || dep.app_id,
+      dockerImage: /@sha256:[a-f0-9]{64}$/i.test(image) ? image : '',
+    })
+  }
+  return result
 }
 /** Presentation only. Secret access still requires backend consent and verified
  * installed-runtime admission; this never reads credential values from catalog. */

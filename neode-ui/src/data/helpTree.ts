@@ -55,7 +55,7 @@ export const helpTree: HelpSection[] = [
       {
         id: 'lightning-network',
         label: 'Lightning Network',
-        content: 'Lightning enables instant, low-fee payments. Install LND from the App Store (requires Bitcoin Knots). After installation, open channels with other nodes to send and receive payments. Use the Lightning Channels view to manage channels, check inbound/outbound liquidity, and monitor your routing fees. Channels require an on-chain transaction to open and close.',
+        content: 'Lightning enables instant, low-fee payments. Start Bitcoin Core or Bitcoin Knots, then install LND from the App Store. After installation, open channels with other nodes to send and receive payments. Use the Lightning Channels view to manage channels, check inbound/outbound liquidity, and monitor your routing fees. Channels require an on-chain transaction to open and close.',
         relatedPath: '/dashboard/apps',
       },
       {

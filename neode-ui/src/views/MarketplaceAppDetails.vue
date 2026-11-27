@@ -295,7 +295,7 @@
                   <div class="flex-1">
                     <p class="text-white/80 font-medium text-sm">{{ dep.title }}</p>
                     <p class="text-white/50 text-xs">
-                      {{ dep.status === 'running' ? t('marketplaceDetails.depRunning') : dep.status === 'stopped' ? t('marketplaceDetails.depStopped') : t('marketplaceDetails.depNotInstalled') }}
+                      {{ dep.status === 'running' ? t('marketplaceDetails.depRunning') : dep.status === 'stopped' ? t('marketplaceDetails.depStopped') : !dep.dockerImage ? t('marketplaceDetails.depImageUnavailable') : t('marketplaceDetails.depNotInstalled') }}
                     </p>
                   </div>
                 </div>
@@ -303,7 +303,7 @@
                 <button
                   v-if="dependencies.some(d => d.status === 'missing')"
                   @click="installDependencies"
-                  :disabled="installingDeps"
+                  :disabled="installingDeps || dependencies.some(d => d.status === 'missing' && !d.dockerImage)"
                   class="glass-button w-full mt-3 px-4 py-2 rounded-lg text-sm font-medium flex items-center justify-center gap-2"
                 >
                   <svg v-if="installingDeps" class="animate-spin h-4 w-4" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
@@ -314,7 +314,7 @@
                 </button>
               </div>
               <div v-else class="py-2 border-b border-white/10">
-                <p class="text-white/60 text-sm">{{ t('marketplaceDetails.noRequirements') }}</p>
+                <p class="text-white/60 text-sm">{{ t(app?.id === 'lnd' && !lndDependencies ? 'marketplaceDetails.depCatalogUnavailable' : 'marketplaceDetails.noRequirements') }}</p>
               </div>
               <div class="flex items-start gap-3">
                 <svg class="w-5 h-5 text-blue-400 flex-shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -387,7 +387,7 @@ import { useAppLauncherStore } from '../stores/appLauncher'
 import BackButton from '@/components/BackButton.vue'
 import { useToast } from '../composables/useToast'
 import { handleImageError } from './apps/appsConfig'
-import { fetchAppCatalog } from './discover/curatedApps'
+import { ensureAppLaunchPolicy, fetchAppCatalog, signedAppDependencies } from './discover/curatedApps'
 
 const { t } = useI18n()
 const toast = useToast()
@@ -524,7 +524,6 @@ const features = computed(() => {
 const R = 'source.archipelago-foundation.org/lfg2025'
 const APP_DEPENDENCIES: Record<string, { id: string; title: string; dockerImage: string }[]> = {
   'electrumx': [{ id: 'bitcoin-knots', title: 'Bitcoin Knots', dockerImage: `${R}/bitcoin-knots:latest` }],
-  'lnd': [{ id: 'bitcoin-knots', title: 'Bitcoin Knots', dockerImage: `${R}/bitcoin-knots:latest` }],
   'btcpay-server': [{ id: 'bitcoin-knots', title: 'Bitcoin Knots', dockerImage: `${R}/bitcoin-knots:latest` }],
   'mempool': [
     { id: 'bitcoin-knots', title: 'Bitcoin Knots', dockerImage: `${R}/bitcoin-knots:latest` },
@@ -534,11 +533,24 @@ const APP_DEPENDENCIES: Record<string, { id: string; title: string; dockerImage:
 }
 
 /** Check dependency status against installed packages */
+const lndDependencies = computed(() => app.value?.id === 'lnd' ? signedAppDependencies('lnd') : undefined)
 const dependencies = computed(() => {
   if (!app.value) return []
-  const deps = APP_DEPENDENCIES[app.value.id]
+  const isLnd = app.value.id === 'lnd'
+  const deps = isLnd ? lndDependencies.value : APP_DEPENDENCIES[app.value.id]
   if (!deps) return []
   return deps.map(dep => {
+    // LND can use an existing Core, Knots, or legacy Bitcoin service.
+    // Prefer a running provider before offering to install the catalog default.
+    if (isLnd && ['bitcoin-core', 'bitcoin-knots', 'bitcoin'].includes(dep.id)) {
+      const providers = [dep.id, 'bitcoin-core', 'bitcoin-knots', 'bitcoin']
+      const current = providers.find(id => store.packages[id]?.state === 'running')
+        ?? providers.find(id => store.packages[id])
+      if (current && current !== dep.id) {
+        const title = current === 'bitcoin-knots' ? 'Bitcoin Knots' : current === 'bitcoin-core' ? 'Bitcoin Core' : 'Bitcoin'
+        return { ...dep, id: current, title, status: store.packages[current]?.state === 'running' ? 'running' : 'stopped' }
+      }
+    }
     const pkg = store.packages[dep.id]
     let status: 'running' | 'stopped' | 'missing' = 'missing'
     if (pkg) {
@@ -579,6 +591,8 @@ onMounted(async () => {
     }
     
     if (loadedApp && loadedApp.id === appId.value) {
+      if (loadedApp.id === 'lnd' && !signedAppDependencies('lnd')) await ensureAppLaunchPolicy()
+      if (disposed) return
       app.value = loadedApp
       loading.value = false
     } else {
@@ -663,7 +677,7 @@ function goToInstalledApp() {
 async function installDependencies() {
   if (installingDeps.value) return
   const missingDeps = dependencies.value.filter(d => d.status === 'missing')
-  if (!missingDeps.length) return
+  if (!missingDeps.length || missingDeps.some(dep => !dep.dockerImage)) return
   if (bitcoinPruned.value && missingDeps.some(d => d.id === 'electrumx' || d.id === 'electrs' || d.id === 'mempool-electrs')) {
     installError.value = electrumxArchiveWarning
     toast.error(electrumxArchiveWarning)

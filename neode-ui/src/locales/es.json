@@ -615,6 +615,8 @@
     "installFailed": "La instalaci\u00f3n fall\u00f3",
     "depRunning": "En ejecuci\u00f3n",
     "depStopped": "Instalada pero detenida",
+    "depCatalogUnavailable": "Información de dependencias no disponible.",
+    "depImageUnavailable": "Imagen de instalación no disponible en el catálogo firmado",
     "depNotInstalled": "No instalada"
   },
   "goalDetail": {
