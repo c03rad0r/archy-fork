@@ -333,7 +333,7 @@ pub fn image_without_registry_or_tag(image: &str) -> &str {
     }
 }
 
-fn strip_tag(image: &str) -> &str {
+pub(super) fn strip_tag(image: &str) -> &str {
     let image = image.split('@').next().unwrap_or(image);
     let name_start = image.rfind('/').map_or(0, |pos| pos + 1);
     if let Some(colon) = image[name_start..].rfind(':') {

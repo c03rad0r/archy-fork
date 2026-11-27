@@ -53,15 +53,7 @@ impl RpcHandler {
                 .context("Cannot load current app manifests; update cancelled")?;
         }
 
-        // Resolve the target image. Prefer the remote app catalog (decoupled
-        // from the binary OTA), falling back to the image-versions.sh pin. This
-        // is OPTIONAL for orchestrator-managed apps: the orchestrator resolves
-        // the image itself (manifest + catalog + version_config pin) in its
-        // upgrade path, so an app the catalog doesn't carry a primary image for
-        // (e.g. bitcoin-core, image lives in the embedded manifest + versions[])
-        // still upgrades. Only the legacy/stack path below hard-requires it.
-        let pinned = crate::container::app_catalog::catalog_primary_image(package_id)
-            .or_else(|| image_versions::pinned_image_for_app(package_id));
+        let pinned = crate::container::app_catalog::catalog_update_target(package_id)?;
 
         let targets = pinned
             .as_ref()

@@ -6162,9 +6162,24 @@ impl ContainerOrchestrator for ProdContainerOrchestrator {
                 }
             }
         }
-        let _ = self.runtime.stop_container(&name).await;
-        let _ = self.runtime.remove_container(&name).await;
-        self.install_fresh(&lm).await?;
+        anyhow::ensure!(
+            super::supervised_update::installed_unit(&self.data_dir, &name)?.is_none(),
+            "Reviewed managed runtime requires its saved unit/image for replacement"
+        );
+        let selected = LoadedManifest {
+            manifest: resolved,
+            manifest_dir: lm.manifest_dir.clone(),
+        };
+        if self.use_quadlet_backends && self.quadlet_unit_exists(&name).await? {
+            // systemd will respawn the old image if we stop only Podman. Fetch
+            // the authorized replacement while the current service is healthy.
+            self.ensure_resolved_source_available(&selected).await?;
+            quadlet::stop_service(&format!("{name}.service")).await?;
+        } else {
+            let _ = self.runtime.stop_container(&name).await;
+            let _ = self.runtime.remove_container(&name).await;
+        }
+        self.install_fresh_with_pin(&selected, true).await?;
         staged_update::clear_installed(&self.data_dir, app_id).await
     }
 
@@ -10408,6 +10423,34 @@ app:
                 rt.calls()
             );
         }
+    }
+
+    #[tokio::test]
+    async fn pinned_managed_update_preserves_running_quadlet_when_pull_fails() {
+        let units = tempfile::tempdir().unwrap();
+        quadlet::TEST_UNIT_DIR
+            .scope(units.path().to_path_buf(), async {
+                let rt = Arc::new(MockRuntime::default());
+                rt.set_state("bitcoin-core", ContainerState::Running);
+                *rt.fail_pull.lock().unwrap() = Some("unavailable signed image".into());
+                let mut orch = orch_with(rt.clone()).await;
+                orch.use_quadlet_backends = true;
+                let previous = "[Container]\nImage=docker.io/library/bitcoin:old\n";
+                let unit = units.path().join("bitcoin-core.container");
+                std::fs::write(&unit, previous).unwrap();
+                orch.insert_manifest_for_test(
+                    pull_manifest("bitcoin-core", "docker.io/library/bitcoin:31.0"),
+                    units.path().to_path_buf(),
+                )
+                .await;
+                let error = orch.upgrade("bitcoin-core").await.unwrap_err();
+                assert!(format!("{error:#}").contains("unavailable signed image"));
+                assert_eq!(std::fs::read_to_string(unit).unwrap(), previous);
+                assert!(!rt.calls().iter().any(
+                    |s| s.starts_with("stop_container:") || s.starts_with("remove_container:")
+                ));
+            })
+            .await;
     }
 
     #[tokio::test]

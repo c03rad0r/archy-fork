@@ -294,6 +294,48 @@ pub fn catalog_primary_image(app_id: &str) -> Option<String> {
     entry_for(app_id).and_then(|e| e.image)
 }
 
+/// Resolve the same user-selected version for update preflight and completion
+/// that the orchestrator uses when creating the replacement container.
+pub fn catalog_update_target(app_id: &str) -> anyhow::Result<Option<String>> {
+    update_target(
+        app_id,
+        entry_for(app_id),
+        super::version_config::pinned_version(app_id).as_deref(),
+        || super::image_versions::pinned_image_for_app(app_id),
+    )
+}
+
+fn update_target(
+    app_id: &str,
+    entry: Option<AppCatalogEntry>,
+    pin: Option<&str>,
+    shipped_image: impl FnOnce() -> Option<String>,
+) -> anyhow::Result<Option<String>> {
+    let default = entry
+        .as_ref()
+        .and_then(|e| e.image.clone())
+        .or_else(shipped_image);
+    let Some(version) = pin else {
+        return Ok(default);
+    };
+    let mut entry = entry.ok_or_else(|| anyhow::anyhow!("No catalog entry for pinned {app_id}"))?;
+    let versions = std::mem::take(&mut entry.versions);
+    let manifest_image = selected_manifest(entry)
+        .and_then(|body| catalog_manifest_overlay(app_id, body))
+        .and_then(|manifest| manifest.app.container.image)
+        .or(default)
+        .ok_or_else(|| {
+            anyhow::anyhow!("No image repository for pinned {app_id} version {version}")
+        })?;
+    resolve_version_image(app_id, version, &manifest_image, versions)
+        .map(Some)
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "Cannot resolve pinned {app_id} version {version} in the current catalog"
+            )
+        })
+}
+
 /// Find the declaration only in authenticated catalog manifests. Legacy
 /// direct-pull paths must not invent a signing claim for hardcoded images.
 pub async fn require_catalog_image_signature(image: &str) -> anyhow::Result<()> {
@@ -494,21 +536,23 @@ pub fn catalog_image_for_version(
     version: &str,
     manifest_image: &str,
 ) -> Option<String> {
-    let entry = catalog_versions(app_id)
-        .into_iter()
-        .find(|v| v.version == version)?;
+    resolve_version_image(app_id, version, manifest_image, catalog_versions(app_id))
+}
+
+fn resolve_version_image(
+    app_id: &str,
+    version: &str,
+    manifest_image: &str,
+    versions: Vec<CatalogVersion>,
+) -> Option<String> {
+    let entry = versions.into_iter().find(|v| v.version == version)?;
     let manifest_repo =
         crate::container::image_versions::image_without_registry_or_tag(manifest_image);
     let candidate = match entry.image {
         Some(img) => img,
         None => {
             // Retag the manifest's full registry/repo with the requested version.
-            let repo = manifest_image
-                .rsplit_once(':')
-                // keep registry:port colons intact: only strip a tag after the last '/'
-                .filter(|(left, _)| left.contains('/'))
-                .map(|(left, _)| left)
-                .unwrap_or(manifest_image);
+            let repo = crate::container::image_versions::strip_tag(manifest_image);
             format!("{repo}:{version}")
         }
     };
@@ -756,6 +800,43 @@ mod tests {
         value["signature"] = sig.into();
         value["signed_by"] = did.into();
         value
+    }
+
+    #[test]
+    fn pinned_managed_update_uses_selected_digest_and_refuses_missing_pin() {
+        let primary = format!("registry.test/lfg/bitcoin@sha256:{}", "a".repeat(64));
+        let chosen = format!("registry.test/lfg/bitcoin@sha256:{}", "b".repeat(64));
+        let entry = AppCatalogEntry {
+            image: Some(primary.clone()),
+            versions: vec![CatalogVersion {
+                version: "31.0".into(),
+                image: Some(chosen.clone()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert_eq!(
+            update_target("bitcoin-core", Some(entry.clone()), None, || None).unwrap(),
+            Some(primary)
+        );
+        assert_eq!(
+            update_target("bitcoin-core", Some(entry.clone()), Some("31.0"), || None).unwrap(),
+            Some(chosen)
+        );
+        assert!(update_target("bitcoin-core", Some(entry), Some("unknown"), || None).is_err());
+    }
+
+    #[test]
+    fn pinned_managed_update_legacy_versions_preserve_registry_port() {
+        let pinned = format!("registry.test:5443/lfg/bitcoin@sha256:{}", "a".repeat(64));
+        let versions = vec![CatalogVersion {
+            version: "31.0".into(),
+            ..Default::default()
+        }];
+        assert_eq!(
+            resolve_version_image("bitcoin-core", "31.0", &pinned, versions).as_deref(),
+            Some("registry.test:5443/lfg/bitcoin:31.0")
+        );
     }
 
     #[test]
