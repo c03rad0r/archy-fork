@@ -49,6 +49,12 @@ pub trait ContainerRuntime: Send + Sync {
         "podman"
     }
 
+    /// Read-only admission for declared confinement before fetching an image
+    /// or interrupting a working container. Creation still enforces the policy.
+    async fn preflight_confinement(&self, _policy: &crate::SecurityPolicy) -> Result<()> {
+        Ok(())
+    }
+
     async fn pull_image(&self, image: &str, signature: Option<&str>) -> Result<()>;
     /// Pull an immutable digest already authorized by a release-root-signed
     /// catalog. Callers must establish that catalog proof before invoking it.
@@ -163,6 +169,27 @@ impl PodmanRuntime {
 
 #[async_trait]
 impl ContainerRuntime for PodmanRuntime {
+    async fn preflight_confinement(&self, policy: &crate::SecurityPolicy) -> Result<()> {
+        crate::security_options::validate_profiles(policy)?;
+        if let Some(profile) = &policy.apparmor_profile {
+            let info = self
+                .podman_cli(&[
+                    "--remote=false",
+                    "info",
+                    "--format",
+                    "{{.Host.Security.AppArmorEnabled}}",
+                ])
+                .await
+                .context("Could not check this Podman runtime's AppArmor support")?;
+            anyhow::ensure!(
+                info.status.success(),
+                "Could not check this Podman runtime's AppArmor support"
+            );
+            crate::security_options::require_podman_apparmor(profile, &info.stdout)?;
+        }
+        Ok(())
+    }
+
     async fn verify_container_image(&self, id: &str, name: &str, expected: &str) -> Result<String> {
         if let Ok(identity) = self.client.verify_container_image(id, name, expected).await {
             return Ok(identity);
@@ -1143,6 +1170,10 @@ impl AutoRuntime {
 
 #[async_trait]
 impl ContainerRuntime for AutoRuntime {
+    async fn preflight_confinement(&self, policy: &crate::SecurityPolicy) -> Result<()> {
+        self.runtime.preflight_confinement(policy).await
+    }
+
     async fn verify_container_image(&self, id: &str, name: &str, expected: &str) -> Result<String> {
         self.runtime
             .verify_container_image(id, name, expected)

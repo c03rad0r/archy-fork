@@ -34,6 +34,14 @@ pub fn validate_profiles(policy: &SecurityPolicy) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn require_podman_apparmor(profile: &str, capability: &[u8]) -> Result<()> {
+    match std::str::from_utf8(capability).map(str::trim) {
+        Ok("true") => Ok(()),
+        Ok("false") => anyhow::bail!("This app requires the AppArmor profile '{profile}'. The node's Podman runtime cannot enforce AppArmor. Use a runtime with AppArmor support and the required profile loaded."),
+        _ => anyhow::bail!("Could not verify this Podman runtime's AppArmor support"),
+    }
+}
+
 pub fn seccomp_profile_path(policy: &SecurityPolicy) -> &str {
     match policy.seccomp_profile.as_deref() {
         None | Some("default") => DEFAULT_SECCOMP_PROFILE,
@@ -81,6 +89,18 @@ pub fn podman_security_fields(policy: &SecurityPolicy) -> Result<serde_json::Val
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn podman_apparmor_preflight_keeps_required_profiles_fail_closed() {
+        for profile in ["default", "archipelago-app"] {
+            assert!(require_podman_apparmor(profile, b"true\n").is_ok());
+            let unsupported = require_podman_apparmor(profile, b"false\n").unwrap_err();
+            assert!(unsupported.to_string().contains(profile));
+            assert!(unsupported.to_string().contains("cannot enforce AppArmor"));
+            assert!(require_podman_apparmor(profile, b"").is_err());
+            assert!(require_podman_apparmor(profile, b"unknown").is_err());
+        }
+    }
 
     #[test]
     fn confinement_is_preserved_for_both_runtimes() {

@@ -3371,6 +3371,9 @@ impl ProdContainerOrchestrator {
 
     async fn install_fresh_with_pin(&self, lm: &LoadedManifest, pinned: bool) -> Result<()> {
         anyhow::ensure!(super::supervised_update::installed_unit(&self.data_dir, &compute_container_name(&lm.manifest))?.is_none(), "Reviewed managed runtime is missing; restore its saved unit/image explicitly instead of recreating from the current catalog");
+        self.runtime
+            .preflight_confinement(&lm.manifest.app.security)
+            .await?;
         if lm.manifest.app.id == "lnd" {
             self.ensure_lnd_tor(lm).await?;
         }
@@ -6085,6 +6088,9 @@ impl ContainerOrchestrator for ProdContainerOrchestrator {
             !staged_update::marked(&self.data_dir, "user-uninstalled.json", app_id, &name).await?,
             "App was uninstalled; update cannot reinstall it"
         );
+        self.runtime
+            .preflight_confinement(&lm.manifest.app.security)
+            .await?;
         let stopped =
             staged_update::marked(&self.data_dir, "user-stopped.json", app_id, &name).await?;
         if stopped || existing.is_some() {
