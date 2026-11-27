@@ -24,6 +24,7 @@ impl RpcHandler {
     pub(in crate::api::rpc) async fn handle_package_update(
         &self,
         params: Option<serde_json::Value>,
+        version_switch: Option<crate::container::version_config::AppVersionConfig>,
     ) -> Result<serde_json::Value> {
         let params = params.ok_or_else(|| anyhow::anyhow!("Missing params"))?;
         let package_id = params
@@ -38,6 +39,21 @@ impl RpcHandler {
         .await?;
         lifecycle_guard.require_clear()?;
 
+        let update = self.update_under_lifecycle_lock(package_id, &lifecycle_guard);
+        match version_switch {
+            Some(config) => {
+                crate::container::version_config::apply_after_update(package_id, config, update)
+                    .await
+            }
+            None => update.await,
+        }
+    }
+
+    async fn update_under_lifecycle_lock(
+        &self,
+        package_id: &str,
+        lifecycle_guard: &crate::container::update_transaction::Guard,
+    ) -> Result<serde_json::Value> {
         // An Update click must not act on an hourly cache that predates the
         // button. Fetch and verify first; failure leaves running containers alone.
         crate::container::app_catalog::refresh_catalog(&self.config.data_dir)
@@ -215,7 +231,7 @@ impl RpcHandler {
                     package_id,
                     &containers,
                     &images_to_pull,
-                    &lifecycle_guard,
+                    lifecycle_guard,
                 )
                 .await?;
             Ok::<_, anyhow::Error>((containers, images))
@@ -238,7 +254,7 @@ impl RpcHandler {
         match preflighted_stack_update(
             &images_to_pull,
             |image| async move { self.pull_update_image(package_id, &image).await },
-            || self.execute_update(package_id, &containers, &images_to_pull, &lifecycle_guard),
+            || self.execute_update(package_id, &containers, &images_to_pull, lifecycle_guard),
         )
         .await
         {

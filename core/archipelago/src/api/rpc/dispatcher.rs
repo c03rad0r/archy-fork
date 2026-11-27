@@ -153,7 +153,7 @@ impl RpcHandler {
             "package.stop" => self.handle_package_stop(params).await,
             "package.restart" => self.handle_package_restart(params).await,
             "package.uninstall" => self.clone().spawn_package_uninstall(params).await,
-            "package.update" => self.clone().spawn_package_update(params).await,
+            "package.update" => self.clone().spawn_package_update(params, None).await,
             "package.check-updates" => self.handle_package_check_updates(params).await,
             "package.versions" => self.handle_package_versions(params).await,
             "package.set-config" => self.clone().handle_package_set_config(params).await,
