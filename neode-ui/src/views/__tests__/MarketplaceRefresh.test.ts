@@ -172,6 +172,23 @@ describe('Marketplace tracer tab: background refresh failure (D-07)', () => {
     wrapper.unmount()
   })
 
+  it('shows Launch on the same card when an install started here completes', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) }))
+    const wrapper = mount(Marketplace, { global: { plugins: [createPinia()] } })
+    await flushPromises()
+    const card = () => wrapper.findAllComponents(MarketplaceAppCard).find(c => c.props('app').id === 'cuprate')!
+    card().vm.$emit('install', card().props('app'))
+    await flushPromises()
+    packageRows.cuprate = { state: 'running' }
+    installRows.delete('cuprate')
+    await flushPromises()
+    expect(card().props('installed')).toBe(true)
+    expect(card().props('startingUp')).toBe(false)
+    expect(card().find('[data-controller-install-btn]').exists()).toBe(false)
+    expect(card().findAll('button').some(button => /launch/i.test(button.text()))).toBe(true)
+    wrapper.unmount()
+  })
+
   it('cancels Bitcoin selection without sending an installation request', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ blockchain_info: { pruned: false } }) }))
     const wrapper = mount(Marketplace, { global: { plugins: [createPinia()], stubs: { Teleport: true } } })

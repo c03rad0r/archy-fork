@@ -222,6 +222,7 @@ const categories = computed(() => APP_STORE_CATEGORIES)
 const appStoreSections = computed(() => APP_STORE_SECTIONS)
 
 // Installation state — uses global store so it persists across navigation
+const requestedHere = ref(new Set<string>())
 const installErrors = ref(new Map<string, string>())
 const installingApps = server.installingApps
 const showInstallModal = ref(false)
@@ -409,8 +410,8 @@ const filteredApps = computed(() => {
     )
   }
 
-  // Keep the card visible while the backend creates its temporary package entry.
-  apps = apps.filter(app => app.dockerImage && (!isInstalled(app.id) || installPending(app.id)))
+  // A download started on this screen should finish on the same card with a Launch action.
+  apps = apps.filter(app => app.dockerImage && (!isInstalled(app.id) || installPending(app.id) || requestedHere.value.has(app.id)))
 
   return apps
 })
@@ -495,6 +496,7 @@ function viewAppDetails(app: MarketplaceApp) {
 }
 
 function queueInstall(app: MarketplaceApp) {
+  requestedHere.value.add(app.id)
   installErrors.value.delete(app.id)
   server.setInstallProgress(app.id, {
     id: app.id,
