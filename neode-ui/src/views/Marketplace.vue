@@ -172,7 +172,7 @@ let marketplaceAnimationDone = false
 import { useUIModeStore } from '@/stores/uiMode'
 import { useStickyAppsHeader } from '@/composables/useStickyAppsHeader'
 import { normalizeStoreApps } from './apps/serviceNames'
-import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import { useRouter, useRoute, RouterLink } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
@@ -494,23 +494,6 @@ function viewAppDetails(app: MarketplaceApp) {
   }
 }
 
-const activeTimers: ReturnType<typeof setTimeout>[] = []
-
-function trackTimeout(fn: () => void, ms: number) {
-  const id = setTimeout(() => {
-    const idx = activeTimers.indexOf(id)
-    if (idx !== -1) activeTimers.splice(idx, 1)
-    fn()
-  }, ms)
-  activeTimers.push(id)
-  return id
-}
-
-onBeforeUnmount(() => {
-  for (const t of activeTimers) clearTimeout(t)
-  activeTimers.length = 0
-})
-
 function queueInstall(app: MarketplaceApp) {
   installErrors.value.delete(app.id)
   server.setInstallProgress(app.id, {
@@ -535,9 +518,7 @@ function failInstall(app: MarketplaceApp, err: unknown) {
     message,
     attempt: 0,
   })
-  trackTimeout(() => {
-    if (installingApps.get(app.id)?.status === 'error') server.clearInstallProgress(app.id)
-  }, 5000)
+
 }
 
 function handleInstall(app: MarketplaceApp) {

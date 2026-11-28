@@ -189,6 +189,7 @@ export type InstallPhase =
   | 'preparing'
   | 'pulling-image'
   | 'preparing-app'
+  | 'building-image'
   | 'creating-container'
   | 'starting-container'
   | 'waiting-healthy'

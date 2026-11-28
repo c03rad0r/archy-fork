@@ -47,6 +47,21 @@ describe('installation state after hard refresh', () => {
     expect(store.isInstalling('nginx-proxy-manager')).toBe(false)
   })
 
+  it('clears an observed install removed by a fresh snapshot without a notification', async () => {
+    fake.packages = { searxng: installing() }
+    const store = useServerStore()
+    fake.packages = {}
+    await nextTick()
+    expect(store.isInstalling('searxng')).toBe(false)
+  })
+
+  it('shows the local build phase across a refresh', () => {
+    fake.packages = { 'archipelago-source': installing('building-image') }
+    expect(useServerStore().installingApps.get('archipelago-source')).toMatchObject({
+      progress: null, message: 'Building app image on this node…',
+    })
+  })
+
   it('surfaces an asynchronous backend install failure and permits retry', async () => {
     const store = useServerStore()
     store.setInstallProgress('searxng', { id: 'searxng', title: 'SearXNG', message: 'Queued…' })

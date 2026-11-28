@@ -16,6 +16,7 @@ import type { InstallPhase } from '../types/api'
 const PHASE_INFO: Record<InstallPhase, { message: string; status: InstallProgress['status'] }> = {
   'preparing':          { message: 'Checking requirements…', status: 'installing' },
   'pulling-image':      { message: 'Downloading image…', status: 'downloading' },
+  'building-image':     { message: 'Building app image on this node…', status: 'installing' },
   'preparing-app':      { message: 'Preparing app…', status: 'installing' },
   'creating-container': { message: 'Setting up app…', status: 'installing' },
   'starting-container': { message: 'Starting app…', status: 'starting' },
@@ -37,7 +38,7 @@ export const useServerStore = defineStore('server', () => {
   // Global install/uninstall tracking — persists across navigation
   const installingApps = ref<Map<string, InstallProgress>>(new Map())
   const uninstallingApps = ref<Set<string>>(new Set())
-  const installErrorTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  const observedInstalls = new Set<string>()
   const seenInstallFailures = new Set<string>()
 
   // Watch WebSocket data for real install progress — runs globally, not just on Marketplace page
@@ -45,6 +46,7 @@ export const useServerStore = defineStore('server', () => {
     if (!packages) return
     for (const [appId, pkg] of Object.entries(packages)) {
       if ((pkg.state as string) === 'installing' || (pkg.state as string) === 'updating') {
+        observedInstalls.add(appId)
         // Backend confirms it's installing — update or create tracking entry
         if (!installingApps.value.has(appId)) {
           installingApps.value.set(appId, {
@@ -59,8 +61,7 @@ export const useServerStore = defineStore('server', () => {
         const progress = pkg['install-progress']
         if (progress) {
           const current = installingApps.value.get(appId)!
-          // Primary source: the pipeline phase. Each phase maps to a
-          // fixed progress% and a user-facing label.
+          // Use the current operation for the label and byte counts for percentages.
           if (progress.phase) {
             const info = PHASE_INFO[progress.phase]
             if (info) {
@@ -122,6 +123,16 @@ export const useServerStore = defineStore('server', () => {
         uninstallingApps.value.delete(appId)
       }
     }
+    // A refused install removes its temporary package entry. A missed error
+    // notification must never leave a spinner after the next snapshot.
+    for (const id of observedInstalls) {
+      if (!(id in packages)) {
+        if (installingApps.value.get(id)?.status !== 'error') installingApps.value.delete(id)
+        observedInstalls.delete(id)
+      } else if (!['installing', 'updating'].includes(packages[id]!.state)) {
+        observedInstalls.delete(id)
+      }
+    }
     // Clear uninstallingApps when the container disappears from backend data
     for (const appId of uninstallingApps.value) {
       if (packages && !(appId in packages)) {
@@ -147,6 +158,7 @@ export const useServerStore = defineStore('server', () => {
       }
       const appId = notification.app_id
       const current = installingApps.value.get(appId)
+      if (['running', 'installing', 'updating'].includes(sync.packages[appId]?.state ?? '')) continue
       const manifestTitle = sync.packages[appId]?.manifest?.title
       installingApps.value.set(appId, {
         id: appId,
@@ -156,20 +168,11 @@ export const useServerStore = defineStore('server', () => {
         message: notification.message || notification.title || `Could not install ${appId}`,
         attempt: current?.attempt ?? 0,
       })
-      const oldTimer = installErrorTimers.get(appId)
-      if (oldTimer) clearTimeout(oldTimer)
-      const timer = setTimeout(() => {
-        if (installingApps.value.get(appId)?.status === 'error') installingApps.value.delete(appId)
-        installErrorTimers.delete(appId)
-      }, 15_000)
-      installErrorTimers.set(appId, timer)
+
     }
   }, { deep: true, immediate: true })
 
   function setInstallProgress(appId: string, progress: Partial<InstallProgress> & { id: string; title: string }) {
-    const timer = installErrorTimers.get(appId)
-    if (timer) clearTimeout(timer)
-    installErrorTimers.delete(appId)
     const existing = installingApps.value.get(appId)
     installingApps.value.set(appId, {
       status: 'downloading',
@@ -182,9 +185,6 @@ export const useServerStore = defineStore('server', () => {
   }
 
   function clearInstallProgress(appId: string) {
-    const timer = installErrorTimers.get(appId)
-    if (timer) clearTimeout(timer)
-    installErrorTimers.delete(appId)
     installingApps.value.delete(appId)
   }
 

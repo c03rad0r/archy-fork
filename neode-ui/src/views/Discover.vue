@@ -339,7 +339,7 @@ import { useUIModeStore } from '@/stores/uiMode'
 import { useStickyAppsHeader } from '@/composables/useStickyAppsHeader'
 import { normalizeStoreApps } from './apps/serviceNames'
 import AppSearchField from '@/components/AppSearchField.vue'
-import { ref, computed, onBeforeUnmount, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { useRouter, RouterLink } from 'vue-router'
 import { useAppStore } from '@/stores/app'
 import { useServerStore } from '@/stores/server'
@@ -703,24 +703,6 @@ function viewAppDetails(app: MarketplaceApp) {
   }
 }
 
-// Timer management
-const activeTimers: ReturnType<typeof setTimeout>[] = []
-
-function trackTimeout(fn: () => void, ms: number) {
-  const id = setTimeout(() => {
-    const idx = activeTimers.indexOf(id)
-    if (idx !== -1) activeTimers.splice(idx, 1)
-    fn()
-  }, ms)
-  activeTimers.push(id)
-  return id
-}
-
-onBeforeUnmount(() => {
-  for (const t of activeTimers) clearTimeout(t)
-  activeTimers.length = 0
-})
-
 const toast = useToast()
 
 function installToast(app: MarketplaceApp) {
@@ -760,7 +742,7 @@ function failInstall(app: MarketplaceApp, err: unknown) {
     message,
     attempt: 0,
   })
-  trackTimeout(() => { serverStore.clearInstallProgress(app.id) }, 5000)
+
 }
 
 async function installApp(app: MarketplaceApp, versionOverride?: string, prune?: boolean) {
