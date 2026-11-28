@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.1.29 — Private OTA qualification
+
+- Require successful device authorization before displaying a Companion pairing code. Clear the code when leaving the pairing screen.
+- Link app credential prompts on preview ports to the main dashboard. Clear previous backup and identity export results when starting a new request or switching identities.
+
 ## 2.1.28 — Private OTA qualification
 
 - Show measured image staging activity and installation stages in the App Store. Keep Launch on the Store card when installation finishes.
