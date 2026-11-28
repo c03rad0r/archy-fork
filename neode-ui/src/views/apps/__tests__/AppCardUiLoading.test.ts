@@ -33,6 +33,19 @@ describe('App card UI readiness', () => {
     wrapper.unmount()
   })
 
+  it.each(['Stopping containers (2/7)', 'Cleaning up volumes', 'Removing app data'])(
+    'shows the current uninstall stage %s without inventing a percent complete', (stage) => {
+      const pkg = { ...packageFor('vaultwarden', true), state: PackageState.Removing, 'uninstall-stage': stage }
+      const wrapper = mount(AppCard, {
+        props: { id: 'vaultwarden', pkg, index: 0, showStagger: false, isLoading: false, isUninstalling: true },
+        global: { plugins: [i18n], mocks: { $ver: (value: string) => value } },
+      })
+      expect(wrapper.get('[role="status"]').text()).toBe(stage)
+      expect(wrapper.text()).not.toMatch(/\d+%/)
+      wrapper.unmount()
+    },
+  )
+
   for (const id of ['portainer', 'gitea']) {
     it(`${id} shows a disabled Launch-style button until its UI is ready`, async () => {
       const wrapper = mount(AppCard, {

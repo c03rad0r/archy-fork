@@ -81,7 +81,7 @@
 
     <!-- Quick Actions — icon buttons in uniform dark containers -->
     <!-- Installing progress — replaces action buttons -->
-    <div v-if="isInstalling || pkg.state === 'installing' || installProgress?.status === 'error'" class="mt-auto pt-4">
+    <div v-if="!isUninstalling && (isInstalling || pkg.state === 'installing' || installProgress?.status === 'error')" class="mt-auto pt-4">
       <div class="flex items-center justify-between mb-1.5">
         <span class="text-xs flex items-center gap-1.5 min-w-0" :class="installProgress?.status === 'error' ? 'text-red-200' : 'text-white/70'">
           <svg v-if="installProgress?.status !== 'error'" class="animate-spin h-3 w-3 shrink-0" fill="none" viewBox="0 0 24 24">
@@ -101,7 +101,7 @@
       </div>
     </div>
 
-    <!-- Uninstalling progress — truthful stage-driven bar (mirrors install) -->
+    <!-- The backend reports the current removal step and container count. -->
     <div v-else-if="isUninstalling" class="mt-auto pt-4">
       <div class="flex items-center justify-between mb-1.5">
         <span class="text-xs text-white/70 flex items-center gap-1.5">
@@ -109,14 +109,13 @@
             <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
             <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
           </svg>
-          {{ uninstallStageLabel }}
+          <span role="status">{{ uninstallStageLabel }}</span>
         </span>
-        <span v-if="uninstallProgress !== null" class="text-xs text-white/50">{{ uninstallProgress }}%</span>
       </div>
       <div class="w-full h-1.5 bg-white/10 rounded-full overflow-hidden">
         <div
-          class="install-progress-fill h-full bg-white/60 rounded-full transition-all duration-500"
-          :style="{ width: `${Math.max(uninstallProgress ?? 8, 4)}%` }"
+          class="install-progress-fill install-progress-indeterminate h-full bg-white/60 rounded-full"
+          aria-hidden="true"
         ></div>
       </div>
     </div>
@@ -306,31 +305,8 @@ const tier = computed(() => {
 // Live uninstall stage from backend, with a sensible fallback so the
 // label is never blank between WS pushes.
 const uninstallStageLabel = computed(() => {
-  const raw = props.pkg['uninstall-stage']
+  const raw = props.pkg['uninstall-stage'] || (props.pkg as PackageDataEntry & { uninstall_stage?: string }).uninstall_stage
   return raw ? raw : `${t('common.uninstalling')}…`
-})
-
-// Map the backend's uninstall-stage label to a truthful percentage so the bar
-// progresses through the teardown instead of sitting at a solid full(-red)
-// block. Backend stages (set_uninstall_stage):
-//   "Stopping containers (X/N)" → 10–50%   (linear over the stack)
-//   "Cleaning up volumes"       → 70%
-//   "Removing app data"         → 90%
-// Unknown/between pushes → null → the bar parks low and the shimmer overlay
-// (install-progress-fill) carries the motion, exactly like a fixed install phase.
-const uninstallProgress = computed<number | null>(() => {
-  const raw = props.pkg['uninstall-stage'] || ''
-  const m = raw.match(/\((\d+)\s*\/\s*(\d+)\)/)
-  if (m) {
-    const done = Number(m[1])
-    const total = Number(m[2])
-    if (total > 0) {
-      return Math.round(10 + Math.min(done / total, 1) * 40)
-    }
-  }
-  if (/volume/i.test(raw)) return 70
-  if (/data/i.test(raw)) return 90
-  return null
 })
 
 const isTransitioning = computed(() => {
