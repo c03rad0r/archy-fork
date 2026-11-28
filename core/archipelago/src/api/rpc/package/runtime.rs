@@ -726,7 +726,9 @@ impl RpcHandler {
         }
 
         // Keep the Removing entry visible until every cleanup attempt finishes.
-        self.remove_package_state_entry(package_id).await;
+        self.state_manager
+            .mutate_data(|data| finish_uninstall_state(data, package_id, &cleanup_errors))
+            .await;
         if !cleanup_errors.is_empty() {
             tracing::error!(
                 "Uninstall {} removed but left cleanup residue: {:?}",
@@ -749,21 +751,6 @@ impl RpcHandler {
             "removed": removed,
             "cleanup_warnings": cleanup_errors,
         }))
-    }
-
-    /// Remove just this app and its aliases without replacing concurrent updates.
-    async fn remove_package_state_entry(&self, package_id: &str) {
-        let names = super::config::all_container_names(package_id);
-        self.state_manager
-            .mutate_data(|data| {
-                data.package_data.retain(|key, _| {
-                    key != package_id
-                        && !names
-                            .iter()
-                            .any(|name| name.strip_prefix("archy-").unwrap_or(name) == key.as_str())
-                });
-            })
-            .await;
     }
 
     /// Start a bundled app (create container from pre-loaded image if needed).
@@ -2479,8 +2466,50 @@ pub(super) fn orchestrator_uninstall_app_ids(package_id: &str) -> Vec<String> {
     }
 }
 
+/// Publish residual cleanup failures in the same revision that removes the app.
+fn finish_uninstall_state(
+    data: &mut crate::data_model::DataModel,
+    package_id: &str,
+    cleanup_errors: &[String],
+) {
+    let names = super::config::all_container_names(package_id);
+    data.package_data.retain(|key, _| {
+        key != package_id
+            && !names
+                .iter()
+                .any(|name| name.strip_prefix("archy-").unwrap_or(name) == key.as_str())
+    });
+    if !cleanup_errors.is_empty() {
+        data.notifications.push(crate::data_model::Notification {
+            id: format!("uninstall-cleanup-{package_id}"),
+            level: crate::data_model::NotificationLevel::Error,
+            title: format!("{package_id} cleanup incomplete"),
+            message: cleanup_errors.join("\n"),
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            app_id: Some(package_id.to_string()),
+        });
+        let excess = data.notifications.len().saturating_sub(20);
+        data.notifications.drain(..excess);
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn uninstall_cleanup_error_reaches_notifications() {
+        let mut data = crate::data_model::DataModel::new();
+        super::finish_uninstall_state(&mut data, "searxng", &[]);
+        assert!(data.notifications.is_empty());
+        super::finish_uninstall_state(&mut data, "searxng", &["Could not remove app data".into()]);
+        let notification = data.notifications.last().unwrap();
+        assert_eq!(notification.app_id.as_deref(), Some("searxng"));
+        assert_eq!(
+            notification.level,
+            crate::data_model::NotificationLevel::Error
+        );
+        assert_eq!(notification.message, "Could not remove app data");
+    }
+
     #[tokio::test]
     async fn lifecycle_admission_queued_start_rechecks_uninstall_before_markers() {
         use crate::container::update_transaction::Guard;
