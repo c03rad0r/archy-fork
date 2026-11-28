@@ -312,6 +312,19 @@ pub fn extract_version_from_image(image: &str) -> String {
             return tag.to_string();
         }
     }
+    // The Archipelago v1 catalog shipped Kuma without a version tag. These
+    // exact upstream release indexes were verified by running both versions.
+    if reference.rsplit('/').next() == Some("uptime-kuma") {
+        match digest {
+            Some("sha256:70233f4acb5163fd2a59a49909cf01e44415cecff13dba69e3a86647a2919f83") => {
+                return "1.23.17".into()
+            }
+            Some("sha256:8e4b6bef96417ec98a35dc103c99cc64fc229a01e584e56d95d9004d2003c02a") => {
+                return "2.5.12".into()
+            }
+            _ => {}
+        }
+    }
     // A digest-only image has no known release tag. Preserve that identity so
     // comparison cannot manufacture an upgrade or a version called "latest".
     digest.unwrap_or("latest").to_string()
@@ -391,6 +404,29 @@ pub fn pinned_images_for_stack(app_id: &str) -> Vec<(String, String)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn kuma_update_uses_known_release_digests_and_respects_unknown_builds() {
+        let v1 = "docker.io/louislam/uptime-kuma@sha256:70233f4acb5163fd2a59a49909cf01e44415cecff13dba69e3a86647a2919f83";
+        let v2 = "docker.io/louislam/uptime-kuma@sha256:8e4b6bef96417ec98a35dc103c99cc64fc229a01e584e56d95d9004d2003c02a";
+        for older in [
+            v1,
+            "source.archipelago-foundation.org/lfg2025/uptime-kuma:1",
+        ] {
+            assert_eq!(
+                available_catalog_update_for_images(v2, older).as_deref(),
+                Some("2.5.12")
+            );
+        }
+        for current in [
+            v2,
+            "docker.io/louislam/uptime-kuma:3.0.0",
+            "uptime-kuma@sha256:unknown",
+        ] {
+            assert_eq!(available_catalog_update_for_images(v2, current), None);
+        }
+        assert_eq!(available_catalog_update_for_images(v1, v2), None);
+    }
+
     use super::*;
 
     #[test]
