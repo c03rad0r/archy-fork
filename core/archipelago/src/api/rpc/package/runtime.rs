@@ -515,6 +515,25 @@ impl RpcHandler {
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
 
+        // Validate cleanup targets before stopping services. A bad target must
+        // leave the running app intact.
+        let data_dirs = if preserve_data {
+            Vec::new()
+        } else {
+            get_data_dirs_for_app(package_id)
+                .iter()
+                .map(|path| {
+                    crate::container::data_manager::app_cleanup_target(
+                        self.config.runtime_data_dir(),
+                        &self.config.data_dir,
+                        path,
+                    )
+                })
+                .collect::<Result<Vec<_>>>()?
+        };
+        self.set_uninstall_stage(package_id, "Stopping app services")
+            .await;
+
         // Disable + remove Quadlet companion units BEFORE the rm loop.
         // Otherwise systemd's Restart=always will respawn each companion
         // within ~10s of `podman rm`, leaving them orphaned post-uninstall.
@@ -646,13 +665,7 @@ impl RpcHandler {
             ));
         }
 
-        // Containers are gone → the app is uninstalled. Remove its state entry
-        // NOW, before the (possibly slow, possibly fallible) volume/data
-        // teardown below, so My Apps updates immediately and a residue failure
-        // can never leave a ghost. Reinstall/scan no longer see a stale entry.
-        self.remove_package_state_entry(package_id).await;
-
-        self.set_uninstall_stage(package_id, "Cleaning up volumes")
+        self.set_uninstall_stage(package_id, "Releasing app resources")
             .await;
         // Avoid global Podman volume prune on production nodes: store-wide
         // Podman cleanup commands can block app health under load. App data is
@@ -687,18 +700,6 @@ impl RpcHandler {
         if !preserve_data {
             self.set_uninstall_stage(package_id, "Removing app data")
                 .await;
-            // Resolve only raw entries from the fixed cleanup table. Validate
-            // every target before allowing any removal command to run.
-            let data_dirs = get_data_dirs_for_app(package_id)
-                .iter()
-                .map(|path| {
-                    crate::container::data_manager::app_cleanup_target(
-                        self.config.runtime_data_dir(),
-                        &self.config.data_dir,
-                        path,
-                    )
-                })
-                .collect::<Result<Vec<_>>>()?;
             for dir in &data_dirs {
                 tracing::info!("Uninstall {}: removing data {}", package_id, dir.display());
                 let rm_out = tokio::process::Command::new("sudo")
@@ -724,9 +725,8 @@ impl RpcHandler {
             }
         }
 
-        // The app is already gone from My Apps (entry removed above). Residual
-        // volume/data cleanup failures are logged but NEVER ghost the app — a
-        // reinstall and the next uninstall both tolerate leftover dirs.
+        // Keep the Removing entry visible until every cleanup attempt finishes.
+        self.remove_package_state_entry(package_id).await;
         if !cleanup_errors.is_empty() {
             tracing::error!(
                 "Uninstall {} removed but left cleanup residue: {:?}",
@@ -751,32 +751,19 @@ impl RpcHandler {
         }))
     }
 
-    /// Remove a package's entry (and any alias keys) from persisted state so it
-    /// disappears from My Apps immediately, without waiting for the scanner's
-    /// absence threshold (3 scans × 60s). Called as soon as an uninstall has
-    /// removed the app's containers — before the slower volume/data teardown —
-    /// so a residue failure can never leave a ghost entry behind.
+    /// Remove just this app and its aliases without replacing concurrent updates.
     async fn remove_package_state_entry(&self, package_id: &str) {
-        let (mut data, _rev) = self.state_manager.get_snapshot().await;
-        let before = data.package_data.len();
-        data.package_data.remove(package_id);
-        // Also remove any alias keys (e.g. "bitcoin-knots" vs "bitcoin").
-        let aliases: Vec<String> = data
-            .package_data
-            .keys()
-            .filter(|k| {
-                super::config::all_container_names(package_id)
-                    .iter()
-                    .any(|c| c.strip_prefix("archy-").unwrap_or(c) == k.as_str())
+        let names = super::config::all_container_names(package_id);
+        self.state_manager
+            .mutate_data(|data| {
+                data.package_data.retain(|key, _| {
+                    key != package_id
+                        && !names
+                            .iter()
+                            .any(|name| name.strip_prefix("archy-").unwrap_or(name) == key.as_str())
+                });
             })
-            .cloned()
-            .collect();
-        for alias in &aliases {
-            data.package_data.remove(alias);
-        }
-        if data.package_data.len() < before {
-            self.state_manager.update_data(data).await;
-        }
+            .await;
     }
 
     /// Start a bundled app (create container from pre-loaded image if needed).
