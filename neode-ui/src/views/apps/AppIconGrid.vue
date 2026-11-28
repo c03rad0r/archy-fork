@@ -135,7 +135,9 @@ function getIcon(id: string, pkg: PackageDataEntry): string {
 function progressLabel(id: string, pkg: PackageDataEntry): string {
   const install = serverStore.installingApps.get(id)
   if (install) {
-    return `${install.message || 'Installing...'} ${Math.round(install.progress || 0)}%`
+    return install.progress == null
+      ? (install.message || 'Installing...')
+      : `${install.message || 'Installing...'} ${Math.round(install.progress)}%`
   }
   if (serverStore.uninstallingApps.has(id)) {
     return pkg['uninstall-stage'] || ((pkg as unknown as Record<string, unknown>).uninstall_stage as string | undefined) || 'Removing...'

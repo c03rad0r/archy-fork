@@ -128,10 +128,10 @@
           :app="app"
           :index="index"
           :stagger="showStagger"
-          :installed="isInstalled(app.id)"
+          :installed="isInstalled(app.id) && !installPending(app.id)"
           :installing="installPending(app.id)"
           :install-progress="installingApps.get(app.id)"
-          :install-error="installErrors.get(app.id)"
+          :install-error="installingApps.get(app.id)?.status === 'error' ? installingApps.get(app.id)?.message : installErrors.get(app.id)"
           :installed-state="getInstalledState(app.id)"
           :starting-up="isStartingUp(app.id)"
           :containers-scanned="containersScanned"
@@ -409,8 +409,8 @@ const filteredApps = computed(() => {
     )
   }
 
-  // Hide installed, installing, and web-only apps (no dockerImage = not installable)
-  apps = apps.filter(app => !isInstalled(app.id) && !installPending(app.id) && app.dockerImage)
+  // Keep the card visible while the backend creates its temporary package entry.
+  apps = apps.filter(app => app.dockerImage && (!isInstalled(app.id) || installPending(app.id)))
 
   return apps
 })
@@ -517,7 +517,7 @@ function queueInstall(app: MarketplaceApp) {
     id: app.id,
     title: app.title ?? app.id,
     status: 'downloading',
-    progress: 2,
+    progress: null,
     message: 'Queued…',
     attempt: 0,
   })
@@ -531,7 +531,7 @@ function failInstall(app: MarketplaceApp, err: unknown) {
     id: app.id,
     title: app.title ?? app.id,
     status: 'error',
-    progress: 0,
+    progress: null,
     message,
     attempt: 0,
   })

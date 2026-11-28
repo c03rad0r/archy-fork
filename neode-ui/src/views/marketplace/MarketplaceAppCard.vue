@@ -140,7 +140,7 @@
           <span class="truncate">{{ installProgressMessage }}</span>
         </div>
         <div
-          v-if="(installProgress?.progress ?? 0) > 0"
+          v-if="installProgress?.progress != null"
           class="w-full h-1 bg-white/10 rounded-full overflow-hidden"
         >
           <div

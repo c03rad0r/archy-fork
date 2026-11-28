@@ -116,10 +116,10 @@
             <button
               v-else-if="featuredBannerApp && !isInstalled(featuredBannerApp.id) && featuredBannerApp.dockerImage"
               @click.stop="handleInstall(featuredBannerApp)"
-              :disabled="installingApps.has(featuredBannerApp.id)"
+              :disabled="serverStore.isInstalling(featuredBannerApp.id)"
               class="glass-button rounded-lg px-6 py-2.5 text-sm font-medium disabled:opacity-50"
             >
-              <span v-if="installingApps.has(featuredBannerApp.id)">Installing...</span>
+              <span v-if="serverStore.isInstalling(featuredBannerApp.id)">Installing...</span>
               <span v-else>Install</span>
             </button>
             <span class="text-white/40 text-sm">{{ featuredBannerApp?.title }} {{ $ver(featuredBannerApp?.version) }}</span>
@@ -200,10 +200,10 @@
             <button
               v-else-if="featuredBannerApp && !isInstalled(featuredBannerApp.id) && featuredBannerApp.dockerImage"
               @click.stop="handleInstall(featuredBannerApp)"
-              :disabled="installingApps.has(featuredBannerApp.id)"
+              :disabled="serverStore.isInstalling(featuredBannerApp.id)"
               class="glass-button rounded-lg px-6 py-2.5 text-sm font-medium disabled:opacity-50"
             >
-              <span v-if="installingApps.has(featuredBannerApp.id)">Installing...</span>
+              <span v-if="serverStore.isInstalling(featuredBannerApp.id)">Installing...</span>
               <span v-else>Install</span>
             </button>
             <span class="text-white/40 text-sm">{{ featuredBannerApp?.title }} {{ $ver(featuredBannerApp?.version) }}</span>
@@ -244,9 +244,9 @@
             <button
               v-else-if="!isInstalled(promotion.app.id) && promotion.app.dockerImage"
               @click.stop="handleInstall(promotion.app)"
-              :disabled="installingApps.has(promotion.app.id)"
+              :disabled="serverStore.isInstalling(promotion.app.id)"
               class="glass-button rounded-lg px-6 py-2.5 text-sm font-medium disabled:opacity-50"
-            >{{ installingApps.has(promotion.app.id) ? 'Installing…' : (promotion.installLabel || 'Install') }}</button>
+            >{{ serverStore.isInstalling(promotion.app.id) ? 'Installing…' : (promotion.installLabel || 'Install') }}</button>
             <button
               @click.stop="viewAppDetails(promotion.app)"
               class="rounded-lg px-4 py-2.5 text-sm font-medium text-white/70 hover:text-white"
@@ -613,6 +613,7 @@ const featuredApps = computed<FeaturedApp[]>(() => {
 
 
 function isInstalled(appId: string): boolean {
+  if (serverStore.isInstalling(appId)) return false
   if (appId in installedPackages.value) return true
   const aliases = INSTALLED_ALIASES[appId]
   return aliases ? aliases.some((a) => a in installedPackages.value) : false
@@ -654,7 +655,7 @@ async function handleInstall(app: MarketplaceApp) {
     toast.error(blocked)
     return
   }
-  if (installingApps.has(app.id) || isInstalled(app.id)) return
+  if (serverStore.isInstalling(app.id) || isInstalled(app.id)) return
   if (['bitcoin-core', 'bitcoin-knots'].includes(app.id)) {
     installModalApp.value = app
     showInstallModal.value = true
@@ -743,7 +744,7 @@ function queueInstall(app: MarketplaceApp) {
     id: app.id,
     title: app.title ?? app.id,
     status: 'downloading',
-    progress: 2,
+    progress: null,
     message: 'Queued…',
     attempt: 0,
   })
@@ -755,7 +756,7 @@ function failInstall(app: MarketplaceApp, err: unknown) {
     id: app.id,
     title: app.title ?? app.id,
     status: 'error',
-    progress: 0,
+    progress: null,
     message,
     attempt: 0,
   })
@@ -763,7 +764,7 @@ function failInstall(app: MarketplaceApp, err: unknown) {
 }
 
 async function installApp(app: MarketplaceApp, versionOverride?: string, prune?: boolean) {
-  if (installingApps.has(app.id) || isInstalled(app.id)) return
+  if (serverStore.isInstalling(app.id) || isInstalled(app.id)) return
   queueInstall(app)
   installToast(app)
   try {
@@ -776,7 +777,7 @@ async function installApp(app: MarketplaceApp, versionOverride?: string, prune?:
 }
 
 async function installCommunityApp(app: MarketplaceApp, versionOverride?: string, prune?: boolean) {
-  if (installingApps.has(app.id) || isInstalled(app.id) || !app.dockerImage) return
+  if (serverStore.isInstalling(app.id) || isInstalled(app.id) || !app.dockerImage) return
   queueInstall(app)
   installToast(app)
   try {

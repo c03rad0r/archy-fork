@@ -81,21 +81,22 @@
 
     <!-- Quick Actions — icon buttons in uniform dark containers -->
     <!-- Installing progress — replaces action buttons -->
-    <div v-if="isInstalling || pkg.state === 'installing'" class="mt-auto pt-4">
+    <div v-if="isInstalling || pkg.state === 'installing' || installProgress?.status === 'error'" class="mt-auto pt-4">
       <div class="flex items-center justify-between mb-1.5">
-        <span class="text-xs text-white/70 flex items-center gap-1.5">
-          <svg class="animate-spin h-3 w-3" fill="none" viewBox="0 0 24 24">
+        <span class="text-xs flex items-center gap-1.5 min-w-0" :class="installProgress?.status === 'error' ? 'text-red-200' : 'text-white/70'">
+          <svg v-if="installProgress?.status !== 'error'" class="animate-spin h-3 w-3 shrink-0" fill="none" viewBox="0 0 24 24">
             <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
             <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
           </svg>
-          {{ installProgress?.message || 'Installing...' }}
+          <span class="truncate">{{ installProgress?.message || 'Installing...' }}</span>
         </span>
-        <span class="text-xs text-white/50">{{ Math.round(installProgress?.progress || 0) }}%</span>
+        <span v-if="installProgress?.progress !== null && installProgress?.progress !== undefined" class="text-xs text-white/50">{{ Math.round(installProgress.progress) }}%</span>
       </div>
-      <div class="w-full h-1.5 bg-white/10 rounded-full overflow-hidden">
+      <div v-if="installProgress?.status !== 'error'" class="w-full h-1.5 bg-white/10 rounded-full overflow-hidden">
         <div
           class="install-progress-fill h-full bg-white/60 rounded-full transition-all duration-500"
-          :style="{ width: `${Math.max(installProgress?.progress || 2, 2)}%` }"
+          :class="{ 'install-progress-indeterminate': installProgress?.progress == null }"
+          :style="installProgress?.progress == null ? {} : { width: `${installProgress.progress}%` }"
         ></div>
       </div>
     </div>
@@ -253,7 +254,7 @@ const props = defineProps<{
   showStagger: boolean
   isLoading: boolean
   isInstalling?: boolean
-  installProgress?: { status: string; progress: number; message: string }
+  installProgress?: { status: string; progress: number | null; message: string }
   isUninstalling: boolean
 }>()
 
@@ -354,6 +355,10 @@ const uiLoading = computed(() => blockedReason.value.startsWith('Web UI not read
   );
   background-size: 200% 100%;
   animation: install-shimmer 1.8s ease-in-out infinite;
+}
+
+.install-progress-indeterminate {
+  width: 35%;
 }
 
 @keyframes install-shimmer {

@@ -39,6 +39,9 @@
             </div>
             <p class="text-white/50 text-sm mb-3">{{ app.author }} &middot; {{ $ver(app.version) }}</p>
             <p class="text-white/80 text-sm leading-relaxed">{{ app.featuredDescription }}</p>
+            <p v-if="installingApps.get(app.id)?.status === 'error'" role="alert" class="mt-2 text-xs text-red-200">
+              {{ installingApps.get(app.id)?.message }}
+            </p>
           </div>
         </div>
         <div class="flex items-center justify-between mt-4 pt-4 border-t border-white/8">
@@ -83,10 +86,10 @@
             v-else-if="!isInstalled(app.id) && app.dockerImage"
             data-controller-install-btn
             @click.stop="$emit('install', app)"
-            :disabled="installingApps.has(app.id)"
+            :disabled="isInstalling(app.id)"
             class="glass-button glass-button-sm rounded-lg text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            <span v-if="installingApps.has(app.id)" class="flex items-center gap-2">
+            <span v-if="isInstalling(app.id)" class="flex items-center gap-2">
               <svg class="animate-spin h-4 w-4" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
                 <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
                 <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
@@ -106,15 +109,20 @@ import type { FeaturedApp, MarketplaceApp } from './types'
 import { handleImageError } from '@/views/apps/appsConfig'
 import { IS_DEMO, isDemoApp } from '@/composables/useDemoIntro'
 
-defineProps<{
+const props = defineProps<{
   featuredApps: FeaturedApp[]
   showStagger: boolean
   containersScanned: boolean
-  installingApps: Map<string, { message: string }>
+  installingApps: Map<string, { message: string; status?: string }>
   isInstalled: (id: string) => boolean
   isStartingUp: (id: string) => boolean
   getAppTier: (id: string) => string
 }>()
+
+function isInstalling(id: string): boolean {
+  const progress = props.installingApps.get(id)
+  return !!progress && progress.status !== 'error'
+}
 
 defineEmits<{
   'view-details': [app: MarketplaceApp]

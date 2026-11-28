@@ -52,7 +52,8 @@ export interface InstallProgress {
   id: string
   title: string
   status: 'downloading' | 'installing' | 'starting' | 'complete' | 'error'
-  progress: number
+  /** Null while the backend cannot report actual byte progress. */
+  progress: number | null
   message: string
   attempt: number
 }

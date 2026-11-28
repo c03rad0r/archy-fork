@@ -702,7 +702,7 @@ async function submitSideload() {
       id,
       title,
       status: 'downloading',
-      progress: 2,
+      progress: null,
       message: 'Sideload queued...',
       attempt: 0,
     })
@@ -724,7 +724,7 @@ async function submitSideload() {
       id,
       title,
       status: 'error',
-      progress: 0,
+      progress: null,
       message: sideloadError.value,
       attempt: 0,
     })

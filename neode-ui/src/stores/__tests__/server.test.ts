@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, disposePinia, getActivePinia, setActivePinia } from 'pinia'
 import { reactive, nextTick } from 'vue'
 
-const fake = reactive<{ packages: Record<string, unknown> }>({ packages: {} })
+const fake = reactive<{ packages: Record<string, any>; data: { notifications: any[] } | null }>({ packages: {}, data: null })
 vi.mock('../sync', () => ({ useSyncStore: () => fake }))
 vi.mock('../../api/rpc-client', () => ({ rpcClient: {} }))
 const discovery = vi.hoisted(() => vi.fn(async () => {}))
@@ -20,6 +20,7 @@ describe('installation state after hard refresh', () => {
     discovery.mockClear()
     setActivePinia(createPinia())
     fake.packages = {}
+    fake.data = null
   })
 
   it('restores an in-flight install from an already-loaded server snapshot', () => {
@@ -27,8 +28,9 @@ describe('installation state after hard refresh', () => {
     const store = useServerStore()
     expect(store.isInstalling('archipelago-source')).toBe(true)
     expect(store.installingApps.get('archipelago-source')).toMatchObject({
-      progress: 20,
-      message: 'Downloading, building and starting app…',
+      progress: null,
+      status: 'installing',
+      message: 'Preparing app…',
     })
   })
 
@@ -39,10 +41,33 @@ describe('installation state after hard refresh', () => {
     expect(store.isInstalling('nginx-proxy-manager')).toBe(true)
     fake.packages = { 'nginx-proxy-manager': installing() }
     await nextTick()
-    expect(store.installingApps.get('nginx-proxy-manager')?.progress).toBe(20)
+    expect(store.installingApps.get('nginx-proxy-manager')?.progress).toBeNull()
     fake.packages = { 'nginx-proxy-manager': { state: 'running' } }
     await nextTick()
     expect(store.isInstalling('nginx-proxy-manager')).toBe(false)
+  })
+
+  it('surfaces an asynchronous backend install failure and permits retry', async () => {
+    const store = useServerStore()
+    store.setInstallProgress('searxng', { id: 'searxng', title: 'SearXNG', message: 'Queued…' })
+    fake.data = { notifications: [{
+      id: 'install-failed-searxng',
+      level: 'error',
+      title: 'Could not install searxng',
+      message: 'The node runtime cannot enforce AppArmor.',
+      timestamp: new Date().toISOString(),
+      app_id: 'searxng',
+    }] }
+    await nextTick()
+    expect(store.installingApps.get('searxng')).toMatchObject({
+      status: 'error',
+      message: 'The node runtime cannot enforce AppArmor.',
+    })
+    expect(store.isInstalling('searxng')).toBe(false)
+    fake.packages = { filebrowser: { state: 'running' } }
+    await nextTick()
+    expect(store.installingApps.get('searxng')?.status).toBe('error')
+    store.clearInstallProgress('searxng')
   })
 })
 

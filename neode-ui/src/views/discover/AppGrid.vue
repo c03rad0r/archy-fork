@@ -26,7 +26,7 @@
         v-for="(app, index) in filteredApps"
         :key="app.id"
         data-controller-container
-        :data-controller-install="!(isInstalled(app.id) || installingApps.has(app.id)) && (app.source === 'local' || !!app.dockerImage) ? '1' : undefined"
+        :data-controller-install="!(isInstalled(app.id) || isInstalling(app.id)) && (app.source === 'local' || !!app.dockerImage) ? '1' : undefined"
         tabindex="0"
         role="link"
         class="glass-card p-5 transition-all hover:-translate-y-1 cursor-pointer flex flex-col"
@@ -79,6 +79,9 @@
         <p class="text-white/70 text-sm mb-4 line-clamp-3 flex-1">
           {{ typeof app.description === 'object' ? app.description.short : (app.description || 'No description available') }}
         </p>
+        <p v-if="installingApps.get(app.id)?.status === 'error'" role="alert" class="mb-3 text-xs text-red-200">
+          {{ installingApps.get(app.id)?.message }}
+        </p>
 
         <div class="flex gap-2 mt-auto">
           <!-- Installed & starting up -->
@@ -127,10 +130,10 @@
             v-else-if="!isInstalled(app.id) && (app.source === 'local' || app.dockerImage)"
             data-controller-install-btn
             @click.stop="$emit('install', app)"
-            :disabled="installingApps.has(app.id)"
+            :disabled="isInstalling(app.id)"
             class="flex-1 px-4 py-2 glass-button glass-button-sm rounded-lg text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            <span v-if="installingApps.has(app.id)" class="flex items-center justify-center gap-2">
+            <span v-if="isInstalling(app.id)" class="flex items-center justify-center gap-2">
               <svg class="animate-spin h-4 w-4" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
                 <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
                 <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
@@ -166,12 +169,12 @@ import type { MarketplaceApp } from './types'
 import { handleImageError } from '@/views/apps/appsConfig'
 import { IS_DEMO, isDemoApp } from '@/composables/useDemoIntro'
 
-defineProps<{
+const props = defineProps<{
   filteredApps: MarketplaceApp[]
   showStagger: boolean
   staggerOffset: number
   containersScanned: boolean
-  installingApps: Map<string, { message: string }>
+  installingApps: Map<string, { message: string; status?: string }>
   isInstalled: (id: string) => boolean
   isStartingUp: (id: string) => boolean
   getInstalledState: (id: string) => string | null
@@ -182,6 +185,11 @@ defineProps<{
   isNostrCategory: boolean
   searchQuery: string
 }>()
+
+function isInstalling(id: string): boolean {
+  const progress = props.installingApps.get(id)
+  return !!progress && progress.status !== 'error'
+}
 
 defineEmits<{
   'view-details': [app: MarketplaceApp]
