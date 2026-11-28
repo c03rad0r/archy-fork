@@ -1606,7 +1606,7 @@ impl RpcHandler {
         // server starts. Never attempt a default-password change after launch.
 
         // Auto-configure Tor hidden service for protocol services (LND, ElectrumX, Bitcoin)
-        {
+        'tor_hook: {
             use crate::api::rpc::tor::{
                 is_protocol_service, known_service_port, load_services_config, regenerate_torrc,
                 restart_tor, save_services_config, sync_single_hostname, wait_for_hostname,
@@ -1616,13 +1616,21 @@ impl RpcHandler {
             let tor_port = known_service_port(package_id);
             if tor_port > 0 {
                 let config_dir = self.config.data_dir.join("tor-config");
-                let mut config = load_services_config(&config_dir).await;
+                let _edit = crate::api::rpc::tor::SERVICE_EDIT.lock().await;
+                let mut config = match load_services_config(&config_dir).await {
+                    Ok(config) => config,
+                    Err(error) => {
+                        tracing::warn!(%error, "Skipping automatic Tor route");
+                        break 'tor_hook;
+                    }
+                };
                 let already_exists = config.services.iter().any(|s| s.name == package_id);
 
                 if !already_exists {
                     let is_proto = is_protocol_service(package_id);
                     config.services.push(TorServiceEntry {
                         name: package_id.to_string(),
+                        installer_owned: Some(true),
                         local_port: tor_port,
                         remote_port: None,
                         unauthenticated: is_proto,

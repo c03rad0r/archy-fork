@@ -42,7 +42,7 @@ pub(crate) mod transport;
 const LIMIT: u64 = 65536;
 pub(crate) const BUDGET: Duration = Duration::from_secs(60);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) enum Operation {
     /// Repair only the historical generated, unbindable secondary SOCKS listener.
@@ -50,6 +50,9 @@ pub(crate) enum Operation {
     Heal,
     /// Validate and reload the existing configuration, only if already active.
     Reload,
+    RetireAppRoute {
+        name: String,
+    },
     Export,
 }
 
@@ -332,10 +335,10 @@ impl Executor {
         );
         let original = read(&live, LIMIT)?;
         let text = std::str::from_utf8(&original)?;
-        let proposed = if matches!(operation, Operation::Heal) {
-            repair(text, daemon)?
-        } else {
-            text.to_owned()
+        let proposed = match &operation {
+            Operation::Heal => repair(text, daemon)?,
+            Operation::RetireAppRoute { name } => super::without_installer_route(text, name)?,
+            _ => text.to_owned(),
         };
         let changed = proposed.as_bytes() != original;
         let active = daemon.active(deadline)?;
@@ -343,9 +346,9 @@ impl Executor {
         // start. A stopped/uninstalled daemon is never activated by this repair.
         let change = changed;
         let reload = active && (change || matches!(operation, Operation::Reload));
-        let hostnames = self.hostnames(text)?; // validate all exports before mutation
-                                               // Verify before changing the live file. The anonymous candidate cannot
-                                               // replace or truncate a preexisting staging pathname.
+        let hostnames = self.hostnames(&proposed)?; // validate all exports before mutation
+                                                    // Verify before changing the live file. The anonymous candidate cannot
+                                                    // replace or truncate a preexisting staging pathname.
         let candidate_fd = unsafe {
             libc::memfd_create(
                 c"tor-config-candidate".as_ptr(),

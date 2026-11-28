@@ -102,6 +102,112 @@ restart_tor_daemon() {
 }
 
 case "$ACTION_TYPE" in
+  retire-app-route)
+    if /usr/bin/python3 -I - "$ACTION" <<'PY'
+import hashlib
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+
+request = json.loads(sys.argv[1])
+name = request["name"]
+if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", name) or name == "archipelago":
+    raise ValueError("invalid app route")
+directory = Path("/etc/tor")
+path = directory / "torrc"
+if directory.lstat().st_uid != 0 or directory.is_symlink() or directory.stat().st_mode & 0o022:
+    raise ValueError("unsafe Tor configuration directory")
+
+def read_live():
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as f:
+        st = os.fstat(f.fileno())
+        if (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_mode & 0o7022
+                or st.st_uid not in (0, pwd.getpwnam("debian-tor").pw_uid)):
+            raise ValueError("unsafe live Tor configuration")
+        raw = f.read(65537)
+        if len(raw) > 65536: raise ValueError("Tor configuration exceeds size limit")
+        return raw, st
+
+original, meta = read_live()
+def digest(raw): return hashlib.sha256(raw).hexdigest()
+if digest(original) != request["original_sha256"]:
+    raise ValueError("live Tor routes have changed")
+lines = original.decode("utf-8").splitlines(keepends=True)
+marker = "# Archipelago app route " + name
+marks = [i for i,s in enumerate(lines) if s.startswith(marker+" ")]
+service_dir = re.compile(r"HiddenServiceDir\s+\S+/hidden_service_" + re.escape(name) + r"/?", re.I)
+dirs = [i for i,s in enumerate(lines) if service_dir.fullmatch(s.strip())]
+if not marks and not dirs:
+    updated = original
+else:
+    if len(marks) != 1 or dirs != [marks[0]+1]: raise ValueError("ambiguous or unmarked Tor route")
+    start = marks[0]
+    end = start+2
+    while end<len(lines) and lines[end].strip():
+        row = re.fullmatch(r"HiddenServicePort ([0-9]+) 127\.0\.0\.[12]:([0-9]+)", lines[end].strip())
+        if not row or not all(0<int(p)<=65535 for p in row.groups()):
+            raise ValueError("custom directive in app route")
+        end+=1
+    if end==start+2: raise ValueError("missing Tor route ports")
+    fingerprint = digest("".join(lines[start+1:end]).rstrip("\n").encode())
+    if lines[start].rstrip() != marker + " " + fingerprint:
+        raise ValueError("installer-marked Tor route has been edited")
+    for line in lines[end:]:
+        words=line.strip().split()
+        key=words[0].lower() if words else ""
+        if key=="hiddenservicedir": break
+        if key.startswith("hiddenservice"): raise ValueError("extended Tor service")
+    if end<len(lines): end+=1
+    updated="".join(lines[:start]+lines[end:]).encode()
+if digest(updated) != request["updated_sha256"]: raise ValueError("Tor retirement candidate differs")
+
+def replace(expected, raw):
+    fd, candidate = tempfile.mkstemp(dir=directory, prefix=".managed-route-")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            os.fchown(f.fileno(),meta.st_uid,meta.st_gid)
+            os.fchmod(f.fileno(),stat.S_IMODE(meta.st_mode))
+            f.write(raw)
+            f.flush()
+            os.fsync(f.fileno())
+        subprocess.run(["/usr/sbin/tor","--verify-config","-f",candidate], check=True, timeout=20)
+        if read_live()[0] != expected: raise ValueError("Tor configuration changed during retirement")
+        os.replace(candidate,path)
+        parent=os.open(directory,os.O_DIRECTORY|os.O_RDONLY)
+        try: os.fsync(parent)
+        finally: os.close(parent)
+    finally:
+        Path(candidate).unlink(missing_ok=True)
+
+unit = "tor@default.service"
+if subprocess.run(["systemctl","show","-p","LoadState","--value",unit],capture_output=True,text=True,check=True).stdout.strip()=="not-found":
+    unit = "tor.service"
+active = subprocess.run(["systemctl","is-active","--quiet",unit]).returncode==0
+if original != updated: replace(original,updated)
+if active:
+    try:
+        subprocess.run(["systemctl","reload",unit],check=True,timeout=25)
+        subprocess.run(["systemctl","is-active","--quiet",unit],check=True,timeout=5)
+    except Exception:
+        if original != updated:
+            replace(updated,original)
+            subprocess.run(["systemctl","reload",unit],check=True,timeout=25)
+        raise
+PY
+    then
+      write_result '{"ok":true}'
+    else
+      write_result '{"ok":false,"error":"Could not retire the managed Tor route; inspect tor-helper journal"}'
+      exit 1
+    fi
+    ;;
+
   write-torrc-and-restart)
     if [ ! -f "$TORRC_STAGED" ]; then
       log "ERROR: No staged torrc at $TORRC_STAGED"

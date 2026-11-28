@@ -710,6 +710,12 @@ impl RpcHandler {
             }
         }
 
+        if let Err(err) =
+            crate::api::rpc::tor::retire_app_route(&self.config.data_dir, package_id).await
+        {
+            cleanup_errors.push(format!("Could not retire app Tor route: {err:#}"));
+        }
+
         // Keep the Removing entry visible until every cleanup attempt finishes.
         self.state_manager
             .mutate_data(|data| finish_uninstall_state(data, package_id, &cleanup_errors))

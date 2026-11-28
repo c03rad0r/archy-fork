@@ -429,3 +429,35 @@ fn tor_owner_actual_disposable_tor_verify_reload_and_export() {
     // Retain public evidence, not private key bytes, in test output.
     println!("actual Tor verify/reload/export passed; original key inode preserved");
 }
+
+#[test]
+fn tor_owner_retires_only_the_installer_stanza_and_keeps_its_key() {
+    let stanza = "HiddenServiceDir /var/lib/tor/hidden_service_vaultwarden\nHiddenServicePort 80 127.0.0.2:8082";
+    let original = format!(
+        "SocksPort 9050\n{}\n{stanza}\n",
+        super::super::route_marker("vaultwarden", stanza)
+    );
+    let fixture = Fixture::new(&original);
+    let keys = fixture.temp.path().join("keys/hidden_service_vaultwarden");
+    std::fs::create_dir(&keys).unwrap();
+    std::fs::write(keys.join("hs_ed25519_secret_key"), b"fixture").unwrap();
+    let mut daemon = Probe {
+        active: true,
+        ..Default::default()
+    };
+    let operation = Operation::RetireAppRoute {
+        name: "vaultwarden".into(),
+    };
+    let result = fixture
+        .executor
+        .execute(1, operation.clone(), &mut daemon)
+        .unwrap();
+    assert!(result.changed && result.reloaded);
+    assert_eq!(fixture.bytes("config/torrc"), b"SocksPort 9050\n");
+    assert_eq!(
+        fixture.bytes("keys/hidden_service_vaultwarden/hs_ed25519_secret_key"),
+        b"fixture"
+    );
+    fixture.executor.execute(1, operation, &mut daemon).unwrap();
+    assert_eq!(daemon.reloads, 1);
+}
