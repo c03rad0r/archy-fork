@@ -38,7 +38,8 @@ p.write_text(json.dumps(value,indent=2))
 (Path(__file__).parent/'signer-called.json').write_text(json.dumps(sys.argv[1:]))
 ''')
         signer.chmod(0o700)
-        shutil.copyfile(SCRIPTS / 'release_payload.py', self.scripts / 'release_payload.py')
+        for module in ('release_payload.py', 'image_verifier_inputs.py'):
+            shutil.copyfile(SCRIPTS / module, self.scripts / module)
         (self.scripts / 'check-catalog-registry-trust.py').write_text('''import argparse,json
 from pathlib import Path
 p=argparse.ArgumentParser();p.add_argument('--repo');p.add_argument('--catalog');a=p.parse_args()
@@ -68,12 +69,20 @@ if (root/'reject-platform').exists():sys.exit(17)
                               cwd=self.outside, input='', text=True, capture_output=True, timeout=10)
 
     def test_x86_default_uses_invoked_checkout_and_appointed_signer(self):
-        catalog = self.write_catalog('releases/app-catalog.json')
+        catalog = self.write_catalog('releases/runtime-migration-v1/app-catalog.json')
         result = self.invoke()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads((self.root/'signer-called.json').read_text()), ['ceremony','sign',str(catalog)])
         self.assertEqual(json.loads((self.root/'registry-called.json').read_text())['repo'], str(self.root))
         self.assertFalse((self.root/'platform-called.json').exists())
+
+    def test_migration_signer_rejects_legacy_destination(self):
+        old = self.write_catalog('releases/app-catalog.json')
+        content = old.read_bytes()
+        result = self.invoke('--catalog', str(old))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(old.read_bytes(), content)
+        self.assertFalse((self.root / 'signer-called.json').exists())
 
     def test_explicit_arm_catalog_uses_same_checkout_helpers(self):
         catalog = self.write_catalog('private candidate/app-catalog-arm64.json', arm=True)

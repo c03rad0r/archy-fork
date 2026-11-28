@@ -34,7 +34,8 @@ use tracing::{debug, info, warn};
 
 /// Filename for both the published catalog and the on-node cache.
 #[cfg(not(target_arch = "aarch64"))]
-pub const APP_CATALOG_FILE: &str = "app-catalog.json";
+// Keep a downgraded daemon from reading a migration-capable catalog from disk.
+pub const APP_CATALOG_FILE: &str = "app-catalog-runtime-migration-v1.json";
 #[cfg(target_arch = "aarch64")]
 pub const APP_CATALOG_FILE: &str = "app-catalog-arm64.json";
 
@@ -625,7 +626,7 @@ fn catalog_urls_for_architecture(
     target: &str,
 ) -> Vec<String> {
     let (manifest, catalog) = match target {
-        "x86_64" => ("manifest.json", "app-catalog.json"),
+        "x86_64" => ("manifest.json", "runtime-migration-v1/app-catalog.json"),
         "aarch64" => ("manifest-arm64.json", "app-catalog-arm64.json"),
         _ => return Vec::new(),
     };
@@ -1214,7 +1215,7 @@ mod tests {
         assert_eq!(
             urls,
             vec![
-                "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/releases/app-catalog.json"
+                "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/releases/runtime-migration-v1/app-catalog.json"
                     .to_string()
             ]
         );

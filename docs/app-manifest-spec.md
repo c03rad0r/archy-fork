@@ -326,7 +326,7 @@ exception that do use Quadlet today.
 
 Manifests ship two ways:
 
-1. **Signed catalog** (primary): `releases/app-catalog.json` embeds the full
+1. **Signed catalog** (primary): `releases/runtime-migration-v1/app-catalog.json` on x86 embeds the full
    manifest per app and carries an Ed25519 detached signature verified against
    the pinned release-root anchor. Nodes overlay catalog manifests over disk
    files — **catalog wins** for image-only apps; `apps/<id>/manifest.yml` on
@@ -383,7 +383,11 @@ Catalog generation preserves the previously published base manifest for older
 daemons and puts opted-in network changes in a signed `manifest_variants` entry
 requiring `runtime-migration-backup-v1`. New runtimes select only variants whose
 complete requirement list they support. Supply `BASE_CATALOG` when generating
-against a different reviewed pre-migration catalog. This keeps catalog refresh
+against a different reviewed pre-migration catalog. Older x86 daemons continue to
+fetch `releases/app-catalog.json` and keep their v1 Uptime Kuma offer. Daemons
+that can back up a stopped database before upgrading fetch the migration-capable
+catalog and cache it under a separate filename so an OTA rollback preserves the
+old reader’s view. This keeps catalog refresh
 from applying a migration before the matching OTA code is installed.
 
 ### Existing shared-service prerequisites

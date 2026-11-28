@@ -159,7 +159,7 @@ def check(public: dict, signed: dict, apps_dir: Path, architecture: str = "x86_6
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--public", type=Path, default=Path("neode-ui/public/catalog.json"))
-    parser.add_argument("--signed", type=Path, default=Path("releases/app-catalog.json"))
+    parser.add_argument("--signed", type=Path, default=Path("releases/runtime-migration-v1/app-catalog.json"))
     parser.add_argument("--apps-dir", type=Path, default=Path("apps"))
     parser.add_argument("--architecture", choices=("x86_64", "aarch64"), default="x86_64")
     args = parser.parse_args()

@@ -43,9 +43,39 @@ class CatalogCapabilities(unittest.TestCase):
             target.write_text(json.dumps(catalog))
             self.assertNotIn('container', drift.load_catalog(target)['qortal'])
 
+    def test_kuma_v2_is_limited_to_the_migration_capable_channel(self):
+        legacy = json.loads((ROOT / 'releases/app-catalog.json').read_text())['apps']['uptime-kuma']
+        capable = json.loads((ROOT / 'releases/runtime-migration-v1/app-catalog.json').read_text())['apps']['uptime-kuma']
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / 'catalog.json'
+            subprocess.run(['bash', ROOT / 'scripts/generate-app-catalog.sh', target], check=True, capture_output=True)
+            generated = json.loads(target.read_text())['apps']['uptime-kuma']
+        self.assertEqual(legacy['version'], '1')
+        self.assertEqual(legacy['image'], legacy['manifest']['app']['container']['image'])
+        self.assertEqual(generated['version'], '2.5.12')
+        self.assertEqual(generated['image'], capable['image'])
+        self.assertEqual(generated['image'], generated['manifest']['app']['container']['image'])
+        self.assertTrue(generated['manifest']['app']['backup_before_runtime_change'])
+
+    def test_repeated_generation_preserves_the_gated_only_manifest(self):
+        with tempfile.TemporaryDirectory() as directory:
+            first = Path(directory) / 'first.json'
+            second = Path(directory) / 'second.json'
+            generate = ['bash', str(ROOT / 'scripts/generate-app-catalog.sh')]
+            subprocess.run([*generate, first], check=True, capture_output=True)
+            env = {**os.environ, 'BASE_CATALOG': str(first)}
+            subprocess.run([*generate, second], env=env, check=True, capture_output=True)
+            original = json.loads(first.read_text())
+            self.assertEqual(original['apps']['qortal'], json.loads(second.read_text())['apps']['qortal'])
+            original['apps']['qortal']['manifest_variants'][0]['requires'].append('future-capability')
+            first.write_text(json.dumps(original))
+            refused = subprocess.run([*generate, second], env=env, capture_output=True, text=True)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn('pre-migration BASE_CATALOG manifest is required', refused.stderr)
+
     def test_existing_entry_without_legacy_manifest_is_still_refused(self):
         with tempfile.TemporaryDirectory() as directory:
-            baseline = json.loads((ROOT / 'releases/app-catalog.json').read_text())
+            baseline = json.loads((ROOT / 'releases/runtime-migration-v1/app-catalog.json').read_text())
             baseline['apps']['qortal'] = {'version': '6.1.8'}
             source = Path(directory) / 'baseline.json'
             source.write_text(json.dumps(baseline))
@@ -60,7 +90,7 @@ class CatalogCapabilities(unittest.TestCase):
             target = Path(directory) / 'catalog.json'
             subprocess.run(['bash', str(ROOT / 'scripts/generate-app-catalog.sh'), str(target)], check=True, capture_output=True)
             catalog = json.loads(target.read_text())
-            baseline = json.loads((ROOT / 'releases/app-catalog.json').read_text())
+            baseline = json.loads((ROOT / 'releases/runtime-migration-v1/app-catalog.json').read_text())
             entry = catalog['apps']['nginx-proxy-manager']
             generated_manifest = copy.deepcopy(entry['manifest'])
             screenshots = generated_manifest['app']['metadata'].pop('screenshots')
@@ -79,7 +109,9 @@ class CatalogCapabilities(unittest.TestCase):
                 self.assertEqual(filename, Path(filename).name)
                 self.assertTrue((ROOT / 'app-catalog/screenshots/nginx-proxy-manager' /
                                  filename).is_file())
-            self.assertEqual(generated_manifest, baseline['apps']['nginx-proxy-manager']['manifest'])
+            legacy = copy.deepcopy(baseline['apps']['nginx-proxy-manager']['manifest'])
+            legacy['app']['metadata'].pop('screenshots', None)
+            self.assertEqual(generated_manifest, legacy)
             self.assertEqual(set(entry['manifest_variants'][0]['requires']), {'runtime-migration-backup-v1', 'npm-legacy-host-gateway-v1'})
             selected = drift.load_catalog(target)['nginx-proxy-manager']
             self.assertEqual(selected['container']['network'], 'slirp4netns:allow_host_loopback=true,cidr=169.254.1.0/24')

@@ -150,7 +150,7 @@ image_for() {
     filebrowser) echo "source.archipelago-foundation.org/lfg2025/filebrowser:v2.27.0" ;;
     nginx-proxy-manager) echo "source.archipelago-foundation.org/lfg2025/nginx-proxy-manager:latest" ;;
     portainer) echo "source.archipelago-foundation.org/lfg2025/portainer:latest" ;;
-    uptime-kuma) echo "source.archipelago-foundation.org/lfg2025/uptime-kuma:1" ;;
+    uptime-kuma) echo "docker.io/louislam/uptime-kuma@sha256:8e4b6bef96417ec98a35dc103c99cc64fc229a01e584e56d95d9004d2003c02a" ;;
     tailscale) echo "source.archipelago-foundation.org/lfg2025/tailscale:stable" ;;
     electrumx) echo "source.archipelago-foundation.org/lfg2025/electrumx:v1.18.0" ;;
     fedimint) echo "source.archipelago-foundation.org/lfg2025/fedimintd:v0.10.0" ;;

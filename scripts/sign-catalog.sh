@@ -4,7 +4,7 @@
 #   Run:   bash scripts/sign-catalog.sh
 #   Then:  paste your 24-word release master mnemonic, press Enter, then Ctrl-D.
 #
-# It signs releases/app-catalog.json in place and checks the signature was made
+# It signs releases/runtime-migration-v1/app-catalog.json in place and checks the signature was made
 # by the expected release-root key. Your mnemonic is read from the terminal only
 # (never stored, never in shell history, never passed to Claude).
 set -euo pipefail
@@ -22,13 +22,17 @@ while (($#)); do
   esac
 done
 case "$ARCHITECTURE" in
-  x86_64) CATALOG=${CATALOG:-"$REPO/releases/app-catalog.json"} ;;
+  x86_64) CATALOG=${CATALOG:-"$REPO/releases/runtime-migration-v1/app-catalog.json"} ;;
   aarch64) CATALOG=${CATALOG:-"$REPO/releases/app-catalog-arm64.json"} ;;
   *) echo "Unsupported catalog architecture" >&2; exit 2 ;;
 esac
 [[ "$CATALOG" == /* ]] || CATALOG="$REPO/$CATALOG"
 EXPECTED_DID="did:key:z6Mkfu5LT8d4DjETtrkATvHh9Dvcbnr7zBCUwfau8Sw7DLWT"
 
+if [[ "$(realpath -m "$CATALOG")" == "$REPO/releases/app-catalog.json" ]]; then
+  echo "The legacy x86 catalog is reserved for pre-migration nodes" >&2
+  exit 1
+fi
 # Use ONLY the prebuilt signer. If it isn't ready, stop cleanly — never compile
 # here (compiling caused the earlier hangs). Claude builds it in the background.
 BIN="/tmp/archy-sign-bin/release/archipelago"

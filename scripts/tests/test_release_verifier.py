@@ -27,7 +27,8 @@ class PublicationTests(unittest.TestCase):
         (self.root / 'core/Cargo.lock').write_text('fixture lock')
         (self.root / 'releases').mkdir()
         self.catalog = dict(signed_by=p.RELEASE_ROOT, signature='fixture', apps={'example': {}})
-        (self.root / 'releases/app-catalog.json').write_text(json.dumps(self.catalog))
+        (self.root / 'releases/runtime-migration-v1').mkdir(exist_ok=True)
+        (self.root / 'releases/runtime-migration-v1/app-catalog.json').write_text(json.dumps(self.catalog))
         self.git('init')
         self.git('add', '.')
         self.git('commit', '-m', 'disposable fixture')
@@ -180,7 +181,7 @@ class PublicationTests(unittest.TestCase):
                 return REAL_RUN(argv, **kwargs)
             verifier, document = kwargs['pass_fds']
             self.assertEqual(Path(f'/proc/self/fd/{verifier}').read_bytes(), self.verifier)
-            self.assertIn(Path(f'/proc/self/fd/{document}').read_bytes(), (self.document.read_bytes(), (self.root / 'releases/app-catalog.json').read_bytes()))
+            self.assertIn(Path(f'/proc/self/fd/{document}').read_bytes(), (self.document.read_bytes(), (self.root / 'releases/runtime-migration-v1/app-catalog.json').read_bytes()))
             with self.assertRaises(OSError):
                 os.write(verifier, b'alteration')
             self.assertEqual(argv[1:3], ['ceremony', 'verify'])

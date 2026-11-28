@@ -230,7 +230,7 @@ def verify_release_catalog(root, verifier, architecture="x86_64"):
     """Do not ship an OTA/ISO alongside an unusable signed App Store feed."""
     if architecture not in TARGETS:
         raise ValueError('unsupported catalog architecture')
-    catalog = root / 'releases' / ('app-catalog-arm64.json' if architecture == 'aarch64' else 'app-catalog.json')
+    catalog = root / 'releases' / ('app-catalog-arm64.json' if architecture == 'aarch64' else 'runtime-migration-v1/app-catalog.json')
     raw = regular(catalog)
     value = strict_json(raw)
     if value.get('architecture', 'x86_64') != architecture:

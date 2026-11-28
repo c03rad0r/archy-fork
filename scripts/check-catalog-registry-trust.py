@@ -29,7 +29,7 @@ import sys
 from pathlib import Path
 from typing import Any, Iterator
 
-DEFAULT_CATALOG = "releases/app-catalog.json"
+DEFAULT_CATALOG = "releases/runtime-migration-v1/app-catalog.json"
 DEFAULT_FLOOR = "releases/registry-trust-floor.json"
 IMAGE_POLICY = "core/archipelago/src/container/image_policy.rs"
 
