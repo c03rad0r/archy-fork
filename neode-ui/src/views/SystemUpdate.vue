@@ -15,6 +15,12 @@
       {{ statusMessage }}
     </div>
 
+    <div v-if="applicationMessage" class="glass-card p-4 mb-6" data-testid="application-transaction" role="status">
+      <p>{{ applicationMessage }}</p>
+      <button v-if="applicationCommitted" class="glass-button mt-3 px-4 py-2 rounded-lg" @click="reloadNow">Reload updated dashboard</button>
+      <button v-if="applicationPending && !watchingApplication" class="glass-button mt-3 px-4 py-2 rounded-lg" @click="applicationUpdate.recheck">Check application status again</button>
+    </div>
+
     <!-- Current Version -->
     <div class="glass-card p-6 mb-6">
       <h2 class="text-lg font-semibold text-white mb-4">Current application</h2>
@@ -105,14 +111,14 @@
         </button>
         <!-- Manifest path: download then apply -->
         <button
-          v-if="updateMethod !== 'git' && !downloading && !applying && !downloaded"
+          v-if="updateMethod !== 'git' && !downloading && !applying && !downloaded && !applicationPending"
           @click="downloadUpdate"
           class="glass-button w-full rounded-lg px-6 py-2 text-sm font-medium sm:w-auto"
         >
           {{ t('systemUpdate.downloadUpdate') }}
         </button>
         <button
-          v-if="updateMethod !== 'git' && downloaded && !applying"
+          v-if="updateMethod !== 'git' && downloaded && !applying && !applicationPending"
           @click="requestApply"
           class="glass-button w-full rounded-lg px-6 py-2 text-sm font-medium bg-orange-500/20 border-orange-400/30 sm:w-auto"
         >
@@ -532,10 +538,12 @@ import { wsClient } from '@/api/websocket'
 import BitcoinFaceAscii from '@/views/discover/BitcoinFaceAscii.vue'
 import BackButton from '@/components/BackButton.vue'
 import OsUpdateStatus from '@/components/OsUpdateStatus.vue'
+import { useApplicationUpdate } from '@/utils/applicationUpdate'
 import type { HostOsInfo } from '@/utils/osUpdateStatus'
 import ToggleSwitch from '@/components/ToggleSwitch.vue'
 
 interface UpdateDetail {
+  release_identity?: string
   requires_os_update?: boolean
   version: string
   release_date: string
@@ -663,6 +671,8 @@ const terminalWorkspaceReason = computed(() => {
   return explanations[terminalWorkspace.value.state] ?? 'Workspace activation status is unavailable. Refresh status before drawing conclusions about the update.'
 })
 const terminalWorkspaceColor = computed(() => terminalWorkspace.value.state === 'NARROW_ACTIVATION_OBSERVED' ? 'bg-green-400' : terminalWorkspace.value.state === 'CONFLICT' || terminalWorkspace.value.state === 'READMISSION_REQUIRED' ? 'bg-red-400' : 'bg-amber-400')
+const applicationUpdate = useApplicationUpdate()
+const { message: applicationMessage, unresolved: applicationPending, watching: watchingApplication, committed: applicationCommitted } = applicationUpdate
 const statusMessage = ref('')
 const statusIsError = ref(false)
 const downloadPercent = ref(0)
@@ -930,7 +940,7 @@ function startInstallOverlay(targetVersion: string) {
     }
   }, 1000)
   // Start polling /health after a short delay — the backend restarts 2s
-  // after replying to update.apply, so an immediate poll would see the
+  // after replying to update.git-apply, so an immediate poll would see the
   // old backend and conclude nothing happened.
   installReadyTimer = setTimeout(() => {
     installStage.value = 'restarting'
@@ -977,6 +987,7 @@ function reloadNow() { window.location.reload() }
 // Cleanup if the component is torn down mid-install (unlikely but safe).
 import { onBeforeUnmount } from 'vue'
 onBeforeUnmount(() => {
+  applicationUpdate.dispose()
   clearInstallTimers()
   unsubscribeWorkspace()
   if (workspacePoll) clearInterval(workspacePoll)
@@ -996,7 +1007,8 @@ const lastCheckDisplay = computed(() => {
 const statusLabel = computed(() => {
   if (applying.value) return t('systemUpdate.applying')
   if (downloading.value) return t('systemUpdate.downloading')
-  if (updateInProgress.value) return t('systemUpdate.applying')
+  if (applicationPending.value) return 'Awaiting application update confirmation'
+  if (updateInProgress.value) return 'Application files staged'
   if (updateInfo.value) return t('systemUpdate.updateAvailable')
   if (rollbackAvailable.value) return 'Application recovery available'
   return 'No newer application release offered'
@@ -1152,6 +1164,7 @@ async function downloadUpdate() {
 }
 
 function requestApply() {
+  if (applicationPending.value) return
   confirmAction.value = 'apply'
 }
 
@@ -1207,51 +1220,8 @@ async function cancelDownload() {
 }
 
 async function applyUpdate() {
-  applying.value = true
   statusMessage.value = ''
-  const target = updateInfo.value?.version || null
-  try {
-    await rpcClient.call({ method: 'update.apply', timeout: 300_000 })
-    // Admission is not package completion or kernel activation. Wait for the
-    // application to return, then refresh the separately authenticated OS status.
-    applying.value = false
-    if (target) {
-      startInstallOverlay(target)
-    } else {
-      // No target version known (legacy path) — fall back to the old
-      // flash-and-reload behaviour.
-      showStatus('Update accepted. Check OS status for installation and reboot requirements.')
-      setTimeout(() => window.location.reload(), 3000)
-    }
-  } catch (e) {
-    // "Another update operation is already running" is NOT a failure — an
-    // apply (or the auto-updater) is already doing the work. Presenting it
-    // as an error made a successfully-updating node look broken (OptiPlex,
-    // v1.7.118 rollout). Join the in-flight apply instead: same overlay,
-    // same wait-for-new-version polling.
-    if (/already running/i.test(errorMessage(e))) {
-      applying.value = false
-      if (target) {
-        startInstallOverlay(target)
-      } else {
-        showStatus(t('systemUpdate.applyInProgress'))
-      }
-      return
-    }
-    // Surface the backend's actual, actionable message when it gave one
-    // ("Update download was incomplete — download again", etc.) instead of a
-    // generic dead end. OS uncertainty requires reconciliation, not blind retry.
-    const detail = errorMessage(e)
-    const actionable = /^(Update|OS)\b/.test(detail)
-    showStatus(actionable ? detail : t('systemUpdate.applyFailed'), true)
-    // A staging inconsistency means the download is the thing to redo — drop
-    // the downloaded flag so the button offers Download again, not Apply.
-    if (/incomplete|not staged|re-download|inconsistent/i.test(detail)) {
-      downloaded.value = false
-    }
-    if (import.meta.env.DEV) console.warn('Apply failed', e)
-    applying.value = false
-  }
+  await applicationUpdate.submit(updateInfo.value?.version || '', updateInfo.value?.release_identity)
 }
 
 async function applyUpdateGitWithOverlay() {
@@ -1304,6 +1274,7 @@ async function setSchedule(value: ScheduleValue) {
 }
 
 onMounted(async () => {
+  applicationUpdate.resume()
   workspacePoll = setInterval(() => { void loadStatus() }, 10000)
   await Promise.all([loadStatus(), loadHostOs(), loadSchedule(), loadMirrors(), loadSource(), checkForUpdates()])
   // If a download was already running when the user navigated here
