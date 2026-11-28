@@ -4105,6 +4105,7 @@ impl ProdContainerOrchestrator {
                     }
                 };
                 if !exists {
+                    report_install_phase(InstallPhase::PullingImage);
                     pull_authorized_image(
                         self.runtime.as_ref(),
                         &image,

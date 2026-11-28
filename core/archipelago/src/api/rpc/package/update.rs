@@ -138,7 +138,13 @@ impl RpcHandler {
             .await;
 
             if let Some(orchestrator) = self.orchestrator.as_ref() {
-                match orchestrator.upgrade(orchestrator_app_id).await {
+                match self
+                    .track_orchestrator_progress(
+                        package_id,
+                        orchestrator.upgrade(orchestrator_app_id),
+                    )
+                    .await
+                {
                     Ok(()) => {
                         if let Some(image) = orchestrator
                             .staged_upgrade_image(orchestrator_app_id)

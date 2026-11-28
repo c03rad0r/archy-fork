@@ -7,6 +7,44 @@ use crate::data_model::{
 };
 
 impl RpcHandler {
+    /// Forward lifecycle phases and measured Podman pull bytes for both installs and updates.
+    pub(super) async fn track_orchestrator_progress<F: std::future::Future>(
+        &self,
+        package_id: &str,
+        operation: F,
+    ) -> F::Output {
+        use crate::container::prod_orchestrator::{InstallActivity, INSTALL_PHASES};
+        use archipelago_container::podman_client::PULL_STAGED_BYTES;
+        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+        let measurements = sender.clone();
+        let observe = std::sync::Arc::new(move |bytes| {
+            let _ = measurements.send(InstallActivity::StagedBytes(bytes));
+        });
+        let tracked = INSTALL_PHASES.scope(sender, PULL_STAGED_BYTES.scope(observe, operation));
+        let (result, ()) = tokio::join!(async move { tracked.await }, async {
+            while let Some(activity) = receiver.recv().await {
+                match activity {
+                    InstallActivity::Phase(phase) => {
+                        self.set_install_phase(package_id, phase).await
+                    }
+                    InstallActivity::StagedBytes(0) => {
+                        self.set_install_phase(package_id, InstallPhase::PullingImage)
+                            .await
+                    }
+                    InstallActivity::StagedBytes(bytes) => {
+                        let mib = bytes as f64 / 1_048_576.0;
+                        self.set_install_message(
+                            package_id,
+                            &format!("Downloading image… {mib:.1} MiB staged"),
+                        )
+                        .await;
+                    }
+                }
+            }
+        });
+        result
+    }
+
     /// Set install progress for a package and broadcast the update.
     /// Creates a minimal package entry if one doesn't exist yet.
     ///
