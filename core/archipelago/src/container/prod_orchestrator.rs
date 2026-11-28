@@ -23,6 +23,18 @@
 //! everything else uses the bare app_id. This matches the running fixture on .116
 //! so adoption doesn't orphan anything.
 
+use crate::data_model::InstallPhase;
+
+// Scoped to the explicit install future. Concurrent reconciliation and other
+// installs cannot publish progress to this request.
+tokio::task_local! {
+    pub(crate) static INSTALL_PHASES: tokio::sync::mpsc::UnboundedSender<InstallPhase>;
+}
+
+fn report_install_phase(phase: InstallPhase) {
+    let _ = INSTALL_PHASES.try_with(|sender| sender.send(phase));
+}
+
 use anyhow::{Context, Result};
 use archipelago_container::{
     AppManifest, ContainerRuntime as ContainerRuntimeTrait, ContainerState, ContainerStatus,
@@ -3430,6 +3442,7 @@ impl ProdContainerOrchestrator {
                     }
                 };
                 if !exists {
+                    report_install_phase(InstallPhase::PullingImage);
                     pull_authorized_image(
                         self.runtime.as_ref(),
                         &image,
@@ -3487,6 +3500,7 @@ impl ProdContainerOrchestrator {
                             "build context changed since last build; rebuilding image"
                         );
                     }
+                    report_install_phase(InstallPhase::BuildingImage);
                     self.runtime
                         .build_image(&bcfg)
                         .await
@@ -3515,6 +3529,7 @@ impl ProdContainerOrchestrator {
         // with the plaintext RPC auth substituted in. Failure is fatal: if we
         // can't render the config the bind-mount would resolve to either a
         // stale file or a missing path, and nginx would 502 every request.
+        report_install_phase(InstallPhase::CreatingContainer);
         self.prepare_for_start(&resolved_manifest).await?;
         self.ensure_container_network(&resolved_manifest).await?;
 
@@ -3535,6 +3550,7 @@ impl ProdContainerOrchestrator {
                 .create_container(&resolved_manifest, &name, 0)
                 .await
                 .with_context(|| format!("create_container {name}"))?;
+            report_install_phase(InstallPhase::StartingContainer);
             start_container_scoped_if_pasta(self.runtime.as_ref(), &resolved_manifest, &name)
                 .await
                 .with_context(|| format!("start_container {name}"))?;
@@ -4062,6 +4078,7 @@ impl ProdContainerOrchestrator {
         quadlet::daemon_reload_user()
             .await
             .context("systemctl --user daemon-reload after writing quadlet unit")?;
+        report_install_phase(InstallPhase::StartingContainer);
         quadlet::enable_now(&unit.service_name())
             .await
             .with_context(|| format!("systemctl --user start {}", unit.service_name()))?;
@@ -8282,7 +8299,15 @@ app:
         )
         .await;
 
-        let name = orch.install("bitcoin-knots").await.unwrap();
+        let (sender, mut phases) = tokio::sync::mpsc::unbounded_channel();
+        let name = INSTALL_PHASES
+            .scope(sender, orch.install("bitcoin-knots"))
+            .await
+            .unwrap();
+        assert_eq!(phases.recv().await, Some(InstallPhase::PullingImage));
+        assert_eq!(phases.recv().await, Some(InstallPhase::CreatingContainer));
+        assert_eq!(phases.recv().await, Some(InstallPhase::StartingContainer));
+        assert_eq!(phases.recv().await, None);
         assert_eq!(name, "bitcoin-knots");
         let calls = rt.calls();
         assert!(calls.iter().any(|c| c.starts_with("pull_image:")));
@@ -8894,7 +8919,16 @@ app:
         )
         .await;
 
-        orch.install("bitcoin-ui").await.unwrap();
+        let (sender, mut phases) = tokio::sync::mpsc::unbounded_channel();
+        let name = INSTALL_PHASES
+            .scope(sender, orch.install("bitcoin-ui"))
+            .await
+            .unwrap();
+        assert_eq!(phases.recv().await, Some(InstallPhase::BuildingImage));
+        assert_eq!(phases.recv().await, Some(InstallPhase::CreatingContainer));
+        assert_eq!(phases.recv().await, Some(InstallPhase::StartingContainer));
+        assert_eq!(phases.recv().await, None);
+        assert_eq!(name, "archy-bitcoin-ui");
         let calls = rt.calls();
         assert!(calls
             .iter()

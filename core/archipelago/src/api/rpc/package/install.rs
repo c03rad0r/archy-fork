@@ -600,7 +600,15 @@ impl RpcHandler {
             .await;
 
             if let Some(orchestrator) = self.orchestrator.as_ref() {
-                match orchestrator.install(orchestrator_app_id).await {
+                let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+                let install = crate::container::prod_orchestrator::INSTALL_PHASES
+                    .scope(sender, orchestrator.install(orchestrator_app_id));
+                let (result, ()) = tokio::join!(async move { install.await }, async {
+                    while let Some(phase) = receiver.recv().await {
+                        self.set_install_phase(package_id, phase).await;
+                    }
+                });
+                match result {
                     Ok(container_name) => {
                         self.set_install_phase(package_id, InstallPhase::WaitingHealthy)
                             .await;
