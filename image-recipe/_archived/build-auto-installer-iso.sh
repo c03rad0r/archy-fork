@@ -229,6 +229,12 @@ cp "$SCRIPT_DIR/../../scripts/uat_kernel.py" "$WORK_DIR/uat_kernel.py"
 cp "$SCRIPT_DIR/../configs/build-snapshot-sources.sh" "$WORK_DIR/build-snapshot-sources.sh"
 cp "$SCRIPT_DIR/../configs/90-alsa-restore.rules" "$WORK_DIR/90-alsa-restore.rules"
 cp "$INPUT_STAGE/artifacts/fips.deb" "$INPUT_STAGE/artifacts/tailscale.deb" "$WORK_DIR/"
+mkdir -p "$WORK_DIR/architecture-debs"
+if [ "$DEB_ARCH" = amd64 ]; then
+    install -m 0644 "$INPUT_STAGE/artifacts/podman.deb" "$WORK_DIR/architecture-debs/podman.deb"
+else
+    rm -f -- "$WORK_DIR/architecture-debs/podman.deb"
+fi
 cp "$INPUT_STAGE/artifacts/cosign" "$WORK_DIR/cosign"
 cp "$SCRIPT_DIR/../../scripts/cosign.pub" "$WORK_DIR/cosign.pub"
 cp "$SCRIPT_DIR/../configs/live-shutdown.py" "$WORK_DIR/live-shutdown.py"
@@ -454,6 +460,15 @@ COPY cosign /opt/archipelago/scripts/cosign-native.sh
 COPY cosign.pub /opt/archipelago/scripts/cosign.pub
 COPY image_verifier_inputs.py /opt/archipelago/scripts/image_verifier_inputs.py
 RUN chmod 0755 /opt/archipelago/scripts/cosign-native.sh && chmod 0644 /opt/archipelago/scripts/cosign.pub
+COPY architecture-debs/ /tmp/architecture-debs/
+RUN if [ "$(dpkg --print-architecture)" = amd64 ]; then \
+        set -e; runtime=/tmp/architecture-debs/podman.deb; \
+        test "$(dpkg-deb -f "$runtime" Package)" = podman; \
+        test "$(dpkg-deb -f "$runtime" Architecture)" = amd64; \
+        dpkg -i "$runtime"; \
+        test "$(dpkg-query -W -f='${Version}' podman)" = "$(dpkg-deb -f "$runtime" Version)"; \
+        test -s /etc/apparmor.d/containers-default-0.62.2; \
+    else test ! -e /tmp/architecture-debs/podman.deb; fi && rm -rf /tmp/architecture-debs
 COPY tailscale.deb fips.deb /tmp/
 RUN apt-get update && apt-get install -y --no-install-recommends /tmp/tailscale.deb /tmp/fips.deb && \
     apt-get clean && rm -rf /var/lib/apt/lists/* /tmp/tailscale.deb /tmp/fips.deb

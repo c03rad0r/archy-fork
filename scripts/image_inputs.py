@@ -17,6 +17,13 @@ except ImportError:
 
 REQUIRED = {'cosign', 'archipelago', 'archy-reticulum-daemon', 'archy-rnodeconf', 'archy-esptool',
             'nostr-rs-relay', 'fips.deb', 'tailscale.deb', 'web-ui.tar'}
+# The x86 rootless runtime is a reviewed Archipelago build. A matching
+# digest in the operator manifest alone cannot substitute a distro binary.
+PODMAN_SHA256 = {'amd64': 'c27315c7c78c90e47f3f1bf675c409902b0e1c4867bf4e82af1390fb909d2e07'}
+
+def required_inputs(architecture):
+    return REQUIRED | ({'podman.deb'} if architecture in PODMAN_SHA256 else set())
+
 SHA = re.compile(r'[0-9a-f]{64}')
 REF = re.compile(r'[0-9a-f]{40}')
 
@@ -40,7 +47,7 @@ def validate(manifest, repo, source_ref, architecture):
     if type(data.get('build_number')) is not int or data['build_number'] < 1:
         raise ValueError('explicit build_number required')
     artifacts = data.get('artifacts', {})
-    if set(artifacts) != REQUIRED:
+    if set(artifacts) != required_inputs(architecture):
         raise ValueError('all required artifact inputs must be selected explicitly')
     containers = data.get('container_archives', {})
     if not isinstance(containers, dict) or not containers:
@@ -61,6 +68,8 @@ def validate(manifest, repo, source_ref, architecture):
         if path.is_symlink() or not path.is_file() or digest(path) != entry['sha256']:
             raise ValueError('artifact hash mismatch or unsafe file: ' + name)
         verified[name] = path
+    if architecture in PODMAN_SHA256 and artifacts['podman.deb']['sha256'] != PODMAN_SHA256[architecture]:
+        raise ValueError('reviewed rootless Podman package required for ' + architecture)
     image_verifier_inputs.validate(verified['cosign'], repo/'scripts/cosign.pub', architecture)
     return data, verified
 
