@@ -791,7 +791,7 @@ impl RpcHandler {
                 let p = params.unwrap_or(serde_json::json!({}));
                 self.handle_update_set_source(&p).await
             },
-            "update.apply" => self.handle_update_apply().await,
+            "update.apply" => self.handle_update_apply(params.as_ref()).await,
             "update.activate-admitted" | "update.recover-admitted" => {
                 anyhow::ensure!(
                     params.as_ref().is_none_or(serde_json::Value::is_null),

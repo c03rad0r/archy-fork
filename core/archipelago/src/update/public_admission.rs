@@ -140,7 +140,10 @@ pub(super) async fn activate(prepared: &Path) -> Result<()> {
         .file_name()
         .and_then(|s| s.to_str())
         .context("invalid prepared identity")?;
-    let output = super::host_sudo_output_with_input(
+    if accepted_release(&read_owner_status().await?, identity)? {
+        return Ok(());
+    }
+    let result = super::host_sudo_output_with_input(
         &[
             "/usr/local/bin/archipelago",
             "public-update-owner-v1",
@@ -149,10 +152,28 @@ pub(super) async fn activate(prepared: &Path) -> Result<()> {
         ],
         b"",
     )
-    .await?;
+    .await;
+    acknowledge_submission(result, identity, read_owner_status()).await
+}
+
+// No mutation or replay on a missing response. The fallback is the typed,
+// read-only owner operation and may only acknowledge its current exact release.
+async fn acknowledge_submission(
+    result: Result<std::process::Output>,
+    identity: &str,
+    observed: impl std::future::Future<Output = Result<Value>>,
+) -> Result<()> {
+    if let Ok(output) = result {
+        if output.status.success() {
+            let receipt = serde_json::from_slice(&output.stdout).unwrap_or(Value::Null);
+            if accepted_release(&receipt, identity)? {
+                return Ok(());
+            }
+        }
+    }
     ensure!(
-        output.status.success(),
-        "independent public update submission refused; installed pair not acknowledged"
+        accepted_release(&observed.await?, identity)?,
+        "Update submission was not acknowledged by the owner for the selected release"
     );
     Ok(())
 }
@@ -175,6 +196,10 @@ pub(super) async fn request_recovery() -> Result<()> {
 }
 
 pub(super) async fn status(data_dir: &Path) -> Result<super::UpdateState> {
+    status_from_owner(data_dir, read_owner_status().await?).await
+}
+
+pub(super) async fn read_owner_status() -> Result<Value> {
     // The journal parent can be root-only. Even stat(current) from the
     // manager fails there. Ask the fixed privileged owner, which returns
     // JSON null before the first transaction and refuses corrupt custody.
@@ -194,8 +219,56 @@ pub(super) async fn status(data_dir: &Path) -> Result<super::UpdateState> {
             && output.stderr.len() <= MAX_DOCUMENT as usize,
         "oversized public owner status response"
     );
-    let owner = decode_owner_status(output.status.success(), &output.stdout)?;
-    status_from_owner(data_dir, owner).await
+    decode_owner_status(output.status.success(), &output.stdout)
+}
+
+fn transaction_projection(owner: &Value) -> Option<Value> {
+    let id = owner["id"].as_str()?;
+    let release = owner["release"].as_str()?;
+    let version = owner["new_version"].as_str()?;
+    let phase = owner["phase"].as_str()?;
+    if owner["schema"] != 1
+        || !super::lower_hex(id, 32)
+        || !super::lower_hex(release, 64)
+        || version.is_empty()
+        || version.len() > 128
+        || !matches!(
+            phase,
+            "queued"
+                | "preparing"
+                | "prepared"
+                | "installing"
+                | "verifying"
+                | "committed"
+                | "recovering"
+                | "recovery-requested"
+                | "restored-pending-start"
+                | "restored"
+                | "aborted"
+        )
+    {
+        return None;
+    }
+    let phase = if owner.get("failure").is_some_and(|v| !v.is_null())
+        && !matches!(phase, "restored" | "aborted")
+    {
+        "recovering"
+    } else {
+        phase
+    };
+    Some(json!({"id":id,"release_identity":release,"phase":phase,"version":version}))
+}
+
+pub(super) fn accepted_release(owner: &Value, identity: &str) -> Result<bool> {
+    if owner.get("release").and_then(Value::as_str) != Some(identity) {
+        return Ok(false);
+    }
+    let tx = transaction_projection(owner)
+        .context("Update owner returned a malformed matching transaction")?;
+    ensure!(matches!(tx["phase"].as_str(),
+        Some("queued" | "preparing" | "prepared" | "installing" | "verifying" | "committed")),
+        "Update owner reports recovery for the selected transaction; review its state before retrying");
+    Ok(true)
 }
 
 // Read-only status needs root custody access, not a new host mount namespace.
@@ -293,6 +366,7 @@ async fn status_from_owner(data_dir: &Path, owner: Value) -> Result<super::Updat
     };
     // A downloaded application pair does not establish that its native runtime
     // requirements were applied. Refresh this even while a download holds the lock.
+    state.application_transaction = transaction_projection(&owner);
     state.runtime_prerequisites = prerequisite_projection(&owner)?;
     let prerequisites_pending = state
         .runtime_prerequisites
@@ -540,6 +614,92 @@ pub(super) fn verify(
 mod tests {
     use super::*;
     use ed25519_dalek::SigningKey;
+
+    #[tokio::test]
+    async fn durable_apply_checks_the_owner_after_lost_submit_acknowledgement() {
+        use std::os::unix::process::ExitStatusExt;
+        let release = "a".repeat(64);
+        let state = json!({"schema":1,"release":release,"id":"b".repeat(32),"new_version":"2.1.28","phase":"installing"});
+        let failed = || {
+            Ok(std::process::Output {
+                status: std::process::ExitStatus::from_raw(256),
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+            })
+        };
+        assert!(
+            acknowledge_submission(failed(), &release, async { Ok(state.clone()) })
+                .await
+                .is_ok()
+        );
+        assert!(
+            acknowledge_submission(failed(), &release, async { Ok(Value::Null) })
+                .await
+                .is_err()
+        );
+        assert!(
+            acknowledge_submission(failed(), &release, async { anyhow::bail!("unavailable") })
+                .await
+                .is_err()
+        );
+        let mut restored = state.clone();
+        restored["phase"] = json!("restored");
+        assert!(
+            acknowledge_submission(failed(), &release, async { Ok(restored) })
+                .await
+                .is_err()
+        );
+        let stale = Ok(std::process::Output {
+            status: std::process::ExitStatus::from_raw(0),
+            stdout: serde_json::to_vec(&state).unwrap(),
+            stderr: Vec::new(),
+        });
+        assert!(
+            acknowledge_submission(stale, &"f".repeat(64), async { Ok(Value::Null) })
+                .await
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn durable_apply_acknowledges_only_the_exact_live_owner_release() {
+        let release = "a".repeat(64);
+        let mut owner = json!({"schema":1,"release":release,"id":"b".repeat(32),"new_version":"2.1.28","phase":"queued"});
+        assert!(!accepted_release(&Value::Null, &release).unwrap());
+        assert!(!accepted_release(&owner, &"c".repeat(64)).unwrap());
+        for phase in [
+            "queued",
+            "preparing",
+            "prepared",
+            "installing",
+            "verifying",
+            "committed",
+        ] {
+            owner["phase"] = json!(phase);
+            assert!(accepted_release(&owner, &release).unwrap());
+        }
+        for phase in [
+            "recovery-requested",
+            "recovering",
+            "restored-pending-start",
+            "restored",
+            "aborted",
+            "unknown",
+        ] {
+            owner["phase"] = json!(phase);
+            assert!(accepted_release(&owner, &release).is_err());
+        }
+        owner["phase"] = json!("preparing");
+        owner["failure"] = json!("internal details");
+        assert!(accepted_release(&owner, &release).is_err());
+        assert_eq!(
+            transaction_projection(&owner).unwrap()["phase"],
+            "recovering"
+        );
+        owner["failure"] = Value::Null;
+        owner["id"] = json!("invalid");
+        assert!(accepted_release(&owner, &release).is_err());
+    }
 
     fn document() -> Value {
         json!({
