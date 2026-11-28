@@ -119,7 +119,7 @@
               </div>
             </div>
             <div class="flex items-center gap-2 shrink-0">
-              <button v-if="isOnchain(tx) && tx.direction === 'outgoing' && (tx.num_confirmations === 0 || (tx.fee_bump_txid && tx.fee_bump_confirmations === 0))" type="button"
+              <button v-if="isOnchain(tx) && (tx.num_confirmations === 0 || (tx.fee_bump_txid && tx.fee_bump_confirmations === 0))" type="button"
                 class="px-2 py-1 rounded-md border border-orange-400/25 text-orange-200 text-[11px] hover:bg-orange-500/15"
                 :aria-label="`Bump transaction ${tx.tx_hash}`" @click.stop="bumpTxid = tx.fee_bump_txid || tx.tx_hash">Bump</button>
               <span class="hidden sm:inline text-[11px] text-white/40">{{ formatTxTime(tx.time_stamp) }}</span>
@@ -282,7 +282,7 @@ function isOnchain(tx: WalletTransaction): boolean {
 }
 
 function feeFor(tx: WalletTransaction): number {
-  return tx.direction === 'outgoing' ? (tx.total_fees || 0) + (tx.bump_fee_sats || 0) : 0
+  return (tx.direction === 'outgoing' ? (tx.total_fees || 0) : 0) + (tx.bump_fee_sats || 0)
 }
 
 /** Outgoing rows show the amount the RECIPIENT got (gross minus fee); the fee

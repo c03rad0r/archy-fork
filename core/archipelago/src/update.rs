@@ -514,6 +514,9 @@ pub struct UpdateState {
     /// Fresh projection from the privileged application owner, never cached authority.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_prerequisites: Option<serde_json::Value>,
+    /// Read-only projection from the live public owner. Never load it from disk.
+    #[serde(skip)]
+    pub application_transaction: Option<serde_json::Value>,
     #[serde(default)]
     pub schedule: UpdateSchedule,
     /// URL of the mirror whose manifest populated `available_update`.
@@ -543,6 +546,7 @@ impl Default for UpdateState {
             manifest_signed: false,
             manifest_document: None,
             runtime_prerequisites: None,
+            application_transaction: None,
         }
     }
 }
@@ -2008,6 +2012,116 @@ async fn host_sudo_output_with_input(args: &[&str], input: &[u8]) -> Result<std:
 
 /// Apply a downloaded update. Backs up current binaries, replaces with staged versions.
 pub async fn apply_update(data_dir: &Path) -> Result<()> {
+    apply_selected_update(data_dir, None).await.map(|_| ())
+}
+
+fn lower_hex(s: &str, length: usize) -> bool {
+    s.len() == length
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+pub(crate) fn public_release_identity(manifest: &UpdateManifest) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    Ok(hex::encode(Sha256::digest(
+        d09_release_identity(manifest)?.as_bytes(),
+    )))
+}
+
+type ApplyResult = std::result::Result<&'static str, String>;
+type ApplyReceiver = tokio::sync::watch::Receiver<Option<ApplyResult>>;
+static PUBLIC_APPLY: std::sync::Mutex<Option<(String, ApplyReceiver)>> =
+    std::sync::Mutex::new(None);
+
+pub(crate) async fn apply_selected_update(
+    data_dir: &Path,
+    requested: Option<&str>,
+) -> Result<&'static str> {
+    if let Some(identity) = requested {
+        ensure!(
+            lower_hex(identity, 64),
+            "Update release identity is invalid"
+        );
+    }
+    if data_dir != Path::new("/var/lib/archipelago")
+        || public_admission::selected_runtime_mode()? != public_admission::RuntimeMode::Legacy
+    {
+        return apply_update_once(data_dir, requested).await;
+    }
+    // The key coalesces calls. Only apply_update_once, under UPDATE_OP_LOCK,
+    // can authenticate the selected manifest and authorize mutation.
+    let identity = match requested {
+        Some(id) => id.to_owned(),
+        None => {
+            let Some(marker) = completed_staging_generation(&data_dir.join("update-staging")).await
+            else {
+                // Older downloads used a plain completion marker. Keep their
+                // original full staged-data admission and diagnostics.
+                return apply_update_once(data_dir, None).await;
+            };
+            let state: UpdateState =
+                serde_json::from_slice(&fs::read(data_dir.join(UPDATE_STATE_FILE)).await?)?;
+            let selected = authenticated_state_manifest(&state)?;
+            ensure!(
+                d09_release_identity(&selected)? == marker.release_identity,
+                "Update staging differs from the selected release"
+            );
+            public_release_identity(&selected)?
+        }
+    };
+    let data = data_dir.to_owned();
+    join_public_apply(&PUBLIC_APPLY, identity.clone(), async move {
+        if public_admission::accepted_release(
+            &public_admission::read_owner_status().await?,
+            &identity,
+        )? {
+            return Ok("public");
+        }
+        apply_update_once(&data, Some(&identity)).await
+    })
+    .await
+}
+
+async fn join_public_apply(
+    slot: &std::sync::Mutex<Option<(String, ApplyReceiver)>>,
+    identity: String,
+    operation: impl std::future::Future<Output = Result<&'static str>> + Send + 'static,
+) -> Result<&'static str> {
+    let mut receiver = {
+        let mut active = slot
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Update operation state unavailable"))?;
+        if let Some((key, receiver)) = active
+            .as_ref()
+            .filter(|(_, r)| r.borrow().is_none() && r.has_changed().is_ok())
+        {
+            ensure!(
+                key == &identity,
+                "A different update release is already being applied"
+            );
+            receiver.clone()
+        } else {
+            let (tx, rx) = tokio::sync::watch::channel(None);
+            *active = Some((identity, rx.clone()));
+            // The first browser can disconnect while the root worker is copying.
+            tokio::spawn(async move {
+                tx.send_replace(Some(operation.await.map_err(|e| e.to_string())));
+            });
+            rx
+        }
+    };
+    let result = receiver
+        .wait_for(Option::is_some)
+        .await
+        .context("Update operation ended without acknowledgement")?;
+    result
+        .as_ref()
+        .expect("waited for result")
+        .clone()
+        .map_err(anyhow::Error::msg)
+}
+
+async fn apply_update_once(data_dir: &Path, requested: Option<&str>) -> Result<&'static str> {
     let _op = UPDATE_OP_LOCK.try_lock().map_err(|_| {
         anyhow::anyhow!("Update already in progress — another download or apply is already running")
     })?;
@@ -2015,9 +2129,17 @@ pub async fn apply_update(data_dir: &Path) -> Result<()> {
     // installation authority: D09 must still acquire and validate its protected
     // transaction before any mutation, including revalidating its exact bytes.
     let manifest = validate_staged_update(data_dir).await?;
+    if let Some(expected) = requested {
+        ensure!(
+            public_release_identity(&manifest)? == expected,
+            "Update download differs from the selected release"
+        );
+    }
     if public_admission::selected_runtime_mode()? == public_admission::RuntimeMode::Legacy {
         let prepared = public_admission::prepare(data_dir, &manifest).await?;
-        return public_admission::activate(&prepared).await;
+        return public_admission::activate(&prepared)
+            .await
+            .map(|_| "public");
     }
     let selected = d09_release_identity(&manifest)?;
     if let Some(required) = &manifest.os_update {
@@ -2035,7 +2157,7 @@ pub async fn apply_update(data_dir: &Path) -> Result<()> {
         "staging generation differs from selected manifest"
     );
     crate::d09_lifecycle::prepare_apply(&selected, &stage.generation).await?;
-    Ok(())
+    Ok("protected")
 }
 
 /// Canonical archive-domain identity shared with d09_wire.release_digest.
@@ -2669,6 +2791,50 @@ pub async fn run_update_scheduler(
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn durable_apply_joins_duplicate_and_survives_a_disconnected_caller() {
+        let slot = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let (entered, ready) = tokio::sync::oneshot::channel();
+        let (finish, proceed) = tokio::sync::oneshot::channel();
+        let first_slot = slot.clone();
+        let first = tokio::spawn(async move {
+            join_public_apply(&first_slot, "a".into(), async move {
+                entered.send(()).unwrap();
+                proceed.await?;
+                Ok("public")
+            })
+            .await
+        });
+        ready.await.unwrap();
+        first.abort();
+        let _ = first.await;
+        assert!(join_public_apply(&slot, "b".into(), async {
+            panic!("wrong release was submitted")
+        })
+        .await
+        .is_err());
+        let second_slot = slot.clone();
+        let (joined, seen) = tokio::sync::oneshot::channel();
+        let second = tokio::spawn(async move {
+            let future = join_public_apply(&second_slot, "a".into(), async {
+                panic!("duplicate submission")
+            });
+            tokio::pin!(future);
+            tokio::select! {
+                biased;
+                result = &mut future => panic!("premature acknowledgement: {result:?}"),
+                _ = std::future::ready(()) => { joined.send(()).unwrap(); }
+            }
+            future.await
+        });
+        seen.await.unwrap();
+        finish.send(()).unwrap();
+        assert_eq!(second.await.unwrap().unwrap(), "public");
+        let failure =
+            join_public_apply(&slot, "b".into(), async { anyhow::bail!("owner refused") }).await;
+        assert!(failure.unwrap_err().to_string().contains("owner refused"));
+    }
+
     fn sample_manifest_value() -> serde_json::Value {
         serde_json::json!({
             "architecture": std::env::consts::ARCH,
@@ -3140,6 +3306,7 @@ mod tests {
             manifest_signed: false,
             manifest_document: None,
             runtime_prerequisites: None,
+            application_transaction: None,
         };
         let json = serde_json::to_string(&state).unwrap();
         let deserialized: UpdateState = serde_json::from_str(&json).unwrap();
@@ -3276,6 +3443,7 @@ mod tests {
             manifest_signed: false,
             manifest_document: None,
             runtime_prerequisites: None,
+            application_transaction: None,
         };
         save_state(dir.path(), &state).await.unwrap();
         let loaded = load_state(dir.path()).await.unwrap();
@@ -3437,6 +3605,7 @@ mod tests {
                 manifest_signed: false,
                 manifest_document: None,
                 runtime_prerequisites: None,
+                application_transaction: None,
                 ..UpdateState::default()
             },
         )

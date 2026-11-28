@@ -24,6 +24,7 @@ impl RpcHandler {
     pub(in crate::api::rpc) async fn handle_package_update(
         &self,
         params: Option<serde_json::Value>,
+        version_switch: Option<crate::container::version_config::AppVersionConfig>,
     ) -> Result<serde_json::Value> {
         let params = params.ok_or_else(|| anyhow::anyhow!("Missing params"))?;
         let package_id = params
@@ -38,6 +39,21 @@ impl RpcHandler {
         .await?;
         lifecycle_guard.require_clear()?;
 
+        let update = self.update_under_lifecycle_lock(package_id, &lifecycle_guard);
+        match version_switch {
+            Some(config) => {
+                crate::container::version_config::apply_after_update(package_id, config, update)
+                    .await
+            }
+            None => update.await,
+        }
+    }
+
+    async fn update_under_lifecycle_lock(
+        &self,
+        package_id: &str,
+        lifecycle_guard: &crate::container::update_transaction::Guard,
+    ) -> Result<serde_json::Value> {
         // An Update click must not act on an hourly cache that predates the
         // button. Fetch and verify first; failure leaves running containers alone.
         crate::container::app_catalog::refresh_catalog(&self.config.data_dir)
@@ -53,15 +69,7 @@ impl RpcHandler {
                 .context("Cannot load current app manifests; update cancelled")?;
         }
 
-        // Resolve the target image. Prefer the remote app catalog (decoupled
-        // from the binary OTA), falling back to the image-versions.sh pin. This
-        // is OPTIONAL for orchestrator-managed apps: the orchestrator resolves
-        // the image itself (manifest + catalog + version_config pin) in its
-        // upgrade path, so an app the catalog doesn't carry a primary image for
-        // (e.g. bitcoin-core, image lives in the embedded manifest + versions[])
-        // still upgrades. Only the legacy/stack path below hard-requires it.
-        let pinned = crate::container::app_catalog::catalog_primary_image(package_id)
-            .or_else(|| image_versions::pinned_image_for_app(package_id));
+        let pinned = crate::container::app_catalog::catalog_update_target(package_id)?;
 
         let targets = pinned
             .as_ref()
@@ -223,7 +231,7 @@ impl RpcHandler {
                     package_id,
                     &containers,
                     &images_to_pull,
-                    &lifecycle_guard,
+                    lifecycle_guard,
                 )
                 .await?;
             Ok::<_, anyhow::Error>((containers, images))
@@ -246,7 +254,7 @@ impl RpcHandler {
         match preflighted_stack_update(
             &images_to_pull,
             |image| async move { self.pull_update_image(package_id, &image).await },
-            || self.execute_update(package_id, &containers, &images_to_pull, &lifecycle_guard),
+            || self.execute_update(package_id, &containers, &images_to_pull, lifecycle_guard),
         )
         .await
         {

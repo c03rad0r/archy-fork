@@ -668,7 +668,20 @@ impl QuadletUnit {
 /// when one was already there, producing `http://http://...` HealthCmds
 /// that pasted on .228 2026-05-02 and failed every probe.
 fn translate_health_check(hc: &archipelago_container::HealthCheck) -> Option<HealthSpec> {
-    let cmd = match hc.check_type.as_str() {
+    let cmd = hc
+        .container_command
+        .clone()
+        .or_else(|| default_health_command(hc))?;
+    Some(HealthSpec {
+        cmd,
+        interval: hc.interval.clone(),
+        timeout: hc.timeout.clone(),
+        retries: hc.retries,
+    })
+}
+
+fn default_health_command(hc: &archipelago_container::HealthCheck) -> Option<String> {
+    Some(match hc.check_type.as_str() {
         // A generic TCP probe inside arbitrary app images is not reliable:
         // some images lack nc, some lack bash /dev/tcp, and failures leave
         // Podman/systemd health in a false-negative state. Keep TCP readiness
@@ -717,12 +730,6 @@ fn translate_health_check(hc: &archipelago_container::HealthCheck) -> Option<Hea
         }
         "cmd" => hc.endpoint.as_deref()?.to_string(),
         _ => return None,
-    };
-    Some(HealthSpec {
-        cmd,
-        interval: hc.interval.clone(),
-        timeout: hc.timeout.clone(),
-        retries: hc.retries,
     })
 }
 
@@ -2398,6 +2405,7 @@ app:
     fn translate_health_check_handles_each_supported_type() {
         use archipelago_container::HealthCheck;
         let tcp = HealthCheck {
+            container_command: None,
             check_type: "tcp".into(),
             endpoint: Some("localhost:10009".into()),
             path: None,
@@ -2408,6 +2416,7 @@ app:
         assert!(translate_health_check(&tcp).is_none());
 
         let http = HealthCheck {
+            container_command: None,
             check_type: "http".into(),
             endpoint: Some("localhost:8080".into()),
             path: Some("/health".into()),
@@ -2437,6 +2446,7 @@ app:
         );
 
         let cmdck = HealthCheck {
+            container_command: None,
             check_type: "cmd".into(),
             endpoint: Some("/usr/local/bin/probe.sh".into()),
             path: None,
@@ -2449,6 +2459,7 @@ app:
 
         // Unknown type → None rather than emit a broken HealthCmd.
         let bad = HealthCheck {
+            container_command: None,
             check_type: "exec".into(),
             endpoint: Some("foo".into()),
             path: None,
@@ -2460,6 +2471,7 @@ app:
 
         // TCP is skipped entirely for Quadlet units.
         let badtcp = HealthCheck {
+            container_command: None,
             check_type: "tcp".into(),
             endpoint: Some("hostonly".into()),
             path: None,
@@ -2478,6 +2490,7 @@ app:
         // probe failed and the unit looped. Now we accept either form.
         use archipelago_container::HealthCheck;
         let with_scheme = HealthCheck {
+            container_command: None,
             check_type: "http".into(),
             endpoint: Some("http://localhost:8175".into()),
             path: Some("/".into()),
@@ -2490,6 +2503,7 @@ app:
         assert!(!h.cmd.contains("http://http://"), "got: {}", h.cmd);
 
         let with_https = HealthCheck {
+            container_command: None,
             check_type: "http".into(),
             endpoint: Some("https://example.local/health".into()),
             path: None,
@@ -2506,6 +2520,7 @@ app:
     fn translate_health_check_http_uses_manifest_timeout_for_helpers() {
         use archipelago_container::HealthCheck;
         let http = HealthCheck {
+            container_command: None,
             check_type: "http".into(),
             endpoint: Some("localhost:3000".into()),
             path: Some("/api/health".into()),
@@ -2519,6 +2534,37 @@ app:
         assert!(h.cmd.contains("curl -fsS -m 30 "), "got: {}", h.cmd);
         assert_eq!(h.timeout, "30s");
         assert_eq!(h.retries, 5);
+    }
+
+    #[test]
+    fn translate_health_check_podsteadr_uses_native_command_with_rootless_timeout() {
+        let m =
+            AppManifest::parse(include_str!("../../../../apps/podsteadr/manifest.yml")).unwrap();
+        let check = m.app.health_check.as_ref().unwrap();
+        assert_eq!(check.check_type, "http");
+        assert_eq!(check.path.as_deref(), Some("/api/health"));
+        let command = check.container_command.as_ref().unwrap();
+        for dockerfile in [
+            include_str!("../../../../docker/podsteadr/Dockerfile"),
+            include_str!("../../../../apps/podsteadr/Dockerfile"),
+        ] {
+            let health = dockerfile
+                .lines()
+                .find(|line| line.starts_with("HEALTHCHECK "))
+                .unwrap();
+            assert_eq!(health.split_once(" CMD ").unwrap().1, command);
+        }
+        let rendered = QuadletUnit::from_manifest(&m, "podsteadr-app").render();
+        assert!(rendered
+            .lines()
+            .any(|l| l == format!("HealthCmd={command}")));
+        assert!(rendered.lines().any(|l| l == "HealthTimeout=150s"));
+        assert!(rendered.lines().any(|l| l == "HealthInterval=30s"));
+        assert!(rendered.lines().any(|l| l == "HealthRetries=3"));
+
+        let mut invalid = m.clone();
+        invalid.app.health_check.as_mut().unwrap().container_command = Some("probe\nother".into());
+        assert!(invalid.validate().is_err());
     }
 
     #[test]

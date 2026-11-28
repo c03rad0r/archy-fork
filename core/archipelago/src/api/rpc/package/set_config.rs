@@ -19,7 +19,7 @@ use crate::api::rpc::RpcHandler;
 use crate::container::{app_catalog, version_config};
 use anyhow::Result;
 use std::sync::Arc;
-use tracing::{info, warn};
+use tracing::warn;
 
 /// Apps that participate in multi-version selection today. Kept narrow on
 /// purpose: version switching recreates the container, which is only safe for
@@ -34,6 +34,9 @@ fn supports_versions(app_id: &str) -> bool {
 /// Extract the tag from a full image reference, leaving a `registry:port/repo`
 /// host-port colon intact (only a colon AFTER the last `/` is a tag).
 fn image_tag(image: &str) -> Option<String> {
+    if image.contains('@') || image.starts_with("sha256:") {
+        return None;
+    }
     let after_slash = image.rsplit_once('/').map(|(_, r)| r).unwrap_or(image);
     after_slash
         .rsplit_once(':')
@@ -67,6 +70,13 @@ async fn installed_version(app_id: &str) -> Option<String> {
         return None;
     }
     let image = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if image.contains('@') || image.starts_with("sha256:") {
+        let versions = app_catalog::catalog_versions(app_id);
+        return match catalog_digest_version(&image, &versions) {
+            Some(version) => Some(version.to_owned()),
+            None => bitcoind_reported_version(app_id, name).await,
+        };
+    }
     let tag = image_tag(&image)?;
     // A floating tag (latest/stable/...) names the reference used to CREATE the
     // container, not what's actually running — podman never re-resolves it once
@@ -80,6 +90,22 @@ async fn installed_version(app_id: &str) -> Option<String> {
         }
     }
     Some(tag)
+}
+
+/// A catalog can offer the same digest under both "latest" and a version number.
+fn catalog_digest_version<'a>(
+    image: &str,
+    versions: &'a [app_catalog::CatalogVersion],
+) -> Option<&'a str> {
+    let (repository, digest) = image.split_once('@')?;
+    use crate::container::image_versions::strip_tag;
+    versions.iter().find_map(|version| {
+        let (candidate, candidate_digest) = version.image.as_deref()?.split_once('@')?;
+        (digest == candidate_digest
+            && strip_tag(repository) == strip_tag(candidate)
+            && !is_floating_tag(&version.version))
+        .then_some(version.version.as_str())
+    })
 }
 
 /// Pick the container that represents `app_id` itself, never a stack sibling.
@@ -205,6 +231,7 @@ impl RpcHandler {
             .get("confirm")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        let preference_lock = version_config::lock_preferences(&app_id)?;
         let existing = version_config::read(&app_id);
         let default = app_catalog::catalog_default_version(&app_id);
 
@@ -276,48 +303,22 @@ impl RpcHandler {
             }
         }
 
-        // ---- Persist preference --------------------------------------------
-        version_config::write(
-            &app_id,
-            &version_config::AppVersionConfig {
-                pinned_version: new_pin.clone(),
-                auto_update: new_auto_update,
-            },
-        )?;
-        install_log(&format!(
-            "SET-CONFIG {}: pinned={:?} autoUpdate={} (version_changed={})",
-            app_id, new_pin, new_auto_update, version_changed
-        ))
-        .await;
-        info!(
-            app_id = %app_id,
-            pinned = ?new_pin,
-            auto_update = new_auto_update,
-            version_changed,
-            "package.set-config applied"
-        );
-
-        // ---- Recreate when the version actually changed + app is installed --
-        // The orchestrator's install/recreate path reads the pin we just wrote
-        // (prod_orchestrator image resolution), so reusing the update machinery
-        // pulls + recreates at the chosen image. An auto-update-only edit, or a
-        // change to a not-installed app, just persists the preference.
-        let mut recreating = false;
-        if version_changed {
-            let installed = get_containers_for_app(&app_id)
-                .await
-                .map(|c| !c.is_empty())
-                .unwrap_or(false);
-            if installed {
-                recreating = true;
-                // Fire the existing async update flow; it flips state to
-                // Updating and recreates honoring the new pin. The UI polls.
-                self.clone()
-                    .spawn_package_update(Some(serde_json::json!({ "id": app_id })))
-                    .await?;
-            }
+        let config = version_config::AppVersionConfig {
+            pinned_version: new_pin.clone(),
+            auto_update: new_auto_update,
+        };
+        let recreating = version_changed && !get_containers_for_app(&app_id).await?.is_empty();
+        if recreating {
+            self.clone()
+                .spawn_package_update(
+                    Some(serde_json::json!({ "id": app_id })),
+                    Some((config, preference_lock)),
+                )
+                .await?;
+        } else {
+            version_config::write(&app_id, &config)?;
         }
-
+        install_log(&format!("SET-CONFIG {app_id}: requested pin={new_pin:?} autoUpdate={new_auto_update} recreating={recreating}")).await;
         Ok(serde_json::json!({
             "status": "ok",
             "id": app_id,
@@ -331,6 +332,32 @@ impl RpcHandler {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn failed_pin_switch_digest_resolves_numeric_version_for_downgrade() {
+        use crate::container::{app_catalog::CatalogVersion, version_config::is_downgrade};
+        let image = format!(
+            "registry.example:5000/bitcoin/core@sha256:{}",
+            "4".repeat(64)
+        );
+        let version = |name: &str, reference: String| CatalogVersion {
+            version: name.into(),
+            image: Some(reference),
+            ..Default::default()
+        };
+        let entries = vec![
+            version("latest", image.clone()),
+            version("29.3", image.replace("bitcoin/core", "other/core")),
+            version("31.0", image.replace("core@", "core:31.0@")),
+        ];
+        let installed = super::catalog_digest_version(&image, &entries).unwrap();
+        assert_eq!(installed, "31.0");
+        assert!(is_downgrade(installed, "29.3"));
+        assert!(!is_downgrade(installed, "31.0"));
+        assert!(super::image_tag(&image).is_none());
+        assert!(super::image_tag(image.split_once('@').unwrap().1).is_none());
+        assert!(super::catalog_digest_version(&image, &entries[..2]).is_none());
+    }
+
     use super::{
         image_tag, is_floating_tag, parse_bitcoind_version_output, select_backend_container,
     };

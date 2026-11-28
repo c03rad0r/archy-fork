@@ -130,6 +130,7 @@ pub(super) fn sanitize_error_message(msg: &str) -> String {
         // message is written for the operator (an unreachable server, a
         // refused address, a price out of range) and none carries a key.
         "Selling AI: ",
+        "Fee bump: ",
         "Insufficient balance",
         "Insufficient funds",
         // On-chain send/sweep refusals from LND ("Failed to send: your

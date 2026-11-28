@@ -76,6 +76,9 @@
       {{ typeof app.description === 'object' ? app.description.short : (app.description || 'No description available') }}
     </p>
 
+    <p v-if="!installed && installError" role="alert" class="mb-4 break-words text-sm text-red-300">
+      {{ installError }}
+    </p>
     <p v-if="!installed && installBlockedReason" class="mb-4 rounded-lg border border-yellow-500/30 bg-yellow-500/10 px-3 py-2 text-xs text-yellow-100">
       Requires a full archive Bitcoin node before install.
     </p>
@@ -192,6 +195,7 @@ const props = defineProps<{
   startingUp: boolean
   containersScanned: boolean
   tierLabel: string
+  installError?: string
   installBlockedReason?: string
 }>()
 

@@ -153,7 +153,7 @@ impl RpcHandler {
             "package.stop" => self.handle_package_stop(params).await,
             "package.restart" => self.handle_package_restart(params).await,
             "package.uninstall" => self.clone().spawn_package_uninstall(params).await,
-            "package.update" => self.clone().spawn_package_update(params).await,
+            "package.update" => self.clone().spawn_package_update(params, None).await,
             "package.check-updates" => self.handle_package_check_updates(params).await,
             "package.versions" => self.handle_package_versions(params).await,
             "package.set-config" => self.clone().handle_package_set_config(params).await,
@@ -791,7 +791,7 @@ impl RpcHandler {
                 let p = params.unwrap_or(serde_json::json!({}));
                 self.handle_update_set_source(&p).await
             },
-            "update.apply" => self.handle_update_apply().await,
+            "update.apply" => self.handle_update_apply(params.as_ref()).await,
             "update.activate-admitted" | "update.recover-admitted" => {
                 anyhow::ensure!(
                     params.as_ref().is_none_or(serde_json::Value::is_null),

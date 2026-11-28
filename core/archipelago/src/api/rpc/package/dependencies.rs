@@ -227,8 +227,8 @@ pub(super) fn check_install_deps(package_id: &str, deps: &RunningDeps) -> Result
                  Please install and start Bitcoin Knots first."
         )),
         "lnd" if !deps.has_bitcoin => Err(anyhow::anyhow!(
-            "LND requires a running Bitcoin node (Bitcoin Knots). \
-             Please install and start Bitcoin Knots first."
+            "LND requires a running Bitcoin node. \
+             Start Bitcoin Core or Bitcoin Knots before installing LND."
         )),
         "btcpay-server" | "btcpayserver" if !deps.has_bitcoin => Err(anyhow::anyhow!(
             "BTCPay Server requires a running Bitcoin node (Bitcoin Knots). \
@@ -1243,10 +1243,14 @@ mod tests {
             // Canonical check_install_deps message, wrapped in the gate marker
             // so async_lifecycle removes the optimistic Installing entry.
             assert!(err.downcast_ref::<DependencyGateError>().is_some());
-            assert!(
-                err.to_string()
-                    .contains("LND requires a running Bitcoin node"),
-                "unexpected message: {err}"
+            let message = err.to_string();
+            assert_eq!(
+                message,
+                "LND requires a running Bitcoin node. Start Bitcoin Core or Bitcoin Knots before installing LND."
+            );
+            assert_eq!(
+                crate::api::rpc::middleware::sanitize_error_message(&message),
+                message
             );
         }
 

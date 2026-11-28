@@ -304,6 +304,10 @@ impl RpcHandler {
     pub(in crate::api::rpc) async fn spawn_package_update(
         self: Arc<Self>,
         params: Option<serde_json::Value>,
+        version_switch: Option<(
+            crate::container::version_config::AppVersionConfig,
+            std::fs::File,
+        )>,
     ) -> Result<serde_json::Value> {
         let params_val = params
             .as_ref()
@@ -348,7 +352,10 @@ impl RpcHandler {
         let handler = Arc::clone(&self);
         let package_id_spawn = package_id.clone();
         tokio::spawn(async move {
-            match handler.handle_package_update(params).await {
+            // Keep the preference writer excluded until scanner reconciliation
+            // and terminal state publication have both completed.
+            let (config, _preference_lock) = version_switch.unzip();
+            match handler.handle_package_update(params, config).await {
                 Ok(result) => {
                     info!("package.update {}: complete", package_id_spawn);
                     // Same reasoning as install: the merge_preserving_transitional

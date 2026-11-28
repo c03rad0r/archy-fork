@@ -290,10 +290,14 @@ describe('Server tab cache (Task 1): seven load groups', () => {
 
     await toggleTab(wrapper, false)
     vi.advanceTimersByTime(12000)
+    const disk = await diskStatusMock()
+    let finishRefresh!: (value: typeof disk) => void
+    diskStatusMock.mockReturnValueOnce(new Promise(resolve => { finishRefresh = resolve }))
     await toggleTab(wrapper, true)
     await wrapper.vm.$nextTick()
     expect(wrapper.findComponent(RefreshIndicator).props('state')).toBe('refreshing')
 
+    finishRefresh(disk)
     await flushPromises()
     expect(wrapper.findComponent(RefreshIndicator).props('state')).toBe('ready')
 

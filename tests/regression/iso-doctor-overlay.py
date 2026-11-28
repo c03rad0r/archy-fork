@@ -22,9 +22,10 @@ class DoctorOverlayTests(unittest.TestCase):
                      ROOT / 'image-recipe/configs/archipelago-doctor.service',
                      ROOT / 'image-recipe/configs/archipelago-doctor.timer',
                      ROOT / 'image-recipe/configs/archipelago-npm-bridge.service',
-                     ROOT / 'image-recipe/configs/archipelago-npm-bridge.timer']
+                     ROOT / 'image-recipe/configs/archipelago-npm-bridge.timer',
+                     ROOT / 'image-recipe/configs/archipelago-app-shutdown.service']
             helpers = [ROOT / 'scripts' / name for name in
-                       ['ota-crash-guard.sh', 'dashboard-public-guard.py', 'npm-public-bridge.py', 'sync-npm-public-hosts.sh', 'filebrowser-credentials.py']]
+                       ['ota-crash-guard.sh', 'dashboard-public-guard.py', 'npm-public-bridge.py', 'sync-npm-public-hosts.sh', 'filebrowser-credentials.py', 'drain-rootless-apps.py']]
             for path in helpers:
                 shutil.copyfile(path, payload / path.name)
             for path in files:
@@ -43,6 +44,12 @@ class DoctorOverlayTests(unittest.TestCase):
                 self.assertEqual(installed.read_bytes(), path.read_bytes())
                 self.assertEqual(installed.stat().st_mode & 0o777, 0o755)
             self.assertTrue((units / 'timers.target.wants/archipelago-npm-bridge.timer').is_symlink())
+            self.assertTrue((units / 'multi-user.target.wants/archipelago-app-shutdown.service').is_symlink())
+            drain = payload / 'drain-rootless-apps.py'
+            drain.unlink()
+            failed = subprocess.run(['bash', '-c', script], env={'BOOT_MEDIA': str(media), 'PATH': '/usr/bin:/bin'}, capture_output=True)
+            self.assertNotEqual(failed.returncode, 0, 'Missing shutdown drain must fail installation')
+            shutil.copyfile(ROOT / 'scripts/drain-rootless-apps.py', drain)
             (payload / 'ota-crash-guard.sh').unlink()
             failed = subprocess.run(['bash', '-c', script], env={'BOOT_MEDIA': str(media), 'PATH': '/usr/bin:/bin'}, capture_output=True)
             self.assertNotEqual(failed.returncode, 0, 'Missing crash guard must fail installation')

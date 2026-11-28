@@ -95,9 +95,45 @@ pub fn read(app_id: &str) -> AppVersionConfig {
     }
 }
 
-/// The pinned version for `app_id`, if set. Convenience for the hot path.
+/// Serialize preference edits for one app through asynchronous recreation. Holding
+/// an open file lock also releases admission automatically if the backend exits.
+pub(crate) fn lock_preferences(app_id: &str) -> anyhow::Result<std::fs::File> {
+    let dir = config_dir();
+    std::fs::create_dir_all(&dir)?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join(format!(".{app_id}.version.lock")))?;
+    file.try_lock()
+        .map_err(|error| anyhow::anyhow!("Cannot edit {app_id} version preferences: {error}"))?;
+    Ok(file)
+}
+
+tokio::task_local! {
+    static SWITCH_TARGET: (String, Option<String>);
+}
+
+/// The update's image preflight and container renderer see the proposed pin.
+/// Other tasks, the scanner, and later processes keep seeing the committed pin.
 pub fn pinned_version(app_id: &str) -> Option<String> {
-    read(app_id).pinned_version
+    SWITCH_TARGET
+        .try_with(|(id, pin)| (id == app_id).then(|| pin.clone()))
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| read(app_id).pinned_version)
+}
+
+pub(crate) async fn apply_after_update<T>(
+    app_id: &str,
+    config: AppVersionConfig,
+    update: impl std::future::Future<Output = anyhow::Result<T>>,
+) -> anyhow::Result<T> {
+    let result = SWITCH_TARGET
+        .scope((app_id.to_owned(), config.pinned_version.clone()), update)
+        .await?;
+    write(app_id, &config)?;
+    Ok(result)
 }
 
 /// Parse the leading numeric `major.minor.patch` of a version string into a
@@ -168,6 +204,48 @@ mod tests {
     // lock, parallel `cargo test` races on the env var (poisoning is fine: a
     // panicking test still releases a usable guard).
     static ENV_LOCK: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
+
+    #[test]
+    fn failed_pin_switch_does_not_persist_unavailable_target() {
+        with_tmp_data_dir(|| {
+            let before = AppVersionConfig {
+                pinned_version: Some("31.0".into()),
+                auto_update: true,
+            };
+            let requested = AppVersionConfig {
+                pinned_version: Some("29.3".into()),
+                auto_update: false,
+            };
+            write("bitcoin-core", &before).unwrap();
+            let lock = lock_preferences("bitcoin-core").unwrap();
+            assert!(lock_preferences("bitcoin-core").is_err());
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    let failure = apply_after_update("bitcoin-core", requested.clone(), async {
+                        assert_eq!(pinned_version("bitcoin-core").as_deref(), Some("29.3"));
+                        assert_eq!(read("bitcoin-core"), before);
+                        let other = tokio::spawn(async { pinned_version("bitcoin-core") })
+                            .await
+                            .unwrap();
+                        assert_eq!(other.as_deref(), Some("31.0"));
+                        anyhow::bail!("29.3 image unavailable")
+                    })
+                    .await;
+                    assert!(matches!(failure, Err::<(), _>(_)));
+                    assert_eq!(pinned_version("bitcoin-core").as_deref(), Some("31.0"));
+                    assert_eq!(read("bitcoin-core"), before);
+                    apply_after_update("bitcoin-core", requested.clone(), async { Ok(()) })
+                        .await
+                        .unwrap();
+                    assert_eq!(read("bitcoin-core"), requested);
+                });
+            drop(lock);
+            assert!(lock_preferences("bitcoin-core").is_ok());
+        });
+    }
 
     fn with_tmp_data_dir<F: FnOnce()>(f: F) {
         let mut counter = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());

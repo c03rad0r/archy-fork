@@ -758,6 +758,9 @@ pub struct GeneratedFile {
 pub struct HealthCheck {
     #[serde(rename = "type")]
     pub check_type: String,
+    /// Explicit in-container check. The host still probes the declared endpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container_command: Option<String>,
     pub endpoint: Option<String>,
     pub path: Option<String>,
     #[serde(default = "default_interval")]
@@ -820,6 +823,18 @@ impl AppManifest {
     }
 
     pub fn validate(&self) -> Result<(), ManifestError> {
+        if let Some(command) = self
+            .app
+            .health_check
+            .as_ref()
+            .and_then(|h| h.container_command.as_ref())
+        {
+            if command.trim().is_empty() || command.chars().any(char::is_control) {
+                return Err(ManifestError::Invalid(
+                    "health_check.container_command must be a non-empty single line".into(),
+                ));
+            }
+        }
         if !is_valid_app_id(&self.app.id) {
             return Err(ManifestError::Invalid(
                 "app.id must be lowercase ASCII letters, digits, or single hyphens".to_string(),

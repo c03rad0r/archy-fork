@@ -3371,6 +3371,9 @@ impl ProdContainerOrchestrator {
 
     async fn install_fresh_with_pin(&self, lm: &LoadedManifest, pinned: bool) -> Result<()> {
         anyhow::ensure!(super::supervised_update::installed_unit(&self.data_dir, &compute_container_name(&lm.manifest))?.is_none(), "Reviewed managed runtime is missing; restore its saved unit/image explicitly instead of recreating from the current catalog");
+        self.runtime
+            .preflight_confinement(&lm.manifest.app.security)
+            .await?;
         if lm.manifest.app.id == "lnd" {
             self.ensure_lnd_tor(lm).await?;
         }
@@ -5491,6 +5494,10 @@ impl ContainerOrchestrator for ProdContainerOrchestrator {
         anyhow::ensure!(super::staged_update::load(&self.data_dir, app_id).await?.is_none(),
             "An update is staged; use explicit start, or uninstall before selecting another installation");
         let lm = self.loaded(app_id).await?;
+        // Explicit installs prepare volumes and credentials before reconciliation.
+        self.runtime
+            .preflight_confinement(&lm.manifest.app.security)
+            .await?;
         if app_id == "lnd-tor"
             || (app_id == "lnd"
                 && manifest_dependency_app_ids(&lm.manifest)
@@ -6085,6 +6092,9 @@ impl ContainerOrchestrator for ProdContainerOrchestrator {
             !staged_update::marked(&self.data_dir, "user-uninstalled.json", app_id, &name).await?,
             "App was uninstalled; update cannot reinstall it"
         );
+        self.runtime
+            .preflight_confinement(&lm.manifest.app.security)
+            .await?;
         let stopped =
             staged_update::marked(&self.data_dir, "user-stopped.json", app_id, &name).await?;
         if stopped || existing.is_some() {
@@ -6162,9 +6172,24 @@ impl ContainerOrchestrator for ProdContainerOrchestrator {
                 }
             }
         }
-        let _ = self.runtime.stop_container(&name).await;
-        let _ = self.runtime.remove_container(&name).await;
-        self.install_fresh(&lm).await?;
+        anyhow::ensure!(
+            super::supervised_update::installed_unit(&self.data_dir, &name)?.is_none(),
+            "Reviewed managed runtime requires its saved unit/image for replacement"
+        );
+        let selected = LoadedManifest {
+            manifest: resolved,
+            manifest_dir: lm.manifest_dir.clone(),
+        };
+        if self.use_quadlet_backends && self.quadlet_unit_exists(&name).await? {
+            // systemd will respawn the old image if we stop only Podman. Fetch
+            // the authorized replacement while the current service is healthy.
+            self.ensure_resolved_source_available(&selected).await?;
+            quadlet::stop_service(&format!("{name}.service")).await?;
+        } else {
+            let _ = self.runtime.stop_container(&name).await;
+            let _ = self.runtime.remove_container(&name).await;
+        }
+        self.install_fresh_with_pin(&selected, true).await?;
         staged_update::clear_installed(&self.data_dir, app_id).await
     }
 
@@ -6879,6 +6904,7 @@ mod tests {
     /// the exact sequence of side effects.
     #[derive(Default)]
     struct MockRuntime {
+        reject_apparmor: bool,
         calls: StdMutex<Vec<String>>,
         /// container_name -> ContainerState. Absence = "doesn't exist".
         containers: StdMutex<HashMap<String, ContainerState>>,
@@ -6952,6 +6978,13 @@ mod tests {
 
     #[async_trait]
     impl ContainerRuntimeTrait for MockRuntime {
+        async fn preflight_confinement(&self, policy: &archipelago_container::SecurityPolicy) -> Result<()> {
+            if self.reject_apparmor && policy.apparmor_profile.is_some() {
+                anyhow::bail!("runtime cannot enforce AppArmor");
+            }
+            Ok(())
+        }
+
         async fn pull_image(&self, image: &str, _sig: Option<&str>) -> Result<()> {
             self.record(format!("pull_image:{image}"));
             if let Some(msg) = self.fail_pull.lock().unwrap().clone() {
@@ -7340,6 +7373,30 @@ app:
         orch.set_bitcoin_ui_paths(test_bitcoin_ui_paths());
         orch.set_filebrowser_paths(test_filebrowser_paths());
         orch
+    }
+
+    #[tokio::test]
+    async fn explicit_install_refuses_apparmor_before_app_data_and_secrets() {
+        let runtime = Arc::new(MockRuntime {
+            reject_apparmor: true,
+            ..Default::default()
+        });
+        let mut orch = orch_with(runtime.clone()).await;
+        let root = tempfile::tempdir_in("/var/lib/archipelago").unwrap();
+        let data = root.path().join("botfights");
+        let secrets = root.path().join("secrets");
+        std::fs::create_dir(&secrets).unwrap();
+        orch.set_secrets_dir(secrets.clone());
+        let mut manifest = AppManifest::parse(include_str!(
+            "../../../../apps/botfights/manifest.yml"
+        )).unwrap();
+        manifest.app.volumes[0].source = data.to_string_lossy().into_owned();
+        orch.insert_manifest_for_test(manifest, root.path().to_path_buf()).await;
+        let error = orch.install("botfights").await.unwrap_err();
+        assert!(error.to_string().contains("cannot enforce AppArmor"));
+        assert!(!data.exists());
+        assert!(!secrets.join("botfights-jwt-secret").exists());
+        assert!(runtime.calls().is_empty());
     }
 
     #[tokio::test]
@@ -10408,6 +10465,34 @@ app:
                 rt.calls()
             );
         }
+    }
+
+    #[tokio::test]
+    async fn pinned_managed_update_preserves_running_quadlet_when_pull_fails() {
+        let units = tempfile::tempdir().unwrap();
+        quadlet::TEST_UNIT_DIR
+            .scope(units.path().to_path_buf(), async {
+                let rt = Arc::new(MockRuntime::default());
+                rt.set_state("bitcoin-core", ContainerState::Running);
+                *rt.fail_pull.lock().unwrap() = Some("unavailable signed image".into());
+                let mut orch = orch_with(rt.clone()).await;
+                orch.use_quadlet_backends = true;
+                let previous = "[Container]\nImage=docker.io/library/bitcoin:old\n";
+                let unit = units.path().join("bitcoin-core.container");
+                std::fs::write(&unit, previous).unwrap();
+                orch.insert_manifest_for_test(
+                    pull_manifest("bitcoin-core", "docker.io/library/bitcoin:31.0"),
+                    units.path().to_path_buf(),
+                )
+                .await;
+                let error = orch.upgrade("bitcoin-core").await.unwrap_err();
+                assert!(format!("{error:#}").contains("unavailable signed image"));
+                assert_eq!(std::fs::read_to_string(unit).unwrap(), previous);
+                assert!(!rt.calls().iter().any(
+                    |s| s.starts_with("stop_container:") || s.starts_with("remove_container:")
+                ));
+            })
+            .await;
     }
 
     #[tokio::test]

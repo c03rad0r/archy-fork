@@ -12,6 +12,7 @@ impl RpcHandler {
         let update_info = state.available_update.as_ref().map(|u| {
             serde_json::json!({
                 "version": u.version,
+                "release_identity": update::public_release_identity(u).ok(),
                 "release_date": u.release_date,
                 "changelog": u.changelog,
                 "components": u.components.len(),
@@ -222,6 +223,7 @@ impl RpcHandler {
             "update_in_progress": state.update_in_progress,
             "rollback_available": state.rollback_available,
             "runtime_prerequisites": state.runtime_prerequisites,
+            "application_transaction": state.application_transaction,
             "manifest_mirror": state.manifest_mirror,
             "terminal_workspace": terminal_workspace,
             "os_update": os_update,
@@ -260,10 +262,20 @@ impl RpcHandler {
     }
 
     /// Apply the staged update.
-    pub(super) async fn handle_update_apply(&self) -> Result<serde_json::Value> {
-        update::apply_update(&self.config.data_dir).await?;
+    pub(super) async fn handle_update_apply(
+        &self,
+        params: Option<&serde_json::Value>,
+    ) -> Result<serde_json::Value> {
+        let identity = params
+            .and_then(|p| p.get("release_identity"))
+            .map(|v| {
+                v.as_str()
+                    .context("Update release identity must be a string")
+            })
+            .transpose()?;
+        let kind = update::apply_selected_update(&self.config.data_dir, identity).await?;
         Ok(
-            serde_json::json!({ "accepted": true, "restart_required": true,
+            serde_json::json!({ "accepted": true, "transaction_kind":kind, "restart_required": true,
             "message": "Update accepted. Check authenticated OS status for package installation and reboot requirements." }),
         )
     }
