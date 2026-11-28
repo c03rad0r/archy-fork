@@ -54,7 +54,7 @@ describe('fresh authorization with the real RPC client', () => {
     const result = expect(rpcClient.call({ method, params: {} })).rejects.toThrow('Authorization cancelled')
     await flushPromises()
     await submit('wrong-password', '000000')
-    expect(wrapper.get('[role="alert"]').exists()).toBe(true)
+    expect(wrapper.get('[role="alert"]').text()).toBe('Invalid proof')
     await wrapper.get('[aria-label="Close"]').trigger('click')
     await result
     expect(requests().map(r => r.method)).toEqual([method, 'auth.reauthenticate'])
