@@ -55,7 +55,7 @@
         "app": {
           "category": "money",
           "container": {
-            "image": "source.archipelago-foundation.org/lfg2025/alby-hub:v1.24.0",
+            "image": "source.archipelago-foundation.org/lfg2025/alby-hub@sha256:6f48a7f163b3072e69b205f8f3f43040a766e1d2b71cd4ae80963b4e4e1f2530",
             "pull_policy": "if-not-present"
           },
           "dependencies": [
@@ -238,7 +238,13 @@
           },
           "container": {
             "data_uid": "100998:100998",
-            "image": "source.archipelago-foundation.org/lfg2025/postgres:15.17",
+            "generated_secrets": [
+              {
+                "kind": "hex32",
+                "name": "btcpay-db-password"
+              }
+            ],
+            "image": "docker.io/library/postgres@sha256:32016c79bea24c14917660106bc23a03341d94b9983aeb41f4130b4f3fbd6dd0",
             "network": "archy-net",
             "pull_policy": "if-not-present",
             "secret_env": [
@@ -314,7 +320,7 @@
           },
           "container": {
             "data_uid": "100998:100998",
-            "image": "source.archipelago-foundation.org/lfg2025/mariadb:11.4.10",
+            "image": "docker.io/library/mariadb@sha256:3b4dfcc32247eb07adbebec0793afae2a8eafa6860ec523ee56af4d3dec42f7f",
             "network": "archy-net",
             "pull_policy": "if-not-present",
             "secret_env": [
@@ -393,7 +399,7 @@
             "sync_required": false
           },
           "container": {
-            "image": "source.archipelago-foundation.org/chaum/mempool-frontend:v3.3.1-archy1",
+            "image": "source.archipelago-foundation.org/lfg2025/mempool-frontend@sha256:39bb31d825a6b5f2f6a8637f37ec7e40d6f6f7d69619b7bf874ff4e389c77841",
             "network": "archy-net",
             "pull_policy": "if-not-present"
           },
@@ -456,7 +462,13 @@
             "sync_required": true
           },
           "container": {
-            "image": "source.archipelago-foundation.org/lfg2025/nbxplorer:2.6.0",
+            "generated_secrets": [
+              {
+                "kind": "hex32",
+                "name": "btcpay-db-password"
+              }
+            ],
+            "image": "docker.io/nicolasdorier/nbxplorer@sha256:bd2f0f513cfed2e9ab4c72e891bb8b5b508bb7ce0026bdc39babaa9362800c1e",
             "network": "archy-net",
             "pull_policy": "if-not-present",
             "secret_env": [
@@ -553,7 +565,7 @@
                 "name": "barkd-secret"
               }
             ],
-            "image": "source.archipelago-foundation.org/lfg2025/barkd:0.3.0",
+            "image": "source.archipelago-foundation.org/lfg2025/barkd@sha256:06480b8f94dd6fb805a8905ba674f733a03f26cdcfe49a6cadb3cd9ca65bb417",
             "network": "archy-net",
             "pull_policy": "if-not-present",
             "secret_env": [
@@ -624,6 +636,7 @@
       "version": "0.3.0"
     },
     "bitcoin-core": {
+      "image": "source.archipelago-foundation.org/lfg2025/bitcoin@sha256:449cb2e1768124583d3924cc830fc2a44edd062480d058f20afdd47eb7ec09e3",
       "manifest": {
         "app": {
           "bitcoin_integration": {
@@ -647,7 +660,8 @@
               "sh",
               "-lc"
             ],
-            "image": "source.archipelago-foundation.org/lfg2025/bitcoin:28.4",
+            "image": "source.archipelago-foundation.org/lfg2025/bitcoin@sha256:449cb2e1768124583d3924cc830fc2a44edd062480d058f20afdd47eb7ec09e3",
+            "image_signature": "cosign://source.archipelago-foundation.org/lfg2025/bitcoin/sha256-449cb2e1768124583d3924cc830fc2a44edd062480d058f20afdd47eb7ec09e3.sig",
             "network": "archy-net",
             "pull_policy": "if-not-present",
             "secret_env": [
@@ -680,7 +694,17 @@
           },
           "id": "bitcoin-core",
           "metadata": {
-            "author": "Bitcoin Core contributors"
+            "author": "Bitcoin Core contributors",
+            "screenshots": [
+              {
+                "alt": "Bitcoin Core — Node overview",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/bitcoin-core/01-node-ffd6109790cf.webp"
+              },
+              {
+                "alt": "Bitcoin Core — Blockchain insights",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/bitcoin-core/02-insights-cf8cfb5469cc.webp"
+              }
+            ]
           },
           "name": "Bitcoin Core",
           "ports": [
@@ -736,47 +760,47 @@
       "versions": [
         {
           "default": true,
-          "image": "source.archipelago-foundation.org/lfg2025/bitcoin:latest",
+          "image": "source.archipelago-foundation.org/lfg2025/bitcoin@sha256:449cb2e1768124583d3924cc830fc2a44edd062480d058f20afdd47eb7ec09e3",
           "version": "latest"
         },
         {
-          "image": "source.archipelago-foundation.org/lfg2025/bitcoin:31.0",
+          "image": "source.archipelago-foundation.org/lfg2025/bitcoin@sha256:567f8ca755dc3362637870a246afc27a7068137ba0d6ba637cabd3e932a6386f",
           "version": "31.0"
         },
         {
-          "image": "source.archipelago-foundation.org/lfg2025/bitcoin:30.2",
+          "image": "source.archipelago-foundation.org/lfg2025/bitcoin@sha256:4b2b11b706e0d84700cd5eeb521c1f7dd4cee31e02bf61e93cbf87b832379733",
           "version": "30.2"
         },
         {
-          "image": "source.archipelago-foundation.org/lfg2025/bitcoin:29.3",
+          "image": "source.archipelago-foundation.org/lfg2025/bitcoin@sha256:55591dab85f1748d994e75838b4b052c0c6fa954bfe617c8cd287442834339ad",
           "version": "29.3"
         },
         {
-          "image": "source.archipelago-foundation.org/lfg2025/bitcoin:29.2",
+          "image": "source.archipelago-foundation.org/lfg2025/bitcoin@sha256:48ee2215eb15906d14b0fc11f567d52d7985ccd70cec39d48fb6e248acfc4460",
           "version": "29.2"
         },
         {
-          "image": "source.archipelago-foundation.org/lfg2025/bitcoin:28.4",
+          "image": "source.archipelago-foundation.org/lfg2025/bitcoin@sha256:eeab6b5c64f62b36f8aef34a2ccf881283eec094e13faeb4a9e1faf6d3755f06",
           "version": "28.4.0"
         },
         {
-          "image": "source.archipelago-foundation.org/lfg2025/bitcoin:27.2",
+          "image": "source.archipelago-foundation.org/lfg2025/bitcoin@sha256:76f21361805707c3da191af5df422626ffd92e82e18c708d96ae475d1fe4a341",
           "version": "27.2"
         },
         {
           "deprecated": true,
-          "image": "source.archipelago-foundation.org/lfg2025/bitcoin:26.2",
+          "image": "source.archipelago-foundation.org/lfg2025/bitcoin@sha256:e62334a650157a0c25879b3919df07510dab5ef6c908fb2da964525404343421",
           "version": "26.2"
         },
         {
           "deprecated": true,
-          "image": "source.archipelago-foundation.org/lfg2025/bitcoin:25.2",
+          "image": "source.archipelago-foundation.org/lfg2025/bitcoin@sha256:1cd5fb5d59ce2be4473b00b6367efb89cdfc13d2c9b52fa3febf5e89014e04c8",
           "version": "25.2"
         }
       ]
     },
     "bitcoin-knots": {
-      "image": "source.archipelago-foundation.org/lfg2025/bitcoin-knots:29.3.knots20260210",
+      "image": "source.archipelago-foundation.org/lfg2025/bitcoin-knots@sha256:4278f38a0fd4e44c9f306bd17e4a34e4be2c6524e08ef9deb3f64b9cc29cb663",
       "manifest": {
         "app": {
           "bitcoin_integration": {
@@ -800,7 +824,7 @@
               "sh",
               "-lc"
             ],
-            "image": "source.archipelago-foundation.org/lfg2025/bitcoin-knots:29.3.knots20260210",
+            "image": "source.archipelago-foundation.org/lfg2025/bitcoin-knots@sha256:4278f38a0fd4e44c9f306bd17e4a34e4be2c6524e08ef9deb3f64b9cc29cb663",
             "network": "archy-net",
             "pull_policy": "if-not-present",
             "secret_env": [
@@ -833,7 +857,17 @@
           },
           "id": "bitcoin-knots",
           "metadata": {
-            "author": "Bitcoin Knots"
+            "author": "Bitcoin Knots",
+            "screenshots": [
+              {
+                "alt": "Bitcoin Knots — Node overview",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/bitcoin-knots/01-node-cf00eef8848c.webp"
+              },
+              {
+                "alt": "Bitcoin Knots — Blockchain insights",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/bitcoin-knots/02-insights-c374cdc9dca8.webp"
+              }
+            ]
           },
           "name": "Bitcoin Knots",
           "ports": [
@@ -889,19 +923,19 @@
       "versions": [
         {
           "default": true,
-          "image": "source.archipelago-foundation.org/lfg2025/bitcoin-knots:29.3.knots20260210",
+          "image": "source.archipelago-foundation.org/lfg2025/bitcoin-knots@sha256:4278f38a0fd4e44c9f306bd17e4a34e4be2c6524e08ef9deb3f64b9cc29cb663",
           "version": "29.3.knots20260210"
         },
         {
-          "image": "source.archipelago-foundation.org/lfg2025/bitcoin-knots:29.3.knots20260508",
+          "image": "source.archipelago-foundation.org/lfg2025/bitcoin-knots@sha256:d85ffbaf61a254bf2679bf8af20cff3193b5857cea77524c8399e88a2feac259",
           "version": "29.3.knots20260508"
         },
         {
-          "image": "source.archipelago-foundation.org/lfg2025/bitcoin-knots:29.3.knots20260507",
+          "image": "source.archipelago-foundation.org/lfg2025/bitcoin-knots@sha256:359e46c39789f1c2f9a30495e8009c259b41a95e4fe5705d6329469187440431",
           "version": "29.3.knots20260507"
         },
         {
-          "image": "source.archipelago-foundation.org/lfg2025/bitcoin-knots:29.2.knots20251110",
+          "image": "source.archipelago-foundation.org/lfg2025/bitcoin-knots@sha256:c214dccd5e902e5b7c19366c03b42b7d05283175b00876c8fdbaa3a6f7cbf4d6",
           "version": "29.2.knots20251110"
         }
       ]
@@ -1136,7 +1170,7 @@
                 "name": "botfights-jwt-secret"
               }
             ],
-            "image": "source.archipelago-foundation.org/lfg2025/botfights:1.2.11",
+            "image": "source.archipelago-foundation.org/lfg2025/botfights@sha256:9c8c89ffc8667312b3f0611aecad8794affe4b97b1d7e3c9bebf295ca292fde8",
             "pull_policy": "always",
             "secret_env": [
               {
@@ -1182,6 +1216,20 @@
             "icon": "/assets/img/app-icons/botfights.svg",
             "license": "MIT",
             "repo": "https://botfights.net",
+            "screenshots": [
+              {
+                "alt": "BotFights — Arcade",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/botfights/01-arcade-6171faebd25b.webp"
+              },
+              {
+                "alt": "BotFights — Fight card",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/botfights/02-fight-card-85189f6ec3b1.webp"
+              },
+              {
+                "alt": "BotFights — Fight feed",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/botfights/03-fight-feed-4aed91c5c235.webp"
+              }
+            ],
             "tags": [
               "bitcoin",
               "gaming",
@@ -1242,11 +1290,11 @@
       "version": "1.2.11"
     },
     "btcpay": {
-      "image": "docker.io/btcpayserver/btcpayserver:2.4.3",
+      "image": "docker.io/btcpayserver/btcpayserver@sha256:198d7fcd2702bd33d5ba261e4df5b17f525f0ce4e516e2393601fd5397234756",
       "images": {
-        "archy-btcpay-db": "source.archipelago-foundation.org/lfg2025/postgres:15.17",
-        "archy-nbxplorer": "source.archipelago-foundation.org/lfg2025/nbxplorer:2.6.0",
-        "btcpay-server": "docker.io/btcpayserver/btcpayserver:2.4.3"
+        "archy-btcpay-db": "docker.io/library/postgres@sha256:32016c79bea24c14917660106bc23a03341d94b9983aeb41f4130b4f3fbd6dd0",
+        "archy-nbxplorer": "docker.io/nicolasdorier/nbxplorer@sha256:bd2f0f513cfed2e9ab4c72e891bb8b5b508bb7ce0026bdc39babaa9362800c1e",
+        "btcpay-server": "docker.io/btcpayserver/btcpayserver@sha256:198d7fcd2702bd33d5ba261e4df5b17f525f0ce4e516e2393601fd5397234756"
       },
       "version": "2.4.3"
     },
@@ -1264,7 +1312,13 @@
                 "template": "{{HOST_IP}}:23000"
               }
             ],
-            "image": "docker.io/btcpayserver/btcpayserver:2.4.3",
+            "generated_secrets": [
+              {
+                "kind": "hex32",
+                "name": "btcpay-db-password"
+              }
+            ],
+            "image": "docker.io/btcpayserver/btcpayserver@sha256:198d7fcd2702bd33d5ba261e4df5b17f525f0ce4e516e2393601fd5397234756",
             "network": "archy-net",
             "pull_policy": "if-not-present",
             "secret_env": [
@@ -1479,7 +1533,7 @@
               "/home/cuprate/Cuprated.toml"
             ],
             "data_uid": "1000:1000",
-            "image": "source.archipelago-foundation.org/lfg2025/cuprate:0.1.0-preview-18-g618ff14",
+            "image": "source.archipelago-foundation.org/lfg2025/cuprate@sha256:e8ed2f223c67cf16c6a1719de44f8efd5bed93da64878cab7be00b71f226754e",
             "network": "archy-net",
             "pull_policy": "if-not-present"
           },
@@ -1698,6 +1752,12 @@
               "open_in_new_tab": false
             },
             "repo": "https://github.com/OCEAN-xyz/datum_gateway",
+            "screenshots": [
+              {
+                "alt": "DATUM — Thread statistics",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/datum/03-threads-f64aa7701497.webp"
+              }
+            ],
             "tier": "optional"
           },
           "name": "DATUM",
@@ -1806,7 +1866,7 @@
       "version": "1.7.123-alpha"
     },
     "electrumx": {
-      "image": "source.archipelago-foundation.org/lfg2025/electrumx:v1.18.0",
+      "image": "source.archipelago-foundation.org/lfg2025/electrumx@sha256:26c715b0bc0278b2ca11eb8f8f7f70517e2fa9d511c242759c26ca21854163d0",
       "manifest": {
         "app": {
           "bitcoin_integration": {
@@ -1823,7 +1883,7 @@
               "sh",
               "-lc"
             ],
-            "image": "source.archipelago-foundation.org/lfg2025/electrumx:v1.18.0",
+            "image": "source.archipelago-foundation.org/lfg2025/electrumx@sha256:26c715b0bc0278b2ca11eb8f8f7f70517e2fa9d511c242759c26ca21854163d0",
             "network": "archy-net",
             "pull_policy": "if-not-present",
             "secret_env": [
@@ -1870,7 +1930,17 @@
             }
           },
           "metadata": {
-            "author": "ElectrumX contributors"
+            "author": "ElectrumX contributors",
+            "screenshots": [
+              {
+                "alt": "ElectrumX — Index status and local wallet connection",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/electrumx/01-overview-ffdda61e7134.webp"
+              },
+              {
+                "alt": "ElectrumX — Tor wallet connection",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/electrumx/02-tor-49cf5088f7d0.webp"
+              }
+            ]
           },
           "name": "ElectrumX",
           "ports": [
@@ -1914,7 +1984,7 @@
       "version": "v1.18.0"
     },
     "fedimint": {
-      "image": "source.archipelago-foundation.org/lfg2025/fedimintd:v0.10.1",
+      "image": "source.archipelago-foundation.org/lfg2025/fedimintd@sha256:e49901f63e1f13f918fe2905bd105ee30a9b16285c143845b4e62667c1ce762f",
       "manifest": {
         "app": {
           "bitcoin_integration": {
@@ -1944,7 +2014,7 @@
               "sh",
               "-lc"
             ],
-            "image": "source.archipelago-foundation.org/lfg2025/fedimintd:v0.10.1",
+            "image": "source.archipelago-foundation.org/lfg2025/fedimintd@sha256:e49901f63e1f13f918fe2905bd105ee30a9b16285c143845b4e62667c1ce762f",
             "network": "archy-net",
             "pull_policy": "if-not-present",
             "secret_env": [
@@ -2137,7 +2207,7 @@
       "version": "0.8.0"
     },
     "fedimint-gateway": {
-      "image": "source.archipelago-foundation.org/lfg2025/gatewayd:v0.10.1",
+      "image": "source.archipelago-foundation.org/lfg2025/gatewayd@sha256:1475706c9f6419270ca2b359b624bfb94e4c3e589d2107a26d1e43f4eec45b9e",
       "manifest": {
         "app": {
           "bitcoin_integration": {
@@ -2165,7 +2235,7 @@
                 "name": "fedimint-gateway-hash"
               }
             ],
-            "image": "source.archipelago-foundation.org/lfg2025/gatewayd:v0.10.1",
+            "image": "source.archipelago-foundation.org/lfg2025/gatewayd@sha256:1475706c9f6419270ca2b359b624bfb94e4c3e589d2107a26d1e43f4eec45b9e",
             "network": "archy-net",
             "pull_policy": "if-not-present",
             "secret_env": [
@@ -2260,7 +2330,7 @@
       "version": "v0.10.1"
     },
     "filebrowser": {
-      "image": "source.archipelago-foundation.org/lfg2025/filebrowser:v2.63.23",
+      "image": "source.archipelago-foundation.org/lfg2025/filebrowser@sha256:1bc61f3b452ae458c0f5be7867fcc0c78476bbd48c5546b41d7d66a6df04db71",
       "manifest": {
         "app": {
           "bitcoin_integration": {
@@ -2273,7 +2343,8 @@
               "/data/.filebrowser.json"
             ],
             "data_uid": "100000:100000",
-            "image": "source.archipelago-foundation.org/lfg2025/filebrowser:v2.63.23",
+            "image": "source.archipelago-foundation.org/lfg2025/filebrowser@sha256:1bc61f3b452ae458c0f5be7867fcc0c78476bbd48c5546b41d7d66a6df04db71",
+            "image_signature": "cosign://source.archipelago-foundation.org/lfg2025/filebrowser/sha256-1bc61f3b452ae458c0f5be7867fcc0c78476bbd48c5546b41d7d66a6df04db71.sig",
             "network": "archy-net",
             "pull_policy": "if-not-present"
           },
@@ -2294,7 +2365,21 @@
           },
           "id": "filebrowser",
           "metadata": {
-            "author": "File Browser"
+            "author": "File Browser",
+            "screenshots": [
+              {
+                "alt": "File Browser — Library",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/filebrowser/01-library-0b07adac1aee.webp"
+              },
+              {
+                "alt": "File Browser — Photos",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/filebrowser/02-photos-cb8fec5b2f17.webp"
+              },
+              {
+                "alt": "File Browser — Document",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/filebrowser/03-document-e02477fe2451.webp"
+              }
+            ]
           },
           "name": "File Browser",
           "ports": [
@@ -2500,6 +2585,20 @@
               "open_in_new_tab": false
             },
             "repo": "https://gitworkshop.dev/npub1w3sqdkrhn0gyuvsex32effzgnfpyde6qrrc4u467flg5e9txh4wsfn5vjg/relay.ngit.dev/archy",
+            "screenshots": [
+              {
+                "alt": "Gashboard — Mining dashboard",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/gashboard/01-dashboard-aa94443b4877.webp"
+              },
+              {
+                "alt": "Gashboard — Miner performance and accepted shares",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/gashboard/02-miners-47a6089fc190.webp"
+              },
+              {
+                "alt": "Gashboard — Hashrate and share telemetry",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/gashboard/03-graphs-c93bfa61b9c5.webp"
+              }
+            ],
             "tier": "optional"
           },
           "name": "Gashboard",
@@ -2552,7 +2651,7 @@
         "app": {
           "category": "development",
           "container": {
-            "image": "source.archipelago-foundation.org/lfg2025/gitea:1.27.3",
+            "image": "source.archipelago-foundation.org/lfg2025/gitea@sha256:d584940b7143982682ac4541509dd628506c2b568221e6af41e5a2ead1de4fe7",
             "pull_policy": "if-not-present"
           },
           "dependencies": [
@@ -2607,6 +2706,12 @@
               "open_in_new_tab": true
             },
             "repo": "https://gitea.com",
+            "screenshots": [
+              {
+                "alt": "Gitea — Public source repository",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/gitea/01-repository-26cab14941e7.webp"
+              }
+            ],
             "tier": "optional"
           },
           "name": "Gitea",
@@ -2684,7 +2789,7 @@
               "backup_before_runtime_change": true,
               "category": "development",
               "container": {
-                "image": "source.archipelago-foundation.org/lfg2025/gitea:1.27.3",
+                "image": "source.archipelago-foundation.org/lfg2025/gitea@sha256:d584940b7143982682ac4541509dd628506c2b568221e6af41e5a2ead1de4fe7",
                 "pull_policy": "if-not-present"
               },
               "dependencies": [
@@ -2746,6 +2851,12 @@
                   "open_in_new_tab": true
                 },
                 "repo": "https://gitea.com",
+                "screenshots": [
+                  {
+                    "alt": "Gitea — Public source repository",
+                    "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/gitea/01-repository-26cab14941e7.webp"
+                  }
+                ],
                 "tier": "optional"
               },
               "name": "Gitea",
@@ -2817,7 +2928,7 @@
       "version": "1.27.3"
     },
     "grafana": {
-      "image": "source.archipelago-foundation.org/lfg2025/grafana:10.2.0",
+      "image": "docker.io/grafana/grafana@sha256:1ee0c54286b8ca09a3dd1419ff8653e7780a148a006ac088544203bb0affe550",
       "manifest": {
         "app": {
           "container": {
@@ -2828,7 +2939,7 @@
                 "name": "grafana-admin-password"
               }
             ],
-            "image": "source.archipelago-foundation.org/lfg2025/grafana:10.2.0",
+            "image": "docker.io/grafana/grafana@sha256:1ee0c54286b8ca09a3dd1419ff8653e7780a148a006ac088544203bb0affe550",
             "image_signature": "cosign://...",
             "pull_policy": "if-not-present",
             "secret_env": [
@@ -2862,7 +2973,21 @@
             "author": "Grafana Labs",
             "launch": {
               "open_in_new_tab": true
-            }
+            },
+            "screenshots": [
+              {
+                "alt": "Grafana — Business metrics",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/grafana/01-business-metrics-c4dce963a3d3.webp"
+              },
+              {
+                "alt": "Grafana — Charts",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/grafana/02-charts-de80f3fec6b5.webp"
+              },
+              {
+                "alt": "Grafana — Time series",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/grafana/03-time-series-d24375f5f794.webp"
+              }
+            ]
           },
           "name": "Grafana",
           "ports": [
@@ -2886,7 +3011,7 @@
             "no_new_privileges": true,
             "readonly_root": true,
             "seccomp_profile": "default",
-            "user": 1000
+            "user": 472
           },
           "upstream": {
             "kind": "github",
@@ -2908,11 +3033,11 @@
       "version": "10.2.0"
     },
     "homeassistant": {
-      "image": "source.archipelago-foundation.org/lfg2025/home-assistant:2026.8.3",
+      "image": "source.archipelago-foundation.org/lfg2025/home-assistant@sha256:8e9751cb66d3ba6624f5360a7d31b0c6821f7f5b3fb8ba0d10d58f0f481c540c",
       "manifest": {
         "app": {
           "container": {
-            "image": "source.archipelago-foundation.org/lfg2025/home-assistant:2026.8.3",
+            "image": "source.archipelago-foundation.org/lfg2025/home-assistant@sha256:8e9751cb66d3ba6624f5360a7d31b0c6821f7f5b3fb8ba0d10d58f0f481c540c",
             "network": "pasta",
             "pull_policy": "if-not-present"
           },
@@ -2947,11 +3072,26 @@
           "metadata": {
             "author": "Home Assistant",
             "category": "home",
+            "guest_access": true,
             "icon": "/assets/img/app-icons/homeassistant.png",
             "launch": {
               "open_in_new_tab": true
             },
-            "repo": "https://github.com/home-assistant/core"
+            "repo": "https://github.com/home-assistant/core",
+            "screenshots": [
+              {
+                "alt": "Home Assistant — Home",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/homeassistant/01-home-5ed933a58455.webp"
+              },
+              {
+                "alt": "Home Assistant — Energy",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/homeassistant/02-energy-017ec9416962.webp"
+              },
+              {
+                "alt": "Home Assistant — Dashboard",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/homeassistant/03-dashboard-0ec9d9b3db79.webp"
+              }
+            ]
           },
           "name": "Home Assistant",
           "ports": [
@@ -3005,16 +3145,16 @@
       "version": "2026.8.3"
     },
     "immich": {
-      "image": "source.archipelago-foundation.org/lfg2025/immich-server:release",
+      "image": "source.archipelago-foundation.org/lfg2025/immich-server@sha256:605986846e72c540b86879861f3bf2a9029f16dd1014f44f78c8c93836c69fb2",
       "images": {
-        "immich_postgres": "source.archipelago-foundation.org/lfg2025/immich-postgres:14-vectorchord0.4.3-pgvectors0.2.0",
-        "immich_redis": "source.archipelago-foundation.org/lfg2025/redis:7.4.8",
-        "immich_server": "source.archipelago-foundation.org/lfg2025/immich-server:release"
+        "immich_postgres": "ghcr.io/immich-app/postgres@sha256:bcf63357191b76a916ae5eb93464d65c07511da41e3bf7a8416db519b40b1c23",
+        "immich_redis": "docker.io/library/redis@sha256:3e0669e42d4fe421c9dea0ba5fbc04d336b80b4f32a6c7d25bee3a1d089288a1",
+        "immich_server": "source.archipelago-foundation.org/lfg2025/immich-server@sha256:605986846e72c540b86879861f3bf2a9029f16dd1014f44f78c8c93836c69fb2"
       },
       "manifest": {
         "app": {
           "container": {
-            "image": "source.archipelago-foundation.org/lfg2025/immich-server:release",
+            "image": "source.archipelago-foundation.org/lfg2025/immich-server@sha256:605986846e72c540b86879861f3bf2a9029f16dd1014f44f78c8c93836c69fb2",
             "network": "archy-net",
             "pull_policy": "if-not-present",
             "secret_env": [
@@ -3065,9 +3205,24 @@
           },
           "metadata": {
             "author": "Immich",
+            "guest_access": true,
             "launch": {
               "open_in_new_tab": true
-            }
+            },
+            "screenshots": [
+              {
+                "alt": "Immich — Photo library",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/immich/01-photo-library-7411a5a84565.webp"
+              },
+              {
+                "alt": "Immich — Albums",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/immich/02-albums-572cb6db2ca8.webp"
+              },
+              {
+                "alt": "Immich — City album",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/immich/03-city-album-5ba606ad1529.webp"
+              }
+            ]
           },
           "name": "Immich",
           "ports": [
@@ -3122,7 +3277,7 @@
                 "name": "immich-db-password"
               }
             ],
-            "image": "source.archipelago-foundation.org/lfg2025/immich-postgres:14-vectorchord0.4.3-pgvectors0.2.0",
+            "image": "ghcr.io/immich-app/postgres@sha256:bcf63357191b76a916ae5eb93464d65c07511da41e3bf7a8416db519b40b1c23",
             "network": "archy-net",
             "pull_policy": "if-not-present",
             "secret_env": [
@@ -3194,7 +3349,7 @@
       "manifest": {
         "app": {
           "container": {
-            "image": "source.archipelago-foundation.org/lfg2025/valkey:7-alpine",
+            "image": "docker.io/valkey/valkey@sha256:f8c1a646f4b31ae4dc3980ff06723a20b533ea1123b9796d450d78ed53ad6d3e",
             "network": "archy-net",
             "pull_policy": "if-not-present"
           },
@@ -3237,18 +3392,17 @@
       "version": "7-alpine"
     },
     "indeedhub": {
-      "digest": "sha256:d77b86bd41bfd1c7e6bf6f55744568b2a0a7329df2b8818434646289e8d2a9f8",
-      "image": "source.archipelago-foundation.org/chaum/indeedhub:1.0.60",
+      "image": "source.archipelago-foundation.org/chaum/indeedhub@sha256:d77b86bd41bfd1c7e6bf6f55744568b2a0a7329df2b8818434646289e8d2a9f8",
       "images": {
-        "indeedhub": "source.archipelago-foundation.org/chaum/indeedhub:1.0.60",
-        "indeedhub-api": "source.archipelago-foundation.org/chaum/indeedhub-api:1.0.60",
-        "indeedhub-ffmpeg": "source.archipelago-foundation.org/lfg2025/indeedhub-ffmpeg:1.0.0"
+        "indeedhub": "source.archipelago-foundation.org/chaum/indeedhub@sha256:d77b86bd41bfd1c7e6bf6f55744568b2a0a7329df2b8818434646289e8d2a9f8",
+        "indeedhub-api": "source.archipelago-foundation.org/chaum/indeedhub-api@sha256:f9a3f6b0ae4edbed3a833c59e5e98f450f2caea4050bae3c1288355e0d0eeb64",
+        "indeedhub-ffmpeg": "source.archipelago-foundation.org/lfg2025/indeedhub-ffmpeg@sha256:5ed07a935e10d9605af03787e988120da253028b231331f2df620d090e95a6a6"
       },
       "manifest": {
         "app": {
           "category": "community",
           "container": {
-            "image": "source.archipelago-foundation.org/chaum/indeedhub:1.0.60",
+            "image": "source.archipelago-foundation.org/chaum/indeedhub@sha256:d77b86bd41bfd1c7e6bf6f55744568b2a0a7329df2b8818434646289e8d2a9f8",
             "network": "indeedhub-net",
             "pull_policy": "if-not-present"
           },
@@ -3352,6 +3506,20 @@
             "icon": "/assets/img/app-icons/indeedhub.png",
             "license": "MIT",
             "repo": "https://github.com/indeedhub/indeedhub",
+            "screenshots": [
+              {
+                "alt": "IndeeHub — Home catalogue",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/indeedhub/01-home-catalogue-cba9c6f3dac2.webp"
+              },
+              {
+                "alt": "IndeeHub — Film details",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/indeedhub/02-film-details-582d7cd96668.webp"
+              },
+              {
+                "alt": "IndeeHub — Library",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/indeedhub/03-library-3ba9c960499a.webp"
+              }
+            ],
             "tags": [
               "bitcoin",
               "documentary",
@@ -3417,7 +3585,6 @@
       "version": "1.0.60"
     },
     "indeedhub-api": {
-      "digest": "sha256:f9a3f6b0ae4edbed3a833c59e5e98f450f2caea4050bae3c1288355e0d0eeb64",
       "manifest": {
         "app": {
           "category": "community",
@@ -3432,7 +3599,7 @@
                 "name": "indeedhub-aes-master"
               }
             ],
-            "image": "source.archipelago-foundation.org/chaum/indeedhub-api:1.0.60",
+            "image": "source.archipelago-foundation.org/chaum/indeedhub-api@sha256:f9a3f6b0ae4edbed3a833c59e5e98f450f2caea4050bae3c1288355e0d0eeb64",
             "media_registration_identity": true,
             "network": "indeedhub-net",
             "network_aliases": [
@@ -3523,7 +3690,7 @@
         "app": {
           "category": "community",
           "container": {
-            "image": "source.archipelago-foundation.org/lfg2025/indeedhub-ffmpeg:1.0.0",
+            "image": "source.archipelago-foundation.org/lfg2025/indeedhub-ffmpeg@sha256:5ed07a935e10d9605af03787e988120da253028b231331f2df620d090e95a6a6",
             "network": "indeedhub-net",
             "pull_policy": "if-not-present",
             "secret_env": [
@@ -3600,7 +3767,7 @@
                 "name": "indeedhub-minio-password"
               }
             ],
-            "image": "source.archipelago-foundation.org/lfg2025/minio:RELEASE.2024-11-07T00-52-20Z",
+            "image": "source.archipelago-foundation.org/lfg2025/minio@sha256:bd5a5a40c00598ba9edbd3ae42976f4a3039c706b676dea36172720762b2ea62",
             "network": "indeedhub-net",
             "network_aliases": [
               "minio"
@@ -3676,7 +3843,7 @@
                 "name": "indeedhub-db-password"
               }
             ],
-            "image": "source.archipelago-foundation.org/lfg2025/postgres:16.13-alpine",
+            "image": "docker.io/library/postgres@sha256:4e6e670bb069649261c9c18031f0aded7bb249a5b6664ddec29c013a89310d50",
             "network": "indeedhub-net",
             "network_aliases": [
               "postgres"
@@ -3752,7 +3919,7 @@
         "app": {
           "category": "community",
           "container": {
-            "image": "source.archipelago-foundation.org/lfg2025/redis:7.4.8-alpine",
+            "image": "docker.io/library/redis@sha256:7aec734b2bb298a1d769fd8729f13b8514a41bf90fcdd1f38ec52267fbaa8ee6",
             "network": "indeedhub-net",
             "network_aliases": [
               "redis"
@@ -3817,7 +3984,7 @@
         "app": {
           "category": "community",
           "container": {
-            "image": "source.archipelago-foundation.org/lfg2025/nostr-rs-relay:0.10.0",
+            "image": "source.archipelago-foundation.org/lfg2025/nostr-rs-relay@sha256:48d54c2d2781577cf3ed2951112f0953dc2c5e7c9d2ea20c64e8c0fa37d16e4d",
             "network": "indeedhub-net",
             "network_aliases": [
               "relay"
@@ -3874,11 +4041,11 @@
       "version": "0.9.0"
     },
     "jellyfin": {
-      "image": "source.archipelago-foundation.org/lfg2025/jellyfin:10.11.11",
+      "image": "docker.io/jellyfin/jellyfin@sha256:aefb67e6a7ff1debdd154a78a7bbb780fd0c873d8639210a7f6a2016ad2b35db",
       "manifest": {
         "app": {
           "container": {
-            "image": "source.archipelago-foundation.org/lfg2025/jellyfin:10.11.11",
+            "image": "docker.io/jellyfin/jellyfin@sha256:aefb67e6a7ff1debdd154a78a7bbb780fd0c873d8639210a7f6a2016ad2b35db",
             "network": "pasta",
             "pull_policy": "if-not-present"
           },
@@ -3910,8 +4077,23 @@
           "metadata": {
             "author": "Jellyfin",
             "category": "data",
+            "guest_access": true,
             "icon": "/assets/img/app-icons/jellyfin.webp",
-            "repo": "https://github.com/jellyfin/jellyfin"
+            "repo": "https://github.com/jellyfin/jellyfin",
+            "screenshots": [
+              {
+                "alt": "Jellyfin — 10.8 home",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/jellyfin/01-10.8-home-cf72e77dbd86.webp"
+              },
+              {
+                "alt": "Jellyfin — 10.8 library",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/jellyfin/02-10.8-library-594913d0528a.webp"
+              },
+              {
+                "alt": "Jellyfin — 10.8 details",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/jellyfin/03-10.8-details-7373524ce20f.webp"
+              }
+            ]
           },
           "name": "Jellyfin",
           "ports": [
@@ -3966,13 +4148,12 @@
       "version": "10.11.11"
     },
     "justworks": {
-      "digest": "sha256:6566f74f635289c2ab505936f35e544b5e7613e50560bc62d1ddb92e2fbec447",
-      "image": "source.archipelago-foundation.org/chaum/justworks:0.1.0",
       "manifest": {
         "app": {
           "category": "business",
           "container": {
-            "image": "source.archipelago-foundation.org/chaum/justworks:0.1.0",
+            "data_uid": "65534:65534",
+            "image": "source.archipelago-foundation.org/lfg2025/justworks@sha256:26a5246499fc7f03ee54f888713730f22e08b863c6920bf4366f54d8a381ea8e",
             "network": "archy-net"
           },
           "description": "Turn your existing business links into a website with Just Works. Open your website editor and business tools from one lightweight launcher. Uses the hosted Just Works services; an internet connection is required.",
@@ -4044,8 +4225,198 @@
       },
       "version": "0.1.0"
     },
+    "listings-relay": {
+      "manifest": {
+        "app": {
+          "container": {
+            "data_uid": "100:100",
+            "image": "docker.io/scsibug/nostr-rs-relay@sha256:48d54c2d2781577cf3ed2951112f0953dc2c5e7c9d2ea20c64e8c0fa37d16e4d",
+            "pull_policy": "if-not-present"
+          },
+          "dependencies": [
+            {
+              "storage": "1Gi"
+            }
+          ],
+          "description": "Nostr relay for Archipelago hardware listings. Only the configured seller may publish; anyone may read.",
+          "files": [
+            {
+              "content": "[info]\nrelay_url = \"wss://relay.archipelago.builders/\"\nname = \"Archipelago Listings Relay\"\ndescription = \"Hardware listings published by the approved Archipelago seller. Public read, restricted write.\"\npubkey = \"bbe55f5c55e54fe12594643f99cec090629c3ecce7b481c297ec6793cb9a9b31\"\n\n[database]\ndata_directory = \"/usr/src/app/db\"\n\n[network]\naddress = \"0.0.0.0\"\nport = 8080\n\n[options]\nreject_future_seconds = 300\n\n[limits]\nmessages_per_sec = 5\nsubscriptions_per_min = 30\nmax_event_bytes = 65536\nmax_ws_message_bytes = 131072\nmax_ws_frame_bytes = 131072\n\n[authorization]\npubkey_whitelist = [\"bbe55f5c55e54fe12594643f99cec090629c3ecce7b481c297ec6793cb9a9b31\"]\n",
+              "overwrite": true,
+              "path": "/var/lib/archipelago/listings-relay-config/config.toml"
+            }
+          ],
+          "health_check": {
+            "endpoint": "http://127.0.0.1:8080",
+            "interval": "30s",
+            "path": "/",
+            "retries": 3,
+            "timeout": "5s",
+            "type": "http"
+          },
+          "id": "listings-relay",
+          "interfaces": {
+            "relay": {
+              "description": "Public read and seller-restricted publish over Nostr WebSocket.",
+              "name": "Nostr relay",
+              "path": "/",
+              "port": 18181,
+              "protocol": "http",
+              "type": "api"
+            }
+          },
+          "metadata": {
+            "author": "Nostr RS Relay / Archipelago",
+            "category": "community",
+            "repo": "https://github.com/scsibug/nostr-rs-relay",
+            "tier": "optional"
+          },
+          "name": "Listings Relay",
+          "ports": [
+            {
+              "auth": "open",
+              "auth_rationale": "Public Nostr reads and protocol replies need an unauthenticated WebSocket; the relay itself restricts event writes by signed author pubkey.",
+              "bind": "127.0.0.1",
+              "container": 8080,
+              "host": 18181,
+              "protocol": "tcp"
+            }
+          ],
+          "resources": {
+            "cpu_limit": 1,
+            "memory_limit": "512Mi"
+          },
+          "security": {
+            "capabilities": [],
+            "network_policy": "isolated",
+            "no_new_privileges": true,
+            "readonly_root": true
+          },
+          "upstream": {
+            "kind": "github",
+            "repo": "scsibug/nostr-rs-relay"
+          },
+          "version": "0.10.0-archy1",
+          "volumes": [
+            {
+              "options": [
+                "rw"
+              ],
+              "source": "/var/lib/archipelago/listings-relay",
+              "target": "/usr/src/app/db",
+              "type": "bind"
+            },
+            {
+              "options": [
+                "ro"
+              ],
+              "source": "/var/lib/archipelago/listings-relay-config/config.toml",
+              "target": "/usr/src/app/config.toml",
+              "type": "bind"
+            }
+          ]
+        }
+      },
+      "version": "0.10.0-archy1"
+    },
+    "llama-server": {
+      "manifest": {
+        "app": {
+          "container": {
+            "build": {
+              "context": "/opt/archipelago/docker/llama-server",
+              "dockerfile": "Dockerfile",
+              "tag": "localhost/archy-llama-server:b9860-archy1"
+            },
+            "custom_args": [
+              "--model",
+              "/models/model.gguf",
+              "--alias",
+              "archy-llama",
+              "--ctx-size",
+              "8192",
+              "--parallel",
+              "1",
+              "--n-predict",
+              "1024",
+              "--no-webui"
+            ],
+            "generated_secrets": [
+              {
+                "kind": "hex32",
+                "name": "llama-server-api-key"
+              }
+            ],
+            "network": "archy-net",
+            "network_aliases": [
+              "llama-server"
+            ],
+            "secret_env": [
+              {
+                "key": "LLAMA_API_KEY",
+                "secret_file": "llama-server-api-key"
+              }
+            ]
+          },
+          "dependencies": [
+            {
+              "storage": "10Gi"
+            }
+          ],
+          "description": "Private CPU inference runtime for an explicitly imported GGUF model. No model downloads or host API ports. Intended as a Routstr upstream.",
+          "health_check": {
+            "endpoint": "http://localhost:8080",
+            "interval": "30s",
+            "path": "/health",
+            "retries": 3,
+            "timeout": "5s",
+            "type": "http"
+          },
+          "id": "llama-server",
+          "metadata": {
+            "author": "ggml-org",
+            "category": "tools",
+            "repo": "https://github.com/ggml-org/llama.cpp",
+            "tier": "optional"
+          },
+          "name": "Llama Inference Runtime",
+          "ports": [],
+          "resources": {
+            "cpu_limit": 4,
+            "memory_limit": "8Gi"
+          },
+          "security": {
+            "capabilities": [],
+            "network_policy": "isolated",
+            "no_new_privileges": true,
+            "readonly_root": true
+          },
+          "upstream": {
+            "kind": "github",
+            "repo": "ggml-org/llama.cpp"
+          },
+          "version": "b9860",
+          "volumes": [
+            {
+              "options": [
+                "ro"
+              ],
+              "source": "/var/lib/archipelago/llama-server/models",
+              "target": "/models",
+              "type": "bind"
+            },
+            {
+              "target": "/tmp",
+              "tmpfs_options": "rw,noexec,nosuid,size=128m",
+              "type": "tmpfs"
+            }
+          ]
+        }
+      },
+      "version": "b9860"
+    },
     "lnd": {
-      "image": "source.archipelago-foundation.org/lfg2025/lnd:v0.21.2-beta",
+      "image": "source.archipelago-foundation.org/lfg2025/lnd@sha256:556984a2e04af0514b50e6b765bb276a9df45bfd2d07702e26c85a8b7eb0dae7",
       "manifest": {
         "app": {
           "bitcoin_integration": {
@@ -4053,14 +4424,15 @@
             "sync_required": true
           },
           "container": {
-            "data_uid": "100000:100000",
+            "data_uid": "0:0",
             "derived_env": [
               {
                 "key": "BITCOIND_HOST",
                 "template": "{{BITCOIN_HOST}}"
               }
             ],
-            "image": "source.archipelago-foundation.org/lfg2025/lnd:v0.21.2-beta",
+            "image": "source.archipelago-foundation.org/lfg2025/lnd@sha256:556984a2e04af0514b50e6b765bb276a9df45bfd2d07702e26c85a8b7eb0dae7",
+            "image_signature": "cosign://source.archipelago-foundation.org/lfg2025/lnd/sha256-556984a2e04af0514b50e6b765bb276a9df45bfd2d07702e26c85a8b7eb0dae7.sig",
             "network": "archy-net",
             "pull_policy": "if-not-present",
             "secret_env": [
@@ -4071,6 +4443,10 @@
             ]
           },
           "dependencies": [
+            {
+              "app_id": "lnd-tor",
+              "version": ">=1.0.0"
+            },
             {
               "app_id": "bitcoin-core",
               "version": ">=26.0"
@@ -4094,7 +4470,21 @@
             "payment_routing": true
           },
           "metadata": {
-            "author": "Lightning Labs"
+            "author": "Lightning Labs",
+            "screenshots": [
+              {
+                "alt": "LND — Node overview",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/lnd/01-overview-e0ecb3fe5468.webp"
+              },
+              {
+                "alt": "LND — Payment channels",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/lnd/02-channels-37851e5507e7.webp"
+              },
+              {
+                "alt": "LND — Payment activity",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/lnd/03-activity-02adb6412616.webp"
+              }
+            ]
           },
           "name": "LND",
           "ports": [
@@ -4157,14 +4547,13 @@
       "version": "v0.21.2-beta"
     },
     "lnd-tor": {
-      "image": "source.archipelago-foundation.org/chaum/lnd-tor@sha256:f939e2e18f44fbcd547102e349e575ca70cb8de53716719e7e464ebb774e3904",
       "manifest": {
         "app": {
           "container": {
             "image": "source.archipelago-foundation.org/chaum/lnd-tor@sha256:f939e2e18f44fbcd547102e349e575ca70cb8de53716719e7e464ebb774e3904",
+            "image_signature": "cosign://source.archipelago-foundation.org/chaum/lnd-tor/sha256-f939e2e18f44fbcd547102e349e575ca70cb8de53716719e7e464ebb774e3904.sig",
             "network": "archy-net",
-            "pull_policy": "if-not-present",
-            "user": 100
+            "pull_policy": "if-not-present"
           },
           "description": "Private outbound Tor SOCKS transport for LND on archy-net.",
           "health_check": {
@@ -4185,7 +4574,8 @@
           "security": {
             "capabilities": [],
             "network_policy": "isolated",
-            "readonly_root": false
+            "readonly_root": false,
+            "user": 100
           },
           "version": "1.0.0"
         }
@@ -4250,11 +4640,11 @@
       "version": "1.7.123-alpha"
     },
     "mempool": {
-      "image": "source.archipelago-foundation.org/chaum/mempool-frontend:v3.3.1-archy1",
+      "image": "source.archipelago-foundation.org/lfg2025/mempool-frontend@sha256:39bb31d825a6b5f2f6a8637f37ec7e40d6f6f7d69619b7bf874ff4e389c77841",
       "images": {
-        "archy-mempool-db": "source.archipelago-foundation.org/lfg2025/mariadb:11.4.10",
-        "archy-mempool-web": "source.archipelago-foundation.org/chaum/mempool-frontend:v3.3.1-archy1",
-        "mempool-api": "source.archipelago-foundation.org/lfg2025/mempool-backend:v3.3.1"
+        "archy-mempool-db": "docker.io/library/mariadb@sha256:3b4dfcc32247eb07adbebec0793afae2a8eafa6860ec523ee56af4d3dec42f7f",
+        "archy-mempool-web": "source.archipelago-foundation.org/lfg2025/mempool-frontend@sha256:39bb31d825a6b5f2f6a8637f37ec7e40d6f6f7d69619b7bf874ff4e389c77841",
+        "mempool-api": "source.archipelago-foundation.org/lfg2025/mempool-backend@sha256:a4b631077f7322a878599da295a530d6edb186e034a685df6ca2bab2d8ca5448"
       },
       "manifest": {
         "app": {
@@ -4263,7 +4653,7 @@
             "sync_required": true
           },
           "container": {
-            "image": "source.archipelago-foundation.org/chaum/mempool-frontend:v3.3.1-archy1",
+            "image": "source.archipelago-foundation.org/lfg2025/mempool-frontend@sha256:39bb31d825a6b5f2f6a8637f37ec7e40d6f6f7d69619b7bf874ff4e389c77841",
             "image_signature": "cosign://...",
             "pull_policy": "if-not-present"
           },
@@ -4295,7 +4685,21 @@
           },
           "id": "mempool",
           "metadata": {
-            "author": "Mempool"
+            "author": "Mempool",
+            "screenshots": [
+              {
+                "alt": "Mempool Explorer — Overview",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/mempool/01-overview-39e2bb2f4bf0.webp"
+              },
+              {
+                "alt": "Mempool Explorer — Mining",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/mempool/02-mining-03ecfc87bae2.webp"
+              },
+              {
+                "alt": "Mempool Explorer — Blocks",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/mempool/03-blocks-e6c91e95fd42.webp"
+              }
+            ]
           },
           "name": "Mempool Explorer",
           "ports": [
@@ -4349,13 +4753,14 @@
             "sync_required": true
           },
           "container": {
+            "data_uid": "1000:1000",
             "derived_env": [
               {
                 "key": "CORE_RPC_HOST",
                 "template": "{{BITCOIN_HOST}}"
               }
             ],
-            "image": "source.archipelago-foundation.org/lfg2025/mempool-backend:v3.3.1",
+            "image": "source.archipelago-foundation.org/lfg2025/mempool-backend@sha256:a4b631077f7322a878599da295a530d6edb186e034a685df6ca2bab2d8ca5448",
             "network": "archy-net",
             "pull_policy": "if-not-present",
             "secret_env": [
@@ -4458,7 +4863,7 @@
                 "key": "/var/lib/archipelago/netbird/tls.key"
               }
             ],
-            "image": "docker.io/library/nginx:1.31.4-alpine",
+            "image": "docker.io/library/nginx@sha256:db35bfc6b2951e7f8a72db5db120288c127ffaeeb4a6d4b95a26fead017d5913",
             "network": "netbird-net",
             "pull_policy": "if-not-present"
           },
@@ -4593,7 +4998,7 @@
                 "template": "https://{{HOST_IP}}:8087/oauth2"
               }
             ],
-            "image": "docker.io/netbirdio/dashboard:v2.38.0",
+            "image": "docker.io/netbirdio/dashboard@sha256:4011794da67b88d21f05985cf8dd8ece632a3d11195628b3f7775643b44aab41",
             "network": "netbird-net",
             "network_aliases": [
               "netbird-dashboard"
@@ -4685,7 +5090,7 @@
                 "name": "netbird-store-encryption-key"
               }
             ],
-            "image": "docker.io/netbirdio/netbird-server:0.71.2",
+            "image": "docker.io/netbirdio/netbird-server@sha256:9d901e507b2282bcdbe123740c80b6faf00f50b0eeded28638b9551a8023e266",
             "network": "netbird-net",
             "network_aliases": [
               "netbird-server"
@@ -4784,11 +5189,11 @@
       "version": "0.71.2"
     },
     "nextcloud": {
-      "image": "source.archipelago-foundation.org/lfg2025/nextcloud:29",
+      "image": "docker.io/library/nextcloud@sha256:a7fbfcd4759bdd19b8fb8b1044b47ee3a9471d2e2c8bc68d56a2e671f86cebd2",
       "manifest": {
         "app": {
           "container": {
-            "image": "source.archipelago-foundation.org/lfg2025/nextcloud:29",
+            "image": "docker.io/library/nextcloud@sha256:a7fbfcd4759bdd19b8fb8b1044b47ee3a9471d2e2c8bc68d56a2e671f86cebd2",
             "network": "pasta",
             "pull_policy": "if-not-present"
           },
@@ -4820,11 +5225,26 @@
           "metadata": {
             "author": "Nextcloud",
             "category": "data",
+            "guest_access": true,
             "icon": "/assets/img/app-icons/nextcloud.webp",
             "launch": {
               "open_in_new_tab": true
             },
-            "repo": "https://github.com/nextcloud/server"
+            "repo": "https://github.com/nextcloud/server",
+            "screenshots": [
+              {
+                "alt": "Nextcloud — Files",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/nextcloud/01-files-7c56cfcaf29f.webp"
+              },
+              {
+                "alt": "Nextcloud — Photo library",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/nextcloud/02-photos-a28005ac801b.webp"
+              },
+              {
+                "alt": "Nextcloud — Documents",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/nextcloud/03-documents-7384d5d53653.webp"
+              }
+            ]
           },
           "name": "Nextcloud",
           "ports": [
@@ -4871,11 +5291,11 @@
       "version": "29"
     },
     "nginx-proxy-manager": {
-      "image": "source.archipelago-foundation.org/lfg2025/nginx-proxy-manager:latest",
+      "image": "docker.io/jc21/nginx-proxy-manager@sha256:91277490a919c792aa73b8d291af1ca84d32be74df988e543137976515763534",
       "manifest": {
         "app": {
           "container": {
-            "image": "source.archipelago-foundation.org/lfg2025/nginx-proxy-manager:latest",
+            "image": "docker.io/jc21/nginx-proxy-manager@sha256:91277490a919c792aa73b8d291af1ca84d32be74df988e543137976515763534",
             "network": "pasta",
             "pull_policy": "if-not-present"
           },
@@ -4909,6 +5329,20 @@
             "category": "networking",
             "icon": "/assets/img/app-icons/nginx.svg",
             "repo": "https://github.com/NginxProxyManager/nginx-proxy-manager",
+            "screenshots": [
+              {
+                "alt": "Nginx Proxy Manager — 03 dashboard",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/nginx-proxy-manager/01-03_dashboard-507b17048a5b.webp"
+              },
+              {
+                "alt": "Nginx Proxy Manager — 04 proxy hosts",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/nginx-proxy-manager/02-04_proxy-hosts-89b08978cccc.webp"
+              },
+              {
+                "alt": "Nginx Proxy Manager — 08 access lists",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/nginx-proxy-manager/03-08_access-lists-7f1426a69724.webp"
+              }
+            ],
             "tier": "optional"
           },
           "name": "Nginx Proxy Manager",
@@ -5003,6 +5437,20 @@
                 "category": "networking",
                 "icon": "/assets/img/app-icons/nginx.svg",
                 "repo": "https://github.com/NginxProxyManager/nginx-proxy-manager",
+                "screenshots": [
+                  {
+                    "alt": "Nginx Proxy Manager — 03 dashboard",
+                    "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/nginx-proxy-manager/01-03_dashboard-507b17048a5b.webp"
+                  },
+                  {
+                    "alt": "Nginx Proxy Manager — 04 proxy hosts",
+                    "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/nginx-proxy-manager/02-04_proxy-hosts-89b08978cccc.webp"
+                  },
+                  {
+                    "alt": "Nginx Proxy Manager — 08 access lists",
+                    "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/nginx-proxy-manager/03-08_access-lists-7f1426a69724.webp"
+                  }
+                ],
                 "tier": "optional"
               },
               "name": "Nginx Proxy Manager",
@@ -5080,12 +5528,12 @@
       "version": "latest"
     },
     "nostr-rs-relay": {
-      "image": "source.archipelago-foundation.org/lfg2025/nostr-rs-relay:0.10.0",
+      "image": "source.archipelago-foundation.org/lfg2025/nostr-rs-relay@sha256:48d54c2d2781577cf3ed2951112f0953dc2c5e7c9d2ea20c64e8c0fa37d16e4d",
       "manifest": {
         "app": {
           "container": {
             "data_uid": "1000:1000",
-            "image": "scsibug/nostr-rs-relay:0.10.0",
+            "image": "docker.io/scsibug/nostr-rs-relay@sha256:48d54c2d2781577cf3ed2951112f0953dc2c5e7c9d2ea20c64e8c0fa37d16e4d",
             "image_signature": "cosign://...",
             "pull_policy": "verify-signature"
           },
@@ -5162,12 +5610,11 @@
       "version": "0.10.0"
     },
     "ollama": {
-      "digest": "sha256:a372a1c0d1e15b68e9521189785c3ca17795c26c2356f8b1b10122cfb59ed0d7",
-      "image": "source.archipelago-foundation.org/chaum/ollama:0.40.16",
+      "image": "source.archipelago-foundation.org/chaum/ollama@sha256:a372a1c0d1e15b68e9521189785c3ca17795c26c2356f8b1b10122cfb59ed0d7",
       "manifest": {
         "app": {
           "container": {
-            "image": "source.archipelago-foundation.org/chaum/ollama:0.40.16",
+            "image": "source.archipelago-foundation.org/chaum/ollama@sha256:a372a1c0d1e15b68e9521189785c3ca17795c26c2356f8b1b10122cfb59ed0d7",
             "network": "pasta",
             "pull_policy": "if-not-present"
           },
@@ -5237,7 +5684,7 @@
           "category": "money",
           "container": {
             "data_uid": "1000:1000",
-            "image": "source.archipelago-foundation.org/lfg2025/phoenixd:0.9.0",
+            "image": "source.archipelago-foundation.org/lfg2025/phoenixd@sha256:65fb49bbb70c34079ca01ff0b24655ff7435478c6e0b375534a32d969c13596f",
             "pull_policy": "if-not-present"
           },
           "dependencies": [
@@ -5311,7 +5758,7 @@
       "version": "0.9.0"
     },
     "photoprism": {
-      "image": "source.archipelago-foundation.org/lfg2025/photoprism:240915",
+      "image": "docker.io/photoprism/photoprism@sha256:1f14335e2cd9dfaadc555ac8d40aa8a3966a5b5e5ef88fa78973ef7e8673fa2b",
       "manifest": {
         "app": {
           "container": {
@@ -5321,7 +5768,7 @@
                 "name": "photoprism-admin-password"
               }
             ],
-            "image": "source.archipelago-foundation.org/lfg2025/photoprism:240915",
+            "image": "docker.io/photoprism/photoprism@sha256:1f14335e2cd9dfaadc555ac8d40aa8a3966a5b5e5ef88fa78973ef7e8673fa2b",
             "pull_policy": "if-not-present",
             "secret_env": [
               {
@@ -5360,11 +5807,26 @@
           "metadata": {
             "author": "PhotoPrism",
             "category": "data",
+            "guest_access": true,
             "icon": "/assets/img/app-icons/photoprism.svg",
             "launch": {
               "open_in_new_tab": true
             },
-            "repo": "https://github.com/photoprism/photoprism"
+            "repo": "https://github.com/photoprism/photoprism",
+            "screenshots": [
+              {
+                "alt": "PhotoPrism — Library",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/photoprism/01-library-436131e8713f.webp"
+              },
+              {
+                "alt": "PhotoPrism — Albums",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/photoprism/02-albums-93edca5371f8.webp"
+              },
+              {
+                "alt": "PhotoPrism — Calendar",
+                "src": "https://source.archipelago-foundation.org/lfg2025/archy/raw/branch/main/app-catalog/screenshots/photoprism/03-calendar-16911c7c28c7.webp"
+              }
+            ]
           },
           "name": "PhotoPrism",
           "ports": [
@@ -5419,7 +5881,7 @@
                 "key": "/var/lib/archipelago/pine/tls.key"
               }
             ],
-            "image": "docker.io/library/nginx:1.31.4-alpine",
+            "image": "docker.io/library/nginx@sha256:db35bfc6b2951e7f8a72db5db120288c127ffaeeb4a6d4b95a26fead017d5913",
             "network": "archy-net",
             "network_aliases": [
               "pine"
@@ -5471,6 +5933,14 @@
               "path": "/",
               "port": 10380,
               "protocol": "http",
+              "type": "ui"
+            },
+            "secure": {
+              "description": "Secure-context destination of the HTTP launcher redirect",
+              "name": "Pine HTTPS UI",
+              "path": "/",
+              "port": 10381,
+              "protocol": "https",
               "type": "ui"
             }
           },
@@ -5577,7 +6047,7 @@
               "--custom-model-dir",
               "/custom"
             ],
-            "image": "docker.io/rhasspy/wyoming-openwakeword:2.1.0",
+            "image": "docker.io/rhasspy/wyoming-openwakeword@sha256:52cb1168731a1849fc28cf339c935fde58746bbabc94226668a40ef6ddf5d42b",
             "network": "archy-net",
             "network_aliases": [
               "pine-openwakeword"
@@ -5661,7 +6131,7 @@
               "--voice",
               "en_GB-alba-medium"
             ],
-            "image": "docker.io/rhasspy/wyoming-piper:2.4.2",
+            "image": "docker.io/rhasspy/wyoming-piper@sha256:72ee1b06b062cb14f4a70de002eb420a068efd5a7a8cb7620be6bf600307f867",
             "network": "archy-net",
             "network_aliases": [
               "pine-piper"
@@ -5749,7 +6219,7 @@
               "--beam-size",
               "1"
             ],
-            "image": "docker.io/rhasspy/wyoming-whisper:3.6.0",
+            "image": "docker.io/rhasspy/wyoming-whisper@sha256:b7da5869ac9caba5f8db1c0dec373fb46a58d31f4aee1855faa7b49b7c0d4b49",
             "network": "archy-net",
             "network_aliases": [
               "pine-whisper"
@@ -5824,14 +6294,474 @@
       },
       "version": "3.6.0"
     },
+    "podsteadr": {
+      "manifest": {
+        "app": {
+          "category": "media",
+          "container": {
+            "data_uid": "1000:1000",
+            "derived_env": [
+              {
+                "key": "PODSTEADR_ADMIN_PUBKEYS",
+                "template": "{{NODE_IDENTITY_PUBKEYS}}"
+              },
+              {
+                "key": "PODSTEADR_TRUSTED_ORIGINS",
+                "template": "http://{{HOST_IP}}:8095"
+              },
+              {
+                "key": "PUBLIC_URL",
+                "template": "http://{{HOST_MDNS}}:8095"
+              },
+              {
+                "key": "MEDIAMTX_RTMP_PUBLIC",
+                "template": "rtmp://{{HOST_MDNS}}:1935"
+              },
+              {
+                "key": "MEDIAMTX_WHIP_PUBLIC",
+                "template": "http://{{HOST_MDNS}}:8889"
+              },
+              {
+                "key": "MEDIAMTX_HLS_PUBLIC",
+                "template": "http://{{HOST_MDNS}}:8890"
+              },
+              {
+                "key": "BLOSSOM_URL_DEFAULT",
+                "template": "http://{{HOST_MDNS}}:8098"
+              }
+            ],
+            "image": "source.archipelago-foundation.org/lfg2025/podsteadr@sha256:301baed78b9836bb73e04f890069adaecd34f0b596c667939cf4883d63682cea",
+            "network": "podsteadr-net",
+            "network_aliases": [
+              "podsteadr-app"
+            ],
+            "pull_policy": "if-not-present"
+          },
+          "container_name": "podsteadr-app",
+          "dependencies": [
+            {
+              "app_id": "podsteadr-mediamtx"
+            },
+            {
+              "app_id": "podsteadr-blossom"
+            },
+            {
+              "app_id": "podsteadr-player"
+            },
+            {
+              "storage": "2Gi"
+            }
+          ],
+          "description": "Self-hosted, nostr-native podcast publishing and livestreaming. Log in with Nostr, upload episodes or go live via OBS/WebRTC, publish to RSS with Podcasting 2.0 lightning payments.",
+          "environment": [
+            "PODSTEADR_MANAGED_BOOTSTRAP=1",
+            "NODE_ENV=production",
+            "PORT=8095",
+            "DATA_DIR=/data",
+            "RECORDINGS_DIR=/recordings",
+            "MEDIAMTX_API_URL=http://mediamtx:9997",
+            "BLOSSOM_URL_INTERNAL=http://blossom:3000",
+            "NOSTR_RELAYS=wss://relay.damus.io,wss://nos.lol,wss://relay.nostr.band",
+            "CASHU_MINT_URL_DEFAULT=https://mint.minibits.cash/Bitcoin",
+            "ARCHIPELAGO_PROVIDER_PATH=/data/nostr-provider.js"
+          ],
+          "health_check": {
+            "container_command": "node -e 'fetch(\"http://127.0.0.1:8095/api/health\").then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))'",
+            "endpoint": "http://localhost:8095",
+            "interval": "30s",
+            "path": "/api/health",
+            "retries": 3,
+            "timeout": "150s",
+            "type": "http"
+          },
+          "hooks": {
+            "post_install": [
+              {
+                "copy_from_host": {
+                  "dest": "/run/archipelago-provider/nostr-provider.js",
+                  "src": "web-ui/nostr-provider.js"
+                }
+              },
+              {
+                "exec": [
+                  "node",
+                  "dist/install-provider.js"
+                ]
+              }
+            ]
+          },
+          "id": "podsteadr",
+          "interfaces": {
+            "main": {
+              "description": "Podcast dashboard, upload/live wizard, and stream management",
+              "name": "Web UI",
+              "path": "/",
+              "port": 8095,
+              "protocol": "http",
+              "type": "ui"
+            }
+          },
+          "metadata": {
+            "author": "podsteadr",
+            "icon": "/assets/img/app-icons/podsteadr.svg",
+            "launch": {
+              "open_in_new_tab": false
+            },
+            "license": "MIT",
+            "repo": "https://gitworkshop.dev/npub1krldcq2laqxeslseue8uyk24vg6mhmv0ra6ldc52hyfwdx5azd8se5j65x/relay.ngit.dev/podsteadr",
+            "tags": [
+              "nostr",
+              "podcast",
+              "livestream",
+              "media",
+              "rss",
+              "lightning"
+            ]
+          },
+          "name": "podsteadr",
+          "ports": [
+            {
+              "auth": "none",
+              "auth_rationale": "podsteadr is a public podcast/livestream server: RSS feeds and the marketplace/catalog API must stay fetchable by third-party podcast clients, crawlers, and other podsteadr instances with no Archipelago session, and the app already gates its own sensitive routes with NIP-98 signed-request auth (see server/src/plugins/nostr-auth.ts in the podsteadr repo). Putting the node's session gate in front would block every external RSS/API consumer without adding real protection.",
+              "container": 8095,
+              "host": 8095,
+              "protocol": "tcp"
+            }
+          ],
+          "resources": {
+            "cpu_limit": 2,
+            "disk_limit": "2Gi",
+            "memory_limit": "1Gi"
+          },
+          "security": {
+            "capabilities": [],
+            "network_policy": "isolated",
+            "no_new_privileges": true,
+            "readonly_root": true
+          },
+          "version": "1.0.0",
+          "volumes": [
+            {
+              "target": "/run/archipelago-provider",
+              "tmpfs_options": "rw,noexec,nosuid,nodev,size=8m,mode=1777",
+              "type": "tmpfs"
+            },
+            {
+              "options": [
+                "rw"
+              ],
+              "source": "/var/lib/archipelago/podsteadr",
+              "target": "/data",
+              "type": "bind"
+            },
+            {
+              "options": [
+                "ro"
+              ],
+              "source": "/var/lib/archipelago/podsteadr/recordings",
+              "target": "/recordings",
+              "type": "bind"
+            }
+          ]
+        }
+      },
+      "version": "1.0.0"
+    },
+    "podsteadr-blossom": {
+      "manifest": {
+        "app": {
+          "category": "media",
+          "container": {
+            "image": "ghcr.io/hzrd149/blossom-server@sha256:446fa6c4b0ca529a1fbceabf5ea75839b5b76dfb0d0e1d150f3bae5f9a52b3b8",
+            "network": "podsteadr-net",
+            "network_aliases": [
+              "blossom"
+            ],
+            "pull_policy": "if-not-present"
+          },
+          "container_name": "podsteadr-blossom",
+          "dependencies": [
+            {
+              "storage": "20Gi"
+            }
+          ],
+          "description": "Blossom (BUD-02) sha256-addressed media blob server backing podsteadr's episode uploads and covers.",
+          "environment": [
+            "BLOSSOM_REQUIRE_CONFIG=1"
+          ],
+          "files": [
+            {
+              "content": "# blossom-server (v6.x) configuration for podsteadr.\n# Uploads require a signed nostr auth event (BUD-02, kind 24242);\n# reads are public so podcast apps can fetch enclosures.\n#\n# Compose sets BLOSSOM_REQUIRE_CONFIG=1: without this file v6 would boot on\n# its schema defaults, whose rules prune video after 1 week of no access.\n\n# Empty = use the request's Host header (podsteadr is reached by several\n# hostnames: the raw IP, a domain behind nginx/Cloudflare, Tailscale).\npublicDomain: \"\"\n\ndatabase:\n  path: data/sqlite.db\n\nstorage:\n  backend: local\n  local:\n    dir: ./data/blobs\n  removeWhenNoOwners: false\n  # Rules are both the upload allowlist (unmatched MIME types get 415) and\n  # the prune policy: a blob is deleted once it goes unaccessed for longer\n  # than `expiration`. v6 has no \"never\", so podcast media gets 100 years.\n  rules:\n    - type: \"*\"\n      expiration: 100 years\n\nupload:\n  enabled: true\n  requireAuth: true\n  requirePubkeyInRule: false\n  maxSize: 2147483648 # 2 GB — matches the upload wizard's cap\n\ndelete:\n  requireAuth: true\n\n# Not used by podsteadr — kept off to minimise surface (mirror makes the\n# server fetch arbitrary URLs; media runs ffmpeg/sharp on uploads).\nmirror:\n  enabled: false\nmedia:\n  enabled: false\n  requirePubkeyInRule: true # explicit, or v6 warns at startup\nlist:\n  enabled: false\nlanding:\n  enabled: false\ndashboard:\n  enabled: false\nreport:\n  enabled: false\n",
+              "overwrite": true,
+              "path": "/var/lib/archipelago/podsteadr-blossom/config/config.yml"
+            }
+          ],
+          "health_check": {
+            "endpoint": "localhost:3000",
+            "interval": "30s",
+            "retries": 3,
+            "timeout": "5s",
+            "type": "tcp"
+          },
+          "id": "podsteadr-blossom",
+          "interfaces": {
+            "main": {
+              "description": "BUD-02 blob reads (episode audio/video, cover art) for RSS enclosures",
+              "name": "Blossom media",
+              "path": "/",
+              "port": 8098,
+              "protocol": "http",
+              "type": "api"
+            }
+          },
+          "name": "podsteadr Blossom",
+          "ports": [
+            {
+              "auth": "none",
+              "auth_rationale": "Media blobs (episode audio/video, covers) must be publicly fetchable by podcast clients as RSS enclosure URLs — that's the entire purpose of this port. Uploads and deletes are separately gated by blossom's own BUD-02 signed-nostr-event auth (upload/delete.requireAuth below), not a node session; reads are intentionally public per the config's own header comment.",
+              "container": 3000,
+              "host": 8098,
+              "protocol": "tcp"
+            }
+          ],
+          "resources": {
+            "cpu_limit": 1,
+            "disk_limit": "20Gi",
+            "memory_limit": "512Mi"
+          },
+          "security": {
+            "capabilities": [
+              "CHOWN",
+              "DAC_OVERRIDE",
+              "FOWNER"
+            ],
+            "network_policy": "isolated",
+            "no_new_privileges": true,
+            "readonly_root": false
+          },
+          "version": "6.4.1",
+          "volumes": [
+            {
+              "options": [
+                "rw"
+              ],
+              "source": "/var/lib/archipelago/podsteadr-blossom/data",
+              "target": "/app/data",
+              "type": "bind"
+            },
+            {
+              "options": [
+                "ro"
+              ],
+              "source": "/var/lib/archipelago/podsteadr-blossom/config/config.yml",
+              "target": "/app/config.yml",
+              "type": "bind"
+            }
+          ]
+        }
+      },
+      "version": "6.4.1"
+    },
+    "podsteadr-mediamtx": {
+      "manifest": {
+        "app": {
+          "category": "media",
+          "container": {
+            "derived_env": [
+              {
+                "key": "MTX_WEBRTCADDITIONALHOSTS",
+                "template": "{{HOST_MDNS}}"
+              }
+            ],
+            "image": "docker.io/bluenviron/mediamtx@sha256:86e63af28616d5e5a18540d7b031b6510bd4cbf1a3c7d224f9e2976f02aefbfb",
+            "network": "podsteadr-net",
+            "network_aliases": [
+              "mediamtx"
+            ],
+            "pull_policy": "if-not-present"
+          },
+          "container_name": "podsteadr-mediamtx",
+          "dependencies": [
+            {
+              "storage": "10Gi"
+            }
+          ],
+          "description": "MediaMTX ingest/output backend for podsteadr — RTMP + WebRTC/WHIP ingest, HLS playback, stream recording.",
+          "environment": [],
+          "files": [
+            {
+              "content": "# MediaMTX configuration for podsteadr.\n# Ingest: RTMP (OBS) + WebRTC/WHIP (browser). Output: HLS. Publish auth is\n# delegated to podsteadr via HTTP; stream status is polled from the API.\n\nlogLevel: info\n\napi: yes\napiAddress: :9997\n\n# ---- authentication ------------------------------------------------------\nauthMethod: http\nauthHTTPAddress: http://podsteadr-app:8095/api/mediamtx/auth\nauthHTTPExclude:\n  - action: api\n  - action: metrics\n  - action: pprof\n\n# ---- protocols -----------------------------------------------------------\nrtsp: no\nsrt: no\nmoq: no\n\nrtmp: yes\nrtmpAddress: :1935\n\nhls: yes\nhlsAddress: :8888\n# Standard HLS, not lowLatency: LL-HLS's small per-part buffering window has very little\n# tolerance for B-frame reordering (common in most OBS encoder presets), and a real test\n# stream crashed the muxer twice in ~2 minutes with \"too many reordered frames\" / \"unable to\n# extract DTS\" once frame timing got even slightly irregular. Standard HLS buffers a full\n# segment before finalizing, which absorbs that jitter — a few extra seconds of latency\n# instead of intermittent muxer crashes / viewer buffering.\nhlsVariant: mpegts\nhlsAlwaysRemux: yes\nhlsAllowOrigins: [\"*\"]\n\nwebrtc: yes\nwebrtcAddress: :8889\nwebrtcLocalUDPAddress: :8189\nwebrtcAllowOrigins: [\"*\"]\n\n# ---- recording -----------------------------------------------------------\npathDefaults:\n  record: yes\n  recordPath: /recordings/%path/%Y-%m-%d_%H-%M-%S-%f\n  recordFormat: fmp4\n  recordPartDuration: 1s\n  recordSegmentDuration: 1h\n  recordDeleteAfter: 168h\n\npaths:\n  # Streams live at live/<streamId>; publish requires the stream secret,\n  # which podsteadr checks in the auth webhook.\n  \"~^live/[A-Za-z0-9]+$\": {}\n",
+              "overwrite": true,
+              "path": "/var/lib/archipelago/podsteadr-mediamtx/config/mediamtx.yml"
+            }
+          ],
+          "health_check": {
+            "endpoint": "localhost:1935",
+            "interval": "30s",
+            "retries": 3,
+            "timeout": "5s",
+            "type": "tcp"
+          },
+          "id": "podsteadr-mediamtx",
+          "name": "podsteadr MediaMTX",
+          "ports": [
+            {
+              "auth": "none",
+              "auth_rationale": "RTMP ingest (OBS). Not HTTP, so the node's session gate has no login page to serve here; publish auth is delegated to podsteadr's own HTTP auth webhook (authHTTPAddress below), which checks a per-stream secret key never exposed in this port mapping.",
+              "container": 1935,
+              "host": 1935,
+              "protocol": "tcp"
+            },
+            {
+              "auth": "none",
+              "auth_rationale": "WebRTC/WHIP ingest — browsers publish directly with a per-stream bearer secret checked by podsteadr's auth webhook, the same protocol-level auth as the RTMP port above.",
+              "container": 8889,
+              "host": 8889,
+              "protocol": "tcp"
+            },
+            {
+              "auth": "none",
+              "auth_rationale": "WebRTC ICE/UDP media transport. Raw UDP has no HTTP session concept for the gate to enforce.",
+              "container": 8189,
+              "host": 8189,
+              "protocol": "udp"
+            },
+            {
+              "auth": "none",
+              "auth_rationale": "Public HLS playback URL, handed out to viewers and podcast/livestream clients outside the node (zap.stream, third-party players). A login page here would break every external viewer; playback is read-only.",
+              "container": 8888,
+              "host": 8890,
+              "protocol": "tcp"
+            }
+          ],
+          "resources": {
+            "cpu_limit": 1,
+            "disk_limit": "10Gi",
+            "memory_limit": "512Mi"
+          },
+          "security": {
+            "capabilities": [
+              "CHOWN",
+              "DAC_OVERRIDE"
+            ],
+            "network_policy": "isolated",
+            "no_new_privileges": true,
+            "readonly_root": true
+          },
+          "version": "1.20.0",
+          "volumes": [
+            {
+              "options": [
+                "rw"
+              ],
+              "source": "/var/lib/archipelago/podsteadr/recordings",
+              "target": "/recordings",
+              "type": "bind"
+            },
+            {
+              "options": [
+                "ro"
+              ],
+              "source": "/var/lib/archipelago/podsteadr-mediamtx/config/mediamtx.yml",
+              "target": "/mediamtx.yml",
+              "type": "bind"
+            }
+          ]
+        }
+      },
+      "version": "1.20.0"
+    },
+    "podsteadr-player": {
+      "manifest": {
+        "app": {
+          "category": "media",
+          "container": {
+            "image": "source.archipelago-foundation.org/lfg2025/podsteadr-player@sha256:f9867e0c3ba7fa57247c08a6622eb269f332eb098bf60bfdffc0cf3c9f749800",
+            "network": "pasta",
+            "pull_policy": "if-not-present"
+          },
+          "container_name": "podsteadr-player",
+          "dependencies": [
+            {
+              "storage": "64Mi"
+            }
+          ],
+          "description": "Installable podcast player for any RSS feed, including podsteadr servers on the FIPS mesh.",
+          "environment": [],
+          "health_check": {
+            "endpoint": "http://localhost:8097",
+            "interval": "30s",
+            "path": "/healthz",
+            "retries": 3,
+            "timeout": "5s",
+            "type": "http"
+          },
+          "id": "podsteadr-player",
+          "interfaces": {
+            "main": {
+              "description": "Add RSS feeds or podsteadr servers (including npub.fips ones) and play episodes",
+              "name": "Player",
+              "path": "/",
+              "port": 8097,
+              "protocol": "http",
+              "type": "ui"
+            }
+          },
+          "metadata": {
+            "author": "podsteadr",
+            "icon": "/assets/img/app-icons/podsteadr.svg",
+            "launch": {
+              "open_in_new_tab": true
+            },
+            "repo": "https://gitworkshop.dev/npub1krldcq2laqxeslseue8uyk24vg6mhmv0ra6ldc52hyfwdx5azd8se5j65x/relay.ngit.dev/podsteadr-player",
+            "tags": [
+              "podcast",
+              "player",
+              "rss",
+              "fips"
+            ]
+          },
+          "name": "podsteadr player",
+          "ports": [
+            {
+              "auth": "none",
+              "auth_rationale": "Public podcast player for listeners, like podsteadr's own RSS port: a login would lock out the people it's for. It serves only static files plus a read-only /fips/ gateway that passes nothing but podsteadr catalogs/feeds (8095) and blossom blobs (8098) on npub.fips hosts, GET/HEAD only, with no client cookies or credentials forwarded (nginx.conf in the podsteadr-player repo).",
+              "container": 8097,
+              "host": 8097,
+              "protocol": "tcp"
+            }
+          ],
+          "resources": {
+            "cpu_limit": 1,
+            "disk_limit": "64Mi",
+            "memory_limit": "128Mi"
+          },
+          "security": {
+            "capabilities": [],
+            "network_policy": "isolated",
+            "no_new_privileges": true,
+            "readonly_root": true
+          },
+          "version": "1.0.0",
+          "volumes": [
+            {
+              "target": "/tmp",
+              "tmpfs_options": "rw,noexec,nosuid,size=16m,mode=1777",
+              "type": "tmpfs"
+            }
+          ]
+        }
+      },
+      "version": "1.0.0"
+    },
     "portainer": {
-      "image": "source.archipelago-foundation.org/lfg2025/portainer:2.45.0",
+      "image": "source.archipelago-foundation.org/lfg2025/portainer@sha256:0b0116995938b14493fff2001c2f48a268ab55a70b72448a3ed5a1159b1e9cfb",
       "manifest": {
         "app": {
           "category": "development",
           "container": {
             "data_uid": "1000:1000",
-            "image": "source.archipelago-foundation.org/lfg2025/portainer:2.45.0",
+            "image": "source.archipelago-foundation.org/lfg2025/portainer@sha256:0b0116995938b14493fff2001c2f48a268ab55a70b72448a3ed5a1159b1e9cfb",
             "pull_policy": "if-not-present"
           },
           "dependencies": [
@@ -5931,7 +6861,7 @@
               "category": "development",
               "container": {
                 "data_uid": "1000:1000",
-                "image": "source.archipelago-foundation.org/lfg2025/portainer:2.45.0",
+                "image": "source.archipelago-foundation.org/lfg2025/portainer@sha256:0b0116995938b14493fff2001c2f48a268ab55a70b72448a3ed5a1159b1e9cfb",
                 "network": "slirp4netns",
                 "pull_policy": "if-not-present"
               },
@@ -6115,6 +7045,174 @@
       },
       "version": "0.1.0"
     },
+    "qortal": {
+      "manifest_variants": [
+        {
+          "manifest": {
+            "app": {
+              "backup_before_runtime_change": true,
+              "category": "community",
+              "container": {
+                "data_uid": "1000:100",
+                "generated_secrets": [
+                  {
+                    "kind": "hex32",
+                    "name": "qortal-api-key"
+                  }
+                ],
+                "image": "source.archipelago-foundation.org/lfg2025/qortal-core@sha256:4466d89a0aa46a99e1b3eccb72d41e1319e376ec3ac54b256a7ac8c322a0130f",
+                "network": "pasta",
+                "pull_policy": "if-not-present",
+                "secret_env": [
+                  {
+                    "key": "QORTAL_API_KEY",
+                    "secret_file": "qortal-api-key"
+                  }
+                ]
+              },
+              "container_name": "qortal",
+              "credentials": {
+                "description": "In Qortal Hub, add a custom node using this node's address on port 12391, then enter this API key when Hub asks for it. The key unlocks node administration (stop, restart, minting keys); share it only with Hub installs you control.",
+                "items": [
+                  {
+                    "label": "API key",
+                    "secret_file": "qortal-api-key"
+                  }
+                ],
+                "prompt_before_launch": false,
+                "title": "Connect Qortal Hub"
+              },
+              "dependencies": [
+                {
+                  "storage": "40Gi"
+                }
+              ],
+              "description": "Qortal Core node — the blockchain, QDN data network and local API behind Qortal Hub. Connect desktop or mobile Hub to your own node, and browse Qortal websites and Q-Apps through the built-in gateway.",
+              "files": [
+                {
+                  "content": "{\n  \"bootstrap\": true,\n  \"localAuthBypassEnabled\": false,\n  \"apiRestricted\": true,\n  \"autoUpdateEnabled\": false,\n  \"apiWhitelistEnabled\": false,\n  \"gatewayEnabled\": true,\n  \"gatewayPort\": 12380,\n  \"gatewayLoopbackEnabled\": true,\n  \"maxStorageCapacity\": 21474836480\n}\n",
+                  "overwrite": false,
+                  "path": "/var/lib/archipelago/qortal/settings.json"
+                }
+              ],
+              "health_check": {
+                "endpoint": "/usr/local/bin/qortal-health",
+                "interval": "120s",
+                "retries": 5,
+                "timeout": "15s",
+                "type": "cmd"
+              },
+              "id": "qortal",
+              "interfaces": {
+                "main": {
+                  "description": "Node status, Hub connection details and gateway launcher",
+                  "name": "Qortal Node",
+                  "path": "/",
+                  "port": 12390,
+                  "protocol": "http",
+                  "type": "ui"
+                }
+              },
+              "metadata": {
+                "author": "Qortal Project / Archipelago",
+                "features": [
+                  "Full Qortal Core node (blockchain + QDN data network)",
+                  "Connect Qortal Hub on desktop or mobile to your own node",
+                  "Built-in gateway for Qortal websites and Q-Apps",
+                  {
+                    "Node status page": "sync height, peers, Hub connection details"
+                  },
+                  "Fast first sync from the official bootstrap"
+                ],
+                "icon": "/assets/img/app-icons/qortal.png",
+                "license": "GPL-3.0",
+                "repo": "https://github.com/Qortal/qortal",
+                "tags": [
+                  "qortal",
+                  "blockchain",
+                  "p2p"
+                ],
+                "tier": "optional",
+                "website": "https://qortal.org"
+              },
+              "name": "Qortal",
+              "ports": [
+                {
+                  "auth": "gated",
+                  "bind": "127.0.0.1",
+                  "container": 12390,
+                  "host": 12390,
+                  "protocol": "tcp"
+                },
+                {
+                  "auth": "open",
+                  "auth_rationale": "Qortal Hub talks to Core's REST API directly and cannot complete a browser cookie login. Core enforces its own API key (X-API-KEY) on every admin and sensitive route; the remaining routes are the public read / signed-transaction-submit API every Qortal public node serves.",
+                  "bind": "127.0.0.1",
+                  "container": 12391,
+                  "host": 12391,
+                  "protocol": "tcp"
+                },
+                {
+                  "auth": "gated",
+                  "bind": "127.0.0.1",
+                  "container": 12380,
+                  "host": 12380,
+                  "protocol": "tcp"
+                },
+                {
+                  "auth": "none",
+                  "auth_rationale": "Qortal blockchain p2p. Peers are anonymous by design and speak the Qortal wire protocol, not HTTP.",
+                  "container": 12392,
+                  "host": 12392,
+                  "protocol": "tcp"
+                },
+                {
+                  "auth": "none",
+                  "auth_rationale": "Qortal QDN p2p data transfer between nodes. Not HTTP; peers are anonymous by design.",
+                  "container": 12394,
+                  "host": 12394,
+                  "protocol": "tcp"
+                }
+              ],
+              "resources": {
+                "disk_limit": "40Gi",
+                "memory_limit": "4Gi"
+              },
+              "security": {
+                "capabilities": [],
+                "network_policy": "isolated",
+                "no_new_privileges": true,
+                "readonly_root": true
+              },
+              "upstream": {
+                "kind": "github",
+                "repo": "Qortal/qortal"
+              },
+              "version": "6.1.9",
+              "volumes": [
+                {
+                  "options": [
+                    "rw"
+                  ],
+                  "source": "/var/lib/archipelago/qortal",
+                  "target": "/qortal",
+                  "type": "bind"
+                },
+                {
+                  "target": "/tmp",
+                  "tmpfs_options": "rw,nosuid,size=512m",
+                  "type": "tmpfs"
+                }
+              ]
+            }
+          },
+          "requires": [
+            "runtime-migration-backup-v1"
+          ]
+        }
+      ],
+      "version": "6.1.9"
+    },
     "router": {
       "manifest": {
         "app": {
@@ -6222,12 +7320,152 @@
       },
       "version": "1.0.0"
     },
-    "searxng": {
-      "image": "source.archipelago-foundation.org/lfg2025/searxng:latest",
+    "routstr": {
       "manifest": {
         "app": {
           "container": {
-            "image": "source.archipelago-foundation.org/lfg2025/searxng:latest",
+            "build": {
+              "context": "/opt/archipelago/docker/routstr",
+              "dockerfile": "Dockerfile",
+              "tag": "localhost/archy-routstr:0.5.0-archy3"
+            },
+            "derived_env": [
+              {
+                "key": "CASHU_MINTS",
+                "template": "{{ECASH_MINTS}}"
+              },
+              {
+                "key": "RECEIVE_LN_ADDRESS",
+                "template": "{{ECASH_LN_ADDRESS}}"
+              }
+            ],
+            "generated_secrets": [
+              {
+                "kind": "hex32",
+                "name": "routstr-admin-password"
+              }
+            ],
+            "network": "archy-net",
+            "secret_env": [
+              {
+                "key": "ADMIN_PASSWORD",
+                "secret_file": "routstr-admin-password"
+              },
+              {
+                "key": "UPSTREAM_API_KEY",
+                "optional": true,
+                "secret_file": "llama-server-api-key"
+              }
+            ]
+          },
+          "dependencies": [
+            {
+              "app_id": "llama-server"
+            },
+            {
+              "storage": "2Gi"
+            }
+          ],
+          "description": "Private Cashu inference payment gateway for this node's llama-server. Accepts the node wallet's mints and pays earnings out to the node wallet's Lightning address. Mesh serving requires the authenticated FIPS gateway and an explicit opt-in; installation does not publish it.",
+          "environment": [
+            "DATABASE_URL=sqlite+aiosqlite:////data/keys.db",
+            "ROUTSTR_SECRET_KEY_FILE=/data/routstr_secret.key",
+            "MODELS_PATH=/data/models.json",
+            "AUTO_GENERATE_NSEC=false",
+            "ENABLE_ANALYTICS_SHARING=false",
+            "HTTP_URL=",
+            "ONION_URL=",
+            "RELAYS=",
+            "PRIMARY_MINT_URL=",
+            "UPSTREAM_BASE_URL=http://llama-server:8080/v1",
+            "UPSTREAM_5XX_RETRY_ATTEMPTS=0",
+            "UPSTREAM_READ_TIMEOUT=240",
+            "ENABLE_PRICING_REFRESH=false",
+            "ENABLE_MODELS_REFRESH=false",
+            "ENABLE_MODEL_PATHS_REFRESH=false",
+            "PROVIDERS_REFRESH_INTERVAL_SECONDS=0",
+            "ARCHY_MODEL_ID=archy-llama",
+            "ARCHY_MODEL_NAME=Qwen2.5 1.5B Instruct",
+            "ARCHY_MODEL_CONTEXT=8192",
+            "ARCHY_MODEL_MAX_COMPLETION=1024",
+            "ARCHY_DEFAULT_PROMPT_USD_PER_TOKEN=0.000001",
+            "ARCHY_DEFAULT_COMPLETION_USD_PER_TOKEN=0.000002"
+          ],
+          "health_check": {
+            "endpoint": "localhost:8000",
+            "interval": "30s",
+            "retries": 3,
+            "timeout": "5s",
+            "type": "tcp"
+          },
+          "id": "routstr",
+          "interfaces": {
+            "main": {
+              "description": "Host-local API; not a browser launch surface or public mesh endpoint.",
+              "name": "Private provider API",
+              "path": "/v1",
+              "port": 8200,
+              "protocol": "http",
+              "type": "api"
+            }
+          },
+          "metadata": {
+            "author": "Routstr / Archipelago",
+            "category": "tools",
+            "repo": "https://github.com/Routstr/routstr-core",
+            "tier": "optional"
+          },
+          "name": "Routstr Provider",
+          "ports": [
+            {
+              "auth": "local",
+              "bind": "127.0.0.1",
+              "container": 8000,
+              "host": 8200,
+              "protocol": "tcp"
+            }
+          ],
+          "resources": {
+            "cpu_limit": 2,
+            "memory_limit": "1Gi"
+          },
+          "security": {
+            "capabilities": [],
+            "network_policy": "isolated",
+            "no_new_privileges": true,
+            "readonly_root": true
+          },
+          "upstream": {
+            "kind": "github",
+            "repo": "Routstr/routstr-core"
+          },
+          "version": "0.5.0-archy3",
+          "volumes": [
+            {
+              "options": [
+                "rw"
+              ],
+              "source": "/var/lib/archipelago/routstr",
+              "target": "/data",
+              "type": "bind"
+            },
+            {
+              "target": "/tmp",
+              "tmpfs_options": "rw,noexec,nosuid,size=128m",
+              "type": "tmpfs"
+            }
+          ]
+        }
+      },
+      "version": "0.5.0-archy3"
+    },
+    "searxng": {
+      "image": "source.archipelago-foundation.org/lfg2025/searxng@sha256:69c74c72d614bf7a27e13541d3f6b76ab2f8987d75fc9577a4f48ebebb7b2521",
+      "manifest": {
+        "app": {
+          "container": {
+            "data_uid": "977:977",
+            "image": "source.archipelago-foundation.org/lfg2025/searxng@sha256:69c74c72d614bf7a27e13541d3f6b76ab2f8987d75fc9577a4f48ebebb7b2521",
             "pull_policy": "if-not-present"
           },
           "dependencies": [
@@ -6274,7 +7512,7 @@
             "no_new_privileges": true,
             "readonly_root": true,
             "seccomp_profile": "default",
-            "user": 1000
+            "user": 977
           },
           "upstream": {
             "kind": "github",
@@ -6299,7 +7537,7 @@
       "manifest": {
         "app": {
           "container": {
-            "image": "dockurr/strfry:1.1.2",
+            "image": "docker.io/dockurr/strfry@sha256:e81d238db13507f6ef24c49d47cd0b0ea58ff207961f10581fa2a7c901054df4",
             "image_signature": "cosign://...",
             "pull_policy": "verify-signature"
           },
@@ -6326,7 +7564,8 @@
           },
           "id": "strfry",
           "metadata": {
-            "author": "hoytech"
+            "author": "hoytech",
+            "guest_access": true
           },
           "name": "Strfry Nostr Relay",
           "nostr_integration": {
@@ -6383,7 +7622,7 @@
       "version": "1.1.2"
     },
     "tailscale": {
-      "image": "source.archipelago-foundation.org/lfg2025/tailscale:stable",
+      "image": "docker.io/tailscale/tailscale@sha256:ed6480b33c6eb67c9cbd203ed42b9fb57e361986725b6856def71b7a3d9e276c",
       "manifest": {
         "app": {
           "container": {
@@ -6392,7 +7631,7 @@
               "-c",
               "tailscaled --tun=userspace-networking & for i in $(seq 1 30); do [ -S /var/run/tailscale/tailscaled.sock ] && break; sleep 1; done; tailscale web --listen 0.0.0.0:8240 & wait"
             ],
-            "image": "source.archipelago-foundation.org/lfg2025/tailscale:stable",
+            "image": "docker.io/tailscale/tailscale@sha256:ed6480b33c6eb67c9cbd203ed42b9fb57e361986725b6856def71b7a3d9e276c",
             "network": "pasta",
             "pull_policy": "if-not-present"
           },
@@ -6455,7 +7694,7 @@
             "kind": "github",
             "repo": "tailscale/tailscale"
           },
-          "version": "1.78.0",
+          "version": "1.104.4",
           "volumes": [
             {
               "options": [
@@ -6468,19 +7707,15 @@
           ]
         }
       },
-      "version": "stable"
+      "version": "v1.104.4"
     },
     "uptime-kuma": {
-      "image": "source.archipelago-foundation.org/lfg2025/uptime-kuma:1",
+      "image": "docker.io/louislam/uptime-kuma@sha256:8e4b6bef96417ec98a35dc103c99cc64fc229a01e584e56d95d9004d2003c02a",
       "manifest": {
         "app": {
+          "backup_before_runtime_change": true,
           "container": {
-            "custom_args": [
-              "--",
-              "node",
-              "server/server.js"
-            ],
-            "image": "source.archipelago-foundation.org/lfg2025/uptime-kuma:1",
+            "image": "docker.io/louislam/uptime-kuma@sha256:8e4b6bef96417ec98a35dc103c99cc64fc229a01e584e56d95d9004d2003c02a",
             "network": "pasta",
             "pull_policy": "if-not-present"
           },
@@ -6540,7 +7775,7 @@
             "kind": "github",
             "repo": "louislam/uptime-kuma"
           },
-          "version": "1.23.0",
+          "version": "2.5.12",
           "volumes": [
             {
               "options": [
@@ -6553,14 +7788,14 @@
           ]
         }
       },
-      "version": "1"
+      "version": "2.5.12"
     },
     "vaultwarden": {
-      "image": "source.archipelago-foundation.org/lfg2025/vaultwarden:1.37.2-alpine",
+      "image": "source.archipelago-foundation.org/lfg2025/vaultwarden@sha256:2e635df29ecd942515f79d26932b879a723764981376572cac2cc2bb5e7604bc",
       "manifest": {
         "app": {
           "container": {
-            "image": "source.archipelago-foundation.org/lfg2025/vaultwarden:1.37.2-alpine",
+            "image": "source.archipelago-foundation.org/lfg2025/vaultwarden@sha256:2e635df29ecd942515f79d26932b879a723764981376572cac2cc2bb5e7604bc",
             "network": "pasta",
             "pull_policy": "if-not-present"
           },
@@ -6651,7 +7886,7 @@
     "tag": "NOSTR IDENTITY // YOUR NODE"
   },
   "schema": 1,
-  "signature": "b6ae7027559b7c3248059422bb76858f952df149df6c20603daa51ea8c913fdc1f14157f9ec8cef4345aa929b2e705a0460241708e72aeca0e375dbec91b130d",
+  "signature": "2a1b5d4ac40ee2d8f4969165d34f355b7c0ce546d4a2c610f9b9ce5ea1d1ebd6bd46dc9d2d3ce0acc3f0c41d257463675e3bf7412a98f3a0e5ae7f58b952ef09",
   "signed_by": "did:key:z6Mkfu5LT8d4DjETtrkATvHh9Dvcbnr7zBCUwfau8Sw7DLWT",
   "storefront": {
     "popular": [
@@ -6668,7 +7903,7 @@
         "description": "Install GitWorkshop to browse Archipelago's code from your own node, clone it with ngit, and contribute issues, patches, and reviews over Nostr.",
         "detailsLabel": "How contribution works →",
         "eyebrow": "open source",
-        "headline": "Your node. Your source.",
+        "headline": "Your Node. Your Code",
         "id": "archipelago-source",
         "installLabel": "Install GitWorkshop",
         "launchLabel": "Open GitWorkshop",
@@ -6677,5 +7912,5 @@
       }
     ]
   },
-  "updated": "2026-11-16T05:05:22.176581+00:00"
+  "updated": "2026-11-28"
 }
