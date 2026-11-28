@@ -489,7 +489,7 @@
 
 <script setup lang="ts">
 import Web5CardIcon from './Web5CardIcon.vue'
-import { reactive, ref, watch } from 'vue'
+import { onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { rpcClient } from '@/api/rpc-client'
 import { safeClipboardWrite } from './utils'
@@ -551,6 +551,8 @@ const deletingIdentity = ref(false)
 const keyViewerIdentity = ref<ManagedIdentity | null>(null)
 const keyViewerPrivateKeys = ref<{ ed25519_secret_hex: string; nostr_secret_hex: string; nostr_nsec: string } | null>(null)
 const keyViewerUnlocking = ref(false)
+let keyExportRequest: AbortController | undefined
+onBeforeUnmount(closeKeyViewer)
 const keyViewerError = ref('')
 const keyViewerCopied = ref<string | null>(null)
 
@@ -755,12 +757,14 @@ async function deleteIdentity() {
 }
 
 function openKeyViewer(identity: ManagedIdentity) {
+  closeKeyViewer()
   keyViewerIdentity.value = identity
-  keyViewerPrivateKeys.value = null
-  keyViewerError.value = ''
 }
 
 function closeKeyViewer() {
+  keyExportRequest?.abort()
+  keyExportRequest = undefined
+  keyViewerUnlocking.value = false
   keyViewerPrivateKeys.value = null
   keyViewerError.value = ''
   keyViewerIdentity.value = null
@@ -768,6 +772,8 @@ function closeKeyViewer() {
 
 async function unlockPrivateKeys() {
   if (!keyViewerIdentity.value || keyViewerUnlocking.value) return
+  const request = new AbortController()
+  keyExportRequest = request
   keyViewerUnlocking.value = true
   keyViewerError.value = ''
   try {
@@ -778,16 +784,22 @@ async function unlockPrivateKeys() {
     }>({
       method: 'identity.export-keys',
       params: { id: keyViewerIdentity.value.id },
+      signal: request.signal,
     })
+    if (request.signal.aborted) return
     keyViewerPrivateKeys.value = {
       ed25519_secret_hex: res.ed25519_secret_hex,
       nostr_secret_hex: res.nostr_secret_hex || '',
       nostr_nsec: res.nostr_nsec || '',
     }
   } catch (err: unknown) {
+    if (request.signal.aborted) return
     keyViewerError.value = err instanceof Error ? err.message : 'Failed to unlock keys'
   } finally {
-    keyViewerUnlocking.value = false
+    if (keyExportRequest === request) {
+      keyExportRequest = undefined
+      keyViewerUnlocking.value = false
+    }
   }
 }
 

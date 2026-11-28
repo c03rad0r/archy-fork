@@ -4,7 +4,7 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import { rpcClient } from '@/api/rpc-client'
 import { fetchPackageCredentials } from '@/api/packageCredentials'
 import FreshAuthorizationModal from '../FreshAuthorizationModal.vue'
-import { cancelFreshAuthorization, freshAuthorizationState } from '@/services/freshAuthorization'
+import { cancelFreshAuthorization, freshAuthorizationState, protectedOperationLabels } from '@/services/freshAuthorization'
 
 const mockFetch = vi.fn()
 let wrapper: VueWrapper
@@ -49,6 +49,17 @@ afterEach(async () => {
 })
 
 describe('fresh authorization with the real RPC client', () => {
+  it.each(Object.keys(protectedOperationLabels))('does not submit %s with a grant after failed proof and cancellation', async method => {
+    mockFetch.mockResolvedValueOnce(refused()).mockResolvedValueOnce(response({ error: { code: -1, message: 'Invalid proof' } }))
+    const result = expect(rpcClient.call({ method, params: {} })).rejects.toThrow('Authorization cancelled')
+    await flushPromises()
+    await submit('wrong-password', '000000')
+    expect(wrapper.get('[role="alert"]').exists()).toBe(true)
+    await wrapper.get('[aria-label="Close"]').trigger('click')
+    await result
+    expect(requests().map(r => r.method)).toEqual([method, 'auth.reauthenticate'])
+    expect(freshAuthorizationState.value).toBeNull()
+  })
   it('mints the short-lived app capability only after password proof, then redeems it once', async () => {
     mockFetch.mockResolvedValueOnce(refused()).mockResolvedValueOnce(granted())
       .mockResolvedValueOnce(response({ result: { capability: 'fixture-capability', expires_in_ms: 30000 } }))
