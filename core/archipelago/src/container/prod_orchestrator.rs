@@ -750,16 +750,20 @@ async fn wait_for_manifest_host_ports(
     // loop (observed on .228 after netbird's manifest deploy). Default protocol
     // (empty) is tcp.
     let container_name = compute_container_name(manifest);
-    for port in manifest
+    for published in manifest
         .app
         .ports
         .iter()
         .filter(|p| matches!(p.protocol.to_ascii_lowercase().as_str(), "" | "tcp"))
-        .map(|p| p.host)
     {
+        let port = published.host;
         let ready = tokio::select! {
             ready = async {
                 match manifest.app.id.as_str() {
+                    "grafana" if published.container == 3000 => {
+                        report_install_phase(InstallPhase::WaitingHealthy);
+                        wait_for_http_host_port(port, "/api/health", timeout_secs).await
+                    }
                     "uptime-kuma" => wait_for_http_host_port(port, "/", timeout_secs).await,
                     _ => wait_for_host_port(port, timeout_secs).await,
                 }
@@ -8335,6 +8339,40 @@ app:
         assert!(calls.iter().any(|c| c == "start_container:bitcoin-knots"));
         // Must NOT build
         assert!(!calls.iter().any(|c| c.starts_with("build_image:")));
+    }
+
+    #[tokio::test]
+    async fn grafana_readiness_waits_for_http_health_after_tcp_accepts() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let manifest = AppManifest::parse(&format!(
+            "app:\n  id: grafana\n  name: Grafana\n  version: 1.0.0\n  container:\n    image: grafana:1\n  ports:\n    - host: {port}\n      container: 3000\n"
+        )).unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let worker =
+            tokio::spawn(
+                async move { wait_for_manifest_host_ports(&manifest, 10, data.path()).await },
+            );
+        for status in ["503 Service Unavailable", "200 OK"] {
+            let (mut socket, _) =
+                tokio::time::timeout(std::time::Duration::from_secs(5), listener.accept())
+                    .await
+                    .unwrap()
+                    .unwrap();
+            let mut request = String::new();
+            BufReader::new(&mut socket)
+                .read_line(&mut request)
+                .await
+                .unwrap();
+            assert_eq!(request, "GET /api/health HTTP/1.1\r\n");
+            assert!(!worker.is_finished());
+            socket
+                .write_all(format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n").as_bytes())
+                .await
+                .unwrap();
+        }
+        worker.await.unwrap().unwrap();
     }
 
     #[tokio::test]
