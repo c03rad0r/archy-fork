@@ -444,10 +444,15 @@ pub(super) fn without_installer_route(original: &str, name: &str) -> Result<Stri
             "Additional Tor service directives follow the managed stanza"
         );
     }
+    // Intermediate stanzas own the following separator. The generated final
+    // stanza ends with a single newline and owns the separator before it.
+    let mut first = start;
     if end < lines.len() {
         end += 1;
+    } else if start > 0 && lines[start - 1] == "\n" {
+        first -= 1;
     }
-    Ok([lines[..start].concat(), lines[end..].concat()].concat())
+    Ok([lines[..first].concat(), lines[end..].concat()].concat())
 }
 
 pub(in crate::api::rpc) async fn retire_app_route(data_dir: &Path, name: &str) -> Result<()> {
@@ -558,6 +563,14 @@ mod torrc_tests {
         assert_eq!(
             super::without_installer_route(&cleaned, "vaultwarden").unwrap(),
             cleaned
+        );
+        let last_route = format!(
+            "{other}\n{}\n{stanza}\n",
+            super::route_marker("vaultwarden", stanza)
+        );
+        assert_eq!(
+            super::without_installer_route(&last_route, "vaultwarden").unwrap(),
+            other
         );
         for changed in [
             format!("{prefix}{stanza}"),

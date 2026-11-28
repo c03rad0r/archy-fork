@@ -163,7 +163,10 @@ else:
         key=words[0].lower() if words else ""
         if key=="hiddenservicedir": break
         if key.startswith("hiddenservice"): raise ValueError("extended Tor service")
-    if end<len(lines): end+=1
+    if end < len(lines):
+        end += 1
+    elif start > 0 and lines[start-1] == "\n":
+        start -= 1
     updated="".join(lines[:start]+lines[end:]).encode()
 if digest(updated) != request["updated_sha256"]: raise ValueError("Tor retirement candidate differs")
 
