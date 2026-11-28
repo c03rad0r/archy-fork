@@ -768,6 +768,10 @@ async fn wait_for_manifest_host_ports(
                         report_install_phase(InstallPhase::WaitingHealthy);
                         wait_for_http_host_port(port, "/health", timeout_secs).await
                     }
+                    "nginx-proxy-manager" if published.container == 81 => {
+                        report_install_phase(InstallPhase::WaitingHealthy);
+                        wait_for_http_host_port(port, "/api/", timeout_secs).await
+                    }
                     "uptime-kuma" => wait_for_http_host_port(port, "/", timeout_secs).await,
                     _ => wait_for_host_port(port, timeout_secs).await,
                 }
@@ -8351,6 +8355,7 @@ app:
         for (app, internal_port, path) in [
             ("grafana", 3000, "/api/health"),
             ("jellyfin", 8096, "/health"),
+            ("nginx-proxy-manager", 81, "/api/"),
         ] {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let port = listener.local_addr().unwrap().port();
