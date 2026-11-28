@@ -702,25 +702,10 @@ impl RpcHandler {
                 .await;
             for dir in &data_dirs {
                 tracing::info!("Uninstall {}: removing data {}", package_id, dir.display());
-                let rm_out = tokio::process::Command::new("sudo")
-                    .args(["rm", "-rf", "--"])
-                    .arg(dir)
-                    .output()
-                    .await;
-                match rm_out {
-                    Ok(o) if !o.status.success() => {
-                        let stderr = String::from_utf8_lossy(&o.stderr);
-                        let msg =
-                            format!("Failed to remove data {}: {}", dir.display(), stderr.trim());
-                        tracing::error!("Uninstall {}: {}", package_id, msg);
-                        cleanup_errors.push(msg);
-                    }
-                    Err(e) => {
-                        let msg = format!("Failed to remove data {}: {}", dir.display(), e);
-                        tracing::error!("Uninstall {}: {}", package_id, msg);
-                        cleanup_errors.push(msg);
-                    }
-                    _ => {}
+                if let Err(err) = crate::container::data_manager::remove_app_data(dir).await {
+                    let message = format!("Failed to remove data {}: {err:#}", dir.display());
+                    tracing::error!("Uninstall {}: {}", package_id, message);
+                    cleanup_errors.push(message);
                 }
             }
         }
