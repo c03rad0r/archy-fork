@@ -526,6 +526,9 @@ pub struct ResourceLimits {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct SecurityPolicy {
+    /// Container UID. An omitted UID uses the account selected by the image.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<u32>,
     #[serde(default)]
     pub capabilities: Vec<String>,
     #[serde(default = "default_true")]

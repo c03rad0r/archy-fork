@@ -34,7 +34,7 @@ app:
     capabilities: []
     readonly_root: true
     no_new_privileges: true
-    user: 1000
+    user: 472
     seccomp_profile: default
     network_policy: isolated
     apparmor_profile: grafana

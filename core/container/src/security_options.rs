@@ -52,6 +52,9 @@ pub fn seccomp_profile_path(policy: &SecurityPolicy) -> &str {
 pub fn docker_security_args(policy: &SecurityPolicy) -> Result<Vec<String>> {
     validate_profiles(policy)?;
     let mut args = Vec::new();
+    if let Some(uid) = policy.user {
+        args.extend(["--user".into(), uid.to_string()]);
+    }
     if policy.no_new_privileges {
         args.extend(["--security-opt".into(), "no-new-privileges=true".into()]);
     }
@@ -80,6 +83,9 @@ pub fn podman_security_fields(policy: &SecurityPolicy) -> Result<serde_json::Val
         "seccomp_policy": "default",
         "seccomp_profile_path": seccomp_profile_path(policy),
     });
+    if let Some(uid) = policy.user {
+        value["user"] = uid.to_string().into();
+    }
     if let Some(profile) = &policy.apparmor_profile {
         value["apparmor_profile"] = profile.clone().into();
     }
@@ -106,7 +112,7 @@ mod tests {
     fn confinement_is_preserved_for_both_runtimes() {
         let policy: SecurityPolicy = serde_json::from_value(serde_json::json!({
             "apparmor_profile":"archipelago-example", "seccomp_profile":"/etc/archipelago/seccomp/example.json",
-            "no_new_privileges":true,
+            "no_new_privileges":true, "user":977,
         })).unwrap();
         let podman = podman_security_fields(&policy).unwrap();
         assert_eq!(podman["apparmor_profile"], "archipelago-example");
@@ -115,8 +121,10 @@ mod tests {
             "/etc/archipelago/seccomp/example.json"
         );
         assert_eq!(podman["privileged"], false);
+        assert_eq!(podman["user"], "977");
         assert_eq!(podman["no_new_privileges"], true);
         let docker = docker_security_args(&policy).unwrap();
+        assert!(docker.windows(2).any(|pair| pair == ["--user", "977"]));
         for required in [
             "apparmor=archipelago-example",
             "seccomp=/etc/archipelago/seccomp/example.json",

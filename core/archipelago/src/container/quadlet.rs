@@ -553,7 +553,7 @@ impl QuadletUnit {
             description: format!("Archipelago app: {}", app.id),
             image: app.container.image_ref().unwrap_or_default(),
             network,
-            user: None,
+            user: app.security.user.map(|uid| uid.to_string()),
             memory_mb,
             cap_drop_all: true,
             cap_add: app.security.capabilities.clone(),
@@ -1892,12 +1892,14 @@ app:
       protocol: tcp
   security:
     network_policy: isolated
+    user: 977
 "#;
         let m = AppManifest::parse(yaml).expect("manifest must parse");
         let s = QuadletUnit::from_manifest(&m, "searxng").render();
 
         assert!(s.contains("PublishPort=0.0.0.0:8888:8080/tcp"));
         assert!(!s.contains("Network=host"));
+        assert!(s.contains("\nUser=977\n"));
     }
 
     #[test]
