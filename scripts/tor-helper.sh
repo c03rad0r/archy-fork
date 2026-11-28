@@ -176,7 +176,7 @@ def replace(expected, raw):
             f.write(raw)
             f.flush()
             os.fsync(f.fileno())
-        subprocess.run(["/usr/sbin/tor","--verify-config","-f",candidate], check=True, timeout=20)
+        subprocess.run(["/usr/sbin/runuser","-u","debian-tor","--","/usr/sbin/tor","--verify-config","-f",candidate], check=True, timeout=20)
         if read_live()[0] != expected: raise ValueError("Tor configuration changed during retirement")
         os.replace(candidate,path)
         parent=os.open(directory,os.O_DIRECTORY|os.O_RDONLY)
