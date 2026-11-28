@@ -25,14 +25,20 @@
 
 use crate::data_model::InstallPhase;
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum InstallActivity {
+    Phase(InstallPhase),
+    StagedBytes(u64),
+}
+
 // Scoped to the explicit install future. Concurrent reconciliation and other
 // installs cannot publish progress to this request.
 tokio::task_local! {
-    pub(crate) static INSTALL_PHASES: tokio::sync::mpsc::UnboundedSender<InstallPhase>;
+    pub(crate) static INSTALL_PHASES: tokio::sync::mpsc::UnboundedSender<InstallActivity>;
 }
 
 fn report_install_phase(phase: InstallPhase) {
-    let _ = INSTALL_PHASES.try_with(|sender| sender.send(phase));
+    let _ = INSTALL_PHASES.try_with(|sender| sender.send(InstallActivity::Phase(phase)));
 }
 
 use anyhow::{Context, Result};
@@ -6995,7 +7001,10 @@ mod tests {
 
     #[async_trait]
     impl ContainerRuntimeTrait for MockRuntime {
-        async fn preflight_confinement(&self, policy: &archipelago_container::SecurityPolicy) -> Result<()> {
+        async fn preflight_confinement(
+            &self,
+            policy: &archipelago_container::SecurityPolicy,
+        ) -> Result<()> {
             if self.reject_apparmor && policy.apparmor_profile.is_some() {
                 anyhow::bail!("runtime cannot enforce AppArmor");
             }
@@ -7404,11 +7413,11 @@ app:
         let secrets = root.path().join("secrets");
         std::fs::create_dir(&secrets).unwrap();
         orch.set_secrets_dir(secrets.clone());
-        let mut manifest = AppManifest::parse(include_str!(
-            "../../../../apps/botfights/manifest.yml"
-        )).unwrap();
+        let mut manifest =
+            AppManifest::parse(include_str!("../../../../apps/botfights/manifest.yml")).unwrap();
         manifest.app.volumes[0].source = data.to_string_lossy().into_owned();
-        orch.insert_manifest_for_test(manifest, root.path().to_path_buf()).await;
+        orch.insert_manifest_for_test(manifest, root.path().to_path_buf())
+            .await;
         let error = orch.install("botfights").await.unwrap_err();
         assert!(error.to_string().contains("cannot enforce AppArmor"));
         assert!(!data.exists());
@@ -8304,9 +8313,18 @@ app:
             .scope(sender, orch.install("bitcoin-knots"))
             .await
             .unwrap();
-        assert_eq!(phases.recv().await, Some(InstallPhase::PullingImage));
-        assert_eq!(phases.recv().await, Some(InstallPhase::CreatingContainer));
-        assert_eq!(phases.recv().await, Some(InstallPhase::StartingContainer));
+        assert_eq!(
+            phases.recv().await,
+            Some(InstallActivity::Phase(InstallPhase::PullingImage))
+        );
+        assert_eq!(
+            phases.recv().await,
+            Some(InstallActivity::Phase(InstallPhase::CreatingContainer))
+        );
+        assert_eq!(
+            phases.recv().await,
+            Some(InstallActivity::Phase(InstallPhase::StartingContainer))
+        );
         assert_eq!(phases.recv().await, None);
         assert_eq!(name, "bitcoin-knots");
         let calls = rt.calls();
@@ -8924,9 +8942,18 @@ app:
             .scope(sender, orch.install("bitcoin-ui"))
             .await
             .unwrap();
-        assert_eq!(phases.recv().await, Some(InstallPhase::BuildingImage));
-        assert_eq!(phases.recv().await, Some(InstallPhase::CreatingContainer));
-        assert_eq!(phases.recv().await, Some(InstallPhase::StartingContainer));
+        assert_eq!(
+            phases.recv().await,
+            Some(InstallActivity::Phase(InstallPhase::BuildingImage))
+        );
+        assert_eq!(
+            phases.recv().await,
+            Some(InstallActivity::Phase(InstallPhase::CreatingContainer))
+        );
+        assert_eq!(
+            phases.recv().await,
+            Some(InstallActivity::Phase(InstallPhase::StartingContainer))
+        );
         assert_eq!(phases.recv().await, None);
         assert_eq!(name, "archy-bitcoin-ui");
         let calls = rt.calls();
