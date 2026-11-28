@@ -151,6 +151,29 @@ class Retention(unittest.TestCase):
             self.ns['check_download_budget'](1024)
         self.assertEqual(inventory(), before)
 
+    def test_two_manifest_only_orphans_retain_rollback_history(self):
+        # Historical physical installs can leave several manifest-only attempts.
+        for number in (1, 2):
+            partial = self.transactions / f'{number:032x}'
+            partial.mkdir()
+            for name in ('signed-manifest.json', 'previous-signed-manifest.json'):
+                (partial / name).write_text('preserved historical manifest')
+        prior, _ = self.transaction(3)
+        current, state = self.transaction(4, previous=prior.name)
+        self.select(current, state)
+        self.ns['require_legacy_service'] = lambda: None
+        self.ns['owner_lock'] = nullcontext
+        self.ns['check_download_budget'](1024)
+        self.ns['check_preimages'](current, state)
+        self.assertTrue((prior / 'old-binary').is_file())
+        self.assertFalse((current / 'retention-complete.json').exists())
+        for number in (1, 2):
+            partial = self.transactions / f'{number:032x}'
+            self.assertEqual(sorted(p.name for p in partial.iterdir()),
+                             ['previous-signed-manifest.json', 'signed-manifest.json'])
+            for manifest in partial.iterdir():
+                self.assertEqual(manifest.read_text(), 'preserved historical manifest')
+
     def test_missing_previous_or_current_state_refuses_admission(self):
         old, _ = self.transaction(1)
         current, state = self.transaction(2, previous=old.name)
