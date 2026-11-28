@@ -848,13 +848,13 @@
     {
       "id": "uptime-kuma",
       "title": "Uptime Kuma",
-      "version": "1.23.0",
+      "version": "2.5.12",
       "description": "Self-hosted uptime monitoring.",
       "icon": "/assets/img/app-icons/uptime-kuma.webp",
       "author": "Uptime Kuma",
       "category": "data",
       "tier": "recommended",
-      "dockerImage": "source.archipelago-foundation.org/lfg2025/uptime-kuma:1",
+      "dockerImage": "docker.io/louislam/uptime-kuma@sha256:8e4b6bef96417ec98a35dc103c99cc64fc229a01e584e56d95d9004d2003c02a",
       "repoUrl": "https://github.com/louislam/uptime-kuma",
       "containerConfig": {
         "ports": [
@@ -865,11 +865,6 @@
         ],
         "env": [
           "TZ=UTC"
-        ],
-        "args": [
-          "--",
-          "node",
-          "server/server.js"
         ]
       }
     },
