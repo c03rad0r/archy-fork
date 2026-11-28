@@ -181,8 +181,7 @@ const DEMO_SERVER_URL = 'https://demo.archipelago-foundation.org'
 // Fallback display name when the node still has the factory server name.
 const DEFAULT_PAIR_NAME = 'My Archipelago'
 
-// Device-token entry name; re-minting replaces the previous token so
-// re-showing this screen never piles up credentials server-side.
+// The backend gives each authorized Companion pairing a distinct device entry.
 const DEVICE_TOKEN_NAME = 'companion'
 
 const visible = ref(false)
