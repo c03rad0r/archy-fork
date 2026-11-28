@@ -49,7 +49,7 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 APPS_DIR = REPO_ROOT / "apps"
-CATALOG = REPO_ROOT / "releases" / "app-catalog.json"
+CATALOG = REPO_ROOT / "releases" / "runtime-migration-v1" / "app-catalog.json"
 
 USER_AGENT = "archipelago-upstream-check/1"
 TIMEOUT = 20

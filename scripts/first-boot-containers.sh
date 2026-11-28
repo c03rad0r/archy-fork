@@ -1121,8 +1121,8 @@ elif ! $DOCKER container exists uptime-kuma; then
     -p 3002:3001 -v /var/lib/archipelago/uptime-kuma:/app/data \
     -e TZ=UTC \
     "$UPTIME_KUMA_IMAGE" 2>>"$LOG" || true
+  track_container "uptime-kuma"
 fi
-track_container "uptime-kuma"
 if ! $DOCKER ps --format '{{.Names}}' 2>/dev/null | grep -q jellyfin; then
   log "Creating Jellyfin..."
   mkdir -p /var/lib/archipelago/jellyfin/config /var/lib/archipelago/jellyfin/cache
