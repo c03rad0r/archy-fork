@@ -1118,6 +1118,18 @@ async fn repair_manifest_host_ports_after_stability(
         return Ok(());
     }
 
+    // Kuma v2 can spend hours aggregating v1 heartbeat history. Restarting on
+    // an HTTP timeout can interrupt the database migration and require restore.
+    if manifest.app.id == "uptime-kuma" && crate::container::migration_backup::enabled(manifest)? {
+        return wait_for_manifest_host_ports(
+            manifest,
+            host_port_wait_timeout_secs(manifest),
+            data_dir,
+        )
+        .await
+        .context("Kuma HTTP is still unavailable; leaving the database migration running");
+    }
+
     tracing::warn!(
         app_id = %manifest.app.id,
         container = %name,
@@ -6137,6 +6149,35 @@ impl ContainerOrchestrator for ProdContainerOrchestrator {
                 staged_update::marked(&self.data_dir, "installed-apps.json", app_id, &name).await?,
                 "Stopped update needs durable installation evidence"
             );
+            // A stopped app must remain stopped, even if the backup fails.
+            // Snapshot before the staging record so a retry cannot skip the copy.
+            if existing.is_none() && crate::container::migration_backup::enabled(&lm.manifest)? {
+                let unit = quadlet::unit_dir().await?.join(format!("{name}.container"));
+                let previous_unit = match tokio::fs::read(unit).await {
+                    Ok(bytes) => Some(bytes),
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(err) => return Err(err.into()),
+                };
+                anyhow::ensure!(
+                    !self.runtime.list_containers().await?.iter().any(|c| c
+                        .name
+                        .trim_start_matches('/')
+                        == name
+                        && !matches!(
+                            c.state,
+                            ContainerState::Exited
+                                | ContainerState::Stopped
+                                | ContainerState::Created
+                        )),
+                    "Cannot snapshot an app marked stopped while its container is running"
+                );
+                crate::container::migration_backup::snapshot(
+                    &lm.manifest,
+                    &self.runtime_data_dir,
+                    previous_unit.as_deref(),
+                )
+                .await?;
+            }
             let mut record = match existing {
                 Some(record) => record,
                 None => {
@@ -6215,7 +6256,14 @@ impl ContainerOrchestrator for ProdContainerOrchestrator {
             manifest: resolved,
             manifest_dir: lm.manifest_dir.clone(),
         };
-        if self.use_quadlet_backends && self.quadlet_unit_exists(&name).await? {
+        if crate::container::migration_backup::enabled(&selected.manifest)? {
+            self.ensure_resolved_source_available(&selected).await?;
+            self.backup_runtime_change(&name, &selected.manifest)
+                .await?;
+            if !self.quadlet_unit_exists(&name).await? {
+                self.runtime.remove_container(&name).await?;
+            }
+        } else if self.use_quadlet_backends && self.quadlet_unit_exists(&name).await? {
             // systemd will respawn the old image if we stop only Podman. Fetch
             // the authorized replacement while the current service is healthy.
             self.ensure_resolved_source_available(&selected).await?;
