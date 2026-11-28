@@ -786,16 +786,28 @@ def automatic_retention():
         raise ValueError('live runtime differs; retaining all recovery copies')
     transactions = []
     protected = {selected['id']}
+    missing_state = set()
     for path in TRANSACTIONS.iterdir():
         if not re.fullmatch('[0-9a-f]{32}', path.name):
             continue
         os.close(trusted_open(path, directory=True))
+        try:
+            (path / 'state.json').lstat()
+        except FileNotFoundError:
+            missing_state.add(path.name)
+            continue
         tx, state = load_transaction(path.name)
         transactions.append((tx, state))
         if state['phase'] != 'committed' or state.get('failure') or state.get('recovery_requested'):
             protected.add(state['id'])
             if state.get('previous_id'):
                 protected.add(state['previous_id'])
+    if missing_state:
+        if any(state.get('previous_id') in missing_state for _, state in transactions):
+            raise ValueError('referenced transaction state missing; preserve history for review')
+        # An orphan may depend on any historic payload. Keep every recovery
+        # object, and let the caller measure all retained bytes and free space.
+        return
     clean_recorded_retirements(selected_tx)
     for tx, state in transactions:
         if state['id'] not in protected:
