@@ -693,6 +693,42 @@ async fn wait_for_http_host_port(port: u16, path: &str, timeout_secs: u64) -> bo
     }
 }
 
+// Jellyfin runs a temporary web server while it initializes. Only the final
+// server's health endpoint reports the plain-text ASP.NET health status.
+async fn wait_for_jellyfin_health(port: u16, timeout_secs: u64) -> bool {
+    let Ok(client) = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(3))
+        .build()
+    else {
+        return false;
+    };
+    let url = format!("http://127.0.0.1:{port}/health");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
+    loop {
+        if let Ok(mut response) = client.get(&url).send().await {
+            if response.status() == reqwest::StatusCode::OK {
+                let expected = b"Healthy";
+                let mut length = 0;
+                loop {
+                    match response.chunk().await {
+                        Ok(Some(chunk)) if expected[length..].starts_with(&chunk) => {
+                            length += chunk.len();
+                        }
+                        Ok(None) if length == expected.len() => return true,
+                        _ => break,
+                    }
+                }
+            }
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+}
+
 async fn http_host_port_ready(port: u16, path: &str) -> bool {
     let Ok(Ok(mut stream)) = tokio::time::timeout(
         std::time::Duration::from_secs(3),
@@ -766,7 +802,7 @@ async fn wait_for_manifest_host_ports(
                     }
                     "jellyfin" if published.container == 8096 => {
                         report_install_phase(InstallPhase::WaitingHealthy);
-                        wait_for_http_host_port(port, "/health", timeout_secs).await
+                        wait_for_jellyfin_health(port, timeout_secs).await
                     }
                     "nginx-proxy-manager" if published.container == 81 => {
                         report_install_phase(InstallPhase::WaitingHealthy);
@@ -1118,6 +1154,20 @@ async fn repair_manifest_host_ports_after_stability(
         return Ok(());
     }
 
+    if manifest.app.id == "jellyfin" {
+        // A listener serving the startup page already has working networking.
+        // Let it finish migrating instead of restarting its database work.
+        if let Some(port) = manifest.app.ports.iter().find(|p| p.container == 8096) {
+            if wait_for_host_port(port.host, 1).await {
+                return wait_for_manifest_host_ports(
+                    manifest,
+                    host_port_wait_timeout_secs(manifest),
+                    data_dir,
+                )
+                .await;
+            }
+        }
+    }
     // Kuma v2 can spend hours aggregating v1 heartbeat history. Restarting on
     // an HTTP timeout can interrupt the database migration and require restore.
     if manifest.app.id == "uptime-kuma" && crate::container::migration_backup::enabled(manifest)? {
@@ -1156,7 +1206,12 @@ async fn repair_manifest_host_ports_after_stability(
     }
 
     wait_for_manifest_host_ports(manifest, host_port_wait_timeout_secs(manifest), data_dir).await?;
-    wait_for_container_stable_running(runtime, name, 15, 90).await
+    wait_for_container_stable_running(runtime, name, 15, 90).await?;
+    if manifest.app.id == "jellyfin" {
+        wait_for_manifest_host_ports(manifest, host_port_wait_timeout_secs(manifest), data_dir)
+            .await?;
+    }
+    Ok(())
 }
 
 async fn podman_user_scope(args: &[&str]) -> Result<()> {
@@ -8414,7 +8469,17 @@ app:
             let worker = tokio::spawn(async move {
                 wait_for_manifest_host_ports(&manifest, 10, data.path()).await
             });
-            for status in ["503 Service Unavailable", "200 OK"] {
+            let responses: &[(&str, &str)] = if app == "jellyfin" {
+                &[
+                    ("302 Found", ""),
+                    ("200 OK", "Starting"),
+                    ("503 Service Unavailable", "Unhealthy"),
+                    ("200 OK", "Healthy"),
+                ]
+            } else {
+                &[("503 Service Unavailable", ""), ("200 OK", "")]
+            };
+            for (status, body) in responses {
                 let (mut socket, _) =
                     tokio::time::timeout(std::time::Duration::from_secs(5), listener.accept())
                         .await
@@ -8428,7 +8493,7 @@ app:
                 assert_eq!(request, format!("GET {path} HTTP/1.1\r\n"));
                 assert!(!worker.is_finished());
                 socket
-                    .write_all(format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n").as_bytes())
+                    .write_all(format!("HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes())
                     .await
                     .unwrap();
             }
