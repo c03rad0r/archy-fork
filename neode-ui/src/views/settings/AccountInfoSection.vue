@@ -261,7 +261,7 @@ init()
                   <span class="text-xs text-white/40">Private test candidate</span>
                 </div>
                 <div class="space-y-3 text-sm text-white/80 pl-3 border-l border-white/10">
-                  <p>The App Store shows image download activity and keeps Launch on the card after installation. Grafana checks its HTTP service before offering Launch.</p>
+                  <p>The App Store shows image download activity and keeps Launch on the card after installation. Grafana and Jellyfin check their HTTP services before offering Launch.</p>
                   <p>Remove data clears app-owned storage and installer-created Tor routes while preserving onion identities.</p>
                 </div>
               </div>

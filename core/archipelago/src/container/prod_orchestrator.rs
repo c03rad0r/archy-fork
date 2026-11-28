@@ -764,6 +764,10 @@ async fn wait_for_manifest_host_ports(
                         report_install_phase(InstallPhase::WaitingHealthy);
                         wait_for_http_host_port(port, "/api/health", timeout_secs).await
                     }
+                    "jellyfin" if published.container == 8096 => {
+                        report_install_phase(InstallPhase::WaitingHealthy);
+                        wait_for_http_host_port(port, "/health", timeout_secs).await
+                    }
                     "uptime-kuma" => wait_for_http_host_port(port, "/", timeout_secs).await,
                     _ => wait_for_host_port(port, timeout_secs).await,
                 }
@@ -8342,37 +8346,41 @@ app:
     }
 
     #[tokio::test]
-    async fn grafana_readiness_waits_for_http_health_after_tcp_accepts() {
+    async fn web_app_readiness_waits_for_http_health_after_tcp_accepts() {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let manifest = AppManifest::parse(&format!(
-            "app:\n  id: grafana\n  name: Grafana\n  version: 1.0.0\n  container:\n    image: grafana:1\n  ports:\n    - host: {port}\n      container: 3000\n"
+        for (app, internal_port, path) in [
+            ("grafana", 3000, "/api/health"),
+            ("jellyfin", 8096, "/health"),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let manifest = AppManifest::parse(&format!(
+            "app:\n  id: {app}\n  name: Web app\n  version: 1.0.0\n  container:\n    image: grafana:1\n  ports:\n    - host: {port}\n      container: {internal_port}\n"
         )).unwrap();
-        let data = tempfile::tempdir().unwrap();
-        let worker =
-            tokio::spawn(
-                async move { wait_for_manifest_host_ports(&manifest, 10, data.path()).await },
-            );
-        for status in ["503 Service Unavailable", "200 OK"] {
-            let (mut socket, _) =
-                tokio::time::timeout(std::time::Duration::from_secs(5), listener.accept())
+            let data = tempfile::tempdir().unwrap();
+            let worker = tokio::spawn(async move {
+                wait_for_manifest_host_ports(&manifest, 10, data.path()).await
+            });
+            for status in ["503 Service Unavailable", "200 OK"] {
+                let (mut socket, _) =
+                    tokio::time::timeout(std::time::Duration::from_secs(5), listener.accept())
+                        .await
+                        .unwrap()
+                        .unwrap();
+                let mut request = String::new();
+                BufReader::new(&mut socket)
+                    .read_line(&mut request)
                     .await
-                    .unwrap()
                     .unwrap();
-            let mut request = String::new();
-            BufReader::new(&mut socket)
-                .read_line(&mut request)
-                .await
-                .unwrap();
-            assert_eq!(request, "GET /api/health HTTP/1.1\r\n");
-            assert!(!worker.is_finished());
-            socket
-                .write_all(format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n").as_bytes())
-                .await
-                .unwrap();
+                assert_eq!(request, format!("GET {path} HTTP/1.1\r\n"));
+                assert!(!worker.is_finished());
+                socket
+                    .write_all(format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n").as_bytes())
+                    .await
+                    .unwrap();
+            }
+            worker.await.unwrap().unwrap();
         }
-        worker.await.unwrap().unwrap();
     }
 
     #[tokio::test]
