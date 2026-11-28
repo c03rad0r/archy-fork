@@ -1,0 +1,190 @@
+diff -urN a/debian/archipelago/generate-default.go b/debian/archipelago/generate-default.go
+--- a/debian/archipelago/generate-default.go	1969-12-31 19:00:00.000000000 -0500
++++ b/debian/archipelago/generate-default.go	2026-11-28 13:12:24.000000000 -0500
+@@ -0,0 +1,18 @@
++package main
++
++import (
++    "fmt"
++    "os"
++    "github.com/containers/common/pkg/apparmor"
++)
++
++func main() {
++    policy, err := apparmor.DefaultContent(apparmor.Profile)
++    if err == nil {
++        _, err = os.Stdout.Write(policy)
++    }
++    if err != nil {
++        fmt.Fprintln(os.Stderr, err)
++        os.Exit(1)
++    }
++}
+diff -urN a/debian/archipelago/preloaded-rootless.patch b/debian/archipelago/preloaded-rootless.patch
+--- a/debian/archipelago/preloaded-rootless.patch	1969-12-31 19:00:00.000000000 -0500
++++ b/debian/archipelago/preloaded-rootless.patch	2026-11-28 13:12:24.000000000 -0500
+@@ -0,0 +1,75 @@
++--- a/pkg/apparmor/apparmor_linux.go
+++++ b/pkg/apparmor/apparmor_linux.go
++@@ -5,6 +5,7 @@
++ import (
++ 	"bufio"
++ 	"bytes"
+++	"context"
++ 	"errors"
++ 	"fmt"
++ 	"io"
++@@ -14,6 +15,7 @@
++ 	"strconv"
++ 	"strings"
++ 	"text/template"
+++	"time"
++ 
++ 	"github.com/containers/common/pkg/apparmor/internal/supported"
++ 	"github.com/containers/storage/pkg/fileutils"
++@@ -29,7 +31,32 @@
++ // for the existence of the `apparmor_parser` binary, which will be required to
++ // apply profiles.
++ func IsEnabled() bool {
+++	if unshare.IsRootless() {
+++		return checkEnforcedProfile(Profile) == nil
+++	}
++ 	return supported.NewAppArmorVerifier().IsSupported() == nil
+++}
+++
+++// Check a preloaded profile as the calling user. Only the OS provisions
+++// profiles. The OCI runtime still has to apply this same name at exec.
+++func checkEnforcedProfile(name string) error {
+++	if name == "" || name == "unconfined" || len(name) > 127 ||
+++		strings.Trim(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-") != "" {
+++		return fmt.Errorf("invalid preloaded AppArmor profile %q", name)
+++	}
+++	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+++	defer cancel()
+++	cmd := exec.CommandContext(ctx, "/usr/bin/aa-exec", "-p", name, "--",
+++		"/usr/bin/cat", "/proc/self/attr/apparmor/current")
+++	cmd.Env = []string{"LC_ALL=C"}
+++	got, err := cmd.Output()
+++	if err != nil {
+++		return fmt.Errorf("checking enforced AppArmor profile %q: %w", name, err)
+++	}
+++	if strings.TrimSuffix(string(got), "\n") != name+" (enforce)" {
+++		return fmt.Errorf("AppArmor profile %q is not enforced", name)
+++	}
+++	return nil
++ }
++ 
++ // profileData holds information about the given profile for generation.
++@@ -260,14 +287,16 @@
++ 		return name, nil
++ 	}
++ 
++-	// AppArmor is not supported in rootless mode as it requires root
++-	// privileges.  Return an error in case a specific profile is specified.
+++	// Rootless users may attach a profile provisioned by the OS. Verify
+++	// the kernel label and mode before passing the name to the OCI runtime.
++ 	if unshare.IsRootless() {
++-		if name != "" {
++-			return "", fmt.Errorf("cannot load AppArmor profile %q: %w", name, ErrApparmorRootless)
++-		}
++-		logrus.Debug("Skipping loading default AppArmor profile (rootless mode)")
++-		return "", nil
+++		if name == "" || name == "default" {
+++			name = Profile
+++		}
+++		if err := checkEnforcedProfile(name); err != nil {
+++			return "", err
+++		}
+++		return name, nil
++ 	}
++ 
++ 	// Check if AppArmor is disabled and error out if a profile is to be set.
+diff -urN a/debian/archipelago/prepare-build.py b/debian/archipelago/prepare-build.py
+--- a/debian/archipelago/prepare-build.py	1969-12-31 19:00:00.000000000 -0500
++++ b/debian/archipelago/prepare-build.py	2026-11-28 13:12:24.000000000 -0500
+@@ -0,0 +1,15 @@
++from pathlib import Path
++import hashlib,shutil,subprocess,sys
++root=Path(sys.argv[1]).resolve(strict=True)
++common=root/'src/github.com/containers/common'
++dist=Path('/usr/share/gocode/src/github.com/containers/common')
++assert common.parent.resolve(strict=True).is_relative_to(root)
++if common.is_symlink():
++    assert common.resolve(strict=True)==dist.resolve(strict=True)
++    common.unlink()
++    shutil.copytree(dist,common)
++target=common/'pkg/apparmor/apparmor_linux.go'
++assert target.resolve(strict=True).is_relative_to(root)
++assert hashlib.sha256(target.read_bytes()).hexdigest()=='bfe51f7b718eba3b90e6abec0d7e0eebcb3015c6f14eb65cf6073a5da5060f2b'
++with (Path(__file__).parent/'preloaded-rootless.patch').open('rb') as patch:
++    subprocess.run(['patch','--batch','--fuzz=0','-p1'],stdin=patch,cwd=common,check=True)
+diff -urN a/debian/changelog b/debian/changelog
+--- a/debian/changelog	2025-07-08 03:15:12.000000000 -0400
++++ b/debian/changelog	2026-11-28 13:12:24.000000000 -0500
+@@ -1,3 +1,9 @@
++podman (5.4.2+ds1-2+deb13u0+archy1~qa1) trixie; urgency=medium
++
++  * Qualify preloaded AppArmor profiles for rootless installations.
++
++ -- Archipelago QA <qa@localhost>  Sat, 28 Nov 2026 17:00:00 +0000
++
+ podman (5.4.2+ds1-2) unstable; urgency=medium
+ 
+   * Team upload
+diff -urN a/debian/control b/debian/control
+--- a/debian/control	2025-07-07 12:42:06.000000000 -0400
++++ b/debian/control	2026-11-28 13:12:24.000000000 -0500
+@@ -6,7 +6,8 @@
+ Uploaders: Dmitry Smirnov <onlyjob@debian.org>,
+            Reinhard Tartler <siretart@tauware.de>,
+            Faidon Liambotis <paravoid@debian.org>
+-Build-Depends: bash-completion,
++Build-Depends: apparmor,
++               bash-completion,
+                conmon,
+                debhelper-compat (= 13),
+                dh-golang,
+@@ -73,7 +74,8 @@
+ Package: podman
+ Architecture: any
+ Built-Using: ${misc:Built-Using}
+-Depends: conmon,
++Depends: apparmor,
++         conmon,
+          crun | runc,
+          golang-github-containers-common,
+          netavark,
+diff -urN a/debian/podman.install b/debian/podman.install
+--- a/debian/podman.install	2025-07-07 12:42:06.000000000 -0400
++++ b/debian/podman.install	2026-11-28 13:12:24.000000000 -0500
+@@ -6,3 +6,5 @@
+ usr/bin/quadlet                    /usr/libexec/podman/
+ usr/bin/rootlessport               /usr/libexec/podman/
+ usr/lib/systemd                    /usr/lib/
++
++debian/archipelago/containers-default-0.62.2    /etc/apparmor.d/
+diff -urN a/debian/podman.postinst b/debian/podman.postinst
+--- a/debian/podman.postinst	2025-07-07 12:42:06.000000000 -0400
++++ b/debian/podman.postinst	2026-11-28 13:12:24.000000000 -0500
+@@ -16,6 +16,7 @@
+ 
+ case "$1" in
+     configure)
++        /usr/lib/apparmor/profile-load containers-default-0.62.2
+         # Podman 3.0 dropped the varlink interface, so we need to cleanup
+         # the related systemd service, cf. #981708
+         if dpkg --compare-versions "$2" le-nl '3.0.0~rc2+dfsg1-3'; then
+diff -urN a/debian/rules b/debian/rules
+--- a/debian/rules	2025-07-07 12:42:06.000000000 -0400
++++ b/debian/rules	2026-11-28 13:12:24.000000000 -0500
+@@ -60,6 +60,10 @@
+ 	# install extra source
+ 	install -Dv -t _output/src/github.com/containers/podman/vendor/k8s.io/kubernetes/third_party/forked/golang/expansion debian/expand.go
+ 
++	python3 debian/archipelago/prepare-build.py $(CURDIR)/_output
++	GOPATH=$(CURDIR)/_output go run -tags apparmor debian/archipelago/generate-default.go > debian/archipelago/containers-default-0.62.2
++
++
+ override_dh_auto_build:
+ 	DH_GOLANG_BUILDPKG="github.com/containers/podman/cmd/podman-testing" \
+ 	dh_auto_build -v  --builddirectory=_output
