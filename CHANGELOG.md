@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.1.28 — Private OTA qualification
+
+- Show measured image staging activity and installation stages in the App Store. Keep Launch on the Store card when installation finishes.
+- Verify Grafana's HTTP health endpoint before offering Launch. Honor the container user selected by the signed catalog.
+- Remove app-owned data and installer-created Tor routes when requested. Preserve unmarked routes and onion identities.
+- On x86 installer builds, require the reviewed rootless Podman package for AppArmor enforcement. Existing nodes need separate operating-system provisioning for this runtime.
+
 ## v2.1.27 (2026-11-16)
 
 - Bring AIUI into native Chat with saved provider/model selection, prompt-scoped node content, failed-draft recovery, and explicit web fallback.

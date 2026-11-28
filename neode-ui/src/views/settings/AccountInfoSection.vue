@@ -254,6 +254,17 @@ init()
               </button>
             </div>
             <div class="overflow-y-auto flex-1 min-h-0 space-y-6 pr-1">
+              <!-- v2.1.28 -->
+              <div>
+                <div class="flex items-center gap-2 mb-3">
+                  <span class="text-xs font-mono px-2 py-0.5 rounded bg-orange-500/20 text-orange-300">v2.1.28</span>
+                  <span class="text-xs text-white/40">Private test candidate</span>
+                </div>
+                <div class="space-y-3 text-sm text-white/80 pl-3 border-l border-white/10">
+                  <p>The App Store shows image download activity and keeps Launch on the card after installation. Grafana checks its HTTP service before offering Launch.</p>
+                  <p>Remove data clears app-owned storage and installer-created Tor routes while preserving onion identities.</p>
+                </div>
+              </div>
               <!-- v2.1.27 -->
               <div>
                 <div class="flex items-center gap-2 mb-3">
