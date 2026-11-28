@@ -625,12 +625,7 @@ async fn install_stack_via_orchestrator(
     ))
     .await;
 
-    // Phase: PullingImage — each member's orchestrator.install covers its
-    // whole pipeline (pull + create + start + health wait), and on a fresh
-    // node the pull dominates wall-clock. The X-of-N counter below is what
-    // the UI interpolates across the PullingImage band (20→70%); without
-    // these updates an orchestrator-installed stack sat at "Preparing… 5%"
-    // for the entire multi-gigabyte pull (indeedhub: 7 images).
+    // Each component runs its own download, create and start sequence.
     let total = app_ids.len() as u64;
     handler
         .set_install_phase(stack_name, InstallPhase::PullingImage)
@@ -638,11 +633,6 @@ async fn install_stack_via_orchestrator(
 
     let mut installed = 0usize;
     for (idx, app_id) in app_ids.iter().enumerate() {
-        handler
-            .set_install_progress(stack_name, idx as u64, total)
-            .await;
-        // Message after progress: set_install_progress resets the label,
-        // set_install_message preserves the phase + counters just written.
         let component = app_id
             .strip_prefix(&format!("{stack_name}-"))
             .unwrap_or(app_id);
@@ -701,10 +691,6 @@ async fn install_stack_via_orchestrator(
         }
     }
 
-    // Truthful end-of-install signal, mirroring the legacy stack installers:
-    // the real readiness gate is the scanner's next sweep, this just settles
-    // the bar at 95→100→done instead of leaving it mid-band.
-    handler.set_install_progress(stack_name, total, total).await;
     handler
         .set_install_phase(stack_name, InstallPhase::PostInstall)
         .await;
@@ -891,12 +877,13 @@ impl RpcHandler {
             .await;
         let n_images = images.len() as u64;
         for (i, img) in images.iter().enumerate() {
-            self.set_install_progress("immich", i as u64, n_images)
-                .await;
+            self.set_install_message(
+                "immich",
+                &format!("Downloading image {} of {n_images}…", i + 1),
+            )
+            .await;
             pull_image_with_retry(img).await?;
         }
-        self.set_install_progress("immich", n_images, n_images)
-            .await;
         self.set_install_phase("immich", InstallPhase::CreatingContainer)
             .await;
 
@@ -1098,12 +1085,13 @@ impl RpcHandler {
             .await;
         let n_images = images.len() as u64;
         for (i, img) in images.iter().enumerate() {
-            self.set_install_progress("btcpay-server", i as u64, n_images)
-                .await;
+            self.set_install_message(
+                "btcpay-server",
+                &format!("Downloading image {} of {n_images}…", i + 1),
+            )
+            .await;
             pull_image_with_retry(img).await?;
         }
-        self.set_install_progress("btcpay-server", n_images, n_images)
-            .await;
         self.set_install_phase("btcpay-server", InstallPhase::CreatingContainer)
             .await;
 
@@ -1331,12 +1319,13 @@ impl RpcHandler {
             .await;
         let n_images = images.len() as u64;
         for (i, img) in images.iter().enumerate() {
-            self.set_install_progress("mempool", i as u64, n_images)
-                .await;
+            self.set_install_message(
+                "mempool",
+                &format!("Downloading image {} of {n_images}…", i + 1),
+            )
+            .await;
             pull_image_with_retry(img).await?;
         }
-        self.set_install_progress("mempool", n_images, n_images)
-            .await;
         self.set_install_phase("mempool", InstallPhase::CreatingContainer)
             .await;
 
@@ -1566,18 +1555,16 @@ impl RpcHandler {
             .await;
         let n_images = images.len() as u64;
         for (i, img) in images.iter().enumerate() {
-            // set_install_progress fills the byte-counter fallback the UI uses
-            // when it can't read podman's pull output — gives the bar a clear
-            // X-of-N step as each image lands.
-            self.set_install_progress("indeedhub", i as u64, n_images)
-                .await;
+            self.set_install_message(
+                "indeedhub",
+                &format!("Downloading image {} of {n_images}…", i + 1),
+            )
+            .await;
             info!("Pulling {}", img);
             pull_image_with_retry(img)
                 .await
                 .with_context(|| format!("Failed to pull IndeedHub image: {}", img))?;
         }
-        self.set_install_progress("indeedhub", n_images, n_images)
-            .await;
 
         // The retired installer injected one fleet-wide AES root directly in
         // the API/worker environment. Detect those consumers before removing

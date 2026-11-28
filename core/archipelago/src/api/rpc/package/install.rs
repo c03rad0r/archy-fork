@@ -1248,7 +1248,7 @@ impl RpcHandler {
             .args(&pull_args)
             .kill_on_drop(true)
             .env("TMPDIR", user_tmp)
-            .stdout(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped())
             .spawn()
             .context("Failed to start image pull")?;
@@ -1271,6 +1271,7 @@ impl RpcHandler {
         // reader task. u64::MAX sentinel = no line seen yet (treated as
         // activity at t=0 so the stall window starts at spawn).
         let last_line_at = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let mut readers = tokio::task::JoinSet::new();
         if let Some(stderr) = child.stderr.take() {
             let reader = BufReader::new(stderr);
             let mut lines = reader.lines();
@@ -1278,7 +1279,7 @@ impl RpcHandler {
             let state_mgr = self.state_manager.clone();
             let line_clock = std::sync::Arc::clone(&last_line_at);
             let started_reader = started;
-            tokio::spawn(async move {
+            readers.spawn(async move {
                 while let Ok(Some(line)) = lines.next_line().await {
                     line_clock.store(
                         started_reader.elapsed().as_secs(),
@@ -1293,15 +1294,15 @@ impl RpcHandler {
 
         let mut last_staged_bytes = dir_size_bytes(user_tmp);
         let mut last_staged_change = std::time::Instant::now();
-        loop {
+        let success = loop {
             match child.try_wait() {
-                Ok(Some(status)) => return Ok(status.success()),
+                Ok(Some(status)) => break status.success(),
                 Ok(None) => {}
                 Err(e) => {
                     tracing::warn!("Image pull process error on {}: {}", url, e);
                     let _ = child.kill().await;
                     let _ = child.wait().await;
-                    return Ok(false);
+                    break false;
                 }
             }
 
@@ -1315,7 +1316,7 @@ impl RpcHandler {
                 );
                 let _ = child.kill().await;
                 let _ = child.wait().await; // reap zombie
-                return Ok(false);
+                break false;
             }
 
             // Activity signal 1: stderr output from podman.
@@ -1342,9 +1343,12 @@ impl RpcHandler {
                 );
                 let _ = child.kill().await;
                 let _ = child.wait().await; // reap zombie
-                return Ok(false);
+                break false;
             }
-        }
+        };
+        // Finish pending observations before a retry can start another pull.
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), readers.join_next()).await;
+        Ok(success)
     }
 
     /// Pull a container image, trying each configured registry in
@@ -1473,7 +1477,8 @@ impl RpcHandler {
             ));
         }
 
-        self.set_install_progress(package_id, 100, 100).await;
+        self.set_install_message(package_id, "Image available locally")
+            .await;
         Ok(())
     }
 

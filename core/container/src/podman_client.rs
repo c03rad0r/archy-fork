@@ -823,7 +823,7 @@ async fn pull_image_stall_aware(image: &str) -> Result<()> {
     cmd.args(["pull", "--tls-verify=true"]);
     cmd.arg(image);
     cmd.env("TMPDIR", &user_tmp);
-    cmd.stdout(std::process::Stdio::piped());
+    cmd.stdout(std::process::Stdio::null());
     cmd.stderr(std::process::Stdio::piped());
     cmd.kill_on_drop(true);
     let mut child = cmd.spawn().context("Failed to start podman pull")?;

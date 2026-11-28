@@ -38,10 +38,7 @@ impl RpcHandler {
             .await;
     }
 
-    /// Set the install pipeline phase and broadcast. This is the
-    /// primary progress signal — the UI maps each phase to a
-    /// percentage and a user-facing label. Byte counters are retained
-    /// for the rare case podman emits parseable progress.
+    /// Start a new phase without carrying measurements from a previous pull.
     pub(super) async fn set_install_phase(&self, package_id: &str, phase: InstallPhase) {
         self.state_manager
             .mutate_data(|data| {
@@ -57,14 +54,9 @@ impl RpcHandler {
                     entry.ui_ready = Some(false);
                     entry.state = PackageState::Installing;
                 }
-                let (size, downloaded) = entry
-                    .install_progress
-                    .as_ref()
-                    .map(|p| (p.size, p.downloaded))
-                    .unwrap_or((0, 0));
                 entry.install_progress = Some(InstallProgress {
-                    size,
-                    downloaded,
+                    size: 0,
+                    downloaded: 0,
                     phase: Some(phase),
                     message: None,
                 });
@@ -72,8 +64,7 @@ impl RpcHandler {
             .await;
     }
 
-    /// Set a user-facing install status message (e.g. "Waiting for Bitcoin
-    /// to start…") without disturbing the current phase/byte counters.
+    /// Report the current activity without assigning byte counts to a non-byte operation.
     pub(super) async fn set_install_message(&self, package_id: &str, message: &str) {
         self.state_manager
             .mutate_data(|data| {
@@ -85,14 +76,10 @@ impl RpcHandler {
                     entry.ui_ready = Some(false);
                     entry.state = PackageState::Installing;
                 }
-                let (size, downloaded, phase) = entry
-                    .install_progress
-                    .as_ref()
-                    .map(|p| (p.size, p.downloaded, p.phase))
-                    .unwrap_or((0, 0, None));
+                let phase = entry.install_progress.as_ref().and_then(|p| p.phase);
                 entry.install_progress = Some(InstallProgress {
-                    size,
-                    downloaded,
+                    size: 0,
+                    downloaded: 0,
                     phase,
                     message: Some(message.to_string()),
                 });
@@ -134,11 +121,19 @@ impl RpcHandler {
     ) {
         state_manager
             .mutate_data(|data| {
-                let entry = data
-                    .package_data
-                    .entry(package_id.to_string())
-                    .or_insert_with(|| create_installing_entry(package_id));
+                let Some(entry) = data.package_data.get_mut(package_id) else {
+                    return;
+                };
+                if !matches!(
+                    entry.state,
+                    PackageState::Installing | PackageState::Updating
+                ) {
+                    return;
+                }
                 let existing_phase = entry.install_progress.as_ref().and_then(|p| p.phase);
+                if !matches!(existing_phase, None | Some(InstallPhase::PullingImage)) {
+                    return;
+                }
                 entry.install_progress = Some(InstallProgress {
                     size: total,
                     downloaded,

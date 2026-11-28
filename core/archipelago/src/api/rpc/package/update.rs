@@ -501,7 +501,8 @@ impl RpcHandler {
             .context("Local image lookup timed out; existing app remains unchanged")??;
             match local.status.code() {
                 Some(0) => {
-                    self.set_install_progress(package_id, 100, 100).await;
+                    self.set_install_message(package_id, "Image available locally")
+                        .await;
                     return Ok(());
                 }
                 Some(1) => {}
@@ -520,7 +521,7 @@ impl RpcHandler {
         cmd.kill_on_drop(true);
         let mut child = cmd
             .arg(image)
-            .stdout(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped())
             .spawn()
             .context("Failed to start image pull")?;
@@ -561,7 +562,8 @@ impl RpcHandler {
             return Err(anyhow::anyhow!("podman pull {} failed", image));
         }
 
-        self.set_install_progress(package_id, 100, 100).await;
+        self.set_install_message(package_id, "Image available locally")
+            .await;
         Ok(())
     }
 
