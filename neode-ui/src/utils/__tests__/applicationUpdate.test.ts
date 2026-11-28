@@ -67,6 +67,23 @@ describe('single-submit application update', () => {
     next.dispose()
   })
 
+  it.each([
+    'Update submission was not acknowledged by the owner for the selected release',
+    'independent public update submission refused; installed pair not acknowledged',
+    'public update owner status unavailable',
+  ])('follows a late durable pointer after ambiguous RPC reply: %s', async message => {
+    reply = async () => { const error = new Error(message); error.name = 'RpcResponseError'; throw error }
+    const owner = useApplicationUpdate()
+    await owner.submit(version, release)
+    expect(owner.unresolved.value).toBe(true)
+    transaction = tx('installing'); await poll()
+    expect(owner.message.value).toContain('installing')
+    transaction = tx('committed'); await poll()
+    expect(owner.message.value).toContain('Application update committed')
+    expect(applies()).toHaveLength(1)
+    owner.dispose()
+  })
+
   it.each(['recovery-requested','recovering','restored-pending-start','restored','aborted'])('reports %s as recovery', async phase => {
     const owner = useApplicationUpdate()
     await owner.submit(version, release)

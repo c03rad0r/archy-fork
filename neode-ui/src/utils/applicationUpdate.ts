@@ -165,7 +165,9 @@ export function useApplicationUpdate() {
     } catch (error) {
       if (disposed || current !== attempt || attempt.id) return
       const text = error instanceof Error ? error.message : String(error)
-      if (/already running/i.test(text)) return
+      // The owner can persist its pointer after the HTTP handler stopped waiting.
+      // These parsed RPC replies are as ambiguous as a lost transport response.
+      if (/already running|submission was not acknowledged by the owner|independent public update submission refused; installed pair not acknowledged|public update owner status unavailable/i.test(text)) return
       if (error instanceof Error && (error.name === 'RpcResponseError' || /^(?:OS updater|Update download|HTTP 403|Session expired)/.test(text))) {
         finish(text)
       }
