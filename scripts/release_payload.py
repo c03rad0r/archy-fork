@@ -415,6 +415,8 @@ def prerequisite_files(root, architecture='x86_64'):
     target = {'x86_64': 'amd64', 'aarch64': 'arm64'}[architecture]
     source = root / 'release-inputs/runtime-prerequisites' / (target + '.json')
     if not source.exists():
+        if architecture == 'x86_64':
+            raise ValueError(f'missing required x86 runtime prerequisite plan: {source}')
         return {}
     raw = regular(source)
     plan = strict_json(raw)

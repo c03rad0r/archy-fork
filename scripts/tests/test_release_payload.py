@@ -48,7 +48,8 @@ class PayloadTests(unittest.TestCase):
         self.verifier_pin.start(); self.addCleanup(self.verifier_pin.stop)
         verifier=self.dist/'archipelago-runtime/scripts/cosign-native.sh'
         verifier.parent.mkdir(parents=True); verifier.write_bytes(elf_fixture('x86_64'))
-        payload.stage(self.source, self.dist, VERSION, COMMIT)
+        self.bundle = PayloadTests.prerequisite_bundle(self)
+        payload.stage(self.source, self.dist, VERSION, COMMIT, prerequisite_bundle=self.bundle)
         for name, raw in {
             'index.html': b'dashboard', 'aiui/index.html': b'AIUI',
             'aiui/BUILD-INFO': f'commit={COMMIT}\nbase_path=/aiui/\n'.encode(),
@@ -60,6 +61,8 @@ class PayloadTests(unittest.TestCase):
 
     def test_arm_archive_requires_native_radio_tools_and_refuses_x86_bytes(self):
         from elf_fixture import elf_fixture
+        shutil.rmtree(self.dist/'archipelago-runtime/scripts/runtime-prerequisites')
+        payload.stage(self.source, self.dist, VERSION, COMMIT, architecture='aarch64')
         (self.dist/'archipelago-runtime/scripts/cosign-native.sh').write_bytes(elf_fixture('aarch64'))
         with self.assertRaisesRegex(ValueError, 'missing native runtime tools'):
             payload.check_archive(self.source, self.archive(), VERSION, COMMIT, 'aarch64')
@@ -143,8 +146,15 @@ class PayloadTests(unittest.TestCase):
             path.write_bytes(value)
         return bundle
 
+    def test_missing_x86_plan_rejected_for_staging_and_archive(self):
+        (self.source / 'release-inputs/runtime-prerequisites/amd64.json').unlink()
+        with self.assertRaisesRegex(ValueError, 'missing required x86 runtime prerequisite plan'):
+            payload.stage(self.source, self.dist, VERSION, COMMIT)
+        with self.assertRaisesRegex(ValueError, 'missing required x86 runtime prerequisite plan'):
+            self.check()
+
     def test_prerequisite_bundle_required_and_bound_to_source(self):
-        bundle = self.prerequisite_bundle()
+        bundle = self.bundle
         with self.assertRaisesRegex(ValueError, 'bundle required'):
             payload.stage(self.source, self.dist, VERSION, COMMIT)
         payload.stage(self.source, self.dist, VERSION, COMMIT, prerequisite_bundle=bundle)
@@ -155,7 +165,7 @@ class PayloadTests(unittest.TestCase):
             self.check()
 
     def test_prerequisite_bundle_tamper_missing_and_undeclared_rejected(self):
-        bundle = self.prerequisite_bundle()
+        bundle = self.bundle
         package = bundle / 'mirror/trixie/pool/main/p/example.deb'
         package.write_bytes(b'corrupt bytes')
         with self.assertRaisesRegex(ValueError, 'identity mismatch'):
@@ -170,7 +180,6 @@ class PayloadTests(unittest.TestCase):
             self.check()
 
     def test_prerequisite_plan_path_escape_and_architecture_rejected(self):
-        self.prerequisite_bundle()
         path = self.source / 'release-inputs/runtime-prerequisites/amd64.json'
         plan = json.loads(path.read_bytes())
         plan['packages'][0]['filename'] = 'pool/../../escape.deb'
@@ -194,7 +203,7 @@ class PayloadTests(unittest.TestCase):
         catalog = self.dist / 'catalog.json'
         catalog.write_text(json.dumps({'apps': [{'id': 'kithmoot'}, {'id': 'public-app'}],
                                        'storefront': {'promotions': [{'appId': 'v4v'}]}}))
-        payload.stage(self.source, self.dist, VERSION, COMMIT)
+        payload.stage(self.source, self.dist, VERSION, COMMIT, prerequisite_bundle=self.bundle)
         for domain in ('apps', 'docker'):
             for name in ('kithmoot', 'V4V', 'node-demo-v4v'):
                 self.assertFalse((self.dist / 'archipelago-runtime' / domain / name).exists())
@@ -256,7 +265,7 @@ class PayloadTests(unittest.TestCase):
     def test_source_symlink_refused(self):
         (self.source / 'scripts/host_link.py').symlink_to('/etc/passwd')
         with self.assertRaisesRegex(ValueError, 'symlink'):
-            payload.stage(self.source, self.dist, VERSION, COMMIT)
+            payload.stage(self.source, self.dist, VERSION, COMMIT, prerequisite_bundle=self.bundle)
 
 
 class NativePayloadTests(PayloadTests):
@@ -265,7 +274,7 @@ class NativePayloadTests(PayloadTests):
         shell = self.source/'aiui/packages/app/src/NativeShell.vue'
         shell.parent.mkdir(parents=True); shell.write_text('native fixture')
         (self.source/'scripts/native-helper.js').write_text('helper fixture')
-        payload.stage(self.source, self.dist, VERSION, COMMIT)
+        payload.stage(self.source, self.dist, VERSION, COMMIT, prerequisite_bundle=self.bundle)
         shutil.rmtree(self.dist/'aiui')
         (self.dist/'assets').mkdir()
         chunk = self.dist/'assets/NativeShell-fixture.js'; chunk.write_bytes(b'native chunk')
@@ -399,7 +408,7 @@ class ManifestIntegrationTests(unittest.TestCase):
         git(*identity, 'commit', '-m', 'synthetic source')
         git(*identity, 'tag', '-a', 'v' + VERSION, '-m', 'fixture')
         commit = git('rev-parse', 'HEAD')
-        payload.stage(self.source, self.dist, VERSION, commit)
+        payload.stage(self.source, self.dist, VERSION, commit, prerequisite_bundle=self.bundle)
         (self.dist / 'aiui/BUILD-INFO').write_text(f'commit={commit}\nbase_path=/aiui/\n')
         archive = self.archive()
         archive = archive.rename(self.root / f'archipelago-frontend-{VERSION}.tar.gz')
