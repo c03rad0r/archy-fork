@@ -13,6 +13,42 @@
 
 use std::sync::Arc;
 
+// The package scanner must distinguish a long update from an abandoned
+// persisted Updating state after a daemon restart.
+static ACTIVE_UPDATES: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+    std::sync::LazyLock::new(Default::default);
+
+pub struct ActiveUpdate(String);
+
+impl ActiveUpdate {
+    pub fn begin(id: &str) -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            ACTIVE_UPDATES
+                .lock()
+                .expect("active updates poisoned")
+                .insert(id.to_owned()),
+            "{id} is already updating"
+        );
+        Ok(Self(id.to_owned()))
+    }
+
+    pub fn contains(id: &str) -> bool {
+        ACTIVE_UPDATES
+            .lock()
+            .expect("active updates poisoned")
+            .contains(id)
+    }
+}
+
+impl Drop for ActiveUpdate {
+    fn drop(&mut self) {
+        ACTIVE_UPDATES
+            .lock()
+            .expect("active updates poisoned")
+            .remove(&self.0);
+    }
+}
+
 static APP_OP_LOCKS: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 > = std::sync::LazyLock::new(Default::default);

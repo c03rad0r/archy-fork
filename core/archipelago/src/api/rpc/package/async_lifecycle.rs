@@ -342,6 +342,7 @@ impl RpcHandler {
             }
         }
 
+        let update_owner = crate::app_ops::ActiveUpdate::begin(&package_id)?;
         // The inner handler flips state to Updating itself, but we do it
         // here too so the transitional state lands before the spawn yields.
         let pre_state =
@@ -352,6 +353,7 @@ impl RpcHandler {
         let handler = Arc::clone(&self);
         let package_id_spawn = package_id.clone();
         tokio::spawn(async move {
+            let _update_owner = update_owner;
             // Keep the preference writer excluded until scanner reconciliation
             // and terminal state publication have both completed.
             let (config, _preference_lock) = version_switch.unzip();

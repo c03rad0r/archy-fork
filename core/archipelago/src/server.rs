@@ -1882,6 +1882,16 @@ fn transitional_stuck_timeout(state: &crate::data_model::PackageState) -> Durati
     }
 }
 
+fn transitional_state_expired(
+    id: &str,
+    state: &crate::data_model::PackageState,
+    age: Duration,
+) -> bool {
+    age > transitional_stuck_timeout(state)
+        && !(*state == crate::data_model::PackageState::Updating
+            && crate::app_ops::ActiveUpdate::contains(id))
+}
+
 /// Returns true if `state` is one of the transitional variants that a
 /// `spawn_transitional`-style background task owns. While such a state is
 /// set, the package scanner must not overwrite it with whatever podman
@@ -2139,7 +2149,11 @@ async fn scan_and_update_packages(
             Some(existing_entry) if is_transitional(&existing_entry.state) => {
                 let entered = *transitional_since.entry(id.clone()).or_insert(now);
                 let timeout = transitional_stuck_timeout(&existing_entry.state);
-                let stuck = now.duration_since(entered) > timeout;
+                let stuck = transitional_state_expired(
+                    id,
+                    &existing_entry.state,
+                    now.duration_since(entered),
+                );
                 if stuck {
                     warn!(
                         "Container {} stuck in {:?} for >{}s; overriding with scan state {:?}",
@@ -2211,7 +2225,7 @@ async fn scan_and_update_packages(
                     }
                     let entered = *transitional_since.entry(id.clone()).or_insert(now);
                     let timeout = transitional_stuck_timeout(&entry.state);
-                    if now.duration_since(entered) > timeout {
+                    if transitional_state_expired(&id, &entry.state, now.duration_since(entered)) {
                         warn!(
                             "Container {} stuck in {:?} and absent for >{}s; removing stale transitional state",
                             id,
@@ -2722,6 +2736,21 @@ mod merge_tests {
         ] {
             assert!(!is_transitional(&s), "{:?} should NOT be transitional", s);
         }
+    }
+
+    #[test]
+    fn scanner_keeps_live_update_and_recovers_abandoned_update() {
+        let id = "qa-slow-package-update";
+        let age = TRANSITIONAL_STUCK_TIMEOUT + Duration::from_secs(1);
+        let owner = crate::app_ops::ActiveUpdate::begin(id).unwrap();
+        assert!(crate::app_ops::ActiveUpdate::begin(id).is_err());
+        assert!(!transitional_state_expired(
+            id,
+            &PackageState::Updating,
+            age
+        ));
+        drop(owner);
+        assert!(transitional_state_expired(id, &PackageState::Updating, age));
     }
 
     #[test]
