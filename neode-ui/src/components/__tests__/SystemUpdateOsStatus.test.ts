@@ -79,6 +79,22 @@ describe('System Update OS status polling', () => {
     wrapper.unmount()
   })
 
+  it('keeps a resumed transfer visible across a failed status poll', async () => {
+    status.download_progress = { bytes_downloaded: 25, total_bytes: 100, active: true }
+    const wrapper = shallowMount(SystemUpdate, { global: {
+      mocks: { $ver: (v: string) => v }, stubs: { Teleport: true },
+    } })
+    await flushPromises()
+    expect(wrapper.get('[role="progressbar"]').attributes('aria-valuenow')).toBe('25')
+    mocks.call.mockRejectedValueOnce(new Error('status unavailable'))
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(wrapper.find('[role="progressbar"]').exists()).toBe(true)
+    status.download_progress = { bytes_downloaded: 100, total_bytes: 100, active: false }
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(wrapper.find('[role="progressbar"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('renders RPC evidence, clears it on disconnect, and refuses stale postboot success', async () => {
     const wrapper = shallowMount(SystemUpdate, { global: {
       mocks: { $ver: (v: string) => v },

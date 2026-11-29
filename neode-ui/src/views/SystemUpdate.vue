@@ -141,29 +141,11 @@
       <p class="text-sm text-white/60">OS installation and running-kernel status are shown separately below.</p>
     </div>
 
-    <OsUpdateStatus :status="osUpdate" :host="hostOs" show-host-info :checking="checkingHostOs" :error="hostOsError" @refresh="loadHostOs" />
-
-    <!-- D09 lifecycle is deliberately separate from generic OTA success. -->
-    <div class="glass-card p-6 mb-6" data-testid="terminal-workspace-lifecycle">
-      <h2 class="text-lg font-semibold text-white mb-2">Terminal workspace activation</h2>
-      <p class="text-sm text-white/70 mb-3">This checks whether an update’s terminal workspace configuration was activated by the running service. It is separate from opening a Terminal session and from installing Debian packages or rebooting.</p>
-      <div class="flex items-center gap-2">
-        <div class="w-2 h-2 rounded-full" :class="terminalWorkspaceColor"></div>
-        <p class="text-sm font-medium text-white">{{ terminalWorkspaceLabel }}</p>
-      </div>
-      <p class="text-xs text-white/60 mt-2">{{ terminalWorkspaceReason }}</p>
-    </div>
-
-    <div v-if="runtimePrerequisites?.required" class="glass-card p-6 mb-6" data-testid="runtime-prerequisites">
-      <h2 class="text-lg font-semibold text-white mb-2">Required system packages</h2>
-      <p class="text-sm text-white/70">{{ runtimePrerequisiteLabel }}</p>
-      <p v-if="runtimePrerequisites.required" class="text-xs text-white/60 mt-2">Application rollback does not undo Debian package changes.</p>
-    </div>
-
     <!-- Download Progress -->
     <div v-if="downloading" class="glass-card p-6 mb-6">
       <h2 class="text-lg font-semibold text-white mb-4">{{ t('systemUpdate.downloading') }}</h2>
-      <div class="w-full h-3 bg-white/10 rounded-full overflow-hidden mb-2">
+      <div role="progressbar" :aria-label="t('systemUpdate.downloading')" aria-valuemin="0" aria-valuemax="100"
+           :aria-valuenow="downloadPercent" class="w-full h-3 bg-white/10 rounded-full overflow-hidden mb-2">
         <div
           class="h-full rounded-full transition-all duration-500"
           :class="downloadStalled ? 'bg-amber-400' : 'bg-orange-400'"
@@ -190,6 +172,25 @@
           {{ cancelingDownload ? t('systemUpdate.cancelingDownload') : t('systemUpdate.cancelDownload') }}
         </button>
       </div>
+    </div>
+
+    <OsUpdateStatus :status="osUpdate" :host="hostOs" show-host-info :checking="checkingHostOs" :error="hostOsError" @refresh="loadHostOs" />
+
+    <!-- D09 lifecycle is deliberately separate from generic OTA success. -->
+    <div class="glass-card p-6 mb-6" data-testid="terminal-workspace-lifecycle">
+      <h2 class="text-lg font-semibold text-white mb-2">Terminal workspace activation</h2>
+      <p class="text-sm text-white/70 mb-3">This checks whether an update’s terminal workspace configuration was activated by the running service. It is separate from opening a Terminal session and from installing Debian packages or rebooting.</p>
+      <div class="flex items-center gap-2">
+        <div class="w-2 h-2 rounded-full" :class="terminalWorkspaceColor"></div>
+        <p class="text-sm font-medium text-white">{{ terminalWorkspaceLabel }}</p>
+      </div>
+      <p class="text-xs text-white/60 mt-2">{{ terminalWorkspaceReason }}</p>
+    </div>
+
+    <div v-if="runtimePrerequisites?.required" class="glass-card p-6 mb-6" data-testid="runtime-prerequisites">
+      <h2 class="text-lg font-semibold text-white mb-2">Required system packages</h2>
+      <p class="text-sm text-white/70">{{ runtimePrerequisiteLabel }}</p>
+      <p v-if="runtimePrerequisites.required" class="text-xs text-white/60 mt-2">Application rollback does not undo Debian package changes.</p>
     </div>
 
     <!-- Applying -->
@@ -642,6 +643,8 @@ const terminalWorkspace = ref<TerminalWorkspaceStatus>({
   observed_at: null,
 })
 let workspaceRequest = 0
+let viewDisposed = false
+let resumePoll: ReturnType<typeof setTimeout> | undefined
 let workspacePoll: ReturnType<typeof setInterval> | null = null
 const unsubscribeWorkspace = wsClient.onConnectionStateChange((state) => {
   workspaceRequest++
@@ -866,7 +869,7 @@ async function setPrimaryMirror(url: string) {
 // Poll the backend for the real bytes_downloaded / total_bytes so the
 // progress bar tracks actual download state (and survives route
 // changes). Returns true if a download is currently in progress.
-async function pollDownloadProgress(): Promise<boolean> {
+async function pollDownloadProgress(): Promise<boolean | null> {
   try {
     const res = await rpcClient.call<{
       download_progress?: {
@@ -885,12 +888,10 @@ async function pollDownloadProgress(): Promise<boolean> {
     downloadStalled.value = false
     return false
   } catch {
-    return false
+    return null
   }
 }
-// Shown next to the progress bar when the fake increment has maxed out
-// at 95% but the real RPC hasn't returned yet — lets the user know the
-// UI hasn't frozen while SHA verification and disk writes finish.
+// Keep showing progress while the download request finishes verification.
 const downloadFinishing = computed(() => downloading.value && downloadPercent.value >= 95)
 
 // Install overlay state — drives the full-screen progress modal shown
@@ -1007,6 +1008,8 @@ function reloadNow() { window.location.reload() }
 // Cleanup if the component is torn down mid-install (unlikely but safe).
 import { onBeforeUnmount } from 'vue'
 onBeforeUnmount(() => {
+  viewDisposed = true
+  clearTimeout(resumePoll)
   applicationUpdate.dispose()
   clearInstallTimers()
   unsubscribeWorkspace()
@@ -1295,16 +1298,19 @@ onMounted(async () => {
   // polling until the backend reports done. No RPC call to start the
   // download — the backend's already running it.
   const active = await pollDownloadProgress()
-  if (active) {
+  if (active && !viewDisposed) {
     downloading.value = true
-    const resumeInterval = setInterval(async () => {
+    async function followDownload() {
       const stillActive = await pollDownloadProgress()
-      if (!stillActive) {
-        clearInterval(resumeInterval)
+      if (viewDisposed) return
+      if (stillActive === false) {
         downloading.value = false
         await loadStatus()
+      } else {
+        resumePoll = setTimeout(followDownload, 1000)
       }
-    }, 1000)
+    }
+    resumePoll = setTimeout(followDownload, 1000)
   }
 })
 </script>
