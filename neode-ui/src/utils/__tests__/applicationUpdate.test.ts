@@ -67,6 +67,17 @@ describe('single-submit application update', () => {
     next.dispose()
   })
 
+  it('shows a confirmed storage refusal immediately and allows a later retry', async () => {
+    const message = 'Installation stopped before any changes. The OTA recovery storage limit was reached.'
+    reply = async () => { throw Object.assign(new Error(message), { name: 'RpcResponseError' }) }
+    const owner = useApplicationUpdate()
+    await owner.submit(version, release)
+    expect(owner.message.value).toBe(message)
+    expect(owner.unresolved.value).toBe(false)
+    expect(owner.watching.value).toBe(false)
+    owner.dispose()
+  })
+
   it.each([
     'Update submission was not acknowledged by the owner for the selected release',
     'independent public update submission refused; installed pair not acknowledged',

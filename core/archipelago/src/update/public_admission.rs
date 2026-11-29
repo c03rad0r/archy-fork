@@ -163,18 +163,27 @@ async fn acknowledge_submission(
     identity: &str,
     observed: impl std::future::Future<Output = Result<Value>>,
 ) -> Result<()> {
+    let mut storage_refused = false;
     if let Ok(output) = result {
+        let receipt = serde_json::from_slice(&output.stdout).unwrap_or(Value::Null);
         if output.status.success() {
-            let receipt = serde_json::from_slice(&output.stdout).unwrap_or(Value::Null);
             if accepted_release(&receipt, identity)? {
                 return Ok(());
             }
+        } else {
+            storage_refused = receipt
+                == json!({"schema": 1, "release": identity, "refusal": "recovery-storage-limit"});
         }
     }
-    ensure!(
-        accepted_release(&observed.await?, identity)?,
-        "Update submission was not acknowledged by the owner for the selected release"
-    );
+    if !accepted_release(&observed.await?, identity)? {
+        ensure!(
+            !storage_refused,
+            "Installation stopped before any changes. The OTA recovery storage limit was reached. Ask the node administrator to review archived updates. The verified download is still staged."
+        );
+        anyhow::bail!(
+            "Update submission was not acknowledged by the owner for the selected release"
+        );
+    }
     Ok(())
 }
 
@@ -642,6 +651,27 @@ mod tests {
                 .await
                 .is_err()
         );
+        let refusal = || {
+            let mut output = failed().unwrap();
+            output.stdout = serde_json::to_vec(
+                &json!({"schema": 1, "release": release, "refusal": "recovery-storage-limit"}),
+            )
+            .unwrap();
+            Ok(output)
+        };
+        let error = acknowledge_submission(refusal(), &release, async { Ok(Value::Null) })
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("OTA recovery storage limit"));
+        assert!(
+            acknowledge_submission(refusal(), &release, async { Ok(state.clone()) })
+                .await
+                .is_ok()
+        );
+        let wrong = acknowledge_submission(refusal(), &"f".repeat(64), async { Ok(Value::Null) })
+            .await
+            .unwrap_err();
+        assert!(wrong.to_string().contains("not acknowledged"));
         let mut restored = state.clone();
         restored["phase"] = json!("restored");
         assert!(

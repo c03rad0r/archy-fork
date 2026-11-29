@@ -957,7 +957,13 @@ def worker_main():
         bundle = globals().get('BUNDLE')
         if bundle is None:
             bundle = secure_read(Path(__file__), 1024**2).decode()
-        print(json.dumps(submit(sys.argv[2], bundle)))
+        try:
+            receipt = submit(sys.argv[2], bundle)
+        except RecoveryStorageLimit:
+            # The submit budget check runs under the owner lock before a transaction exists.
+            print(json.dumps({'schema': 1, 'release': sys.argv[2], 'refusal': 'recovery-storage-limit'}))
+            raise SystemExit(1)
+        print(json.dumps(receipt))
     elif sys.argv[1:] == ['adopt']:
         bundle = globals().get('BUNDLE')
         if bundle is None:

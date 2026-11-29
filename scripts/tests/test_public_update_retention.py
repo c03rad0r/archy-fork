@@ -6,7 +6,8 @@ from pathlib import Path
 import shutil
 import tempfile
 import unittest
-from contextlib import nullcontext
+from contextlib import nullcontext, redirect_stdout
+from io import StringIO
 from unittest.mock import patch
 from types import SimpleNamespace
 
@@ -132,6 +133,20 @@ class Retention(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'budget reached'):
             self.ns['require_retention_budget'](1)
         self.assertTrue((failed / 'old-binary').exists())
+
+    def test_submit_reports_the_exact_release_when_the_budget_refuses(self):
+        identity = 'a' * 64
+        self.ns['BUNDLE'] = 'fixture'
+        self.ns['MAX_RETAINED_UPDATE_BYTES'] = 0
+        self.ns['submit'] = lambda *args: self.ns['require_retention_budget'](1)
+        output = StringIO()
+        with patch('sys.argv', ['owner', 'submit', identity]), patch('os.geteuid', return_value=0), patch('os.umask'), redirect_stdout(output):
+            with self.assertRaises(SystemExit) as stopped:
+                self.ns['worker_main']()
+        self.assertEqual(stopped.exception.code, 1)
+        self.assertEqual(json.loads(output.getvalue()), {
+            'schema': 1, 'release': identity, 'refusal': 'recovery-storage-limit',
+        })
 
     def test_unreferenced_partial_history_disables_pruning_but_not_budget(self):
         old, _ = self.transaction(1)
