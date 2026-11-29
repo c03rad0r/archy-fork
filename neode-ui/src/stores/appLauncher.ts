@@ -230,7 +230,10 @@ export const useAppLauncherStore = defineStore('appLauncher', () => {
     }
     recordAppLaunch(appId)
     const mobile = isMobileViewport()
-    if (!IS_DEMO && !mobile && opts.desktopExternalUrl) {
+    // Host framing is a presentation choice. Capability checks below still
+    // require the installed version to match its verified declaration.
+    const hostFrame = appRequiresHostFrame(appId)
+    if (!IS_DEMO && !mobile && !hostFrame && opts.desktopExternalUrl) {
       openExternal(opts.desktopExternalUrl)
       return
     }
@@ -240,7 +243,7 @@ export const useAppLauncherStore = defineStore('appLauncher', () => {
     // integrations stay in the dashboard frame so their parent bridge remains
     // connected (for example GitWorkshop's consent-gated NIP-07 provider).
     const retainedMedia = mediaAppId.value === appId && mediaVersion === pkg?.manifest.version
-    if (!IS_DEMO && isCompanionApp() && !opts.basicFrameOnly && !retainedMedia && !HOST_FRAME_APPS.has(appId) && !appRequiresHostFrame(appId, pkg?.manifest.version) && !appHasMediaBridge(appId, pkg?.manifest.version)) {
+    if (!IS_DEMO && isCompanionApp() && !opts.basicFrameOnly && !retainedMedia && !HOST_FRAME_APPS.has(appId) && !hostFrame && !appHasMediaBridge(appId, pkg?.manifest.version)) {
       const main = useAppStore().data?.['package-data']?.[appId]?.installed?.['interface-addresses']?.main
       const runtimeUrl = main?.['lan-address'] || undefined
       const launchUrl = directAppUrl(appId) || resolveAppUrl(appId, opts.path, runtimeUrl, main?.['lan-port-auth'])
@@ -265,7 +268,7 @@ export const useAppLauncherStore = defineStore('appLauncher', () => {
     // companion) or a new browser tab (PWA) — see openInAppOrNewTab.
     // In the demo, demoable apps are served same-origin by the mock backend
     // (no framing headers), so they always render in the in-app session.
-    if (NEW_TAB_APP_IDS.has(appId) && !(IS_DEMO && isDemoApp(appId))) {
+    if (!hostFrame && NEW_TAB_APP_IDS.has(appId) && !(IS_DEMO && isDemoApp(appId))) {
       const launchUrl = directAppUrl(appId)
       if (launchUrl) {
         if (mobile) openInAppOrNewTab(launchUrl, launchMeta(appId))

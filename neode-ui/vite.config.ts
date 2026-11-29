@@ -66,7 +66,7 @@ export default defineConfig({
           /^\/ws/,
           /^\/aiui\//,
           /^\/packages\//,
-          /^\/nostr-signer(?:\/|$)/,
+          /^\/nostr-signer(?:[/?]|$)/,
         ],
         cleanupOutdatedCaches: true,
         manifestTransforms: [filterNativePrecache],

@@ -1624,7 +1624,7 @@ pub fn is_peer_allowed_path(path: &str) -> bool {
 /// The ordinary API listener is a management surface even when contacted
 /// directly, without host nginx. Peer traffic has its own path-restricted
 /// listener and retains its existing cryptographic authentication.
-fn management_peer_is_private(address: std::net::IpAddr) -> bool {
+pub(crate) fn management_peer_is_private(address: std::net::IpAddr) -> bool {
     match address {
         std::net::IpAddr::V4(ip) => {
             ip.is_loopback()
