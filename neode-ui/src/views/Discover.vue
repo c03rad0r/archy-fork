@@ -51,8 +51,9 @@
             {{ section.name }}
           </button>
         </div>
-        <AppSearchField v-model="searchQuery" placeholder="Search apps..." label="Search apps" />
-        <RefreshIndicator :state="catalogResource.entry.loadState" label="Refreshing app store catalog" />
+        <AppSearchField v-model="searchQuery" placeholder="Search apps..." label="Search apps">
+          <template #status><RefreshIndicator :state="catalogResource.entry.loadState" label="Refreshing app store catalog" /></template>
+        </AppSearchField>
       </div>
 
       <!-- Mobile: categories + search -->

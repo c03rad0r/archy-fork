@@ -55,9 +55,9 @@
         <AppSearchField
           v-model="searchQuery"
           :placeholder="t('marketplace.searchPlaceholder')"
-          :label="t('marketplace.searchApps')"
-        />
-        <RefreshIndicator :state="catalogResource.entry.loadState" label="Refreshing app store catalog" />
+          :label="t('marketplace.searchApps')">
+          <template #status><RefreshIndicator :state="catalogResource.entry.loadState" label="Refreshing app store catalog" /></template>
+        </AppSearchField>
       </div>
 
       <!-- Mobile: categories + search (tabs handled by Dashboard.vue header) -->
