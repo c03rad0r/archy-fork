@@ -164,10 +164,11 @@ export function appCredentialPresentation(id: string): { promptBeforeLaunch: boo
  * a tag, abbreviated digest or conflicting catalog field cannot substitute. */
 function installedEntryMatches(entry: SignedAppEntry, installedVersion?: string): boolean {
   if (installedVersion === undefined || entry.version === installedVersion) return true
-  if (!/^[a-f0-9]{64}$/i.test(installedVersion)) return false
+  const installedDigest = installedVersion.match(/^(?:sha256:)?([a-f0-9]{64})$/i)?.[1]?.toLowerCase()
+  if (!installedDigest) return false
   const image = entry.image ?? entry.manifest?.app?.container?.image
   const pin = image?.match(/@sha256:([a-f0-9]{64})$/i)?.[1]?.toLowerCase()
-  if (!pin || pin !== installedVersion.toLowerCase()) return false
+  if (!pin || pin !== installedDigest) return false
   if (entry.digest !== undefined && entry.digest.toLowerCase() !== `sha256:${pin}`) return false
   const manifestImage = entry.manifest?.app?.container?.image
   return manifestImage === undefined || manifestImage.match(/@sha256:([a-f0-9]{64})$/i)?.[1]?.toLowerCase() === pin
