@@ -83,7 +83,7 @@ app:
       protocol: http
       path: /browse
   metadata:
-    icon: /assets/img/app-icons/v4v-demo.svg
+    icon: /assets/icon/favico-black-v2.svg
     author: V4V contributors
     tier: optional
     launch:

@@ -47,6 +47,8 @@ def check(root: Path, dist: Path, builder: str, source_commit: str) -> dict:
         relative = path.relative_to(dist).as_posix()
         if Path(relative).name in MOCK_SERVER_NAMES or relative.startswith(("mock/", "demo/")):
             raise ValueError(f"demo mock/server asset in production static tree: {relative}")
+        if relative in {"assets/img/app-icons/v4v-demo.svg", "assets/img/v4v-login-background.png"}:
+            raise ValueError(f"private demo artwork in production static tree: {relative}")
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
         entries.append((relative, path.stat().st_size, digest))
     tree = hashlib.sha256()
