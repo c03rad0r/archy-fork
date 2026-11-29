@@ -19,7 +19,7 @@ REQUIRED = {'cosign', 'archipelago', 'archy-reticulum-daemon', 'archy-rnodeconf'
             'nostr-rs-relay', 'fips.deb', 'tailscale.deb', 'web-ui.tar'}
 # The x86 rootless runtime is a reviewed Archipelago build. A matching
 # digest in the operator manifest alone cannot substitute a distro binary.
-PODMAN_SHA256 = {'amd64': 'c27315c7c78c90e47f3f1bf675c409902b0e1c4867bf4e82af1390fb909d2e07'}
+PODMAN_SHA256 = {'amd64': 'e04ffb3895fceadd4108e1723ebc430c66d0069e41d33bcc882d48e99316523f'}
 
 def required_inputs(architecture):
     return REQUIRED | ({'podman.deb'} if architecture in PODMAN_SHA256 else set())
