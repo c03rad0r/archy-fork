@@ -1,6 +1,6 @@
 [package]
 name = "archipelago"
-version = "2.1.29"
+version = "2.1.30"
 edition = "2021"
 license.workspace = true
 description = "Archipelago Bitcoin Node OS - Native backend"

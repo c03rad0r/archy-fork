@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.1.30 — Private x86 beta qualification
+
+- Require the node owner session for the native Nostr provider and broker, and exclude those routes from managed public app ingress. Preserve declared dashboard framing in Companion.
+- Restore the classic OTA install screen and tie install readiness to the selected release. Show recovery storage refusals and keep download progress near the install controls.
+- Extend App Store search to the right edge of the desktop header.
+
 ## 2.1.29 — Private OTA qualification
 
 - Require successful device authorization before displaying a Companion pairing code. Clear the code when leaving the pairing screen.
