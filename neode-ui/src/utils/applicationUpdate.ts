@@ -33,6 +33,7 @@ export function useApplicationUpdate() {
   const unresolved = ref(false)
   const watching = ref(false)
   const committed = ref(false)
+  const observedTransaction = ref<Transaction | null>(null)
   let current: Attempt | null = null
   let generation = 0
   let disposed = false
@@ -65,6 +66,7 @@ export function useApplicationUpdate() {
         transaction.version !== attempt.version || typeof transaction.id !== 'string' || !transaction.id ||
         transaction.id === attempt.previous || (attempt.id && transaction.id !== attempt.id)) return
     if (![...active, ...recovery, 'committed'].includes(transaction.phase)) return
+    observedTransaction.value = transaction
     if (!attempt.id) {
       attempt.id = transaction.id
       save(attempt)
@@ -126,6 +128,7 @@ export function useApplicationUpdate() {
       return
     }
     committed.value = false
+    observedTransaction.value = null
     const attempt: Attempt = { version, identity: identity || '', id: null, previous: null, deadline: Date.now() + observeFor }
     // Hold the local lock across the preflight so a second click cannot dispatch.
     current = attempt
@@ -178,5 +181,5 @@ export function useApplicationUpdate() {
     disposed = true
     stop()
   }
-  return { message, unresolved, watching, committed, resume, recheck, dispose, submit }
+  return { message, unresolved, watching, committed, observedTransaction, resume, recheck, dispose, submit }
 }

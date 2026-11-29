@@ -56,6 +56,29 @@ describe('System Update OS status polling', () => {
     wrapper.unmount()
   })
 
+  it('shows the classic install screen for an acknowledged OTA and leaves it on recovery', async () => {
+    const identity = 'b'.repeat(64)
+    offer = { version: '2.1.28', release_identity: identity, changelog: [], components: 2 }
+    sessionStorage.setItem('archy.application-update-attempt.v1', JSON.stringify({
+      identity, version: '2.1.28', id: null, previous: null, deadline: Date.now() + 60000,
+    }))
+    const wrapper = shallowMount(SystemUpdate, { global: {
+      mocks: { $ver: (v: string) => v }, stubs: { Teleport: true },
+    } })
+    await flushPromises()
+    expect(wrapper.find('.install-overlay-ascii').exists()).toBe(false)
+    const transaction = { id: 'fixture', release_identity: identity, version: '2.1.28', phase: 'installing' }
+    status.application_transaction = transaction
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(wrapper.find('.install-overlay-ascii').exists()).toBe(true)
+    expect(wrapper.text()).toContain('systemUpdate.overlayApplying')
+    status.application_transaction = { ...transaction, phase: 'aborted' }
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(wrapper.find('.install-overlay-ascii').exists()).toBe(false)
+    expect(wrapper.text()).toContain('entered recovery')
+    wrapper.unmount()
+  })
+
   it('renders RPC evidence, clears it on disconnect, and refuses stale postboot success', async () => {
     const wrapper = shallowMount(SystemUpdate, { global: {
       mocks: { $ver: (v: string) => v },

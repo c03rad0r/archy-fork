@@ -531,7 +531,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, reactive } from 'vue'
+import { ref, computed, onMounted, reactive, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { rpcClient } from '@/api/rpc-client'
 import { wsClient } from '@/api/websocket'
@@ -926,7 +926,7 @@ function clearInstallTimers() {
     installReadyTimer = null
   }
 }
-function startInstallOverlay(targetVersion: string) {
+function startInstallOverlay(targetVersion: string, manifest = false) {
   clearInstallTimers()
   installing.value = true
   installStage.value = 'applying'
@@ -937,10 +937,11 @@ function startInstallOverlay(targetVersion: string) {
   installElapsedTimer = setInterval(() => {
     installElapsedSec.value = Math.floor((Date.now() - installStartedAt.value) / 1000)
     // Stop polling after 3 min — surface the manual reload button.
-    if (installElapsedSec.value >= 180 && installStage.value !== 'ready') {
+    if ((!manifest || applicationCommitted.value) && installElapsedSec.value >= 180 && installStage.value !== 'ready') {
       installStage.value = 'stalled'
     }
   }, 1000)
+  if (manifest) return
   // Start polling /health after a short delay — the backend restarts 2s
   // after replying to update.git-apply, so an immediate poll would see the
   // old backend and conclude nothing happened.
@@ -964,7 +965,7 @@ async function pollHealth() {
       // Backend is up but still reporting the old version — frontend
       // and backend are mid-swap. Signal to the user.
       installStage.value = 'reconnecting'
-      void confirmBackendUpdateSettled()
+      if (!applicationCommitted.value) void confirmBackendUpdateSettled()
     }
   } catch {
     // Fetch fails while the server is mid-restart. Stay in 'restarting'.
@@ -985,6 +986,23 @@ async function confirmBackendUpdateSettled() {
     // Keep waiting on /health.
   }
 }
+watch([applicationUpdate.observedTransaction, watchingApplication, applicationCommitted], ([tx, watching, committed]) => {
+  if (!tx) return
+  if (!watching && !committed) {
+    clearInstallTimers()
+    installing.value = false
+    return
+  }
+  if (!installing.value) startInstallOverlay(tx.version, true)
+  if (committed) {
+    installStage.value = 'reconnecting'
+    installStartedAt.value = Date.now()
+    installPollTimer = setInterval(pollHealth, 1500)
+  } else {
+    installStage.value = tx.phase === 'verifying' ? 'reconnecting' : 'applying'
+  }
+})
+
 function reloadNow() { window.location.reload() }
 // Cleanup if the component is torn down mid-install (unlikely but safe).
 import { onBeforeUnmount } from 'vue'
