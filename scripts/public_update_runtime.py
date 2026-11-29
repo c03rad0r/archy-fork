@@ -161,6 +161,49 @@ def runtime_validate_image_verifier(payload):
         raise ValueError('unapproved fleet public key')
 
 
+def runtime_signer_routing(existing, incoming):
+    """Migrate only the known managed locations; preserve all other site bytes."""
+    owner = b'    location = /__archipelago_signer_owner {'
+    if owner not in incoming:
+        return existing
+    provider = b'    location = /nostr-provider.js {'
+    broker = b'    location = /nostr-signer {'
+    auth = b'        auth_request /__archipelago_signer_owner;\n'
+    anchor = b'    location /aiui/ {'
+    stanza = rb'(?ms)^' + re.escape(owner) + rb'\n.*?^    \}\n\n' + re.escape(broker) + rb'\n.*?^    \}\n\n' + re.escape(provider) + rb'\n.*?^    \}\n'
+    policies = re.findall(stanza, incoming)
+    if len(policies) != 2 or policies[0] != policies[1] or policies[0].count(auth) != 2:
+        raise ValueError('unrecognized signed dashboard signer policy')
+    policy = policies[0]
+    old_broker = policy[policy.index(broker):policy.index(provider)].rstrip(b'\n').replace(auth, b'') + b'\n'
+    ports = set()
+
+    def migrate(match):
+        block = match.group()
+        if not re.search(rb'(?m)^    server_name _;', block):
+            return block
+        listeners = set(re.findall(rb'(?m)^    listen (?:[^;\s]+:)?(80|443)(?:\s|;)', block))
+        if not listeners:
+            return block
+        ports.update(listeners)
+        if policy in block:
+            return block
+        if owner in block or provider in block:
+            raise ValueError('conflicting installed dashboard signer policy')
+        if broker in block:
+            if block.count(broker) != 1 or block.count(old_broker) != 1:
+                raise ValueError('custom dashboard signer location requires review')
+            return block.replace(old_broker, policy, 1)
+        if block.count(anchor) != 1:
+            raise ValueError('missing managed dashboard signer insertion point')
+        return block.replace(anchor, policy + b'\n' + anchor, 1)
+
+    result = re.sub(rb'(?ms)^server \{\n.*?^\}\s*$', migrate, existing)
+    if ports != {b'80', b'443'}:
+        raise ValueError('incomplete default dashboard listeners for signer migration')
+    return result
+
+
 def runtime_prepare(tx, state):
     """Freeze exact old and new images before allowing any runtime replacement."""
     payload = tx / 'new-frontend/archipelago-runtime'
@@ -180,6 +223,7 @@ def runtime_prepare(tx, state):
             routing_raw = secure_read(routing, 1024**2)
         command('/usr/sbin/nginx', '-t')
         template = payload / 'image-recipe/configs/nginx-archipelago.conf'
+        routing_raw = runtime_signer_routing(routing_raw, secure_read(template, 1024**2))
         atomic(template, routing_raw, 0o444)
     record = {'schema': 1, 'version': state['new_version'],
               'backend_sha256': state['new']['binary'], 'transaction': state['id']}
@@ -189,7 +233,10 @@ def runtime_prepare(tx, state):
         previous = runtime_copy(target, old_dir / name)
         if name == 'managed':
             atomic(new_dir / name, json.dumps(record, sort_keys=True).encode(), 0o444)
-        elif name == 'routing' or (not required and previous is None):
+        elif name == 'routing' and previous is not None:
+            atomic(new_dir / name, routing_raw, 0o444)
+            state['routing_mode'] = stat.S_IMODE(routing.stat().st_mode) & 0o644
+        elif not required and previous is None:
             runtime_copy(old_dir / name, new_dir / name)
         else:
             incoming = payload / relative
@@ -259,7 +306,10 @@ def runtime_replace(tx, state, label):
                         durable_mode(path, 0o755 if path.stat().st_mode & 0o111 else 0o644)
                     durable_mode(Path(directory), 0o755)
             else:
-                durable_mode(temporary, 0o755 if wanted['executable'] else 0o644)
+                mode = 0o755 if wanted['executable'] else 0o644
+                if name == 'routing':
+                    mode = state.get('routing_mode', 0o600)
+                durable_mode(temporary, mode)
         if os.path.lexists(target):
             retained = target.with_name('.public-runtime-retired-' + uuid.uuid4().hex)
             record_retired_object(tx, target, retained)
@@ -270,6 +320,10 @@ def runtime_replace(tx, state, label):
             sync_directory(target.parent)
     command('/usr/bin/systemctl', 'daemon-reload')
     runtime_verify_installed(state, label)
+    routing = state['runtime']['routing']
+    if routing['new'] != routing['old']:
+        command('/usr/sbin/nginx', '-t')
+        command('/usr/bin/systemctl', 'reload', 'nginx')
 
 
 def runtime_verify_installed(state, label):
