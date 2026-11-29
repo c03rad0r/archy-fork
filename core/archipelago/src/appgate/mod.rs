@@ -1503,6 +1503,7 @@ mod tests {
         app.app_id = "archipelago-source".into();
         for enabled in [false, true] {
             app.auth_enabled = enabled;
+            *gate.port_map.write().await = identity::test_port_map(app.clone());
             for path in ["/nostr-provider.js?v=current", "/nostr-signer?native=1"] {
                 for cookie in [
                     String::new(),
