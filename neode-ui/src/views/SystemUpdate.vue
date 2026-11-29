@@ -118,7 +118,7 @@
           {{ t('systemUpdate.downloadUpdate') }}
         </button>
         <button
-          v-if="updateMethod !== 'git' && downloaded && !applying && !applicationPending"
+          v-if="updateMethod !== 'git' && downloaded && !downloading && !applying && !applicationPending"
           @click="requestApply"
           class="glass-button w-full rounded-lg px-6 py-2 text-sm font-medium bg-orange-500/20 border-orange-400/30 sm:w-auto"
         >
@@ -591,7 +591,8 @@ const scheduleOptions = computed<{ value: ScheduleValue; label: string; descript
 const schedule = ref<ScheduleValue>('daily_check')
 const loading = ref(false)
 const downloading = ref(false)
-const downloaded = ref(false)
+const stagedIdentity = ref<string | null>(null)
+const downloaded = computed(() => !!stagedIdentity.value && stagedIdentity.value === updateInfo.value?.release_identity)
 const applying = ref(false)
 const cancelingDownload = ref(false)
 const downloadStalled = ref(false)
@@ -644,6 +645,7 @@ let workspaceRequest = 0
 let workspacePoll: ReturnType<typeof setInterval> | null = null
 const unsubscribeWorkspace = wsClient.onConnectionStateChange((state) => {
   workspaceRequest++
+  stagedIdentity.value = null
   hostOsRequest++
   hostOs.value = null
   checkingHostOs.value = false
@@ -1008,7 +1010,7 @@ const statusLabel = computed(() => {
   if (applying.value) return t('systemUpdate.applying')
   if (downloading.value) return t('systemUpdate.downloading')
   if (applicationPending.value) return 'Awaiting application update confirmation'
-  if (updateInProgress.value) return 'Application files staged'
+  if (downloaded.value) return 'Application files staged'
   if (updateInfo.value) return t('systemUpdate.updateAvailable')
   if (rollbackAvailable.value) return 'Application recovery available'
   return 'No newer application release offered'
@@ -1042,6 +1044,7 @@ async function loadStatus() {
       current_version: string
       last_check: string | null
       update_available: boolean
+      staged_release_identity?: string | null
       update_in_progress: boolean
       rollback_available: boolean
       manifest_mirror: string | null
@@ -1055,17 +1058,15 @@ async function loadStatus() {
     rollbackAvailable.value = res.rollback_available
     manifestMirror.value = res.manifest_mirror ?? null
     if (request === workspaceRequest) {
+      stagedIdentity.value = res.staged_release_identity ?? null
       runtimePrerequisites.value = res.runtime_prerequisites ?? null
       terminalWorkspace.value = checkedWorkspaceStatus(res.terminal_workspace)
       osUpdate.value = res.os_update ?? null
     }
 
-    // Mirror the backend in both directions. The old one-way assignment could
-    // set this after a completed download but never clear it after cancellation,
-    // leaving the Install button visible until the component remounted.
-    downloaded.value = res.update_in_progress
   } catch (e) {
     if (request !== workspaceRequest) return
+    stagedIdentity.value = null
     osUpdate.value = null
     runtimePrerequisites.value = { required: true, phase: 'unknown' }
     terminalWorkspace.value = {
@@ -1129,7 +1130,7 @@ async function downloadUpdate() {
       components_downloaded: number
     }>({ method: 'update.download', timeout: 3_900_000 })
     downloadPercent.value = 100
-    downloaded.value = true
+    await loadStatus()
     const sizeMB = (res.downloaded_bytes / 1_048_576).toFixed(1)
     showStatus(t('systemUpdate.downloadSuccess', { count: res.components_downloaded, size: sizeMB }))
   } catch (e) {
@@ -1137,7 +1138,7 @@ async function downloadUpdate() {
     if (/no update.*available/i.test(msg)) {
       updateInfo.value = null
       updateMethod.value = null
-      downloaded.value = false
+      stagedIdentity.value = null
       updateInProgress.value = false
       await loadStatus()
       showStatus('No newer application release offered. Check OS status separately.')
@@ -1147,11 +1148,8 @@ async function downloadUpdate() {
       await loadStatus()
       showStatus(t('systemUpdate.downloadInProgress'))
     } else {
-      // A failed download is NOT a staged update — return the UI to the
-      // Download button so the user can retry, instead of stranding them on
-      // Install. Re-sync from the backend (its self-heal clears a stale
-      // update_in_progress once the partial staging is cleaned up).
-      downloaded.value = false
+      // Refresh readiness after the worker releases its staging generation.
+      stagedIdentity.value = null
       updateInProgress.value = false
       await loadStatus()
       showStatus(`${t('systemUpdate.downloadFailed')} ${msg}`, true)
@@ -1203,10 +1201,7 @@ async function cancelDownload() {
   try {
     await rpcClient.call({ method: 'update.cancel-download' })
     downloading.value = false
-    downloaded.value = false
-    // `update_in_progress` is the backend's staged/installable flag. Leaving
-    // this true made the card render Install until the next page refresh even
-    // though cancellation had already removed the partial staging files.
+    stagedIdentity.value = null
     updateInProgress.value = false
     downloadPercent.value = 0
     downloadStalled.value = false
@@ -1289,7 +1284,7 @@ onMounted(async () => {
       if (!stillActive) {
         clearInterval(resumeInterval)
         downloading.value = false
-        downloaded.value = true
+        await loadStatus()
       }
     }, 1000)
   }

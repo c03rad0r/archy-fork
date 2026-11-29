@@ -14,8 +14,10 @@ vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 
 describe('System Update OS status polling', () => {
   let status: Record<string, unknown>
+  let offer: Record<string, unknown> | null
   beforeEach(() => {
     vi.useFakeTimers()
+    offer = null
     status = {
       current_version: '2.0.1-alpha', last_check: null, update_available: false,
       update_in_progress: false, rollback_available: false, manifest_mirror: null,
@@ -26,7 +28,7 @@ describe('System Update OS status polling', () => {
     }
     mocks.call.mockReset().mockImplementation(async ({ method }: { method: string }) => {
       if (method === 'update.status') return status
-      if (method === 'update.check') return { current_version: '2.0.1-alpha', update_available: false }
+      if (method === 'update.check') return { current_version: '2.0.1-alpha', update_available: !!offer, update: offer }
       if (method === 'update.list-mirrors') return { mirrors: [] }
       if (method === 'update.get-schedule') return { schedule: 'manual' }
       if (method === 'update.get-source') return { source: 'origin', provide_dht: false, swarm_available: false, swarm_enabled: false }
@@ -34,6 +36,25 @@ describe('System Update OS status polling', () => {
     })
   })
   afterEach(() => { vi.useRealTimers() })
+
+  it('offers download until staging matches the release on screen', async () => {
+    offer = { version: '2.1.28', release_identity: 'b'.repeat(64), changelog: [], components: 2 }
+    status.update_in_progress = true
+    status.staged_release_identity = 'a'.repeat(64)
+    const wrapper = shallowMount(SystemUpdate, { global: {
+      mocks: { $ver: (v: string) => v }, stubs: { Teleport: true },
+    } })
+    await flushPromises()
+    expect(wrapper.text()).toContain('systemUpdate.downloadUpdate')
+    expect(wrapper.text()).not.toContain('systemUpdate.applyUpdate')
+    status.staged_release_identity = offer.release_identity
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(wrapper.text()).toContain('systemUpdate.applyUpdate')
+    mocks.connection?.('disconnected')
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('systemUpdate.applyUpdate')
+    wrapper.unmount()
+  })
 
   it('renders RPC evidence, clears it on disconnect, and refuses stale postboot success', async () => {
     const wrapper = shallowMount(SystemUpdate, { global: {

@@ -927,6 +927,35 @@ async fn completed_staging_generation(staging: &Path) -> Option<D09StagingGenera
     Some(marker)
 }
 
+/// Read-only dashboard projection. Apply still authenticates the selected manifest
+/// and verifies every component's bytes under the operation lock.
+pub(crate) async fn staged_release_identity(
+    data_dir: &Path,
+    state: &UpdateState,
+) -> Option<String> {
+    use sha2::Digest;
+    if !state.update_in_progress {
+        return None;
+    }
+    let manifest = state.available_update.as_ref()?;
+    let staging = data_dir.join("update-staging");
+    let marker = completed_staging_generation(&staging).await?;
+    if marker.release_identity != d09_release_identity(manifest).ok()? {
+        return None;
+    }
+    for component in &manifest.components {
+        let file = fs::symlink_metadata(staging.join(&component.name))
+            .await
+            .ok()?;
+        if !file.is_file() || file.len() != component.size_bytes {
+            return None;
+        }
+    }
+    Some(hex::encode(sha2::Sha256::digest(
+        marker.release_identity.as_bytes(),
+    )))
+}
+
 async fn has_staged_update(data_dir: &Path) -> bool {
     let staging = data_dir.join("update-staging");
     if staging.join(STAGED_ATTEMPT_MARKER).exists() {
@@ -3493,6 +3522,36 @@ mod tests {
                 blake3: None,
             }],
         }
+    }
+
+    #[tokio::test]
+    async fn dashboard_staging_matches_selected_offer_and_component_sizes() {
+        let dir = tempfile::tempdir().unwrap();
+        let staging = dir.path().join("update-staging");
+        fs::create_dir(&staging).await.unwrap();
+        let manifest = d09_manifest("2.1.26");
+        let generation = begin_staging_generation(&staging, &manifest).await.unwrap();
+        fs::write(
+            staging.join(STAGED_COMPLETE_MARKER),
+            serde_json::to_vec(&generation).unwrap(),
+        )
+        .await
+        .unwrap();
+        fs::write(staging.join("archipelago"), [0]).await.unwrap();
+        let mut state = UpdateState {
+            update_in_progress: true,
+            available_update: Some(d09_manifest("2.1.28")),
+            ..UpdateState::default()
+        };
+        assert_eq!(staged_release_identity(dir.path(), &state).await, None);
+        let identity = public_release_identity(&manifest).unwrap();
+        state.available_update = Some(manifest);
+        assert_eq!(
+            staged_release_identity(dir.path(), &state).await,
+            Some(identity)
+        );
+        fs::write(staging.join("archipelago"), []).await.unwrap();
+        assert_eq!(staged_release_identity(dir.path(), &state).await, None);
     }
 
     #[test]

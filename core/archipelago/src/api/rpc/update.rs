@@ -221,6 +221,7 @@ impl RpcHandler {
             "last_check": state.last_check,
             "update_available": state.available_update.is_some(),
             "update_in_progress": state.update_in_progress,
+            "staged_release_identity": update::staged_release_identity(&self.config.data_dir, &state).await,
             "rollback_available": state.rollback_available,
             "runtime_prerequisites": state.runtime_prerequisites,
             "application_transaction": state.application_transaction,
