@@ -21,18 +21,18 @@
     },
     {
       "pocket": "trixie-security",
-      "inrelease_sha256": "aec132c45cbba011d41f3ba6704bc971f64e078e9401acc3c60f74be353c9388",
+      "inrelease_sha256": "55c0a971d1b9fabf2752ed1436456f9492061740e5e613c58299299cf25ee5c3",
       "indexes": [
         {
           "path": "main/binary-amd64/Packages",
-          "sha256": "2b3ea91c8be2e3654449b51727040c7b7e42e12e858389d98538539953ce45ea",
-          "size": 2261041
+          "sha256": "821e9365b4f04eb1d94e5db7d956b2582e64491eb6ede0e862a5a2cfc1340609",
+          "size": 2271147
         }
       ]
     },
     {
       "pocket": "trixie-updates",
-      "inrelease_sha256": "9949e0d95a74fbe4616981abaae2968dff0fcc97dfe6e4f987d4e406da75d3f2",
+      "inrelease_sha256": "f42116d3b62118a4c27a999b29b9a13f7a01d99e2877a46fcf42ea2a29546382",
       "indexes": [
         {
           "path": "main/binary-amd64/Packages",
@@ -832,6 +832,6 @@
   "archive_policy": {
     "version": 1,
     "mode": "release-authenticated-debian-snapshot",
-    "qualified_at": "2026-11-28T22:26:03Z"
+    "qualified_at": "2026-12-01T11:20:25Z"
   }
 }
