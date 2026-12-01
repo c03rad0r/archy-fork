@@ -1447,60 +1447,12 @@ RemainAfterExit=yes
 WantedBy=multi-user.target
 LOADSERVICE
 
-cat > "$WORK_DIR/load-container-images.sh" <<'LOADSCRIPT'
-#!/bin/bash
-# Load pre-bundled container images into Podman
-#
-# CRITICAL: all Archipelago containers run ROOTLESS as the archipelago user.
-# This script runs as root (systemd oneshot), so a plain `podman load` here
-# puts the images into root's storage where the rootless runtime can never
-# see them — containers then silently depend on registry pulls, and a fresh
-# install without internet gets no apps at all. Always load into the
-# archipelago user's storage.
 
-IMAGES_DIR="/opt/archipelago/container-images"
-LOG_FILE="/var/log/archipelago-images.log"
-
-echo "$(date): Starting container image load" >> "$LOG_FILE"
-
-if [ ! -d "$IMAGES_DIR" ]; then
-    echo "$(date): No images directory found" >> "$LOG_FILE"
-    exit 0
-fi
-
-ARCH_UID=$(id -u archipelago)
-# Linger gives the archipelago user a runtime dir (/run/user/UID) at boot,
-# before any login — required for rootless podman.
-loginctl enable-linger archipelago 2>/dev/null || true
-for _ in $(seq 1 30); do
-    [ -d "/run/user/$ARCH_UID" ] && break
-    sleep 1
-done
-PODMAN="runuser -u archipelago -- env XDG_RUNTIME_DIR=/run/user/$ARCH_UID podman"
-$PODMAN system migrate >> "$LOG_FILE" 2>&1 || true
-
-for tarfile in "$IMAGES_DIR"/*.tar "$IMAGES_DIR"/*.tar.zst; do
-    if [ -f "$tarfile" ]; then
-        echo "$(date): Loading $(basename "$tarfile")..." >> "$LOG_FILE"
-        $PODMAN load -i "$tarfile" >> "$LOG_FILE" 2>&1 && \
-            echo "$(date): Successfully loaded $(basename "$tarfile")" >> "$LOG_FILE" || \
-            echo "$(date): Failed to load $(basename "$tarfile")" >> "$LOG_FILE"
-    fi
-done
-
-# Ensure archy-net exists for mempool stack (db, api, frontend)
-$PODMAN network create archy-net 2>/dev/null || true
-
-echo "$(date): Container image load complete" >> "$LOG_FILE"
-echo "$(date): Available images:" >> "$LOG_FILE"
-$PODMAN images >> "$LOG_FILE" 2>&1
-LOADSCRIPT
-
-chmod +x "$WORK_DIR/load-container-images.sh"
 
 # Copy scripts to ISO
 mkdir -p "$ARCH_DIR/scripts"
-cp "$WORK_DIR/load-container-images.sh" "$ARCH_DIR/scripts/"
+install -m 0755 "$SCRIPT_DIR/../../scripts/load-container-images.sh" "$ARCH_DIR/scripts/load-container-images.sh"
+install -m 0755 "$SCRIPT_DIR/../../scripts/first-boot-diag.sh" "$ARCH_DIR/scripts/first-boot-diag.sh"
 cp "$WORK_DIR/archipelago-load-images.service" "$ARCH_DIR/scripts/"
 
 # First-boot per-device secrets: the squashfs bakes one TLS key and one set
@@ -1605,115 +1557,8 @@ RemainAfterExit=yes
 WantedBy=multi-user.target
 TORSERVICE
 
-cat > "$WORK_DIR/setup-tor.sh" <<'TORSCRIPT'
-#!/bin/bash
-# Setup and start Tor hidden services (autoinstaller first-boot)
-# Prefers system Tor (apt package) over container
 
-ARCHY_TOR_DIR="/var/lib/archipelago/tor"
-TOR_CONFIG_DIR="/var/lib/archipelago/tor-config"
-TOR_DIR="/var/lib/tor"
-LOG="/var/log/archipelago-tor.log"
-
-mkdir -p "$ARCHY_TOR_DIR" "$TOR_CONFIG_DIR"
-
-# First boot only: seed services.json + torrc. The unit runs on EVERY boot
-# (oneshot, multi-user.target), and rewriting these unconditionally clobbered
-# hidden services the backend added after app installs. Only the node's own
-# service is pre-baked — apps get their hidden service created on install
-# (auto_add_tor_service / tor.create-service), never pre-created for apps
-# that may never be installed (issue #79).
-if [ ! -f "$TOR_CONFIG_DIR/services.json" ]; then
-cat > "$ARCHY_TOR_DIR/services.json" <<TORJSON
-{
-  "services": [
-    {"name": "archipelago", "local_port": 80, "enabled": true}
-  ]
-}
-TORJSON
-echo "services.json created"
-# Backend reads from tor-config/, not tor/
-cp "$ARCHY_TOR_DIR/services.json" "$TOR_CONFIG_DIR/services.json"
-chown -R archipelago:archipelago "$TOR_CONFIG_DIR" 2>/dev/null || true
-
-# Generate torrc — use /var/lib/tor/ for hidden services (AppArmor-safe)
-cat > /etc/tor/torrc <<TORRC
-SocksPort 0.0.0.0:9050
-SocksPolicy accept 10.89.0.0/16
-SocksPolicy accept 127.0.0.0/8
-SocksPolicy reject *
-# ControlPort disabled for security
-
-HiddenServiceDir $TOR_DIR/hidden_service_archipelago
-HiddenServicePort 80 127.0.0.1:80
-
-HiddenServiceDir $TOR_DIR/hidden_service_relay
-HiddenServicePort 7777 127.0.0.1:7777
-TORRC
-else
-    echo "$(date): tor already initialized — leaving services.json/torrc alone" >> "$LOG"
-fi
-
-# Create hidden service dirs with correct ownership and permissions (700, not 750)
-# Tor refuses to start if permissions are too permissive
-for svc in archipelago relay; do
-    mkdir -p "$TOR_DIR/hidden_service_$svc"
-    chown debian-tor:debian-tor "$TOR_DIR/hidden_service_$svc"
-    chmod 700 "$TOR_DIR/hidden_service_$svc"
-done
-
-# Prefer system Tor (installed via apt)
-if command -v tor >/dev/null 2>&1; then
-    echo "$(date): Using system Tor daemon" >> "$LOG"
-    systemctl enable tor 2>/dev/null
-    systemctl restart tor@default 2>/dev/null
-else
-    # Fallback: use container
-    echo "$(date): System Tor not found, using container" >> "$LOG"
-    DOCKER=podman
-    command -v podman >/dev/null 2>&1 || DOCKER=docker
-    for c in $(sudo $DOCKER ps -a --format '{{.Names}}' 2>/dev/null | grep -E 'archy-tor|^tor$'); do
-        [ -n "$c" ] && sudo $DOCKER stop "$c" 2>/dev/null; sudo $DOCKER rm -f "$c" 2>/dev/null
-    done
-    if ! sudo $DOCKER ps --format '{{.Names}}' 2>/dev/null | grep -q archy-tor; then
-        sudo $DOCKER run -d --name archy-tor --restart unless-stopped --network host \
-            -v "$TOR_DIR:$TOR_DIR" \
-            --entrypoint tor \
-            ${ALPINE_TOR_IMAGE} \
-            -f /etc/tor/torrc >> "$LOG" 2>&1
-        echo "$(date): Tor container started" >> "$LOG"
-    fi
-fi
-
-# Wait for Tor to create public hostnames. Keep identity directories private;
-# the separate tor-hostnames copies below provide backend read access.
-for i in 1 2 3 4 5 6 7 8 9 10; do
-    sleep 6
-    if [ -f "$TOR_DIR/hidden_service_archipelago/hostname" ]; then
-        chmod 700 "$TOR_DIR"/hidden_service_*/ 2>/dev/null || true
-        for f in "$TOR_DIR"/hidden_service_*/hostname; do
-            [ -f "$f" ] && chmod 600 "$f" && echo "$(date): protected hostname $f" >> "$LOG"
-        done
-        echo "$(date): Tor identity directories remain private" >> "$LOG"
-        break
-    fi
-done
-
-# Sync hostnames to backend-readable directory
-HOSTNAMES_DIR="/var/lib/archipelago/tor-hostnames"
-mkdir -p "$HOSTNAMES_DIR"
-for svc in archipelago relay; do
-    if [ -f "$TOR_DIR/hidden_service_${svc}/hostname" ]; then
-        cp "$TOR_DIR/hidden_service_${svc}/hostname" "$HOSTNAMES_DIR/$svc"
-        echo "$(date): Synced hostname: $svc" >> "$LOG"
-    fi
-done
-chown -R archipelago:archipelago "$HOSTNAMES_DIR" 2>/dev/null || true
-echo "$(date): Hostnames synced: $(ls $HOSTNAMES_DIR 2>/dev/null | tr '\n' ' ')" >> "$LOG"
-TORSCRIPT
-
-chmod +x "$WORK_DIR/setup-tor.sh"
-cp "$WORK_DIR/setup-tor.sh" "$ARCH_DIR/scripts/"
+install -m 0755 "$SCRIPT_DIR/../../scripts/setup-tor.sh" "$ARCH_DIR/scripts/setup-tor.sh"
 cp "$WORK_DIR/archipelago-setup-tor.service" "$ARCH_DIR/scripts/"
 
 # First-boot: create core containers (bitcoin, mempool, btcpay, lnd, fedimint, homeassistant)
@@ -3365,65 +3210,7 @@ PITSERVICE
 chroot /mnt/target systemctl enable archipelago-post-install-tests.service 2>/dev/null || true
 
 # Install first-boot diagnostic script — runs once after first boot and logs system state
-cat > /mnt/target/opt/archipelago/scripts/first-boot-diag.sh <<'DIAGSCRIPT'
-#!/bin/bash
-LOG="/var/log/archipelago-first-boot-diag.log"
-exec > "$LOG" 2>&1
-echo "=== Archipelago First Boot Diagnostics ==="
-echo "Date: $(date -u)"
-echo "Hostname: $(hostname)"
-echo "Kernel: $(uname -r)"
-echo "IP: $(hostname -I 2>/dev/null | awk '{print $1}')"
-echo ""
-echo "=== Build Info ==="
-cat /opt/archipelago/build-info.txt 2>/dev/null || echo "No build-info.txt"
-echo ""
-echo "=== Services ==="
-for svc in nginx archipelago archipelago-kiosk archipelago-load-images archipelago-first-boot-containers; do
-  STATUS=$(systemctl is-active "$svc" 2>/dev/null || echo "missing")
-  ENABLED=$(systemctl is-enabled "$svc" 2>/dev/null || echo "missing")
-  printf "  %-45s active=%-10s enabled=%s\n" "$svc" "$STATUS" "$ENABLED"
-done
-echo ""
-echo "=== Nginx Test ==="
-nginx -t 2>&1
-echo ""
-echo "=== SSL Cert ==="
-ls -la /etc/archipelago/ssl/ 2>/dev/null || echo "  No SSL directory"
-echo ""
-echo "=== EFI Boot ==="
-ls -la /boot/efi/EFI/BOOT/ 2>/dev/null || echo "  No EFI/BOOT directory"
-echo ""
-echo "=== LUKS ==="
-ls -la /dev/mapper/archipelago-data 2>/dev/null && echo "  LUKS volume open" || echo "  No LUKS volume"
-cat /etc/crypttab 2>/dev/null
-echo ""
-echo "=== Podman ==="
-podman --version 2>/dev/null || echo "  podman not found"
-podman ps -a --format "{{.Names}} {{.Status}}" 2>/dev/null | head -20
-echo ""
-echo "=== Kiosk ==="
-systemctl status archipelago-kiosk --no-pager 2>&1 | head -10
-echo ""
-echo "=== Console Setup ==="
-systemctl status console-setup --no-pager 2>&1 | head -5
-cat /etc/default/keyboard 2>/dev/null || echo "  No keyboard config"
-echo ""
-echo "=== Logind (Lid) ==="
-cat /etc/systemd/logind.conf.d/lid-ignore.conf 2>/dev/null || echo "  No lid config"
-echo ""
-echo "=== Disk ==="
-df -h / /boot/efi /var/lib/archipelago 2>/dev/null
-echo ""
-echo "=== Network ==="
-ip addr show | grep -E "inet |link/" | head -10
-echo ""
-echo "=== Journal Errors (last boot) ==="
-journalctl -b -p err --no-pager 2>/dev/null | tail -30
-echo ""
-echo "=== Done ==="
-DIAGSCRIPT
-chmod +x /mnt/target/opt/archipelago/scripts/first-boot-diag.sh
+install -m 0755 "$BOOT_MEDIA/archipelago/scripts/first-boot-diag.sh" "/mnt/target/opt/archipelago/scripts/first-boot-diag.sh"
 # v1.7.104 shipped installs where this script was missing while its unit was
 # enabled (203/EXEC forever). Verify the write actually landed, loudly.
 if [ ! -x /mnt/target/opt/archipelago/scripts/first-boot-diag.sh ]; then
