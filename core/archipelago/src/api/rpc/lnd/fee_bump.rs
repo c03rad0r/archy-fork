@@ -74,7 +74,7 @@ fn btc_sats(v: &Value) -> Result<u64> {
     Ok(n.round() as u64)
 }
 fn outpoint_matches(v: &Value, txid: &str, index: u32) -> bool {
-    v["txid_str"].as_str() == Some(txid) && v["output_index"].as_u64() == Some(index as u64)
+    v["txid_str"].as_str() == Some(txid) && number(&v["output_index"]).ok() == Some(index as u64)
 }
 fn array<'a>(v: &'a Value, key: &str) -> Result<&'a Vec<Value>> {
     v[key]
@@ -100,7 +100,7 @@ fn fee_budget(
 ) -> Result<u64> {
     ensure!(
         (1..=5000).contains(&rate),
-        "Fee rate must be a whole number from 1 to 5000 sat/vB"
+        "Fee bump: Fee rate must be a whole number from 1 to 5000 sat/vB"
     );
     ensure!(
         parent_size <= 100_000 && size <= 100_000 && relay <= 5000,
@@ -111,7 +111,7 @@ fn fee_budget(
     if old_fee > 0 {
         budget = budget.max(old_fee + relay * size + 1);
     }
-    ensure!(budget > old_fee, "Choose a higher fee rate");
+    ensure!(budget > old_fee, "Fee bump: Choose a higher fee rate");
     // Conservative dust buffer; never attach unrelated wallet inputs to fund fees.
     ensure!(
         budget.checked_add(1000).is_some_and(|v| v <= input),
@@ -173,7 +173,7 @@ fn quote_budget_error(
     .map(|rate| format!(" Try {rate} sat/vB or lower."))
     .unwrap_or_else(|| " No fee rate can currently fit this output.".into());
     anyhow::anyhow!(
-        "Not enough wallet change for {requested} sat/vB: at most {available} sats is spendable for this bump.{suggestion}"
+        "Fee bump: Not enough wallet change for {requested} sat/vB: at most {available} sats is spendable for this bump.{suggestion}"
     )
 }
 
@@ -205,7 +205,7 @@ async fn lnd(
 fn validate_quote(quote: &Quote, fresh: &Plan, timestamp: u64) -> Result<()> {
     ensure!(
         quote.expires_at > timestamp && quote.plan == *fresh,
-        "Transaction or fees changed; review a fresh quote"
+        "Fee bump: Transaction or fees changed; review a fresh quote"
     );
     Ok(())
 }
@@ -224,7 +224,7 @@ async fn reserve(path: &Path, op: &Operation) -> Result<()> {
         .mode(0o600)
         .open(path)
         .await
-        .context("A bump already exists for this transaction; check its status")?;
+        .context("Fee bump: A bump already exists for this transaction; check its status")?;
     f.write_all(&serde_json::to_vec(op)?).await?;
     f.sync_all().await?;
     // Sync directory entry too: a crash must not make a submitted operation vanish.
@@ -267,9 +267,6 @@ impl RpcHandler {
     ) {
         let mut hidden = std::collections::HashSet::new();
         for parent in normalized.iter_mut() {
-            if parent["direction"] != "outgoing" {
-                continue;
-            }
             let Some(id) = parent["tx_hash"].as_str().map(str::to_owned) else {
                 continue;
             };
@@ -335,7 +332,7 @@ impl RpcHandler {
         let info = lnd(&client, &macaroon, "/v1/getinfo", None).await?;
         ensure!(
             info["synced_to_chain"] == true,
-            "Wait for the wallet to finish syncing"
+            "Fee bump: Wait for the wallet to finish syncing"
         );
         let version = info["version"]
             .as_str()
@@ -353,25 +350,25 @@ impl RpcHandler {
             .context("Invalid LND version")?;
         ensure!(
             major > 0 || minor >= 21,
-            "This fee-bump interface requires LND 0.21 or newer"
+            "Fee bump: This fee-bump interface requires LND 0.21 or newer"
         );
         let history = lnd(&client, &macaroon, "/v1/transactions", None).await?;
         let txs = array(&history, "transactions")?;
         let tx = txs
             .iter()
             .find(|t| t["tx_hash"] == txid)
-            .context("Transaction is not in this wallet")?;
+            .context("Fee bump: Transaction is not in this wallet")?;
         ensure!(
             tx["num_confirmations"].as_i64() == Some(0),
-            "This transaction is no longer pending"
+            "Fee bump: This transaction is no longer pending"
         );
         let entry: Value = self
             .bitcoin_rpc_call(&client, "getmempoolentry", &[json!(txid)])
             .await
-            .context("Transaction is not currently in the node's mempool")?;
+            .context("Fee bump: Transaction is not currently in the node's mempool")?;
         ensure!(
             number(&entry["descendantcount"])? == 1,
-            "This transaction already has a child; open the child's Bump options instead"
+            "Fee bump: This transaction already has a child; open the child's Bump options instead"
         );
         let pending = lnd(&client, &macaroon, "/v2/wallet/sweeps/pending", None).await?;
         let sweeps = array(&pending, "pending_sweeps")?;
@@ -386,13 +383,13 @@ impl RpcHandler {
             .as_array()
             .is_some_and(|ids| ids.iter().any(|id| id == txid));
         let outputs = array(tx, "output_details")?;
+        let wallet_amount = tx["amount"]
+            .as_i64()
+            .or_else(|| tx["amount"].as_str()?.parse::<i64>().ok())
+            .context("Invalid wallet transaction amount")?;
         ensure!(
-            tx["amount"]
-                .as_str()
-                .and_then(|v| v.parse::<i64>().ok())
-                .or_else(|| tx["amount"].as_i64())
-                .is_some_and(|v| v < 0),
-            "Bump is available for outgoing payments and wallet fee sweeps"
+            wallet_amount != 0,
+            "Fee bump: This transaction has no net wallet payment"
         );
         let (
             method,
@@ -414,7 +411,7 @@ impl RpcHandler {
             let inputs = array(&raw, "vin")?;
             ensure!(
                 inputs.len() == 1 && outputs.len() == 1 && outputs[0]["is_our_address"] == true,
-                "RBF for batched or channel sweeps is not supported here yet"
+                "Fee bump: RBF for batched or channel sweeps is not supported here yet"
             );
             let input_txid = inputs[0]["txid"]
                 .as_str()
@@ -423,7 +420,7 @@ impl RpcHandler {
             let index = u32::try_from(number(&inputs[0]["vout"])?)?;
             ensure!(
                 sweeps.len() == 1 && outpoint_matches(&sweeps[0]["outpoint"], &input_txid, index),
-                "RBF is unavailable while other wallet sweeps are active"
+                "Fee bump: RBF is unavailable while other wallet sweeps are active"
             );
             let parent = txs
                 .iter()
@@ -439,13 +436,13 @@ impl RpcHandler {
             let parent_entry: Value = self
                 .bitcoin_rpc_call(&client, "getmempoolentry", &[json!(input_txid)])
                 .await
-                .context("Only unconfirmed CPFP sweep replacements are supported here")?;
+                .context("Fee bump: Only unconfirmed CPFP sweep replacements are supported here")?;
             ensure!(
                 number(&parent_entry["ancestorcount"])? == 1
                     && number(&parent_entry["descendantcount"])? == 2,
-                "Complex sweep package cannot be quoted safely"
+                "Fee bump: Complex sweep package cannot be quoted safely"
             );
-            let recipients = recipient_amount(parent)?;
+            let recipients = payment_amount(parent)?;
             (
                 "rbf",
                 input_txid.clone(),
@@ -461,11 +458,11 @@ impl RpcHandler {
         } else {
             ensure!(
                 sweeps.is_empty(),
-                "Another wallet sweep is active; wait for it before creating a CPFP bump"
+                "Fee bump: Another wallet sweep is active; wait for it before creating a CPFP bump"
             );
             ensure!(
                 number(&entry["ancestorcount"])? == 1,
-                "Fee bumping a chain of unconfirmed payments is not supported yet"
+                "Fee bump: Fee bumping a chain of unconfirmed payments is not supported yet"
             );
             let unspent = lnd(
                 &client,
@@ -498,7 +495,7 @@ impl RpcHandler {
                 })
                 .max_by_key(|o| number(&o["amount"]).unwrap_or(0))
                 .context(
-                    "RBF is unavailable for this payment. CPFP needs spendable wallet-owned change",
+                    "Fee bump: This payment has no spendable wallet-owned output. A recipient with an unspent output can accelerate it from their wallet.",
                 )?;
             let index = u32::try_from(number(&output["output_index"])?)?;
             let available: Value = self
@@ -512,7 +509,7 @@ impl RpcHandler {
                 available.is_object()
                     && number(&available["confirmations"])? == 0
                     && btc_sats(&available["value"])? == number(&output["amount"])?,
-                "Change is no longer available"
+                "Fee bump: Change is no longer available"
             );
             (
                 "cpfp",
@@ -524,7 +521,7 @@ impl RpcHandler {
                 btc_sats(&entry["fees"]["base"])?,
                 0,
                 sweep_size(output)?,
-                recipient_amount(tx)?,
+                payment_amount(tx)?,
             )
         };
         let mempool: Value = self
@@ -541,7 +538,7 @@ impl RpcHandler {
             Some(rate) => {
                 ensure!(
                     rate >= floor,
-                    "Custom rate is below the current mempool minimum"
+                    "Fee bump: Custom rate is below the current mempool minimum"
                 );
                 rate
             }
@@ -660,10 +657,10 @@ impl RpcHandler {
             .await
             .get(id)
             .cloned()
-            .context("Quote expired; review the fee again")?;
+            .context("Fee bump: Quote expired; review the fee again")?;
         ensure!(
             quote.plan.txid == txid && quote.expires_at > now(),
-            "Quote expired; review the fee again"
+            "Fee bump: Quote expired; review the fee again"
         );
         let fresh = self.bump_plan(&txid, quote.custom_rate).await?;
         validate_quote(&quote, &fresh, now())?;
@@ -714,7 +711,7 @@ impl RpcHandler {
             Err(e) => return Err(e.into()),
         };
         let op: Operation = serde_json::from_slice(&bytes)
-            .context("Bump receipt needs recovery; do not resubmit")?;
+            .context("Fee bump: Bump receipt needs recovery; do not resubmit")?;
         let (client, macaroon) = self.lnd_client().await?;
         let history = lnd(&client, &macaroon, "/v1/transactions", None).await?;
         let plan = &op.quote.plan;
@@ -762,6 +759,12 @@ impl RpcHandler {
         )
     }
 }
+fn payment_amount(tx: &Value) -> Result<u64> {
+    if let Some(received) = number(&tx["amount"]).ok().filter(|amount| *amount > 0) {
+        return Ok(received);
+    }
+    recipient_amount(tx)
+}
 fn recipient_amount(tx: &Value) -> Result<u64> {
     array(tx, "output_details")?
         .iter()
@@ -777,6 +780,22 @@ mod tests {
     use super::*;
     fn sample_plan() -> Plan {
         serde_json::from_value(json!({"txid":"a","method":"cpfp","input_txid":"a","input_index":0,"parent_txid":"a","recipient_sats":161650,"rate_sat_vb":3,"current_fee_sats":144,"additional_fee_sats":618,"total_fee_sats":762,"budget_sats":618,"input_sats":21126,"parent_vsize":142,"sweep_vsize_bound":112,"tip":"tip"})).unwrap()
+    }
+    #[test]
+    fn incoming_fee_bump_uses_received_amount_and_accepts_string_output_index() {
+        let tx =
+            json!({"amount":"4100", "output_details":[{"amount":"9200","is_our_address":false}]});
+        assert_eq!(payment_amount(&tx).unwrap(), 4100);
+        assert!(outpoint_matches(
+            &json!({"txid_str":"abc","output_index":"0"}),
+            "abc",
+            0
+        ));
+        let message = quote_budget_error(5000, 142, 144, 112, 0, 1, 21126).to_string();
+        assert_eq!(
+            crate::api::rpc::middleware::sanitize_error_message(&message),
+            message
+        );
     }
     #[test]
     fn history_requires_owned_simple_fee_only_child() {

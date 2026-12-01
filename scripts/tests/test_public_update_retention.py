@@ -6,7 +6,8 @@ from pathlib import Path
 import shutil
 import tempfile
 import unittest
-from contextlib import nullcontext
+from contextlib import nullcontext, redirect_stdout
+from io import StringIO
 from unittest.mock import patch
 from types import SimpleNamespace
 
@@ -132,6 +133,88 @@ class Retention(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'budget reached'):
             self.ns['require_retention_budget'](1)
         self.assertTrue((failed / 'old-binary').exists())
+
+    def test_submit_reports_the_exact_release_when_the_budget_refuses(self):
+        identity = 'a' * 64
+        self.ns['BUNDLE'] = 'fixture'
+        self.ns['MAX_RETAINED_UPDATE_BYTES'] = 0
+        self.ns['submit'] = lambda *args: self.ns['require_retention_budget'](1)
+        output = StringIO()
+        with patch('sys.argv', ['owner', 'submit', identity]), patch('os.geteuid', return_value=0), patch('os.umask'), redirect_stdout(output):
+            with self.assertRaises(SystemExit) as stopped:
+                self.ns['worker_main']()
+        self.assertEqual(stopped.exception.code, 1)
+        self.assertEqual(json.loads(output.getvalue()), {
+            'schema': 1, 'release': identity, 'refusal': 'recovery-storage-limit',
+        })
+
+    def test_unreferenced_partial_history_disables_pruning_but_not_budget(self):
+        old, _ = self.transaction(1)
+        partial, _ = self.transaction(2)
+        (partial / 'state.json').unlink()
+        current, state = self.transaction(3, previous=old.name)
+        self.select(current, state)
+        self.ns['require_legacy_service'] = lambda: None
+        self.ns['owner_lock'] = nullcontext
+        def inventory():
+            return {p.relative_to(self.root): p.read_bytes() for p in self.root.rglob('*') if p.is_file()}
+        before = inventory()
+        self.ns['check_download_budget'](1024)
+        self.assertEqual(inventory(), before)
+        self.ns['MAX_RETAINED_UPDATE_BYTES'] = self.ns['retained_update_bytes']()
+        with self.assertRaisesRegex(ValueError, 'budget reached'):
+            self.ns['check_download_budget'](1024)
+        self.assertEqual(inventory(), before)
+
+    def test_two_manifest_only_orphans_retain_rollback_history(self):
+        # Historical physical installs can leave several manifest-only attempts.
+        for number in (1, 2):
+            partial = self.transactions / f'{number:032x}'
+            partial.mkdir()
+            for name in ('signed-manifest.json', 'previous-signed-manifest.json'):
+                (partial / name).write_text('preserved historical manifest')
+        prior, _ = self.transaction(3)
+        current, state = self.transaction(4, previous=prior.name)
+        self.select(current, state)
+        self.ns['require_legacy_service'] = lambda: None
+        self.ns['owner_lock'] = nullcontext
+        self.ns['check_download_budget'](1024)
+        self.ns['check_preimages'](current, state)
+        self.assertTrue((prior / 'old-binary').is_file())
+        self.assertFalse((current / 'retention-complete.json').exists())
+        for number in (1, 2):
+            partial = self.transactions / f'{number:032x}'
+            self.assertEqual(sorted(p.name for p in partial.iterdir()),
+                             ['previous-signed-manifest.json', 'signed-manifest.json'])
+            for manifest in partial.iterdir():
+                self.assertEqual(manifest.read_text(), 'preserved historical manifest')
+
+    def test_missing_previous_or_current_state_refuses_admission(self):
+        old, _ = self.transaction(1)
+        current, state = self.transaction(2, previous=old.name)
+        self.select(current, state)
+        (old / 'state.json').unlink()
+        with self.assertRaisesRegex(ValueError, 'referenced transaction state missing'):
+            self.ns['automatic_retention']()
+        (current / 'state.json').unlink()
+        with self.assertRaises(FileNotFoundError):
+            self.ns['automatic_retention']()
+
+    def test_partial_history_does_not_hide_an_invalid_journal(self):
+        partial, _ = self.transaction(1)
+        (partial / 'state.json').unlink()
+        invalid, _ = self.transaction(2)
+        current, state = self.transaction(3)
+        self.select(current, state)
+        journal = invalid / 'state.json'
+        journal.write_text('{}')
+        with self.assertRaisesRegex(ValueError, 'invalid transaction state'):
+            self.ns['automatic_retention']()
+        journal.unlink()
+        journal.symlink_to('missing')
+        with self.assertRaises(OSError):
+            self.ns['automatic_retention']()
+        self.assertTrue((invalid / 'old-binary').exists())
 
     def test_download_budget_prunes_verified_history_before_admission(self):
         old, _ = self.transaction(1)

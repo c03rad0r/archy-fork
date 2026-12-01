@@ -8,12 +8,12 @@ app:
     image: source.archipelago-foundation.org/chaum/lnd-tor@sha256:f939e2e18f44fbcd547102e349e575ca70cb8de53716719e7e464ebb774e3904
     pull_policy: if-not-present
     network: archy-net
-    user: 100
   resources:
     cpu_limit: 1
     memory_limit: 256Mi
     disk_limit: 512Mi
   security:
+    user: 100
     capabilities: []
     readonly_root: false
     network_policy: isolated

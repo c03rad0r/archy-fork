@@ -14,7 +14,8 @@
       <p v-if="loading" class="text-sm text-white/60">Loading login details…</p>
       <div v-else-if="error" role="alert" class="text-sm text-red-300">
         <p>{{ error }}</p>
-        <button type="button" class="glass-button mt-2 px-3 py-2" @click="reveal">Try again</button>
+        <a v-if="dashboardHref" :href="dashboardHref" class="glass-button mt-2 inline-block px-3 py-2">Open app details on the dashboard</a>
+        <button v-else type="button" class="glass-button mt-2 px-3 py-2" @click="reveal">Try again</button>
       </div>
       <template v-else>
         <p v-if="!credentials.length" class="text-sm text-white/60">No saved login details are available for this app.</p>
@@ -50,6 +51,7 @@ const open = ref(false)
 const loading = ref(false)
 const credentials = ref<AppCredential[]>([])
 const error = ref('')
+const dashboardHref = ref('')
 const copied = ref('')
 const copyError = ref('')
 let controller: AbortController | null = null
@@ -63,6 +65,7 @@ function hide() {
   copied.value = ''
   copyError.value = ''
   error.value = ''
+  dashboardHref.value = ''
 }
 async function reveal() {
   if (!eligible.value || loading.value || auth.sessionClosed) return
@@ -78,7 +81,19 @@ async function reveal() {
       if (props.initiallyOpen && credentials.value.length === 0) emit('empty')
     }
   } catch (cause) {
-    if (controller === request) error.value = cause instanceof Error ? cause.message : 'Could not show login details'
+    if (controller !== request || auth.sessionClosed) return
+    const message = cause instanceof Error ? cause.message : 'Could not show login details'
+    if (message === 'Native signing and Cloud registration from app origins require the dashboard consent bridge') {
+      error.value = 'Open this app on the main dashboard to view its login details.'
+      const url = new URL(window.location.origin)
+      if (url.port && ['http:', 'https:'].includes(url.protocol)) {
+        url.port = ''
+        url.pathname = '/dashboard/apps/' + encodeURIComponent(props.appId)
+        dashboardHref.value = url.href
+      }
+    } else {
+      error.value = message
+    }
   } finally {
     if (controller === request) loading.value = false
   }

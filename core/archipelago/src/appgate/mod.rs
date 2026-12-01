@@ -208,14 +208,41 @@ impl AppGate {
             req.extensions_mut().insert(SecureTransport(true));
         }
         let path = req.uri().path().to_string();
-        // Public static platform code only; never proxy this reserved script
-        // to GitWorkshop's HTML fallback or attach session credentials.
-        if signer_provider::is_provider_path(&app.app_id, &path) {
-            return signer_provider::serve(
-                req.method(),
-                std::path::Path::new("/opt/archipelago/web-ui/nostr-provider.js"),
-            )
-            .await;
+        if matches!(path.as_str(), "/nostr-provider.js" | "/nostr-signer") {
+            let public = req.headers().contains_key("x-archipelago-app")
+                || req.headers().contains_key("x-archipelago-public-ingress")
+                || !crate::server::management_peer_is_private(client_ip);
+            let owner = if public {
+                false
+            } else if let Some(token) = crate::session::extract_session_cookie(req.headers()) {
+                self.sessions.validate(&token).await
+            } else {
+                false
+            };
+            if !owner {
+                return Response::builder()
+                    .status(if public {
+                        StatusCode::NOT_FOUND
+                    } else {
+                        StatusCode::FORBIDDEN
+                    })
+                    .header(header::CACHE_CONTROL, "no-store")
+                    .body(Body::empty())
+                    .unwrap();
+            }
+            if signer_provider::is_provider_path(&app.app_id, &path) {
+                return signer_provider::serve(
+                    req.method(),
+                    std::path::Path::new("/opt/archipelago/web-ui/nostr-provider.js"),
+                )
+                .await;
+            }
+            let mut response = proxy_to_app(req, app, false).await;
+            response.headers_mut().insert(
+                header::CACHE_CONTROL,
+                hyper::header::HeaderValue::from_static("private, no-store"),
+            );
+            return response;
         }
 
         // A dashboard same-origin proxy strips `/app/<id>/` before this gate
@@ -1464,6 +1491,59 @@ fn totp_page(
 
 #[cfg(test)]
 mod tests {
+
+    #[tokio::test]
+    async fn node_signer_is_owner_only_across_gate_settings_and_public_ingress() {
+        let gate = test_gate().await;
+        let owner = gate.sessions.create().await;
+        let pending = gate.sessions.create_pending(vec![1, 2, 3]).await;
+        let expired = gate.sessions.create().await;
+        gate.sessions.expire_for_tests(&expired).await;
+        let mut app = app();
+        app.app_id = "archipelago-source".into();
+        for enabled in [false, true] {
+            app.auth_enabled = enabled;
+            *gate.port_map.write().await = identity::test_port_map(app.clone());
+            for path in ["/nostr-provider.js?v=current", "/nostr-signer?native=1"] {
+                for cookie in [
+                    String::new(),
+                    "guest=session".into(),
+                    format!("session={pending}"),
+                    format!("session={expired}"),
+                ] {
+                    let req = Request::get(path)
+                        .header(header::COOKIE, cookie)
+                        .body(Body::empty())
+                        .unwrap();
+                    let response = gate.handle(req, &app, "127.0.0.1".parse().unwrap()).await;
+                    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+                    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+                }
+                let req = Request::get(path)
+                    .header(header::COOKIE, format!("session={owner}"))
+                    .header("x-archipelago-public-ingress", "1")
+                    .body(Body::empty())
+                    .unwrap();
+                assert_eq!(
+                    gate.handle(req, &app, "127.0.0.1".parse().unwrap())
+                        .await
+                        .status(),
+                    StatusCode::NOT_FOUND
+                );
+            }
+            // An authenticated private request reaches the provider's method policy.
+            let req = Request::post("/nostr-provider.js")
+                .header(header::COOKIE, format!("session={owner}"))
+                .body(Body::empty())
+                .unwrap();
+            assert_eq!(
+                gate.handle(req, &app, "127.0.0.1".parse().unwrap())
+                    .await
+                    .status(),
+                StatusCode::METHOD_NOT_ALLOWED
+            );
+        }
+    }
 
     #[tokio::test]
     async fn managed_gateway_rejects_stale_identity_or_disabled_guest_policy_before_login() {

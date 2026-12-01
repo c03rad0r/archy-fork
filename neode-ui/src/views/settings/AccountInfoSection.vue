@@ -254,6 +254,45 @@ init()
               </button>
             </div>
             <div class="overflow-y-auto flex-1 min-h-0 space-y-6 pr-1">
+              <!-- v2.1.31 -->
+              <div>
+                <div class="flex items-center gap-2 mb-3">
+                  <span class="text-xs font-mono px-2 py-0.5 rounded bg-orange-500/20 text-orange-300">v2.1.31</span>
+                </div>
+                <div class="space-y-3 text-sm text-white/80 pl-3 border-l border-white/10">
+                  <p>This update restores the scripts used for device key checks, Tor setup, container image loading and first-boot diagnostics.</p>
+                </div>
+              </div>
+              <!-- v2.1.30 -->
+              <div>
+                <div class="flex items-center gap-2 mb-3">
+                  <span class="text-xs font-mono px-2 py-0.5 rounded bg-orange-500/20 text-orange-300">v2.1.30</span>
+                </div>
+                <div class="space-y-3 text-sm text-white/80 pl-3 border-l border-white/10">
+                  <p>Public app visitors cannot access the node’s Nostr signer. Owners can use it after signing in to the dashboard.</p>
+                  <p>The App Store search field spans the desktop header. Update downloads show progress next to the install controls.</p>
+                </div>
+              </div>
+              <!-- v2.1.29 -->
+              <div>
+                <div class="flex items-center gap-2 mb-3">
+                  <span class="text-xs font-mono px-2 py-0.5 rounded bg-orange-500/20 text-orange-300">v2.1.29</span>
+                </div>
+                <div class="space-y-3 text-sm text-white/80 pl-3 border-l border-white/10">
+                  <p>Connecting a phone requires fresh owner authentication. Cancelling clears the pairing link and QR code, including any code shown during a previous attempt.</p>
+                </div>
+              </div>
+              <!-- v2.1.28 -->
+              <div>
+                <div class="flex items-center gap-2 mb-3">
+                  <span class="text-xs font-mono px-2 py-0.5 rounded bg-orange-500/20 text-orange-300">v2.1.28</span>
+                  <span class="text-xs text-white/40">Private test candidate</span>
+                </div>
+                <div class="space-y-3 text-sm text-white/80 pl-3 border-l border-white/10">
+                  <p>The App Store shows image download activity and keeps Launch on the card after installation. Grafana and Jellyfin check their HTTP services before offering Launch.</p>
+                  <p>Remove data clears app-owned storage and installer-created Tor routes while preserving onion identities.</p>
+                </div>
+              </div>
               <!-- v2.1.27 -->
               <div>
                 <div class="flex items-center gap-2 mb-3">

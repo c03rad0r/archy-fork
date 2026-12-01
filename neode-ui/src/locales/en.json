@@ -633,6 +633,8 @@
     "installFailed": "Installation Failed",
     "depRunning": "Running",
     "depStopped": "Installed but stopped",
+    "depCatalogUnavailable": "Dependency information is unavailable.",
+    "depImageUnavailable": "Install image unavailable in the signed catalog",
     "depNotInstalled": "Not installed",
     "selectVersion": "Select version"
   },

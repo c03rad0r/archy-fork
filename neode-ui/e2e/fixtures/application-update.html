@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Application update test</title></head>
+<body><main id="app"></main>
+<script type="module">
+  import { createApp } from 'vue'
+  import { createI18n } from 'vue-i18n'
+  import SystemUpdate from '../../src/views/SystemUpdate.vue'
+  import en from '../../src/locales/en.json'
+  const app = createApp(SystemUpdate)
+  app.use(createI18n({ legacy: false, locale: 'en', messages: { en } }))
+  app.config.globalProperties.$ver = version => version
+  app.mount('#app')
+</script>
+</body></html>

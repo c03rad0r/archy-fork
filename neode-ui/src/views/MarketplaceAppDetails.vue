@@ -85,7 +85,7 @@
               <svg v-else class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
               </svg>
-              {{ demoNoInstall ? 'Not available in demo' : installBlockedReason ? 'Bitcoin Pruned' : installing ? t('common.installing') : t('common.install') }}
+              {{ demoNoInstall ? 'Not available in demo' : installBlockedReason ? 'Bitcoin Pruned' : installing ? (activeProgress?.message || t('common.installing')) : t('common.install') }}
             </button>
           </div>
         </div>
@@ -171,7 +171,7 @@
               <svg v-else class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
               </svg>
-              {{ demoNoInstall ? 'Not available in demo' : installBlockedReason ? 'Bitcoin Pruned' : installing ? t('common.installing') : t('common.install') }}
+              {{ demoNoInstall ? 'Not available in demo' : installBlockedReason ? 'Bitcoin Pruned' : installing ? (activeProgress?.message || t('common.installing')) : t('common.install') }}
             </button>
           </div>
 
@@ -295,7 +295,7 @@
                   <div class="flex-1">
                     <p class="text-white/80 font-medium text-sm">{{ dep.title }}</p>
                     <p class="text-white/50 text-xs">
-                      {{ dep.status === 'running' ? t('marketplaceDetails.depRunning') : dep.status === 'stopped' ? t('marketplaceDetails.depStopped') : t('marketplaceDetails.depNotInstalled') }}
+                      {{ dep.status === 'running' ? t('marketplaceDetails.depRunning') : dep.status === 'stopped' ? t('marketplaceDetails.depStopped') : !dep.dockerImage ? t('marketplaceDetails.depImageUnavailable') : t('marketplaceDetails.depNotInstalled') }}
                     </p>
                   </div>
                 </div>
@@ -303,7 +303,7 @@
                 <button
                   v-if="dependencies.some(d => d.status === 'missing')"
                   @click="installDependencies"
-                  :disabled="installingDeps"
+                  :disabled="installingDeps || dependencies.some(d => d.status === 'missing' && !d.dockerImage)"
                   class="glass-button w-full mt-3 px-4 py-2 rounded-lg text-sm font-medium flex items-center justify-center gap-2"
                 >
                   <svg v-if="installingDeps" class="animate-spin h-4 w-4" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
@@ -314,7 +314,7 @@
                 </button>
               </div>
               <div v-else class="py-2 border-b border-white/10">
-                <p class="text-white/60 text-sm">{{ t('marketplaceDetails.noRequirements') }}</p>
+                <p class="text-white/60 text-sm">{{ t(app?.id === 'lnd' && !lndDependencies ? 'marketplaceDetails.depCatalogUnavailable' : 'marketplaceDetails.noRequirements') }}</p>
               </div>
               <div class="flex items-start gap-3">
                 <svg class="w-5 h-5 text-blue-400 flex-shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -379,6 +379,7 @@ import { IS_DEMO, isDemoApp } from '@/composables/useDemoIntro'
 import { useRouter, useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '../stores/app'
+import { useServerStore } from '../stores/server'
 import { rpcClient } from '../api/rpc-client'
 import { useCachedResource } from '@/composables/useCachedResource'
 import type { PackageVersionsResponse } from '../api/rpc-client'
@@ -387,7 +388,7 @@ import { useAppLauncherStore } from '../stores/appLauncher'
 import BackButton from '@/components/BackButton.vue'
 import { useToast } from '../composables/useToast'
 import { handleImageError } from './apps/appsConfig'
-import { fetchAppCatalog } from './discover/curatedApps'
+import { ensureAppLaunchPolicy, fetchAppCatalog, signedAppDependencies } from './discover/curatedApps'
 
 const { t } = useI18n()
 const toast = useToast()
@@ -398,9 +399,14 @@ const store = useAppStore()
 const { getCurrentApp, setCurrentApp } = useMarketplaceApp()
 
 const app = ref<MarketplaceAppInfo | null>(null)
-const installing = ref(false)
+const server = useServerStore()
+const submitting = ref(false)
+const installing = computed(() => submitting.value || server.isInstalling(appId.value))
 const installingDeps = ref(false)
-const installError = ref<string | null>(null)
+const requestError = ref<string | null>(null)
+const activeProgress = computed(() => server.installingApps.get(appId.value))
+const installError = computed(() => requestError.value ||
+  (activeProgress.value?.status === 'error' ? activeProgress.value.message : null))
 const loading = ref(true)
 const bitcoinPruned = ref(false)
 
@@ -448,7 +454,8 @@ const isWebOnly = computed(() => {
 // Check if app is already installed
 const isInstalled = computed(() => {
   if (isWebOnly.value) return true
-  return !!store.packages[appId.value]
+  const pkg = store.packages[appId.value]
+  return !!pkg && !['installing', 'updating'].includes(pkg.state)
 })
 
 // Extract descriptions with safety checks
@@ -524,7 +531,6 @@ const features = computed(() => {
 const R = 'source.archipelago-foundation.org/lfg2025'
 const APP_DEPENDENCIES: Record<string, { id: string; title: string; dockerImage: string }[]> = {
   'electrumx': [{ id: 'bitcoin-knots', title: 'Bitcoin Knots', dockerImage: `${R}/bitcoin-knots:latest` }],
-  'lnd': [{ id: 'bitcoin-knots', title: 'Bitcoin Knots', dockerImage: `${R}/bitcoin-knots:latest` }],
   'btcpay-server': [{ id: 'bitcoin-knots', title: 'Bitcoin Knots', dockerImage: `${R}/bitcoin-knots:latest` }],
   'mempool': [
     { id: 'bitcoin-knots', title: 'Bitcoin Knots', dockerImage: `${R}/bitcoin-knots:latest` },
@@ -534,11 +540,24 @@ const APP_DEPENDENCIES: Record<string, { id: string; title: string; dockerImage:
 }
 
 /** Check dependency status against installed packages */
+const lndDependencies = computed(() => app.value?.id === 'lnd' ? signedAppDependencies('lnd') : undefined)
 const dependencies = computed(() => {
   if (!app.value) return []
-  const deps = APP_DEPENDENCIES[app.value.id]
+  const isLnd = app.value.id === 'lnd'
+  const deps = isLnd ? lndDependencies.value : APP_DEPENDENCIES[app.value.id]
   if (!deps) return []
   return deps.map(dep => {
+    // LND can use an existing Core, Knots, or legacy Bitcoin service.
+    // Prefer a running provider before offering to install the catalog default.
+    if (isLnd && ['bitcoin-core', 'bitcoin-knots', 'bitcoin'].includes(dep.id)) {
+      const providers = [dep.id, 'bitcoin-core', 'bitcoin-knots', 'bitcoin']
+      const current = providers.find(id => store.packages[id]?.state === 'running')
+        ?? providers.find(id => store.packages[id])
+      if (current && current !== dep.id) {
+        const title = current === 'bitcoin-knots' ? 'Bitcoin Knots' : current === 'bitcoin-core' ? 'Bitcoin Core' : 'Bitcoin'
+        return { ...dep, id: current, title, status: store.packages[current]?.state === 'running' ? 'running' : 'stopped' }
+      }
+    }
     const pkg = store.packages[dep.id]
     let status: 'running' | 'stopped' | 'missing' = 'missing'
     if (pkg) {
@@ -579,6 +598,8 @@ onMounted(async () => {
     }
     
     if (loadedApp && loadedApp.id === appId.value) {
+      if (loadedApp.id === 'lnd' && !signedAppDependencies('lnd')) await ensureAppLaunchPolicy()
+      if (disposed) return
       app.value = loadedApp
       loading.value = false
     } else {
@@ -663,15 +684,15 @@ function goToInstalledApp() {
 async function installDependencies() {
   if (installingDeps.value) return
   const missingDeps = dependencies.value.filter(d => d.status === 'missing')
-  if (!missingDeps.length) return
+  if (!missingDeps.length || missingDeps.some(dep => !dep.dockerImage)) return
   if (bitcoinPruned.value && missingDeps.some(d => d.id === 'electrumx' || d.id === 'electrs' || d.id === 'mempool-electrs')) {
-    installError.value = electrumxArchiveWarning
+    requestError.value = electrumxArchiveWarning
     toast.error(electrumxArchiveWarning)
     return
   }
 
   installingDeps.value = true
-  installError.value = null
+  requestError.value = null
 
   try {
     // Install dependencies sequentially (order matters: bitcoin before electrumx)
@@ -688,7 +709,7 @@ async function installDependencies() {
       await new Promise(resolve => setTimeout(resolve, 2000))
     }
   } catch (err: unknown) {
-    installError.value = err instanceof Error ? err.message : t('marketplaceDetails.installFailed')
+    requestError.value = err instanceof Error ? err.message : t('marketplaceDetails.installFailed')
     if (import.meta.env.DEV) console.error('[MarketplaceAppDetails] Failed to install dependencies:', err)
   } finally {
     installingDeps.value = false
@@ -698,7 +719,7 @@ async function installDependencies() {
 async function installApp() {
   if (installing.value || !app.value) return
   if (installBlockedReason.value) {
-    installError.value = installBlockedReason.value
+    requestError.value = installBlockedReason.value
     toast.error(installBlockedReason.value)
     return
   }
@@ -707,8 +728,10 @@ async function installApp() {
     return
   }
 
-  installing.value = true
-  installError.value = null
+  submitting.value = true
+  const id = app.value.id
+  server.setInstallProgress(id, { id, title: app.value.title || id, status: 'installing', message: 'Queued…' })
+  requestError.value = null
 
   // Multi-version: a runner-chosen version (when offered) overrides the default.
   const chosenVersion = (installVersions.value.length > 1 && selectedInstallVersion.value)
@@ -745,15 +768,12 @@ async function installApp() {
       })
     }
 
-    // Wait a moment for the package to be registered
-    await new Promise(resolve => setTimeout(resolve, 1000))
-
-    router.push(`/dashboard/apps/${appId.value}`).catch(() => {})
   } catch (err: unknown) {
-    installError.value = err instanceof Error ? err.message : t('marketplaceDetails.installFailed')
+    server.clearInstallProgress(id)
+    requestError.value = err instanceof Error ? err.message : t('marketplaceDetails.installFailed')
     if (import.meta.env.DEV) console.error('[MarketplaceAppDetails] Failed to install app:', err)
   } finally {
-    installing.value = false
+    submitting.value = false
   }
 }
 </script>

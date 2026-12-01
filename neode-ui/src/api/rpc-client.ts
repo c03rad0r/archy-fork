@@ -175,7 +175,8 @@ class RPCClient {
 
   private async callInner<T>(options: RPCOptions): Promise<T> {
     const { method, params = {}, timeout = 15000, signal: external } = options
-    const maxRetries = Object.prototype.hasOwnProperty.call(protectedOperationLabels, method) || method === 'auth.reauthenticate'
+    const singleSubmit = method === 'update.apply'
+    const maxRetries = singleSubmit || Object.prototype.hasOwnProperty.call(protectedOperationLabels, method) || method === 'auth.reauthenticate'
       ? 1 : Math.max(1, options.maxRetries ?? 3)
     let csrfRefreshed = false
 
@@ -244,7 +245,7 @@ class RPCClient {
 
             const isCsrf = !reason || reason.toLowerCase().includes('csrf')
             const refreshedToken = getCsrfToken()
-            if (isCsrf && !csrfRefreshed && refreshedToken && refreshedToken !== csrfToken) {
+            if (!singleSubmit && isCsrf && !csrfRefreshed && refreshedToken && refreshedToken !== csrfToken) {
               // The server rejected the action before dispatch and refreshed
               // the cookie for this authenticated session. Allow exactly one
               // retry even for single-attempt reads; never replay on ambiguous
@@ -259,7 +260,9 @@ class RPCClient {
               await new Promise((r) => setTimeout(r, 500))
               continue
             }
-            throw new Error(reason || `HTTP 403: Forbidden`)
+            const refusal = new Error(reason || 'HTTP 403: Forbidden')
+            if (singleSubmit) refusal.name = 'RpcResponseError'
+            throw refusal
           }
           const err = new Error(`HTTP ${response.status}: ${response.statusText}`)
           const isRetryable = response.status === 502 || response.status === 503
@@ -278,7 +281,9 @@ class RPCClient {
           if (data.error.code === FRESH_AUTHORIZATION_REQUIRED) {
             throw new FreshAuthorizationRequired(data.error.message || 'Fresh authorization required')
           }
-          throw new Error(data.error.message || 'RPC Error')
+          const refusal = new Error(data.error.message || 'RPC Error')
+          if (singleSubmit) refusal.name = 'RpcResponseError'
+          throw refusal
         }
 
         return data.result as T

@@ -10,6 +10,9 @@
       class="app-header-search w-full pr-10 text-white placeholder-white/50 focus:outline-none transition-colors"
       @keydown.esc.prevent="clear"
     />
+    <div v-if="$slots.status && !query" class="pointer-events-none absolute inset-y-0 right-3 flex items-center">
+      <slot name="status" />
+    </div>
     <button
       v-if="query.length"
       type="button"

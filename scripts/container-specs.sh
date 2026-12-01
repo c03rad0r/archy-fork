@@ -408,6 +408,12 @@ load_spec_grafana() {
 load_spec_uptime-kuma() {
   reset_spec
   SPEC_NAME="uptime-kuma"
+  # Existing databases may belong to v1. The package updater owns migration
+  # and rollback after taking a stopped-data backup.
+  if [[ -e /var/lib/archipelago/uptime-kuma || -L /var/lib/archipelago/uptime-kuma ]]; then
+    SPEC_SKIP_REASON="Use the App Store to manage existing Uptime Kuma data"
+    return
+  fi
   SPEC_IMAGE="${UPTIME_KUMA_IMAGE}"
   SPEC_PORTS="3002:3001"
   SPEC_VOLUMES="/var/lib/archipelago/uptime-kuma:/app/data"

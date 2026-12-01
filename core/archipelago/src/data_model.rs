@@ -320,6 +320,8 @@ pub enum InstallPhase {
     PullingImage,
     /// Orchestrator owns download/build and startup as one operation.
     PreparingApp,
+    /// Building a local container image from the app manifest.
+    BuildingImage,
     /// Creating data directories, writing app-specific configs
     /// (bitcoin.conf, lnd.conf, searxng settings.yml, chown).
     CreatingContainer,

@@ -21,7 +21,7 @@ class ImageInputsTests(unittest.TestCase):
         subprocess.run(['git','-C',str(self.repo),'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','fixture'],check=True)
         self.ref = subprocess.check_output(['git','-C',str(self.repo),'rev-parse','HEAD'],text=True).strip()
         self.data = dict(schema=1, source_ref=self.ref, architecture='amd64', build_number=1, source_date_epoch=1, artifacts={}, container_archives={})
-        for name in inputs.REQUIRED | {'filebrowser.tar','fmcd.tar'}:
+        for name in inputs.required_inputs('amd64') | {'filebrowser.tar','fmcd.tar'}:
             path = self.root/name
             if name == 'web-ui.tar':
                 with tarfile.open(path,'w') as tar:
@@ -33,8 +33,11 @@ class ImageInputsTests(unittest.TestCase):
             elif name == 'cosign':
                 header=bytearray(64); header[:6]=b'\x7fELF\x02\x01'; header[18:20]=(62).to_bytes(2,'little'); path.write_bytes(header)
             else: path.write_bytes(b'qualified fixture')
-            group = 'artifacts' if name in inputs.REQUIRED else 'container_archives'
+            group = 'artifacts' if name in inputs.required_inputs('amd64') else 'container_archives'
             self.data[group][name] = dict(path=str(path),sha256=inputs.digest(path),provenance='fixture only')
+        runtime_pin = patch.dict(inputs.PODMAN_SHA256, amd64=inputs.digest(self.root/'podman.deb'))
+        runtime_pin.start()
+        self.addCleanup(runtime_pin.stop)
         pins=patch.dict(inputs.image_verifier_inputs.VERIFIER_SHA256, amd64=inputs.digest(self.root/'cosign')); pins.start(); self.addCleanup(pins.stop)
         self.manifest=self.root/'inputs.json'
         self.save()
@@ -71,6 +74,18 @@ class ImageInputsTests(unittest.TestCase):
         self.data['artifacts']['web-ui.tar']['sha256']=inputs.digest(path);self.save()
         with self.assertRaisesRegex(ValueError,'native ELF'):
             inputs.stage(self.manifest,self.repo,self.ref,'amd64',self.root/'bad-stage')
+    def test_x86_requires_reviewed_rootless_runtime(self):
+        self.assertNotIn('podman.deb', inputs.required_inputs('arm64'))
+        path = self.root/'podman.deb'
+        path.write_bytes(b'other Podman build')
+        self.data['artifacts']['podman.deb']['sha256'] = inputs.digest(path)
+        self.save()
+        with self.assertRaisesRegex(ValueError, 'reviewed rootless Podman'):
+            self.validate()
+        del self.data['artifacts']['podman.deb']
+        self.save()
+        with self.assertRaisesRegex(ValueError, 'all required artifact inputs'):
+            self.validate()
     def test_modified_artifact_refused(self):
         (self.root/'archipelago').write_bytes(b'stale')
         with self.assertRaisesRegex(ValueError,'hash mismatch'): self.validate()

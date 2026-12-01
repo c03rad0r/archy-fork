@@ -1757,7 +1757,7 @@ app.use('/api/app-catalog/screenshots', express.static(path.join(catalogRoot, 's
 app.get('/api/app-catalog', async (_req, res) => {
   try {
     const catalog = JSON.parse(await fs.readFile(path.join(catalogRoot, 'catalog.json'), 'utf8'))
-    const baseline = JSON.parse(await fs.readFile(path.resolve(__dirname, '../releases/app-catalog.json'), 'utf8'))
+    const baseline = JSON.parse(await fs.readFile(path.resolve(__dirname, '../releases/runtime-migration-v1/app-catalog.json'), 'utf8'))
     const apps = Object.fromEntries(catalog.apps.map(item => {
       const entry = baseline.apps[item.id] || { version: item.version, image: item.dockerImage }
       const manifest = entry.manifest || { app: { id: item.id, name: item.title, version: item.version, description: item.description, category: item.category } }

@@ -13,6 +13,7 @@ app:
   container:
     image: source.archipelago-foundation.org/lfg2025/searxng:latest
     pull_policy: if-not-present
+    data_uid: "977:977"
     
   dependencies:
     - storage: 2Gi
@@ -26,7 +27,7 @@ app:
     capabilities: []
     readonly_root: true
     no_new_privileges: true
-    user: 1000
+    user: 977
     seccomp_profile: default
     network_policy: isolated
     apparmor_profile: searxng

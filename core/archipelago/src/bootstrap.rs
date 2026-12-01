@@ -150,7 +150,34 @@ const NGINX_SOURCE_PROXY_BLOCK_SNIPPET: &str = "# GitWorkshop follows the dashbo
 /// The normal dashboard sends X-Frame-Options SAMEORIGIN. This one document
 /// must be frameable by an app on another port of the same node so tabs and
 /// companion WebViews can use the same authenticated signer UI.
-const NGINX_NOSTR_SIGNER_BLOCK: &str = "    # Dashboard-origin Nostr signer for tab/WebView apps.\n    location = /nostr-signer {\n        try_files /index.html =404;\n        add_header Cache-Control \"no-store\" always;\n        add_header X-Content-Type-Options \"nosniff\" always;\n        add_header Referrer-Policy \"no-referrer\" always;\n        add_header Content-Security-Policy \"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'self' http://$host:* https://$host:*; base-uri 'none'; form-action 'none';\" always;\n    }\n\n";
+const NGINX_NOSTR_SIGNER_BLOCK: &str = r#"    location = /__archipelago_signer_owner {
+        internal;
+        proxy_pass http://127.0.0.1:5678/auth/session-check;
+        proxy_method GET;
+        proxy_pass_request_body off;
+        proxy_pass_request_headers off;
+        proxy_set_header Content-Length "";
+        proxy_set_header Cookie $http_cookie;
+        proxy_cache off;
+    }
+
+    location = /nostr-signer {
+        auth_request /__archipelago_signer_owner;
+        try_files /index.html =404;
+        add_header Cache-Control "no-store" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "no-referrer" always;
+        add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'self' http://$host:* https://$host:*; base-uri 'none'; form-action 'none';" always;
+    }
+
+    location = /nostr-provider.js {
+        auth_request /__archipelago_signer_owner;
+        try_files $uri =404;
+        add_header Cache-Control "private, no-store" always;
+        add_header X-Content-Type-Options "nosniff" always;
+    }
+
+"#;
 
 const NGINX_BITCOIN_STATUS_BLOCK: &str = "\n    location /bitcoin-status {\n        proxy_pass http://127.0.0.1:5678/bitcoin-status;\n        proxy_http_version 1.1;\n        proxy_set_header Host $host;\n        proxy_connect_timeout 10s;\n        proxy_read_timeout 10s;\n        proxy_send_timeout 5s;\n        error_page 502 503 = @backend_unavailable;\n        error_page 504 = @backend_timeout;\n    }\n";
 
@@ -2087,15 +2114,44 @@ fn heal_source_forwarded_prefix(content: &str) -> Option<String> {
 }
 
 fn heal_missing_nostr_signer(content: &str) -> Option<String> {
-    if content.contains("location = /nostr-signer") {
-        return None;
-    }
-    // The anchor occurs once in each complete HTTP/HTTPS dashboard server and
-    // does not occur in the separate app-proxy snippet.
     let anchor = "    location /aiui/ {";
-    content
-        .contains(anchor)
-        .then(|| content.replace(anchor, &format!("{}{}", NGINX_NOSTR_SIGNER_BLOCK, anchor)))
+    let legacy = "    location = /nostr-signer {";
+    let check = "        auth_request /__archipelago_signer_owner;";
+    let mut output = String::new();
+    for part in content.split_inclusive(anchor) {
+        if let Some(prefix) = part.strip_suffix(anchor) {
+            let (before, server) = prefix.rsplit_once("server {").unwrap_or(("", prefix));
+            output.push_str(before);
+            if prefix.contains("server {") {
+                output.push_str("server {");
+            }
+            if let Some((leading, signer)) = server.split_once(legacy) {
+                output.push_str(leading);
+                let (owner, broker) = NGINX_NOSTR_SIGNER_BLOCK.split_once(legacy)?;
+                if !server.contains("location = /__archipelago_signer_owner {") {
+                    output.push_str(owner);
+                }
+                output.push_str(legacy);
+                if !signer.split('}').next()?.contains(check) {
+                    output.push('\n');
+                    output.push_str(check);
+                }
+                output.push_str(signer);
+                if !server.contains("location = /nostr-provider.js {") {
+                    let (_, provider) = broker.split_once("    location = /nostr-provider.js {")?;
+                    output.push_str("    location = /nostr-provider.js {");
+                    output.push_str(provider);
+                }
+            } else {
+                output.push_str(server);
+                output.push_str(NGINX_NOSTR_SIGNER_BLOCK);
+            }
+            output.push_str(anchor);
+        } else {
+            output.push_str(part);
+        }
+    }
+    (output != content).then_some(output)
 }
 
 /// Keep both authenticated catalog endpoints on the backend in every vhost.
@@ -2549,6 +2605,32 @@ mod tests {
         assert!(healed.contains("frame-ancestors 'self' http://$host:* https://$host:*"));
         assert!(heal_missing_nostr_signer(&healed).is_none());
         assert!(heal_missing_nostr_signer("location /app/gitea/ {}\n").is_none());
+    }
+
+    #[test]
+    fn node_signer_mixed_legacy_and_missing_routes_heal_once() {
+        let main = "server {\n    location = /nostr-signer {\n        try_files /index.html =404;\n    }\n    location /aiui/ {}\n}\nserver {\n    location /aiui/ {}\n}";
+        let result = heal_missing_nostr_signer(main).unwrap();
+        assert_eq!(
+            result
+                .matches("location = /__archipelago_signer_owner {")
+                .count(),
+            2
+        );
+        assert_eq!(
+            result
+                .matches("auth_request /__archipelago_signer_owner;")
+                .count(),
+            4
+        );
+        assert_eq!(result.matches("location = /nostr-provider.js {").count(), 2);
+        assert!(heal_missing_nostr_signer(&result).is_none());
+        let shipped = include_str!("../../../image-recipe/configs/nginx-archipelago.conf");
+        assert!(heal_missing_nostr_signer(shipped).is_none());
+        assert_eq!(
+            shipped.matches(NGINX_NOSTR_SIGNER_BLOCK.trim_end()).count(),
+            2
+        );
     }
 
     /// The exact ExecStart framework-pt shipped with must parse, and the

@@ -130,10 +130,14 @@ app:
 
   health_check:
     type: http
+    # Set the image’s native HTTP command explicitly so Podman applies the timeout.
+    container_command: >-
+      node -e 'fetch("http://127.0.0.1:8095/api/health").then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))'
     endpoint: http://localhost:8095
     path: /api/health
     interval: 30s
-    timeout: 5s
+    # Rootless exec on a loaded node can outlast the HTTP request.
+    timeout: 150s
     retries: 3
 
   interfaces:

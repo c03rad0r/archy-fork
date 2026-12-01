@@ -57,6 +57,35 @@ class RuntimeTransaction(unittest.TestCase):
     def prepare(self):
         return self.ns['runtime_prepare'](self.tx, self.state)
 
+    def test_signed_signer_routes_preserve_custom_site_and_restore_private_mode(self):
+        template = (SCRIPTS.parent / 'image-recipe/configs/nginx-archipelago.conf').read_bytes()
+        managed = self.payload / 'image-recipe/configs/nginx-archipelago.conf'
+        managed.write_bytes(template)
+        import re
+        legacy = re.sub(rb'(?ms)^    location = /(?:__archipelago_signer_owner|nostr-provider\.js) \{\n.*?^    \}\n\n', b'', template)
+        legacy = legacy.replace(b'        auth_request /__archipelago_signer_owner;\n', b'')
+        customization = b'    location = /operator-local { return 204; }\n'
+        legacy = legacy.replace(b'    server_name _;\n', b'    server_name _;\n'+customization)
+        site = self.dest / 'routing'
+        site.write_bytes(legacy)
+        site.chmod(0o600)
+        state = self.prepare()
+        self.assertEqual(site.read_bytes(), legacy)
+        updated = managed.read_bytes()
+        self.assertEqual(updated.count(customization), legacy.count(customization))
+        self.assertEqual(updated.count(b'auth_request /__archipelago_signer_owner;'), 4)
+        self.assertEqual(self.ns['runtime_signer_routing'](updated, template), updated)
+        self.ns['runtime_replace'](self.tx, state, 'new')
+        self.assertEqual(site.read_bytes(), updated)
+        self.assertEqual(site.stat().st_mode & 0o777, 0o600)
+        self.ns['runtime_replace'](self.tx, state, 'old')
+        self.assertEqual(site.read_bytes(), legacy)
+        self.assertEqual(site.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.commands.count(('/usr/bin/systemctl', 'reload', 'nginx')), 2)
+        custom = legacy.replace(b'location = /nostr-signer {', b'location = /nostr-signer {\n        allow 127.0.0.1;')
+        with self.assertRaisesRegex(ValueError, 'requires review'):
+            self.ns['runtime_signer_routing'](custom, template)
+
     def test_existing_trust_files_restore_exact_preimage(self):
         (self.dest/'scripts/cosign-native.sh').write_bytes(b'old executable'); (self.dest/'scripts/cosign-native.sh').chmod(0o755)
         (self.dest/'scripts/cosign.pub').write_bytes(b'old public key')

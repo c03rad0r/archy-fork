@@ -15,6 +15,12 @@
       {{ statusMessage }}
     </div>
 
+    <div v-if="applicationMessage" class="glass-card p-4 mb-6" data-testid="application-transaction" role="status">
+      <p>{{ applicationMessage }}</p>
+      <button v-if="applicationCommitted" class="glass-button mt-3 px-4 py-2 rounded-lg" @click="reloadNow">Reload updated dashboard</button>
+      <button v-if="applicationPending && !watchingApplication" class="glass-button mt-3 px-4 py-2 rounded-lg" @click="applicationUpdate.recheck">Check application status again</button>
+    </div>
+
     <!-- Current Version -->
     <div class="glass-card p-6 mb-6">
       <h2 class="text-lg font-semibold text-white mb-4">Current application</h2>
@@ -105,14 +111,14 @@
         </button>
         <!-- Manifest path: download then apply -->
         <button
-          v-if="updateMethod !== 'git' && !downloading && !applying && !downloaded"
+          v-if="updateMethod !== 'git' && !downloading && !applying && !downloaded && !applicationPending"
           @click="downloadUpdate"
           class="glass-button w-full rounded-lg px-6 py-2 text-sm font-medium sm:w-auto"
         >
           {{ t('systemUpdate.downloadUpdate') }}
         </button>
         <button
-          v-if="updateMethod !== 'git' && downloaded && !applying"
+          v-if="updateMethod !== 'git' && downloaded && !downloading && !applying && !applicationPending"
           @click="requestApply"
           class="glass-button w-full rounded-lg px-6 py-2 text-sm font-medium bg-orange-500/20 border-orange-400/30 sm:w-auto"
         >
@@ -135,29 +141,11 @@
       <p class="text-sm text-white/60">OS installation and running-kernel status are shown separately below.</p>
     </div>
 
-    <OsUpdateStatus :status="osUpdate" :host="hostOs" show-host-info :checking="checkingHostOs" :error="hostOsError" @refresh="loadHostOs" />
-
-    <!-- D09 lifecycle is deliberately separate from generic OTA success. -->
-    <div class="glass-card p-6 mb-6" data-testid="terminal-workspace-lifecycle">
-      <h2 class="text-lg font-semibold text-white mb-2">Terminal workspace activation</h2>
-      <p class="text-sm text-white/70 mb-3">This checks whether an update’s terminal workspace configuration was activated by the running service. It is separate from opening a Terminal session and from installing Debian packages or rebooting.</p>
-      <div class="flex items-center gap-2">
-        <div class="w-2 h-2 rounded-full" :class="terminalWorkspaceColor"></div>
-        <p class="text-sm font-medium text-white">{{ terminalWorkspaceLabel }}</p>
-      </div>
-      <p class="text-xs text-white/60 mt-2">{{ terminalWorkspaceReason }}</p>
-    </div>
-
-    <div v-if="runtimePrerequisites?.required" class="glass-card p-6 mb-6" data-testid="runtime-prerequisites">
-      <h2 class="text-lg font-semibold text-white mb-2">Required system packages</h2>
-      <p class="text-sm text-white/70">{{ runtimePrerequisiteLabel }}</p>
-      <p v-if="runtimePrerequisites.required" class="text-xs text-white/60 mt-2">Application rollback does not undo Debian package changes.</p>
-    </div>
-
     <!-- Download Progress -->
     <div v-if="downloading" class="glass-card p-6 mb-6">
       <h2 class="text-lg font-semibold text-white mb-4">{{ t('systemUpdate.downloading') }}</h2>
-      <div class="w-full h-3 bg-white/10 rounded-full overflow-hidden mb-2">
+      <div role="progressbar" :aria-label="t('systemUpdate.downloading')" aria-valuemin="0" aria-valuemax="100"
+           :aria-valuenow="downloadPercent" class="w-full h-3 bg-white/10 rounded-full overflow-hidden mb-2">
         <div
           class="h-full rounded-full transition-all duration-500"
           :class="downloadStalled ? 'bg-amber-400' : 'bg-orange-400'"
@@ -184,6 +172,25 @@
           {{ cancelingDownload ? t('systemUpdate.cancelingDownload') : t('systemUpdate.cancelDownload') }}
         </button>
       </div>
+    </div>
+
+    <OsUpdateStatus :status="osUpdate" :host="hostOs" show-host-info :checking="checkingHostOs" :error="hostOsError" @refresh="loadHostOs" />
+
+    <!-- D09 lifecycle is deliberately separate from generic OTA success. -->
+    <div class="glass-card p-6 mb-6" data-testid="terminal-workspace-lifecycle">
+      <h2 class="text-lg font-semibold text-white mb-2">Terminal workspace activation</h2>
+      <p class="text-sm text-white/70 mb-3">This checks whether an update’s terminal workspace configuration was activated by the running service. It is separate from opening a Terminal session and from installing Debian packages or rebooting.</p>
+      <div class="flex items-center gap-2">
+        <div class="w-2 h-2 rounded-full" :class="terminalWorkspaceColor"></div>
+        <p class="text-sm font-medium text-white">{{ terminalWorkspaceLabel }}</p>
+      </div>
+      <p class="text-xs text-white/60 mt-2">{{ terminalWorkspaceReason }}</p>
+    </div>
+
+    <div v-if="runtimePrerequisites?.required" class="glass-card p-6 mb-6" data-testid="runtime-prerequisites">
+      <h2 class="text-lg font-semibold text-white mb-2">Required system packages</h2>
+      <p class="text-sm text-white/70">{{ runtimePrerequisiteLabel }}</p>
+      <p v-if="runtimePrerequisites.required" class="text-xs text-white/60 mt-2">Application rollback does not undo Debian package changes.</p>
     </div>
 
     <!-- Applying -->
@@ -525,17 +532,19 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, reactive } from 'vue'
+import { ref, computed, onMounted, reactive, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { rpcClient } from '@/api/rpc-client'
 import { wsClient } from '@/api/websocket'
 import BitcoinFaceAscii from '@/views/discover/BitcoinFaceAscii.vue'
 import BackButton from '@/components/BackButton.vue'
 import OsUpdateStatus from '@/components/OsUpdateStatus.vue'
+import { useApplicationUpdate } from '@/utils/applicationUpdate'
 import type { HostOsInfo } from '@/utils/osUpdateStatus'
 import ToggleSwitch from '@/components/ToggleSwitch.vue'
 
 interface UpdateDetail {
+  release_identity?: string
   requires_os_update?: boolean
   version: string
   release_date: string
@@ -583,7 +592,8 @@ const scheduleOptions = computed<{ value: ScheduleValue; label: string; descript
 const schedule = ref<ScheduleValue>('daily_check')
 const loading = ref(false)
 const downloading = ref(false)
-const downloaded = ref(false)
+const stagedIdentity = ref<string | null>(null)
+const downloaded = computed(() => !!stagedIdentity.value && stagedIdentity.value === updateInfo.value?.release_identity)
 const applying = ref(false)
 const cancelingDownload = ref(false)
 const downloadStalled = ref(false)
@@ -633,9 +643,12 @@ const terminalWorkspace = ref<TerminalWorkspaceStatus>({
   observed_at: null,
 })
 let workspaceRequest = 0
+let viewDisposed = false
+let resumePoll: ReturnType<typeof setTimeout> | undefined
 let workspacePoll: ReturnType<typeof setInterval> | null = null
 const unsubscribeWorkspace = wsClient.onConnectionStateChange((state) => {
   workspaceRequest++
+  stagedIdentity.value = null
   hostOsRequest++
   hostOs.value = null
   checkingHostOs.value = false
@@ -663,6 +676,8 @@ const terminalWorkspaceReason = computed(() => {
   return explanations[terminalWorkspace.value.state] ?? 'Workspace activation status is unavailable. Refresh status before drawing conclusions about the update.'
 })
 const terminalWorkspaceColor = computed(() => terminalWorkspace.value.state === 'NARROW_ACTIVATION_OBSERVED' ? 'bg-green-400' : terminalWorkspace.value.state === 'CONFLICT' || terminalWorkspace.value.state === 'READMISSION_REQUIRED' ? 'bg-red-400' : 'bg-amber-400')
+const applicationUpdate = useApplicationUpdate()
+const { message: applicationMessage, unresolved: applicationPending, watching: watchingApplication, committed: applicationCommitted } = applicationUpdate
 const statusMessage = ref('')
 const statusIsError = ref(false)
 const downloadPercent = ref(0)
@@ -854,7 +869,7 @@ async function setPrimaryMirror(url: string) {
 // Poll the backend for the real bytes_downloaded / total_bytes so the
 // progress bar tracks actual download state (and survives route
 // changes). Returns true if a download is currently in progress.
-async function pollDownloadProgress(): Promise<boolean> {
+async function pollDownloadProgress(): Promise<boolean | null> {
   try {
     const res = await rpcClient.call<{
       download_progress?: {
@@ -873,12 +888,10 @@ async function pollDownloadProgress(): Promise<boolean> {
     downloadStalled.value = false
     return false
   } catch {
-    return false
+    return null
   }
 }
-// Shown next to the progress bar when the fake increment has maxed out
-// at 95% but the real RPC hasn't returned yet — lets the user know the
-// UI hasn't frozen while SHA verification and disk writes finish.
+// Keep showing progress while the download request finishes verification.
 const downloadFinishing = computed(() => downloading.value && downloadPercent.value >= 95)
 
 // Install overlay state — drives the full-screen progress modal shown
@@ -914,7 +927,7 @@ function clearInstallTimers() {
     installReadyTimer = null
   }
 }
-function startInstallOverlay(targetVersion: string) {
+function startInstallOverlay(targetVersion: string, manifest = false) {
   clearInstallTimers()
   installing.value = true
   installStage.value = 'applying'
@@ -925,12 +938,13 @@ function startInstallOverlay(targetVersion: string) {
   installElapsedTimer = setInterval(() => {
     installElapsedSec.value = Math.floor((Date.now() - installStartedAt.value) / 1000)
     // Stop polling after 3 min — surface the manual reload button.
-    if (installElapsedSec.value >= 180 && installStage.value !== 'ready') {
+    if ((!manifest || applicationCommitted.value) && installElapsedSec.value >= 180 && installStage.value !== 'ready') {
       installStage.value = 'stalled'
     }
   }, 1000)
+  if (manifest) return
   // Start polling /health after a short delay — the backend restarts 2s
-  // after replying to update.apply, so an immediate poll would see the
+  // after replying to update.git-apply, so an immediate poll would see the
   // old backend and conclude nothing happened.
   installReadyTimer = setTimeout(() => {
     installStage.value = 'restarting'
@@ -952,7 +966,7 @@ async function pollHealth() {
       // Backend is up but still reporting the old version — frontend
       // and backend are mid-swap. Signal to the user.
       installStage.value = 'reconnecting'
-      void confirmBackendUpdateSettled()
+      if (!applicationCommitted.value) void confirmBackendUpdateSettled()
     }
   } catch {
     // Fetch fails while the server is mid-restart. Stay in 'restarting'.
@@ -973,10 +987,30 @@ async function confirmBackendUpdateSettled() {
     // Keep waiting on /health.
   }
 }
+watch([applicationUpdate.observedTransaction, watchingApplication, applicationCommitted], ([tx, watching, committed]) => {
+  if (!tx) return
+  if (!watching && !committed) {
+    clearInstallTimers()
+    installing.value = false
+    return
+  }
+  if (!installing.value) startInstallOverlay(tx.version, true)
+  if (committed) {
+    installStage.value = 'reconnecting'
+    installStartedAt.value = Date.now()
+    installPollTimer = setInterval(pollHealth, 1500)
+  } else {
+    installStage.value = tx.phase === 'verifying' ? 'reconnecting' : 'applying'
+  }
+})
+
 function reloadNow() { window.location.reload() }
 // Cleanup if the component is torn down mid-install (unlikely but safe).
 import { onBeforeUnmount } from 'vue'
 onBeforeUnmount(() => {
+  viewDisposed = true
+  clearTimeout(resumePoll)
+  applicationUpdate.dispose()
   clearInstallTimers()
   unsubscribeWorkspace()
   if (workspacePoll) clearInterval(workspacePoll)
@@ -996,7 +1030,8 @@ const lastCheckDisplay = computed(() => {
 const statusLabel = computed(() => {
   if (applying.value) return t('systemUpdate.applying')
   if (downloading.value) return t('systemUpdate.downloading')
-  if (updateInProgress.value) return t('systemUpdate.applying')
+  if (applicationPending.value) return 'Awaiting application update confirmation'
+  if (downloaded.value) return 'Application files staged'
   if (updateInfo.value) return t('systemUpdate.updateAvailable')
   if (rollbackAvailable.value) return 'Application recovery available'
   return 'No newer application release offered'
@@ -1030,6 +1065,7 @@ async function loadStatus() {
       current_version: string
       last_check: string | null
       update_available: boolean
+      staged_release_identity?: string | null
       update_in_progress: boolean
       rollback_available: boolean
       manifest_mirror: string | null
@@ -1043,17 +1079,15 @@ async function loadStatus() {
     rollbackAvailable.value = res.rollback_available
     manifestMirror.value = res.manifest_mirror ?? null
     if (request === workspaceRequest) {
+      stagedIdentity.value = res.staged_release_identity ?? null
       runtimePrerequisites.value = res.runtime_prerequisites ?? null
       terminalWorkspace.value = checkedWorkspaceStatus(res.terminal_workspace)
       osUpdate.value = res.os_update ?? null
     }
 
-    // Mirror the backend in both directions. The old one-way assignment could
-    // set this after a completed download but never clear it after cancellation,
-    // leaving the Install button visible until the component remounted.
-    downloaded.value = res.update_in_progress
   } catch (e) {
     if (request !== workspaceRequest) return
+    stagedIdentity.value = null
     osUpdate.value = null
     runtimePrerequisites.value = { required: true, phase: 'unknown' }
     terminalWorkspace.value = {
@@ -1117,7 +1151,7 @@ async function downloadUpdate() {
       components_downloaded: number
     }>({ method: 'update.download', timeout: 3_900_000 })
     downloadPercent.value = 100
-    downloaded.value = true
+    await loadStatus()
     const sizeMB = (res.downloaded_bytes / 1_048_576).toFixed(1)
     showStatus(t('systemUpdate.downloadSuccess', { count: res.components_downloaded, size: sizeMB }))
   } catch (e) {
@@ -1125,7 +1159,7 @@ async function downloadUpdate() {
     if (/no update.*available/i.test(msg)) {
       updateInfo.value = null
       updateMethod.value = null
-      downloaded.value = false
+      stagedIdentity.value = null
       updateInProgress.value = false
       await loadStatus()
       showStatus('No newer application release offered. Check OS status separately.')
@@ -1135,11 +1169,8 @@ async function downloadUpdate() {
       await loadStatus()
       showStatus(t('systemUpdate.downloadInProgress'))
     } else {
-      // A failed download is NOT a staged update — return the UI to the
-      // Download button so the user can retry, instead of stranding them on
-      // Install. Re-sync from the backend (its self-heal clears a stale
-      // update_in_progress once the partial staging is cleaned up).
-      downloaded.value = false
+      // Refresh readiness after the worker releases its staging generation.
+      stagedIdentity.value = null
       updateInProgress.value = false
       await loadStatus()
       showStatus(`${t('systemUpdate.downloadFailed')} ${msg}`, true)
@@ -1152,6 +1183,7 @@ async function downloadUpdate() {
 }
 
 function requestApply() {
+  if (applicationPending.value) return
   confirmAction.value = 'apply'
 }
 
@@ -1190,10 +1222,7 @@ async function cancelDownload() {
   try {
     await rpcClient.call({ method: 'update.cancel-download' })
     downloading.value = false
-    downloaded.value = false
-    // `update_in_progress` is the backend's staged/installable flag. Leaving
-    // this true made the card render Install until the next page refresh even
-    // though cancellation had already removed the partial staging files.
+    stagedIdentity.value = null
     updateInProgress.value = false
     downloadPercent.value = 0
     downloadStalled.value = false
@@ -1207,51 +1236,8 @@ async function cancelDownload() {
 }
 
 async function applyUpdate() {
-  applying.value = true
   statusMessage.value = ''
-  const target = updateInfo.value?.version || null
-  try {
-    await rpcClient.call({ method: 'update.apply', timeout: 300_000 })
-    // Admission is not package completion or kernel activation. Wait for the
-    // application to return, then refresh the separately authenticated OS status.
-    applying.value = false
-    if (target) {
-      startInstallOverlay(target)
-    } else {
-      // No target version known (legacy path) — fall back to the old
-      // flash-and-reload behaviour.
-      showStatus('Update accepted. Check OS status for installation and reboot requirements.')
-      setTimeout(() => window.location.reload(), 3000)
-    }
-  } catch (e) {
-    // "Another update operation is already running" is NOT a failure — an
-    // apply (or the auto-updater) is already doing the work. Presenting it
-    // as an error made a successfully-updating node look broken (OptiPlex,
-    // v1.7.118 rollout). Join the in-flight apply instead: same overlay,
-    // same wait-for-new-version polling.
-    if (/already running/i.test(errorMessage(e))) {
-      applying.value = false
-      if (target) {
-        startInstallOverlay(target)
-      } else {
-        showStatus(t('systemUpdate.applyInProgress'))
-      }
-      return
-    }
-    // Surface the backend's actual, actionable message when it gave one
-    // ("Update download was incomplete — download again", etc.) instead of a
-    // generic dead end. OS uncertainty requires reconciliation, not blind retry.
-    const detail = errorMessage(e)
-    const actionable = /^(Update|OS)\b/.test(detail)
-    showStatus(actionable ? detail : t('systemUpdate.applyFailed'), true)
-    // A staging inconsistency means the download is the thing to redo — drop
-    // the downloaded flag so the button offers Download again, not Apply.
-    if (/incomplete|not staged|re-download|inconsistent/i.test(detail)) {
-      downloaded.value = false
-    }
-    if (import.meta.env.DEV) console.warn('Apply failed', e)
-    applying.value = false
-  }
+  await applicationUpdate.submit(updateInfo.value?.version || '', updateInfo.value?.release_identity)
 }
 
 async function applyUpdateGitWithOverlay() {
@@ -1304,6 +1290,7 @@ async function setSchedule(value: ScheduleValue) {
 }
 
 onMounted(async () => {
+  applicationUpdate.resume()
   workspacePoll = setInterval(() => { void loadStatus() }, 10000)
   await Promise.all([loadStatus(), loadHostOs(), loadSchedule(), loadMirrors(), loadSource(), checkForUpdates()])
   // If a download was already running when the user navigated here
@@ -1311,16 +1298,19 @@ onMounted(async () => {
   // polling until the backend reports done. No RPC call to start the
   // download — the backend's already running it.
   const active = await pollDownloadProgress()
-  if (active) {
+  if (active && !viewDisposed) {
     downloading.value = true
-    const resumeInterval = setInterval(async () => {
+    async function followDownload() {
       const stillActive = await pollDownloadProgress()
-      if (!stillActive) {
-        clearInterval(resumeInterval)
+      if (viewDisposed) return
+      if (stillActive === false) {
         downloading.value = false
-        downloaded.value = true
+        await loadStatus()
+      } else {
+        resumePoll = setTimeout(followDownload, 1000)
       }
-    }, 1000)
+    }
+    resumePoll = setTimeout(followDownload, 1000)
   }
 })
 </script>

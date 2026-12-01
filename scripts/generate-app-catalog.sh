@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Generate releases/app-catalog.json — the REMOTE per-app version catalog that
+# Generate releases/runtime-migration-v1/app-catalog.json — the REMOTE per-app version catalog that
 # decouples app updates from the binary OTA (see
 # core/.../container/app_catalog.rs and docs/dht-distribution-design.md).
 #
@@ -15,7 +15,7 @@
 # Usage:
 #   scripts/generate-app-catalog.sh [output-path]
 #   EMBED_MANIFESTS=0 scripts/generate-app-catalog.sh   # version/image only (legacy)
-#   # then publish: push releases/app-catalog.json to the OVH gitea (raw URL).
+#   # then publish: push releases/runtime-migration-v1/app-catalog.json to the OVH gitea (raw URL).
 #
 # EMBED_MANIFESTS (default ON, 2026-06-23): embed each app's full
 # apps/<id>/manifest.yml into its catalog entry's `manifest` field, so nodes
@@ -27,7 +27,13 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-OUT="${1:-$ROOT/releases/app-catalog.json}"
+OUT="${1:-$ROOT/releases/runtime-migration-v1/app-catalog.json}"
+
+# Existing nodes fetch the original URL for as long as they run the old updater.
+if [[ "$(realpath -m "$OUT")" == "$ROOT/releases/app-catalog.json" ]]; then
+    echo "The legacy x86 catalog is reserved for pre-migration nodes" >&2
+    exit 1
+fi
 
 # Export every *_IMAGE var (and ARCHY_REGISTRY) so python can read them.
 set -a
@@ -36,7 +42,7 @@ source "$ROOT/scripts/image-versions.sh"
 set +a
 
 UPDATED="$(date -u +%Y-%m-%d)" OUT="$OUT" APPS_DIR="$ROOT/apps" \
-BASE_CATALOG="${BASE_CATALOG:-$ROOT/releases/app-catalog.json}" \
+BASE_CATALOG="${BASE_CATALOG:-$ROOT/releases/runtime-migration-v1/app-catalog.json}" \
 PUBLIC_CATALOG="$ROOT/app-catalog/catalog.json" POLICY_DIR="$ROOT/scripts" \
 EMBED_MANIFESTS="${EMBED_MANIFESTS:-1}" python3 - <<'PY'
 import glob
@@ -191,9 +197,34 @@ if os.environ.get("EMBED_MANIFESTS") and apps_dir:
         entry = apps.setdefault(str(app_id), {})
         entry.setdefault("version", str(app.get("version", "")) or "0")
         rendered = _retarget_registry(data)
-        if data["app"].get("backup_before_runtime_change"):
-            baseline = baseline_entries.get(app_id, {}).get("manifest")
-            if app_id not in baseline_entries and not entry.get("image") and not entry.get("images"):
+        if app_id == "uptime-kuma":
+            # Only daemons implementing stopped-data migration backups fetch
+            # this channel. Keep the v2 release and its image consistent.
+            if rendered["app"].get("backup_before_runtime_change") is not True:
+                raise SystemExit("uptime-kuma: a stopped-data backup is required")
+            entry["manifest"] = rendered
+            entry["version"] = str(rendered["app"]["version"])
+        elif data["app"].get("backup_before_runtime_change"):
+            requires = ["runtime-migration-backup-v1"]
+            if app_id == "nginx-proxy-manager":
+                requires.append("npm-legacy-host-gateway-v1")
+            prior = baseline_entries.get(app_id, {})
+            baseline = prior.get("manifest")
+            variants = prior.get("manifest_variants")
+            # Recognize the exact capability-only shape emitted by a previous
+            # generation. Never drop a legacy image or weaken an existing gate.
+            gated_only = (
+                set(prior) == {"version", "manifest_variants"}
+                and isinstance(variants, list) and len(variants) == 1
+                and isinstance(variants[0], dict)
+                and set(variants[0]) == {"requires", "manifest"}
+                and variants[0]["requires"] == requires
+                and isinstance(variants[0]["manifest"], dict)
+                and isinstance(variants[0]["manifest"].get("app"), dict)
+                and variants[0]["manifest"]["app"].get("id") == app_id
+                and variants[0]["manifest"]["app"].get("backup_before_runtime_change") is True
+            )
+            if (app_id not in baseline_entries or gated_only) and not entry.get("image") and not entry.get("images"):
                 # A newly introduced app has no legacy manifest to preserve.
                 # Publish only the capability-gated variant: older readers
                 # receive neither an unguarded manifest nor a fallback image.
@@ -202,9 +233,6 @@ if os.environ.get("EMBED_MANIFESTS") and apps_dir:
                 raise SystemExit(f"{app_id}: a pre-migration BASE_CATALOG manifest is required for old-node compatibility")
             else:
                 entry["manifest"] = baseline
-            requires = ["runtime-migration-backup-v1"]
-            if app_id == "nginx-proxy-manager":
-                requires.append("npm-legacy-host-gateway-v1")
             entry["manifest_variants"] = [{
                 "requires": requires, "manifest": rendered,
             }]

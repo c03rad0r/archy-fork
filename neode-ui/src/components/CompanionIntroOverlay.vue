@@ -97,7 +97,7 @@
                 </div>
               </div>
 
-              <div class="flex justify-center mb-4">
+              <div v-if="!pairError" class="flex justify-center mb-4">
                 <!-- Bigger than the download QR: this one is scanned by the
                      companion app camera, and physical size drives decode. -->
                 <div class="w-[192px] rounded-2xl border border-white/10 bg-white/[0.03] p-1 overflow-hidden">
@@ -111,6 +111,11 @@
                     <svg v-if="pairLoading" class="w-6 h-6 animate-spin text-white/40" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" /><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" /></svg>
                   </div>
                 </div>
+              </div>
+
+              <div v-if="pairError" class="mb-4">
+                <p role="alert" class="text-sm text-white/80">{{ pairError }}</p>
+                <button type="button" class="glass-button mt-2 px-3 py-2" @click="showPairScreen">Authorize pairing</button>
               </div>
 
               <!-- Same-device path: a QR on the phone's own screen can't be
@@ -139,7 +144,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { onBeforeUnmount, ref, watch } from 'vue'
 import * as QRCode from 'qrcode'
 import { IS_DEMO, DEMO_PASSWORD } from '@/composables/useDemoIntro'
 import { companionIntroRequested } from '@/composables/useCompanionIntro'
@@ -148,6 +153,7 @@ import {
   loadCompanionRelease,
 } from '@/composables/useCompanionRelease'
 import { isCompanionApp } from '@/utils/openExternal'
+import { useAuthStore } from '@/stores/auth'
 import { useServerStore } from '@/stores/server'
 import { rpcClient } from '@/api/rpc-client'
 
@@ -175,8 +181,7 @@ const DEMO_SERVER_URL = 'https://demo.archipelago-foundation.org'
 // Fallback display name when the node still has the factory server name.
 const DEFAULT_PAIR_NAME = 'My Archipelago'
 
-// Device-token entry name; re-minting replaces the previous token so
-// re-showing this screen never piles up credentials server-side.
+// The backend gives each authorized Companion pairing a distinct device entry.
 const DEVICE_TOKEN_NAME = 'companion'
 
 const visible = ref(false)
@@ -186,9 +191,14 @@ const qrDataUrl = ref('')
 const pairQrDataUrl = ref('')
 const pairingUrl = ref('')
 const pairLoading = ref(false)
+const pairError = ref('')
+let pairRequest: AbortController | undefined
 const companionDownloadUrl = import.meta.env.VITE_COMPANION_APK_URL || DEFAULT_DOWNLOAD_URL
 
 const serverStore = useServerStore()
+const auth = useAuthStore()
+watch(() => auth.sessionClosed, closed => { if (closed) dismiss() }, { flush: 'sync' })
+onBeforeUnmount(clearPairing)
 
 // Running inside the companion app's own WebView (it injects the JS bridge —
 // detected with the canonical helper, not a raw window check, so the gate
@@ -205,7 +215,7 @@ watch(companionIntroRequested, (requested) => {
   if (!requested) return
   companionIntroRequested.value = false
   if (IN_COMPANION_APP) return
-  step.value = 'download'
+  showDownloadScreen()
   visible.value = true
 })
 
@@ -283,11 +293,9 @@ async function resolveServerUrl(): Promise<string> {
  *   fhost  host the phone dials for the mesh (same host `url` resolved to)
  *   fudp / ftcp   mesh transport ports on fhost
  *
- * Token and mesh params are best-effort: without them the QR still pairs the
- * old way (manual password, LAN only), so a mid-onboarding backend hiccup
- * never produces a dead QR.
+ * Real nodes require a freshly authorized device token. Mesh discovery is optional.
  */
-async function buildPairingUrl(): Promise<string> {
+async function buildPairingUrl(signal: AbortSignal): Promise<string> {
   const serverUrl = await resolveServerUrl()
   const params = new URLSearchParams({ v: '1', url: serverUrl })
 
@@ -301,15 +309,14 @@ async function buildPairingUrl(): Promise<string> {
     return `${PAIR_SCHEME}?${params.toString()}`
   }
 
-  try {
-    const res = await rpcClient.call<{ token?: string }>({
-      method: 'auth.createDeviceToken',
-      params: { name: DEVICE_TOKEN_NAME },
-    })
-    if (res?.token) params.set('tok', res.token)
-  } catch {
-    // Older backend or transient failure — app falls back to password entry.
-  }
+  signal.throwIfAborted()
+  const res = await rpcClient.call<{ token?: string }>({
+    method: 'auth.createDeviceToken',
+    params: { name: DEVICE_TOKEN_NAME },
+    signal,
+  })
+  if (typeof res?.token !== 'string' || !res.token.trim()) throw new Error('Device authorization failed')
+  params.set('tok', res.token)
 
   try {
     const info = await rpcClient.call<{
@@ -318,7 +325,7 @@ async function buildPairingUrl(): Promise<string> {
       udp_port?: number
       tcp_port?: number
       anchors?: { npub: string; addr: string; transport: string }[]
-    }>({ method: 'fips.pair-info' })
+    }>({ method: 'fips.pair-info', signal })
     if (info?.npub) {
       params.set('fnpub', info.npub)
       if (info.ula) params.set('fip', info.ula)
@@ -367,15 +374,19 @@ async function showPairScreen() {
   slideName.value = 'slide-forward'
   step.value = 'pair'
   if (pairQrDataUrl.value || pairLoading.value) return
+  const request = new AbortController()
+  pairRequest = request
+  pairError.value = ''
   pairLoading.value = true
   try {
-    pairingUrl.value = await buildPairingUrl()
+    const url = await buildPairingUrl(request.signal)
+    if (request.signal.aborted) return
     // Large source + a real quiet zone; this QR is scanned by the companion
     // app's camera, so give it every advantage (see download QR note above).
     // EC level L: the payload is long (token + npub + anchors) and screen
     // scans don't suffer the damage EC-M protects against — L drops the
     // module count a full version tier, which is what makes it scannable.
-    pairQrDataUrl.value = await QRCode.toDataURL(pairingUrl.value, {
+    const qr = await QRCode.toDataURL(url, {
       width: 768,
       margin: 3,
       errorCorrectionLevel: 'L',
@@ -384,17 +395,36 @@ async function showPairScreen() {
         light: '#ffffff',
       },
     })
+    if (request.signal.aborted) return
+    pairingUrl.value = url
+    pairQrDataUrl.value = qr
+  } catch {
+    if (!request.signal.aborted) pairError.value = 'Pairing did not complete. Authorize again to create a pairing code.'
   } finally {
-    pairLoading.value = false
+    if (pairRequest === request) {
+      pairRequest = undefined
+      pairLoading.value = false
+    }
   }
 }
 
+function clearPairing() {
+  pairRequest?.abort()
+  pairRequest = undefined
+  pairingUrl.value = ''
+  pairQrDataUrl.value = ''
+  pairError.value = ''
+  pairLoading.value = false
+}
+
 function showDownloadScreen() {
+  clearPairing()
   slideName.value = 'slide-back'
   step.value = 'download'
 }
 
 function dismiss() {
+  clearPairing()
   visible.value = false
   step.value = 'download'
 }

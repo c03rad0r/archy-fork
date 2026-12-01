@@ -28,6 +28,14 @@ impl RpcHandler {
         &self,
         params: Option<serde_json::Value>,
     ) -> Result<serde_json::Value> {
+        self.create_tor_service(params, false).await
+    }
+
+    async fn create_tor_service(
+        &self,
+        params: Option<serde_json::Value>,
+        installer_owned: bool,
+    ) -> Result<serde_json::Value> {
         let params = params.ok_or_else(|| anyhow::anyhow!("Missing params"))?;
         let name = params
             .get("name")
@@ -56,7 +64,18 @@ impl RpcHandler {
         };
 
         let config_dir = self.config.data_dir.join("tor-config");
-        let mut config = load_services_config(&config_dir).await;
+        let _edit = SERVICE_EDIT.lock().await;
+        let mut config = load_services_config(&config_dir).await?;
+        if installer_owned {
+            let (state, _) = self.state_manager.get_snapshot().await;
+            anyhow::ensure!(
+                state
+                    .package_data
+                    .get(name)
+                    .is_some_and(|app| app.state == crate::data_model::PackageState::Running),
+                "App is no longer running; skipped automatic Tor route"
+            );
+        }
         if config.services.iter().any(|s| s.name == name) {
             return Err(anyhow::anyhow!("Service '{}' already exists", name));
         }
@@ -64,6 +83,7 @@ impl RpcHandler {
         let is_proto = is_protocol_service(name);
         config.services.push(TorServiceEntry {
             name: name.to_string(),
+            installer_owned: Some(installer_owned),
             local_port,
             remote_port,
             unauthenticated: is_proto,
@@ -109,7 +129,8 @@ impl RpcHandler {
         }
 
         let config_dir = self.config.data_dir.join("tor-config");
-        let mut config = load_services_config(&config_dir).await;
+        let _edit = SERVICE_EDIT.lock().await;
+        let mut config = load_services_config(&config_dir).await?;
         let before = config.services.len();
         config.services.retain(|s| s.name != name);
         if config.services.len() == before {
@@ -274,7 +295,8 @@ impl RpcHandler {
             .ok_or_else(|| anyhow::anyhow!("Missing enabled (bool)"))?;
 
         let config_dir = self.config.data_dir.join("tor-config");
-        let mut config = load_services_config(&config_dir).await;
+        let _edit = SERVICE_EDIT.lock().await;
+        let mut config = load_services_config(&config_dir).await?;
 
         let found = config.services.iter_mut().find(|s| s.name == app_id);
         match found {
@@ -286,6 +308,7 @@ impl RpcHandler {
                         "changed": false,
                     }));
                 }
+                entry.installer_owned = Some(false);
                 entry.enabled = enabled;
             }
             None => {
@@ -305,6 +328,7 @@ impl RpcHandler {
                 let is_proto = is_protocol_service(app_id);
                 config.services.push(TorServiceEntry {
                     name: app_id.to_string(),
+                    installer_owned: Some(false),
                     local_port: port,
                     remote_port: None,
                     unauthenticated: is_proto,
@@ -390,13 +414,19 @@ impl RpcHandler {
         // The scanner may still be deriving the launch address on slower
         // nodes; retry for up to ~5 minutes before giving up quietly.
         for _ in 0..10u32 {
-            let config = load_services_config(&config_dir).await;
+            let config = match load_services_config(&config_dir).await {
+                Ok(config) => config,
+                Err(error) => {
+                    warn!(app = app_id, %error, "Skipping automatic Tor route");
+                    return;
+                }
+            };
             if config.services.iter().any(|s| s.name == app_id) {
                 return;
             }
             if let Some(port) = self.resolve_app_local_port(app_id).await {
                 let params = serde_json::json!({ "name": app_id, "local_port": port });
-                match self.handle_tor_create_service(Some(params)).await {
+                match self.create_tor_service(Some(params), true).await {
                     Ok(v) => info!(
                         app = app_id,
                         port,
@@ -420,7 +450,8 @@ impl RpcHandler {
         info!("Manual Tor restart requested");
 
         let config_dir = self.config.data_dir.join("tor-config");
-        let config = load_services_config(&config_dir).await;
+        let _edit = SERVICE_EDIT.lock().await;
+        let config = load_services_config(&config_dir).await?;
         regenerate_torrc(&config).await?;
 
         restart_tor().await?;

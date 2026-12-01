@@ -55,9 +55,9 @@
         <AppSearchField
           v-model="searchQuery"
           :placeholder="t('marketplace.searchPlaceholder')"
-          :label="t('marketplace.searchApps')"
-        />
-        <RefreshIndicator :state="catalogResource.entry.loadState" label="Refreshing app store catalog" />
+          :label="t('marketplace.searchApps')">
+          <template #status><RefreshIndicator :state="catalogResource.entry.loadState" label="Refreshing app store catalog" /></template>
+        </AppSearchField>
       </div>
 
       <!-- Mobile: categories + search (tabs handled by Dashboard.vue header) -->
@@ -128,9 +128,10 @@
           :app="app"
           :index="index"
           :stagger="showStagger"
-          :installed="isInstalled(app.id)"
-          :installing="installingApps.has(app.id)"
+          :installed="isInstalled(app.id) && !installPending(app.id)"
+          :installing="installPending(app.id)"
           :install-progress="installingApps.get(app.id)"
+          :install-error="installingApps.get(app.id)?.status === 'error' ? installingApps.get(app.id)?.message : installErrors.get(app.id)"
           :installed-state="getInstalledState(app.id)"
           :starting-up="isStartingUp(app.id)"
           :containers-scanned="containersScanned"
@@ -171,7 +172,7 @@ let marketplaceAnimationDone = false
 import { useUIModeStore } from '@/stores/uiMode'
 import { useStickyAppsHeader } from '@/composables/useStickyAppsHeader'
 import { normalizeStoreApps } from './apps/serviceNames'
-import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import { useRouter, useRoute, RouterLink } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
@@ -221,6 +222,8 @@ const categories = computed(() => APP_STORE_CATEGORIES)
 const appStoreSections = computed(() => APP_STORE_SECTIONS)
 
 // Installation state — uses global store so it persists across navigation
+const requestedHere = ref(new Set<string>())
+const installErrors = ref(new Map<string, string>())
 const installingApps = server.installingApps
 const showInstallModal = ref(false)
 const installModalApp = ref<MarketplaceApp | null>(null)
@@ -407,11 +410,16 @@ const filteredApps = computed(() => {
     )
   }
 
-  // Hide installed, installing, and web-only apps (no dockerImage = not installable)
-  apps = apps.filter(app => !isInstalled(app.id) && !installingApps.has(app.id) && app.dockerImage)
+  // A download started on this screen should finish on the same card with a Launch action.
+  apps = apps.filter(app => app.dockerImage && (!isInstalled(app.id) || installPending(app.id) || requestedHere.value.has(app.id)))
 
   return apps
 })
+
+function installPending(appId: string): boolean {
+  const progress = installingApps.get(appId)
+  return progress !== undefined && progress.status !== 'error'
+}
 
 function isInstalled(appId: string): boolean {
   if (appId in installedPackages.value) return true
@@ -487,49 +495,36 @@ function viewAppDetails(app: MarketplaceApp) {
   }
 }
 
-const activeTimers: ReturnType<typeof setTimeout>[] = []
-
-function trackTimeout(fn: () => void, ms: number) {
-  const id = setTimeout(() => {
-    const idx = activeTimers.indexOf(id)
-    if (idx !== -1) activeTimers.splice(idx, 1)
-    fn()
-  }, ms)
-  activeTimers.push(id)
-  return id
-}
-
-onBeforeUnmount(() => {
-  for (const t of activeTimers) clearTimeout(t)
-  activeTimers.length = 0
-})
-
 function queueInstall(app: MarketplaceApp) {
+  requestedHere.value.add(app.id)
+  installErrors.value.delete(app.id)
   server.setInstallProgress(app.id, {
     id: app.id,
     title: app.title ?? app.id,
     status: 'downloading',
-    progress: 2,
+    progress: null,
     message: 'Queued…',
     attempt: 0,
   })
 }
 
 function failInstall(app: MarketplaceApp, err: unknown) {
-  const message = "Failed: " + (err instanceof Error ? err.message : String(err))
+  const message = err instanceof Error ? err.message : String(err)
+  installErrors.value.set(app.id, message)
+  toast.error(message)
   server.setInstallProgress(app.id, {
     id: app.id,
     title: app.title ?? app.id,
     status: 'error',
-    progress: 0,
+    progress: null,
     message,
     attempt: 0,
   })
-  trackTimeout(() => { server.clearInstallProgress(app.id) }, 5000)
+
 }
 
 function handleInstall(app: MarketplaceApp) {
-  if (installingApps.has(app.id) || isInstalled(app.id)) return
+  if (installPending(app.id) || isInstalled(app.id)) return
   const blocked = installBlockedReason(app.id)
   if (blocked) {
     toast.error(blocked)
@@ -556,7 +551,7 @@ function onInstallModalConfirm(version: string, prune?: boolean) {
 }
 
 async function installApp(app: MarketplaceApp, versionOverride?: string, prune?: boolean) {
-  if (installingApps.has(app.id) || isInstalled(app.id)) return
+  if (installPending(app.id) || isInstalled(app.id)) return
   const blocked = installBlockedReason(app.id)
   if (blocked) {
     toast.error(blocked)
@@ -583,7 +578,7 @@ async function installApp(app: MarketplaceApp, versionOverride?: string, prune?:
 }
 
 async function installCommunityApp(app: MarketplaceApp, versionOverride?: string, prune?: boolean) {
-  if (installingApps.has(app.id) || isInstalled(app.id) || !app.dockerImage) return
+  if (installPending(app.id) || isInstalled(app.id) || !app.dockerImage) return
   const blocked = installBlockedReason(app.id)
   if (blocked) {
     toast.error(blocked)

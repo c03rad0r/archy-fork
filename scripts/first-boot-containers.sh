@@ -507,7 +507,7 @@ log "Fixing rootless podman UID mapping..."
 # Containers running as root (UID 0 → host UID 100000)
 for dir in lnd electrumx btcpay nbxplorer jellyfin vaultwarden \
             home-assistant fedimint fedimint-gateway photoprism ollama filebrowser \
-           nextcloud uptime-kuma portainer nostr-rs-relay; do
+           nextcloud portainer nostr-rs-relay; do
     [ -d "/var/lib/archipelago/$dir" ] && chown -R 100000:100000 "/var/lib/archipelago/$dir" 2>/dev/null
 done
 # Nginx Proxy Manager runs as root in the rootless user namespace, which maps to
@@ -1108,7 +1108,9 @@ if ! $DOCKER ps --format '{{.Names}}' 2>/dev/null | grep -q grafana && GRAFANA_A
     "$GRAFANA_IMAGE" 2>>"$LOG" || true
 fi
 track_container "grafana"
-if ! $DOCKER ps --format '{{.Names}}' 2>/dev/null | grep -q uptime-kuma; then
+if [[ -e /var/lib/archipelago/uptime-kuma || -L /var/lib/archipelago/uptime-kuma ]]; then
+  log "Preserving Uptime Kuma data for the package updater"
+elif ! $DOCKER container exists uptime-kuma; then
   log "Creating Uptime Kuma..."
   mkdir -p /var/lib/archipelago/uptime-kuma
   $DOCKER run --pull=never -d --name uptime-kuma --restart unless-stopped \
@@ -1116,11 +1118,11 @@ if ! $DOCKER ps --format '{{.Names}}' 2>/dev/null | grep -q uptime-kuma; then
     --memory=$(mem_limit uptime-kuma) \
     --cap-drop ALL --cap-add CHOWN --cap-add FOWNER --cap-add SETUID --cap-add SETGID \
     --security-opt no-new-privileges:true \
-    -p 3001:3001 -v /var/lib/archipelago/uptime-kuma:/app/data \
+    -p 3002:3001 -v /var/lib/archipelago/uptime-kuma:/app/data \
     -e TZ=UTC \
     "$UPTIME_KUMA_IMAGE" 2>>"$LOG" || true
+  track_container "uptime-kuma"
 fi
-track_container "uptime-kuma"
 if ! $DOCKER ps --format '{{.Names}}' 2>/dev/null | grep -q jellyfin; then
   log "Creating Jellyfin..."
   mkdir -p /var/lib/archipelago/jellyfin/config /var/lib/archipelago/jellyfin/cache

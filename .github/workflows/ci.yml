@@ -127,4 +127,4 @@ jobs:
       # manifest landing and the next signed release.
       - name: Catalog drift (advisory)
         continue-on-error: true
-        run: python3 scripts/check-app-catalog-drift.py --catalog releases/app-catalog.json --release
+        run: python3 scripts/check-app-catalog-drift.py --catalog releases/runtime-migration-v1/app-catalog.json --release

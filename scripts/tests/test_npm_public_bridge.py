@@ -304,6 +304,8 @@ class RoutingTests(unittest.TestCase):
                              'certificate_id': number, 'certificate_deleted': 0, 'provider': 'other'})
             config, _, _ = bridge.render(rows, {'data': str(root)}, '127.0.0.1:8088',
                                          '127.0.0.1:8444', '/acme', '/trust.pem')
+            for path in (b'/nostr-signer', b'/nostr-provider.js'):
+                self.assertEqual(config.count(b'location = ' + path + b' { add_header Cache-Control "no-store" always; return 404; }'), 4)
             self.assertEqual(config.count(b'proxy_ssl_session_reuse off;'), 2)
             self.assertEqual(config.count(b'proxy_ssl_name $host;'), 2)
             self.assertEqual(config.count(b'proxy_ssl_verify on;'), 2)

@@ -600,7 +600,13 @@ impl RpcHandler {
             .await;
 
             if let Some(orchestrator) = self.orchestrator.as_ref() {
-                match orchestrator.install(orchestrator_app_id).await {
+                let result = self
+                    .track_orchestrator_progress(
+                        package_id,
+                        orchestrator.install(orchestrator_app_id),
+                    )
+                    .await;
+                match result {
                     Ok(container_name) => {
                         self.set_install_phase(package_id, InstallPhase::WaitingHealthy)
                             .await;
@@ -1240,7 +1246,7 @@ impl RpcHandler {
             .args(&pull_args)
             .kill_on_drop(true)
             .env("TMPDIR", user_tmp)
-            .stdout(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped())
             .spawn()
             .context("Failed to start image pull")?;
@@ -1263,6 +1269,7 @@ impl RpcHandler {
         // reader task. u64::MAX sentinel = no line seen yet (treated as
         // activity at t=0 so the stall window starts at spawn).
         let last_line_at = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let mut readers = tokio::task::JoinSet::new();
         if let Some(stderr) = child.stderr.take() {
             let reader = BufReader::new(stderr);
             let mut lines = reader.lines();
@@ -1270,7 +1277,7 @@ impl RpcHandler {
             let state_mgr = self.state_manager.clone();
             let line_clock = std::sync::Arc::clone(&last_line_at);
             let started_reader = started;
-            tokio::spawn(async move {
+            readers.spawn(async move {
                 while let Ok(Some(line)) = lines.next_line().await {
                     line_clock.store(
                         started_reader.elapsed().as_secs(),
@@ -1285,15 +1292,15 @@ impl RpcHandler {
 
         let mut last_staged_bytes = dir_size_bytes(user_tmp);
         let mut last_staged_change = std::time::Instant::now();
-        loop {
+        let success = loop {
             match child.try_wait() {
-                Ok(Some(status)) => return Ok(status.success()),
+                Ok(Some(status)) => break status.success(),
                 Ok(None) => {}
                 Err(e) => {
                     tracing::warn!("Image pull process error on {}: {}", url, e);
                     let _ = child.kill().await;
                     let _ = child.wait().await;
-                    return Ok(false);
+                    break false;
                 }
             }
 
@@ -1307,7 +1314,7 @@ impl RpcHandler {
                 );
                 let _ = child.kill().await;
                 let _ = child.wait().await; // reap zombie
-                return Ok(false);
+                break false;
             }
 
             // Activity signal 1: stderr output from podman.
@@ -1334,9 +1341,12 @@ impl RpcHandler {
                 );
                 let _ = child.kill().await;
                 let _ = child.wait().await; // reap zombie
-                return Ok(false);
+                break false;
             }
-        }
+        };
+        // Finish pending observations before a retry can start another pull.
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), readers.join_next()).await;
+        Ok(success)
     }
 
     /// Pull a container image, trying each configured registry in
@@ -1465,7 +1475,8 @@ impl RpcHandler {
             ));
         }
 
-        self.set_install_progress(package_id, 100, 100).await;
+        self.set_install_message(package_id, "Image available locally")
+            .await;
         Ok(())
     }
 
@@ -1593,7 +1604,7 @@ impl RpcHandler {
         // server starts. Never attempt a default-password change after launch.
 
         // Auto-configure Tor hidden service for protocol services (LND, ElectrumX, Bitcoin)
-        {
+        'tor_hook: {
             use crate::api::rpc::tor::{
                 is_protocol_service, known_service_port, load_services_config, regenerate_torrc,
                 restart_tor, save_services_config, sync_single_hostname, wait_for_hostname,
@@ -1603,13 +1614,21 @@ impl RpcHandler {
             let tor_port = known_service_port(package_id);
             if tor_port > 0 {
                 let config_dir = self.config.data_dir.join("tor-config");
-                let mut config = load_services_config(&config_dir).await;
+                let _edit = crate::api::rpc::tor::SERVICE_EDIT.lock().await;
+                let mut config = match load_services_config(&config_dir).await {
+                    Ok(config) => config,
+                    Err(error) => {
+                        tracing::warn!(%error, "Skipping automatic Tor route");
+                        break 'tor_hook;
+                    }
+                };
                 let already_exists = config.services.iter().any(|s| s.name == package_id);
 
                 if !already_exists {
                     let is_proto = is_protocol_service(package_id);
                     config.services.push(TorServiceEntry {
                         name: package_id.to_string(),
+                        installer_owned: Some(true),
                         local_port: tor_port,
                         remote_port: None,
                         unauthenticated: is_proto,

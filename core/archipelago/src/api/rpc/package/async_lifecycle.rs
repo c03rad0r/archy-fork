@@ -304,6 +304,10 @@ impl RpcHandler {
     pub(in crate::api::rpc) async fn spawn_package_update(
         self: Arc<Self>,
         params: Option<serde_json::Value>,
+        version_switch: Option<(
+            crate::container::version_config::AppVersionConfig,
+            std::fs::File,
+        )>,
     ) -> Result<serde_json::Value> {
         let params_val = params
             .as_ref()
@@ -338,6 +342,7 @@ impl RpcHandler {
             }
         }
 
+        let update_owner = crate::app_ops::ActiveUpdate::begin(&package_id)?;
         // The inner handler flips state to Updating itself, but we do it
         // here too so the transitional state lands before the spawn yields.
         let pre_state =
@@ -348,7 +353,11 @@ impl RpcHandler {
         let handler = Arc::clone(&self);
         let package_id_spawn = package_id.clone();
         tokio::spawn(async move {
-            match handler.handle_package_update(params).await {
+            let _update_owner = update_owner;
+            // Keep the preference writer excluded until scanner reconciliation
+            // and terminal state publication have both completed.
+            let (config, _preference_lock) = version_switch.unzip();
+            match handler.handle_package_update(params, config).await {
                 Ok(result) => {
                     info!("package.update {}: complete", package_id_spawn);
                     // Same reasoning as install: the merge_preserving_transitional
@@ -648,7 +657,7 @@ mod update_completion_tests {
         flip_package_state(&state, "movie", PackageState::Updating).await;
         let update_ready = state.get_snapshot().await.0.package_data["movie"].ui_ready;
         assert_eq!(update_ready, Some(false));
-        // Both calls happen even when an immutable image already exists locally.
+        // Measurements during a pull must preserve update ownership.
         for (downloaded, total) in [(0, 0), (100, 100)] {
             handler
                 .set_install_progress("movie", downloaded, total)
@@ -669,6 +678,16 @@ mod update_completion_tests {
         handler
             .set_install_message("movie", "Checking original services")
             .await;
+        let (snapshot, _) = state.get_snapshot().await;
+        let activity = snapshot.package_data["movie"]
+            .install_progress
+            .as_ref()
+            .unwrap();
+        assert_eq!((activity.downloaded, activity.size), (0, 0));
+        assert_eq!(
+            activity.message.as_deref(),
+            Some("Checking original services")
+        );
         assert_eq!(
             state.get_snapshot().await.0.package_data["movie"].state,
             PackageState::Updating
@@ -684,6 +703,11 @@ mod update_completion_tests {
             "Failed update must release RPC transition ownership for scanner/retry admission"
         );
         assert!(entry.install_progress.is_none());
+        RpcHandler::update_install_progress(&state, "movie", 99, 100).await;
+        RpcHandler::update_install_progress(&state, "removed-app", 99, 100).await;
+        let (snapshot, _) = state.get_snapshot().await;
+        assert!(snapshot.package_data["movie"].install_progress.is_none());
+        assert!(!snapshot.package_data.contains_key("removed-app"));
         handler.set_install_progress("fresh-install", 1, 10).await;
         let (snapshot, _) = state.get_snapshot().await;
         let entry = &snapshot.package_data["fresh-install"];

@@ -15,7 +15,8 @@ the public demo) gained a second screen:
    auto-fill the server entry, with a **Back** button returning to screen 1. On
    small screens (where you can't scan your own display) an
    **"Open in companion app"** deep-link button is shown above Back, using the same
-   URI as the QR.
+   URI as the QR. On a real node, both appear only after device authorization
+   succeeds. Cancelling or leaving the pairing screen clears the pending result.
 
 ## The QR payload / deep link (the contract)
 
@@ -32,7 +33,7 @@ Query parameters:
 | `v`   | yes      | Payload version, currently `1`. Reject/ignore unknown majors gracefully — show "please update the app". |
 | `url` | yes      | Full origin the app should connect to, scheme included: `https://demo.archipelago-foundation.org`, `http://archipelago.local`, `http://192.0.2.10`, etc. No trailing slash guaranteed either way — normalize. |
 | `name`| no       | Display name for the server entry. Real nodes send the configured server name, or `My Archipelago` when it's still the factory default. |
-| `tok` | no       | **Device token** minted via `auth.createDeviceToken` when the QR is rendered. The app logs in with `{"method":"auth.login","params":{"token":"…"}}` — same endpoint, same rate limiter, skips TOTP (the token was minted from an authenticated session). Long-lived until re-minted (re-showing the pair screen replaces the `companion` token) or revoked (`auth.revokeDeviceToken`). Scan → instantly connected, no typing. |
+| `tok` | yes on real nodes | **Device token** minted via `auth.createDeviceToken` when the QR is rendered. The app logs in with `{"method":"auth.login","params":{"token":"…"}}` — same endpoint, same rate limiter, skips TOTP (the token was minted from an authenticated session). Each authorized pairing creates a separate named device entry that can be revoked with `auth.revokeDeviceToken`. Scan → instantly connected, no typing. |
 | `pw`  | no       | Login password. **Only present in the public demo** (shared demo password `entertoexit`). Real nodes never embed a password — the frontend doesn't have it. |
 | `fnpub` | no     | Node's FIPS mesh identity (bech32 npub of the daemon's seed-derived key). Presence of this param means "this node speaks FIPS — mesh with it". |
 | `fip` | no       | Node's `fips0` ULA (IPv6). Once the phone is meshed, the node's UI stays reachable at `http://[<fip>]` from anywhere — this is the remote-access address (replaces the old WireGuard 10.44.0.1 flow). |
@@ -43,9 +44,9 @@ Query parameters:
 Examples the web UI actually emits:
 
 - Demo: `archipelago://pair?v=1&url=https%3A%2F%2Fdemo.archipelago-foundation.org&pw=entertoexit`
-- Real node, browsed via LAN IP: `archipelago://pair?v=1&url=http%3A%2F%2F192.0.2.10`
+- Real node, browsed via LAN IP: `archipelago://pair?v=1&url=http%3A%2F%2F192.0.2.10&tok=EXAMPLE_DEVICE_TOKEN`
 - Real node kiosk (UI runs on localhost, so it advertises the mDNS name from
-  `system.get-hostname`): `archipelago://pair?v=1&url=http%3A%2F%2Farchipelago.local`
+  `system.get-hostname`): `archipelago://pair?v=1&url=http%3A%2F%2Farchipelago.local&tok=EXAMPLE_DEVICE_TOKEN`
 
 ## Companion app requirements
 

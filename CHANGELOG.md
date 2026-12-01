@@ -1,5 +1,27 @@
 # Changelog
 
+## 2.1.31 — Private x86 boot service repair
+
+- Restore the installed scripts for device key checks, Tor setup, container image loading and first-boot diagnostics when upgrading from 2.1.30.
+
+## 2.1.30 — Private x86 beta qualification
+
+- Require the node owner session for the native Nostr provider and broker, and exclude those routes from managed public app ingress. Preserve declared dashboard framing in Companion.
+- Restore the classic OTA install screen and tie install readiness to the selected release. Show recovery storage refusals and keep download progress near the install controls.
+- Extend App Store search to the right edge of the desktop header.
+
+## 2.1.29 — Private OTA qualification
+
+- Require successful device authorization before displaying a Companion pairing code. Clear the code when leaving the pairing screen.
+- Link app credential prompts on preview ports to the main dashboard. Clear previous backup and identity export results when starting a new request or switching identities.
+
+## 2.1.28 — Private OTA qualification
+
+- Show measured image staging activity and installation stages in the App Store. Keep Launch on the Store card when installation finishes.
+- Wait for Grafana and Jellyfin to answer their HTTP health checks before offering Launch. Honor the container user selected by the signed catalog.
+- Remove app-owned data and installer-created Tor routes when requested. Preserve unmarked routes and onion identities.
+- On x86 installer builds, require the reviewed rootless Podman package for AppArmor enforcement. Existing nodes need separate operating-system provisioning for this runtime.
+
 ## v2.1.27 (2026-11-16)
 
 - Bring AIUI into native Chat with saved provider/model selection, prompt-scoped node content, failed-draft recovery, and explicit web fallback.

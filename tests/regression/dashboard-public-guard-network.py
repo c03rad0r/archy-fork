@@ -60,6 +60,19 @@ http {{
  }}
 }}
 '''
+    # Exercise the shipped signer directives, including the cookie subrequest.
+    # The isolated Rust tests exercise the daemon's real session store.
+    template = (root / 'image-recipe/configs/nginx-archipelago.conf').read_text()
+    start_signer = template.index('    location = /__archipelago_signer_owner')
+    end_signer = template.index('\n    }', template.index('    location = /nostr-provider.js', start_signer)) + 6
+    signer = template[start_signer:end_signer]
+    (tmp / 'index.html').write_text('dashboard signer document')
+    (tmp / 'nostr-provider.js').write_text('dashboard signer provider')
+    source = source.replace('  server_name _;', f'  server_name _;\n  root {tmp};\n{signer}')
+    source = source.replace(' access_log off;', """ access_log off;
+ server { listen 127.0.0.1:5678; location = /auth/session-check {
+   if ($cookie_session = fixture-owner) { return 204; } return 401;
+ } }""")
     # Use the same http-context site include as a real appliance, so the
     # guarded runtime installer is exercised against actual nginx reloads.
     start = source.index('http {') + len('http {')
@@ -100,6 +113,14 @@ http {{
                         break
         return int(body.split(b' ', 2)[1]), body
     try:
+        for tls in (False, True):
+            for path, payload in (('/nostr-provider.js?v=current', b'dashboard signer provider'),
+                                  ('/nostr-signer?native=1', b'dashboard signer document')):
+                assert request('127.0.0.1', path, tls)[0] == 401
+                assert request('127.0.0.1', path, tls, extra='Cookie: session=expired\r\n')[0] == 401
+                status, body = request('127.0.0.1', path, tls, extra='Cookie: session=fixture-owner\r\n')
+                assert status == 200 and body.endswith(payload) and b'no-store' in body
+                assert request('127.0.0.1', path, tls, extra='Cookie: session=fixture-owner\r\nX-Archipelago-Public-Ingress: 1\r\n')[0] == 404
         count = 0
         for src in ['198.18.0.2', '2001:db8:1::2']:
             for tls in [False, True]:

@@ -52,7 +52,8 @@ export interface InstallProgress {
   id: string
   title: string
   status: 'downloading' | 'installing' | 'starting' | 'complete' | 'error'
-  progress: number
+  /** Null while the backend cannot report actual byte progress. */
+  progress: number | null
   message: string
   attempt: number
 }
@@ -351,11 +352,11 @@ export function getCuratedAppList(): MarketplaceApp[] {
     {
       id: 'uptime-kuma',
       title: 'Uptime Kuma',
-      version: '1.23.0',
+      version: '2.5.12',
       description: 'Self-hosted monitoring tool. Monitor uptime for HTTP(s), TCP, DNS, and more.',
       icon: '/assets/img/app-icons/uptime-kuma.webp',
       author: 'Uptime Kuma',
-      dockerImage: `${REGISTRY}/uptime-kuma:1`,
+      dockerImage: 'docker.io/louislam/uptime-kuma@sha256:8e4b6bef96417ec98a35dc103c99cc64fc229a01e584e56d95d9004d2003c02a',
       manifestUrl: undefined,
       repoUrl: 'https://github.com/louislam/uptime-kuma'
     },

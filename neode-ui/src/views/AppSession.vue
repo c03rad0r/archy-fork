@@ -134,7 +134,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useAppLauncherStore } from '@/stores/appLauncher'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
-import { appIframePermissions, ensureAppLaunchPolicy, ensureNodeAppAvailable } from '@/views/discover/curatedApps'
+import { appRequiresHostFrame, appIframePermissions, ensureAppLaunchPolicy, ensureNodeAppAvailable } from '@/views/discover/curatedApps'
 import { useScreensaverStore } from '@/stores/screensaver'
 import NostrIdentityPicker from '@/components/NostrIdentityPicker.vue'
 import NostrSignConsent from '@/components/NostrSignConsent.vue'
@@ -253,13 +253,13 @@ function updateIsMobile() { isMobile.value = window.innerWidth < 768 }
 // In the demo, apps backed by a real external site that blocks iframing open
 // in a new tab rather than the in-app session frame. Demoable apps are served
 // same-origin by the mock backend, so the prod new-tab list doesn't apply.
-const mustOpenNewTab = computed(() =>
+const mustOpenNewTab = computed(() => !appRequiresHostFrame(appId.value) && (
   (NEW_TAB_APPS.has(appId.value) && !(IS_DEMO && isDemoApp(appId.value))) ||
   // Remembered embed-refusers (frame-busting, top-level-origin apps): the
   // first blocked encounter records them, every later launch is a tab app.
   isAutoTabApp(appId.value) ||
   (IS_DEMO && isDemoExternal(appId.value))
-)
+))
 
 // The auto-tab detector: an actual frame error marked the frame blocked, the
 // warming-up retry loop has given up, and the backend says the app is
@@ -269,7 +269,7 @@ const mustOpenNewTab = computed(() =>
 // load (onLoad) clears the memory, and entries expire on their own.
 watch([iframeBlocked, warmingUp], ([blocked, warming]) => {
   if (
-    blocked && !warming && !blockedReason.value &&
+    blocked && !warming && !blockedReason.value && !appRequiresHostFrame(appId.value) &&
     (packageEntry.value?.state === PackageState.Running)
   ) {
     rememberAutoTabApp(appId.value)

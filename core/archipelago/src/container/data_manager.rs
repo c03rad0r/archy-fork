@@ -79,6 +79,38 @@ pub(crate) fn app_cleanup_target(
                 .all(|part| matches!(part, Component::Normal(_))),
         "Cleanup requires a nonempty relative app path"
     );
+    // All admitted uninstall templates name a single app directory. Refuse
+    // shared node state even on older installations where both roots coincide.
+    anyhow::ensure!(
+        relative.components().count() == 1,
+        "Cleanup requires a direct app directory"
+    );
+    if manager_root == runtime_root {
+        anyhow::ensure!(
+            !matches!(
+                relative.to_str(),
+                Some(
+                    "identity"
+                        | "identities"
+                        | "wallet"
+                        | "wallets"
+                        | "secrets"
+                        | "config"
+                        | "containers"
+                        | "data"
+                        | "kernel-security"
+                        | "security"
+                        | "blobs"
+                        | "tor-config"
+                        | "tor-hostnames"
+                        | "update-transactions"
+                        | "update-staging"
+                        | "app-configs"
+                )
+            ),
+            "Refusing cleanup of shared node state"
+        );
+    }
     let target = runtime_root.join(relative);
     anyhow::ensure!(
         target != runtime_root
@@ -89,6 +121,45 @@ pub(crate) fn app_cleanup_target(
         "Refusing cleanup of a data root or private manager tree"
     );
     Ok(target)
+}
+
+/// Remove one previously validated app data path after its containers stop.
+pub(crate) async fn remove_app_data(path: &std::path::Path) -> Result<()> {
+    use tokio::process::Command;
+    let flags = ["-rf", "--one-file-system", "--preserve-root=all", "--"];
+    // Most rootless app data belongs to the service user. Other apps use
+    // subordinate IDs that the service can administer in its Podman namespace.
+    let output = Command::new("rm").args(flags).arg(path).output().await?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let rootless = Command::new("podman")
+        .args(["unshare", "rm"])
+        .args(flags)
+        .arg(path)
+        .output()
+        .await?;
+    if rootless.status.success() {
+        return Ok(());
+    }
+    anyhow::ensure!(
+        !crate::host_access::installed(),
+        "Rootless app data cleanup failed: {}",
+        String::from_utf8_lossy(&rootless.stderr).trim()
+    );
+    // Retain the existing legacy cleanup path for old host-owned directories.
+    let legacy = Command::new("sudo")
+        .args(["-n", "rm"])
+        .args(flags)
+        .arg(path)
+        .output()
+        .await?;
+    anyhow::ensure!(
+        legacy.status.success(),
+        "App data cleanup failed: {}",
+        String::from_utf8_lossy(&legacy.stderr).trim()
+    );
+    Ok(())
 }
 
 pub struct DevDataManager {
@@ -158,6 +229,23 @@ impl DevDataManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn remove_app_data_stays_within_the_app_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let app = root.path().join("example");
+        let identity = root.path().join("identity");
+        std::fs::create_dir(&app).unwrap();
+        std::fs::write(&identity, b"retained").unwrap();
+        std::fs::write(app.join("settings"), b"remove").unwrap();
+        std::os::unix::fs::symlink(&identity, app.join("link")).unwrap();
+        let target =
+            app_cleanup_target(root.path(), root.path(), "/var/lib/archipelago/example").unwrap();
+        remove_app_data(&target).await.unwrap();
+        remove_app_data(&target).await.unwrap();
+        assert!(!app.exists());
+        assert_eq!(std::fs::read(identity).unwrap(), b"retained");
+    }
 
     #[test]
     fn runtime_root_maps_only_host_app_paths() {
@@ -236,6 +324,18 @@ app:
             app_cleanup_target(root, root, "/var/lib/archipelago/example").unwrap(),
             root.join("example")
         );
+        for directory in [
+            "wallet",
+            "identity",
+            "secrets",
+            "update-transactions",
+            "tor-config",
+        ] {
+            assert!(
+                app_cleanup_target(root, root, &format!("/var/lib/archipelago/{directory}"))
+                    .is_err()
+            );
+        }
         // Refuse both the manager directory itself and its ancestors/children.
         for template in [
             "/var/lib/archipelago/private",

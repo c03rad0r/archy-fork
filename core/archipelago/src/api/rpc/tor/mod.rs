@@ -8,6 +8,10 @@ use tracing::{debug, info, warn};
 
 use crate::{federation, identity};
 
+pub(in crate::api::rpc) static SERVICE_EDIT: tokio::sync::Mutex<()> =
+    tokio::sync::Mutex::const_new(());
+static HELPER_ACTION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 pub(super) const TOR_DATA_DIR: &str = "/var/lib/archipelago/tor";
 pub(super) const SERVICES_CONFIG: &str = "services.json";
 /// How long old service directories are kept during transition (seconds).
@@ -31,6 +35,8 @@ pub(in crate::api::rpc) struct ServicesConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(in crate::api::rpc) struct TorServiceEntry {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installer_owned: Option<bool>,
     pub local_port: u16,
     #[serde(default)]
     pub remote_port: Option<u16>,
@@ -67,6 +73,7 @@ const TOR_RESULT_FILE: &str = "/var/lib/archipelago/tor-config/tor-result";
 
 /// Write an action file and wait for the tor-helper service to process it.
 pub(super) async fn dispatch_tor_action(action: serde_json::Value) -> Result<()> {
+    let _action = HELPER_ACTION.lock().await;
     let _ = tokio::fs::remove_file(TOR_RESULT_FILE).await;
 
     let content = serde_json::to_string(&action).context("Failed to serialize tor action")?;
@@ -230,7 +237,8 @@ pub(crate) async fn heal_on_boot(data_dir: &Path) -> Result<bool> {
         return Ok(outcome.changed && outcome.active);
     }
     let config_dir = data_dir.join("tor-config");
-    let config = load_services_config(&config_dir).await;
+    let _edit = SERVICE_EDIT.lock().await;
+    let config = load_services_config(&config_dir).await?;
 
     // Stage what the torrc SHOULD be with the current (fixed) generator.
     regenerate_torrc(&config).await?;
@@ -329,6 +337,7 @@ pub(in crate::api::rpc) async fn regenerate_torrc(config: &ServicesConfig) -> Re
         if !svc.enabled {
             continue;
         }
+        let stanza_start = lines.len();
         let dir = format!("{}/hidden_service_{}", base, svc.name);
         lines.push(format!("HiddenServiceDir {}", dir));
 
@@ -346,12 +355,148 @@ pub(in crate::api::rpc) async fn regenerate_torrc(config: &ServicesConfig) -> Re
             lines.push(app_hidden_service_port_line(svc.local_port, &gated_ports));
         }
 
+        if svc.installer_owned == Some(true) {
+            let stanza = lines[stanza_start..].join("\n");
+            lines.insert(stanza_start, route_marker(&svc.name, &stanza));
+        }
         lines.push(String::new());
     }
 
     let content = lines.join("\n");
     let staging = "/var/lib/archipelago/tor-config/torrc.staged";
     write_staged_torrc(&content, staging).await
+}
+
+fn route_marker(name: &str, stanza: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!(
+        "# Archipelago app route {name} {:x}",
+        Sha256::digest(stanza.as_bytes())
+    )
+}
+
+/// Remove only the installer-marked stanza. Preserve operator edits verbatim,
+/// and refuse ambiguous, extended or unmarked stanzas for the requested app.
+pub(super) fn without_installer_route(original: &str, name: &str) -> Result<String> {
+    validate_service_name(name)?;
+    anyhow::ensure!(name != "archipelago", "Cannot retire the node route");
+    let marker = format!("# Archipelago app route {name} ");
+    let suffix = format!("/hidden_service_{name}");
+    let lines: Vec<_> = original.split_inclusive('\n').collect();
+    let target_dir = |line: &str| {
+        let mut words = line.split_whitespace();
+        words
+            .next()
+            .is_some_and(|word| word.eq_ignore_ascii_case("HiddenServiceDir"))
+            && words
+                .next()
+                .is_some_and(|path| path.trim_end_matches('/').ends_with(&suffix))
+    };
+    let dirs: Vec<_> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| target_dir(line))
+        .map(|(i, _)| i)
+        .collect();
+    let marks: Vec<_> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.starts_with(&marker))
+        .map(|(i, _)| i)
+        .collect();
+    if marks.is_empty() && dirs.is_empty() {
+        return Ok(original.into());
+    }
+    anyhow::ensure!(
+        marks.len() == 1 && dirs.len() == 1 && dirs[0] == marks[0] + 1,
+        "Tor route is ambiguous or lacks installer ownership"
+    );
+    let start = marks[0];
+    let mut end = dirs[0] + 1;
+    while end < lines.len() && !lines[end].trim().is_empty() {
+        let words: Vec<_> = lines[end].split_whitespace().collect();
+        anyhow::ensure!(
+            words.len() == 3
+                && words[0] == "HiddenServicePort"
+                && words[1].parse::<u16>().is_ok_and(|p| p > 0)
+                && words[2]
+                    .parse::<std::net::SocketAddrV4>()
+                    .is_ok_and(|a| a.ip().is_loopback() && a.port() > 0),
+            "Tor route contains a custom directive"
+        );
+        end += 1;
+    }
+    anyhow::ensure!(end > dirs[0] + 1, "Tor route has no port");
+    let stanza = lines[dirs[0]..end].concat();
+    anyhow::ensure!(
+        lines[start].trim_end() == route_marker(name, stanza.trim_end_matches('\n')),
+        "Installer-marked Tor route has been edited"
+    );
+    // A blank line is the generator's delimiter. Check that further port
+    // directives do not continue this service after an operator's blank line.
+    for line in &lines[end..] {
+        let directive = line.split_whitespace().next().unwrap_or("");
+        if directive.eq_ignore_ascii_case("HiddenServiceDir") {
+            break;
+        }
+        anyhow::ensure!(
+            !directive.to_ascii_lowercase().starts_with("hiddenservice"),
+            "Additional Tor service directives follow the managed stanza"
+        );
+    }
+    // Intermediate stanzas own the following separator. The generated final
+    // stanza ends with a single newline and owns the separator before it.
+    let mut first = start;
+    if end < lines.len() {
+        end += 1;
+    } else if start > 0 && lines[start - 1] == "\n" {
+        first -= 1;
+    }
+    Ok([lines[..first].concat(), lines[end..].concat()].concat())
+}
+
+pub(in crate::api::rpc) async fn retire_app_route(data_dir: &Path, name: &str) -> Result<()> {
+    let _edit = SERVICE_EDIT.lock().await;
+    let dir = data_dir.join("tor-config");
+    let mut config = load_services_config(&dir).await?;
+    let Some(entry) = config.services.iter_mut().find(|entry| entry.name == name) else {
+        return Ok(());
+    };
+    match entry.installer_owned {
+        Some(false) => return Ok(()),
+        None if entry.enabled => {
+            anyhow::bail!("Existing Tor route has no recorded owner; it was preserved")
+        }
+        None => return Ok(()),
+        Some(true) => {}
+    }
+    // Check the current live bytes before changing the saved ownership record.
+    let legacy = if crate::host_access::installed() {
+        None
+    } else {
+        let original = tokio::fs::read_to_string("/etc/tor/torrc").await?;
+        let updated = without_installer_route(&original, name)?;
+        Some((original, updated))
+    };
+    // Persist retirement first. A retry can finish the live reload, and
+    // regeneration after a crash will no longer publish this app.
+    entry.enabled = false;
+    save_services_config(&dir, &config).await?;
+    if let Some((original, updated)) = legacy {
+        use sha2::{Digest, Sha256};
+        let digest = |s: &str| hex::encode(Sha256::digest(s.as_bytes()));
+        // The helper independently derives the single-stanza change from its live file.
+        dispatch_tor_action(
+            serde_json::json!({"action": "retire-app-route", "name": name,
+            "original_sha256": digest(&original), "updated_sha256": digest(&updated)}),
+        )
+        .await?;
+        write_staged_torrc(&updated, "/var/lib/archipelago/tor-config/torrc.staged").await?;
+    } else {
+        owner::request(owner::Operation::RetireAppRoute { name: name.into() }).await?;
+    }
+    config.services.retain(|entry| entry.name != name);
+    save_services_config(&dir, &config).await
 }
 
 /// The `HiddenServicePort` line for an HTTP app onion. Gated ports forward to
@@ -403,6 +548,51 @@ mod known_service_tests {
 mod torrc_tests {
     use super::app_hidden_service_port_line;
     use std::collections::HashSet;
+
+    #[test]
+    fn retirement_preserves_unrelated_torrc_bytes_and_refuses_custom_or_legacy_routes() {
+        let stanza = "HiddenServiceDir /var/lib/tor/hidden_service_vaultwarden\nHiddenServicePort 80 127.0.0.2:8082";
+        let prefix = "# operator note\nSocksPort 9050\n";
+        let other = "HiddenServiceDir /var/lib/tor/hidden_service_archipelago\nHiddenServicePort 80 127.0.0.1:80\n";
+        let managed = format!(
+            "{prefix}{}\n{stanza}\n\n{other}",
+            super::route_marker("vaultwarden", stanza)
+        );
+        let cleaned = super::without_installer_route(&managed, "vaultwarden").unwrap();
+        assert_eq!(cleaned, format!("{prefix}{other}"));
+        assert_eq!(
+            super::without_installer_route(&cleaned, "vaultwarden").unwrap(),
+            cleaned
+        );
+        let last_route = format!(
+            "{other}\n{}\n{stanza}\n",
+            super::route_marker("vaultwarden", stanza)
+        );
+        assert_eq!(
+            super::without_installer_route(&last_route, "vaultwarden").unwrap(),
+            other
+        );
+        for changed in [
+            format!("{prefix}{stanza}"),
+            managed.replace("8082", "8083"),
+            managed.replace("\n\n", "\n\nHiddenServiceVersion 3\n"),
+            format!("{managed}{stanza}"),
+        ] {
+            assert!(super::without_installer_route(&changed, "vaultwarden").is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn invalid_tor_service_history_cannot_be_replaced_with_empty_routes() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(super::load_services_config(dir.path())
+            .await
+            .unwrap()
+            .services
+            .is_empty());
+        std::fs::write(dir.path().join(super::SERVICES_CONFIG), b"incomplete").unwrap();
+        assert!(super::load_services_config(dir.path()).await.is_err());
+    }
 
     #[test]
     fn gated_port_forwards_to_the_gate_not_the_app() {
@@ -513,7 +703,7 @@ pub(super) async fn list_services(
     apps: Option<&AppInstallState>,
 ) -> Result<Vec<TorService>> {
     let base = detect_hidden_service_base();
-    let config = load_services_config(config_dir).await;
+    let config = load_services_config(config_dir).await?;
     let mut services = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let visible = |name: &str| apps.map(|a| a.service_visible(name)).unwrap_or(true);
@@ -653,7 +843,7 @@ pub(in crate::api::rpc) fn known_service_port(name: &str) -> u16 {
         "photoprism" => 2342,
         "penpot" => 9001,
         "nginx-proxy-manager" => 8081,
-        "vaultwarden" => 8343,
+        "vaultwarden" => 8082,
         "indeedhub" => 7778,
         _ => 0,
     }
@@ -698,11 +888,12 @@ fn tor_data_dir() -> String {
 
 pub(in crate::api::rpc) async fn load_services_config(
     config_dir: &std::path::Path,
-) -> ServicesConfig {
+) -> Result<ServicesConfig> {
     let path = config_dir.join(SERVICES_CONFIG);
-    match tokio::fs::read_to_string(&path).await {
-        Ok(content) => serde_json::from_str(&content).unwrap_or_default(),
-        Err(_) => ServicesConfig::default(),
+    match tokio::fs::read(path).await {
+        Ok(raw) => serde_json::from_slice(&raw).context("Invalid Tor services configuration"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(ServicesConfig::default()),
+        Err(e) => Err(e).context("Cannot read Tor services configuration"),
     }
 }
 
@@ -716,9 +907,19 @@ pub(in crate::api::rpc) async fn save_services_config(
     let path = config_dir.join(SERVICES_CONFIG);
     let content =
         serde_json::to_string_pretty(config).context("Failed to serialize services config")?;
-    tokio::fs::write(&path, content)
-        .await
-        .context("Failed to write services config")?;
+    tokio::task::spawn_blocking(move || -> Result<()> {
+        use std::io::Write;
+        let parent = path
+            .parent()
+            .context("Missing Tor configuration directory")?;
+        let mut file = tempfile::NamedTempFile::new_in(parent)?;
+        file.write_all(content.as_bytes())?;
+        file.as_file().sync_all()?;
+        file.persist(&path)?;
+        std::fs::File::open(parent)?.sync_all()?;
+        Ok(())
+    })
+    .await??;
     Ok(())
 }
 

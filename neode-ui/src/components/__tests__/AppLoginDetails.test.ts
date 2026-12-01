@@ -1,3 +1,4 @@
+// @vitest-environment-options {"url":"http://node.test:18480/dashboard/apps"}
 import { __setSignedCatalogForTests } from '@/views/discover/curatedApps'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
@@ -55,6 +56,16 @@ describe('explicit app login details', () => {
     expect(fetchPackageCredentials).not.toHaveBeenCalled()
     await wrapper.get('button').trigger('click'); await flushPromises()
     expect(wrapper.findAll('input')).toHaveLength(2)
+    wrapper.unmount()
+  })
+  it('hands a refused preview launch to the same node’s dashboard without a credential in the URL', async () => {
+    vi.mocked(fetchPackageCredentials).mockRejectedValueOnce(new Error('Native signing and Cloud registration from app origins require the dashboard consent bridge'))
+    const wrapper = mount(AppLoginDetails, { props: { appId: 'filebrowser', initiallyOpen: true } })
+    await flushPromises()
+    expect(wrapper.get('[role="alert"] a').attributes('href')).toBe('http://node.test/dashboard/apps/filebrowser')
+    expect(wrapper.text()).not.toContain('Cloud registration')
+    expect(wrapper.text()).not.toContain('Try again')
+    expect(wrapper.find('input').exists()).toBe(false)
     wrapper.unmount()
   })
   it('closes and clears credentials using the top-right close button', async () => {

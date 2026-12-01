@@ -1,20 +1,18 @@
 app:
   id: uptime-kuma
   name: Uptime Kuma
-  version: 1.23.0
-  # Where this app comes from, so scripts/check-upstream-releases.py can
-  # tell us when the pin below has fallen behind. Without it nothing can:
-  # container.image names our mirror, not the project it was mirrored from.
+  version: 2.5.12
   upstream:
     kind: github
     repo: louislam/uptime-kuma
   description: Self-hosted uptime monitoring.
 
+  backup_before_runtime_change: true
+
   container:
-    image: source.archipelago-foundation.org/lfg2025/uptime-kuma:1
+    image: docker.io/louislam/uptime-kuma@sha256:8e4b6bef96417ec98a35dc103c99cc64fc229a01e584e56d95d9004d2003c02a
     pull_policy: if-not-present
     network: pasta
-    custom_args: ["--", "node", "server/server.js"]
 
   dependencies:
     - storage: 1Gi

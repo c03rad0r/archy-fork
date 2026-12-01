@@ -68,6 +68,22 @@ describe('RPCClient', () => {
     expect(mockFetch).toHaveBeenCalledOnce()
   })
 
+  it.each([403, 502, 503, 504])('sends update.apply once after HTTP %s, including a refreshed CSRF cookie', async status => {
+    document.cookie = 'csrf_token=old; Path=/'
+    mockFetch.mockImplementation(async () => {
+      document.cookie = 'csrf_token=new; Path=/'
+      return jsonResponse({ error: { message: 'CSRF token invalid' } }, status)
+    })
+    await expect(rpcClient.call({ method: 'update.apply' })).rejects.toThrow()
+    expect(mockFetch).toHaveBeenCalledOnce()
+  })
+
+  it('never retries an update.apply transport timeout', async () => {
+    mockFetch.mockRejectedValue(new DOMException('Aborted', 'AbortError'))
+    await expect(rpcClient.call({ method: 'update.apply', maxRetries: 3 })).rejects.toThrow('Request timeout')
+    expect(mockFetch).toHaveBeenCalledOnce()
+  })
+
   it('makes a successful RPC call and returns the result', async () => {
     mockFetch.mockResolvedValueOnce(jsonResponse({ result: { did: 'did:key:z123' } }))
 

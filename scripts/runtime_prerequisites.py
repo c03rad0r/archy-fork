@@ -3,6 +3,7 @@
 Not a general package updater. The signed application transaction remains
 separate from this irreversible Debian transaction. No failed apply retries.
 """
+import contextlib
 import datetime
 import email.utils
 import fcntl
@@ -319,6 +320,31 @@ def inventory():
     return command(['/usr/bin/dpkg-query','-W','-f='+INVENTORY]).encode()
 
 
+@contextlib.contextmanager
+def committed_owner_lock(owner, txid, timeout=900):
+    """Wait for this application's commit and the release of its owner lock."""
+    deadline = time.monotonic() + timeout
+    with contextlib.ExitStack() as held:
+        while True:
+            _, state = owner['current']()
+            require(state and state['id'] == txid and
+                    state['phase'] in ('installing', 'verifying', 'committed') and
+                    not state.get('failure') and not state.get('recovery_requested'),
+                    'application rolled back, replaced or under recovery')
+            if state['phase'] == 'committed':
+                try:
+                    held.enter_context(owner['owner_lock']())
+                except BlockingIOError:
+                    pass
+                else:
+                    break
+            remaining = deadline - time.monotonic()
+            require(remaining > 0, 'timed out waiting for committed application owner')
+            time.sleep(min(2, remaining))
+        # The caller reauthenticates the transaction under the acquired lock.
+        yield
+
+
 def run(txid):
     owner=public_owner()
     work=ROOT/txid
@@ -338,14 +364,7 @@ def run(txid):
             return
         may_write=True
         atomic(status,dict(phase='waiting-for-commit',transaction=txid))
-        # Runtime scripts are installed before the old owner commits. Wait out
-        # that narrow transition without holding its lock or delaying startup.
-        for _ in range(120):
-            _,state=owner['current']()
-            require(state and state['id']==txid and state['phase'] in ('installing','verifying','committed'), 'application rolled back or replaced')
-            if state['phase']=='committed':break
-            time.sleep(2)
-        with owner['owner_lock']():
+        with committed_owner_lock(owner, txid):
             _,state,manifest=transaction(owner,txid)
             plan=validate_plan(json.loads(read(BUNDLE/'plan.json')))
             require(plan['architecture']=={'x86_64':'amd64','aarch64':'arm64'}[platform.machine()], 'host architecture')
@@ -413,7 +432,7 @@ def activate():
     # Named transient unit provides one concurrent finite attempt. No timer,
     # daemon restart policy or implicit package retry is introduced.
     command(['/usr/bin/systemd-run','--no-block','--unit=archipelago-prerequisites-'+txid,
-             '--property=Type=oneshot','--property=TimeoutStartSec=900','--property=Restart=no',
+             '--property=Type=oneshot','--property=TimeoutStartSec=1800','--property=Restart=no',
              '--property=UMask=0022','--property=CPUQuota=100%','--property=MemoryMax=512M',
              '--property=Environment=PYTHONDONTWRITEBYTECODE=1',
              '/usr/bin/python3','-I','-B',str(SCRIPTS/'runtime_prerequisites.py'),'run',txid])

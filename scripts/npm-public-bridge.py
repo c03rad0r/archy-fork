@@ -269,6 +269,8 @@ def render(rows, paths, http_address, https_address, acme_root, trust_file):
         seen.update(names)
         cert = certificate_paths(paths, row)
         common = f'''
+    location = /nostr-provider.js {{ add_header Cache-Control "no-store" always; return 404; }}
+    location = /nostr-signer {{ add_header Cache-Control "no-store" always; return 404; }}
     location ^~ /.well-known/acme-challenge/ {{
         default_type text/plain;
         root {quote(acme_root)};

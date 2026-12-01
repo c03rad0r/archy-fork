@@ -9,29 +9,20 @@ import type { InstallProgress } from '../views/marketplace/marketplaceData'
 import type { InstallPhase } from '../types/api'
 
 /**
- * Phase-to-UI mapping. Each backend pipeline phase maps to a fixed
- * progress percentage (so the bar only ever advances forward) and a
- * descriptive label the user can actually understand. This is the
- * source of truth — byte counters from `install-progress.size/downloaded`
- * are a fallback for the rare cases where podman does emit parseable
- * progress on a piped stderr.
- *
- * Percentages chosen so:
- *   - the bar is never fully empty (users panic)
- *   - the bar visibly advances at every phase boundary
- *   - the slowest phases (PullingImage, WaitingHealthy) get the widest
- *     bands so shimmer/indeterminate treatment has room
- *   - 100% is reserved for "Done" / terminal success
+ * Stage labels describe the work in progress. Percentages are only shown
+ * when the backend reports real byte counts; stage changes are not a measure
+ * of elapsed work and must not be presented as one.
  */
-const PHASE_INFO: Record<InstallPhase, { progress: number; message: string; status: InstallProgress['status'] }> = {
-  'preparing':          { progress: 5,  message: 'Preparing…',                status: 'downloading' },
-  'pulling-image':      { progress: 20, message: 'Downloading image…',        status: 'downloading' },
-  'preparing-app':      { progress: 20, message: 'Downloading, building and starting app…', status: 'downloading' },
-  'creating-container': { progress: 70, message: 'Creating container…',       status: 'installing' },
-  'starting-container': { progress: 80, message: 'Starting container…',       status: 'starting' },
-  'waiting-healthy':    { progress: 88, message: 'Finalizing first start…',   status: 'starting' },
-  'post-install':       { progress: 95, message: 'Finalizing…',                status: 'installing' },
-  'done':               { progress: 100, message: 'Installed',                status: 'complete' },
+const PHASE_INFO: Record<InstallPhase, { message: string; status: InstallProgress['status'] }> = {
+  'preparing':          { message: 'Checking requirements…', status: 'installing' },
+  'pulling-image':      { message: 'Downloading image…', status: 'downloading' },
+  'building-image':     { message: 'Building app image on this node…', status: 'installing' },
+  'preparing-app':      { message: 'Preparing app…', status: 'installing' },
+  'creating-container': { message: 'Setting up app…', status: 'installing' },
+  'starting-container': { message: 'Starting app…', status: 'starting' },
+  'waiting-healthy':    { message: 'Checking app health…', status: 'starting' },
+  'post-install':       { message: 'Finishing setup…', status: 'installing' },
+  'done':               { message: 'Installed', status: 'complete' },
 }
 
 export const useServerStore = defineStore('server', () => {
@@ -47,19 +38,22 @@ export const useServerStore = defineStore('server', () => {
   // Global install/uninstall tracking — persists across navigation
   const installingApps = ref<Map<string, InstallProgress>>(new Map())
   const uninstallingApps = ref<Set<string>>(new Set())
+  const observedInstalls = new Set<string>()
+  const seenInstallFailures = new Set<string>()
 
   // Watch WebSocket data for real install progress — runs globally, not just on Marketplace page
   watch(() => sync.packages, (packages) => {
     if (!packages) return
     for (const [appId, pkg] of Object.entries(packages)) {
       if ((pkg.state as string) === 'installing' || (pkg.state as string) === 'updating') {
+        observedInstalls.add(appId)
         // Backend confirms it's installing — update or create tracking entry
         if (!installingApps.value.has(appId)) {
           installingApps.value.set(appId, {
             id: appId,
             title: pkg.manifest?.title || appId,
             status: 'downloading',
-            progress: 0,
+            progress: null,
             message: 'Installing…',
             attempt: 0,
           })
@@ -67,34 +61,21 @@ export const useServerStore = defineStore('server', () => {
         const progress = pkg['install-progress']
         if (progress) {
           const current = installingApps.value.get(appId)!
-          // Primary source: the pipeline phase. Each phase maps to a
-          // fixed progress% and a user-facing label.
+          // Use the current operation for the label and byte counts for percentages.
           if (progress.phase) {
             const info = PHASE_INFO[progress.phase]
             if (info) {
-              // Within the PullingImage band (20→70%), interpolate the
-              // bar based on how many images / bytes have landed so far.
-              // Without this, multi-container stacks (indeedhub: 7,
-              // mempool: 3, btcpay: 4) just sit at 20% for the entire
-              // pull duration — exactly what the user reported as
-              // "Downloading sticks at 20% mostly". X-of-N progress
-              // comes from set_install_progress(i, n) in stacks.rs.
-              let bandProgress = info.progress
-              if (progress.phase === 'pulling-image' && progress.size > 0) {
-                const fraction = Math.min(progress.downloaded / progress.size, 1)
-                // PullingImage band: 20% → 70%, so 50pp to interpolate over.
-                bandProgress = 20 + Math.round(fraction * 50)
-              }
-              // Only advance forward — never let the bar step backward
-              // between patches (can happen briefly during scan merges).
-              const nextProgress = Math.max(current.progress, bandProgress)
+              const hasBytes = progress.phase === 'pulling-image' && progress.size > 0 && progress.downloaded >= 0
+              const byteProgress = hasBytes
+                ? Math.min(Math.round((progress.downloaded / progress.size) * 100), 99)
+                : null
               // Show explicit message when set (e.g. install-fail descriptions
               // surfaced via install_progress.message) — otherwise PHASE_INFO label.
               const label = progress.message || info.message
               installingApps.value.set(appId, {
                 ...current,
                 status: info.status,
-                progress: nextProgress,
+                progress: byteProgress,
                 message: label,
               })
               continue
@@ -124,7 +105,7 @@ export const useServerStore = defineStore('server', () => {
           installingApps.value.set(appId, {
             ...current,
             status: pct >= 100 ? 'installing' : 'downloading',
-            progress: Math.max(current.progress, Math.min(pct, 95)),
+            progress: progress.size > 0 ? Math.min(pct, 99) : null,
             message,
           })
         }
@@ -142,14 +123,14 @@ export const useServerStore = defineStore('server', () => {
         uninstallingApps.value.delete(appId)
       }
     }
-    // Clear installingApps entries for apps that vanished from backend data
-    // Only clean up entries that have errored — active installs may take minutes to pull images
-    for (const [appId] of installingApps.value) {
-      if (packages && !(appId in packages)) {
-        const entry = installingApps.value.get(appId)
-        if (entry && entry.status === 'error') {
-          installingApps.value.delete(appId)
-        }
+    // A refused install removes its temporary package entry. A missed error
+    // notification must never leave a spinner after the next snapshot.
+    for (const id of observedInstalls) {
+      if (!(id in packages)) {
+        if (installingApps.value.get(id)?.status !== 'error') installingApps.value.delete(id)
+        observedInstalls.delete(id)
+      } else if (!['installing', 'updating'].includes(packages[id]!.state)) {
+        observedInstalls.delete(id)
       }
     }
     // Clear uninstallingApps when the container disappears from backend data
@@ -160,11 +141,42 @@ export const useServerStore = defineStore('server', () => {
     }
   }, { deep: true, immediate: true })
 
+  // Async package.install returns before work starts. Failures arrive later as
+  // app-scoped notifications, often after the backend has removed package-data.
+  watch(() => sync.data?.notifications, (notifications) => {
+    for (const notification of notifications ?? []) {
+      if (notification.level !== 'error' || !notification.app_id ||
+          !/^(install-failed|install-deps)-/.test(notification.id) ||
+          seenInstallFailures.has(`${notification.id}:${notification.timestamp}`)) continue
+      const timestamp = Date.parse(notification.timestamp)
+      const age = Date.now() - timestamp
+      if (!Number.isFinite(timestamp) || age < 0 || age > 30 * 60_000) continue
+      seenInstallFailures.add(`${notification.id}:${notification.timestamp}`)
+      if (seenInstallFailures.size > 256) {
+        const oldest = seenInstallFailures.values().next().value
+        if (oldest) seenInstallFailures.delete(oldest)
+      }
+      const appId = notification.app_id
+      const current = installingApps.value.get(appId)
+      if (['running', 'installing', 'updating'].includes(sync.packages[appId]?.state ?? '')) continue
+      const manifestTitle = sync.packages[appId]?.manifest?.title
+      installingApps.value.set(appId, {
+        id: appId,
+        title: current?.title || manifestTitle || appId,
+        status: 'error',
+        progress: null,
+        message: notification.message || notification.title || `Could not install ${appId}`,
+        attempt: current?.attempt ?? 0,
+      })
+
+    }
+  }, { deep: true, immediate: true })
+
   function setInstallProgress(appId: string, progress: Partial<InstallProgress> & { id: string; title: string }) {
     const existing = installingApps.value.get(appId)
     installingApps.value.set(appId, {
       status: 'downloading',
-      progress: 0,
+      progress: null,
       message: 'Preparing...',
       attempt: 0,
       ...existing,
@@ -177,7 +189,7 @@ export const useServerStore = defineStore('server', () => {
   }
 
   function isInstalling(appId: string): boolean {
-    return installingApps.value.has(appId)
+    return installingApps.value.get(appId)?.status !== 'error' && installingApps.value.has(appId)
   }
 
   // Computed — derived from sync store's data

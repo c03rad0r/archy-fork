@@ -146,6 +146,19 @@ describe('useAppLauncherStore', () => {
     })
   })
 
+  it('retains declared host framing across an installed version transition', () => {
+    const id = 'frame-fixture'
+    __setSignedCatalogForTests({ apps: { [id]: { version: '2', manifest: { app: { id,
+      metadata: { launch: { requires_host_frame: true, video_pip: 'archipelago-video-v1' } },
+    } } } } })
+    useAppStore().data = { 'package-data': { [id]: { state: 'running', 'ui-ready': true, manifest: { id, version: '1' } } } } as never
+    const launcher = useAppLauncherStore()
+    launcher.openSession(id, { desktopExternalUrl: 'https://app.example/' })
+    expect(launcher.panelAppId).toBe(id)
+    expect(launcher.mediaAppId).toBeNull()
+    expect(mockWindowOpen).not.toHaveBeenCalled()
+  })
+
   it('retains a verified video app across panel close and return without audio opt-in', () => {
     const id = 'video-fixture'
     __setSignedCatalogForTests({ apps: { [id]: { version: '1', manifest: { app: { id,

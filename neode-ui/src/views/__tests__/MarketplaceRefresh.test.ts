@@ -1,4 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
+import { reactive } from 'vue'
 import { createPinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Marketplace from '../Marketplace.vue'
@@ -12,6 +13,8 @@ import MarketplaceAppCard from '../marketplace/MarketplaceAppCard.vue'
 // vi.mock('vue-router', ...) is hoisted file-wide and would otherwise
 // clobber that file's real createRouter/createMemoryHistory imports used by
 // the DashboardRouterView tests (Rule 3 auto-fix).
+const installRows = reactive(new Map())
+const packageRows = reactive<Record<string, {state: string}>>({})
 const routerPushMock = vi.fn()
 const toastErrorMock = vi.fn()
 const toastInfoMock = vi.fn()
@@ -27,12 +30,13 @@ vi.mock('vue-i18n', () => ({
 }))
 
 vi.mock('@/stores/app', () => ({
-  useAppStore: () => ({ data: {}, hasLoadedInitialData: true }),
+  useAppStore: () => ({ data: {'package-data': packageRows, 'server-info': {'status-info': {'containers-scanned': true}} }, hasLoadedInitialData: true }),
 }))
 
 vi.mock('@/stores/server', () => ({
   useServerStore: () => ({
-    installingApps: new Map(),
+    installingApps: installRows,
+    isInstalling: () => false,
     setInstallProgress: vi.fn(),
     clearInstallProgress: vi.fn(),
   }),
@@ -59,12 +63,10 @@ vi.mock('@/api/rpc-client', () => ({
 }))
 
 vi.mock('../discover/curatedApps', () => ({
-  fetchAppCatalog: vi.fn().mockResolvedValue({
-    apps: ['bitcoin-core', 'bitcoin-knots'].map(id => ({
+  fetchStoreApps: vi.fn().mockResolvedValue(['bitcoin-core', 'bitcoin-knots', 'cuprate'].map(id => ({
       id, title: id, version: '29.0', description: 'Bitcoin node',
       dockerImage: `registry.example/${id}:29.0`, source: 'community',
-    })),
-  }),
+    }))),
 }))
 
 describe('Marketplace tracer tab: background refresh failure (D-07)', () => {
@@ -73,6 +75,8 @@ describe('Marketplace tracer tab: background refresh failure (D-07)', () => {
       observe = vi.fn()
       disconnect = vi.fn()
     })
+    installRows.clear()
+    for (const id of Object.keys(packageRows)) delete packageRows[id]
     routerPushMock.mockClear()
     toastErrorMock.mockClear()
     toastInfoMock.mockClear()
@@ -129,6 +133,59 @@ describe('Marketplace tracer tab: background refresh failure (D-07)', () => {
     expect(installs()).toHaveLength(1)
     expect(installs()[0]?.[0].params).toMatchObject({ id, version: '29.0', prune: true })
     expect(modal.props('show')).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('keeps a refused install reason visible on the card and allows a retry', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) }))
+    const wrapper = mount(Marketplace, { global: { plugins: [createPinia()] } })
+    await flushPromises()
+    const card = wrapper.findAllComponents(MarketplaceAppCard).find(c => c.props('app').id === 'cuprate')!
+    const reason = 'Cuprate requires 450 GB, but only 34 GB is available'
+    vi.mocked(rpcClient.call).mockRejectedValueOnce(new Error(reason))
+    card.vm.$emit('install', card.props('app'))
+    await flushPromises()
+    expect(card.get('[role="alert"]').text()).toBe(reason)
+    expect(toastErrorMock).toHaveBeenCalledWith(reason)
+    card.vm.$emit('install', card.props('app'))
+    await flushPromises()
+    expect(card.find('[role="alert"]').exists()).toBe(false)
+    expect(vi.mocked(rpcClient.call).mock.calls.filter(([request]) => request.method === 'package.install')).toHaveLength(2)
+    wrapper.unmount()
+  })
+
+  it('keeps the Store card visible from queue through a backend refusal and retry', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) }))
+    const wrapper = mount(Marketplace, { global: { plugins: [createPinia()] } })
+    await flushPromises()
+    const card = () => wrapper.findAllComponents(MarketplaceAppCard).find(c => c.props('app').id === 'cuprate')!
+    installRows.set('cuprate', { status: 'installing', message: 'Checking requirements…', progress: null })
+    packageRows.cuprate = { state: 'installing' }
+    await flushPromises()
+    expect(card().text()).toContain('Checking requirements…')
+    expect(card().find('[data-controller-install-btn]').exists()).toBe(false)
+    installRows.set('cuprate', { status: 'error', message: 'Required AppArmor profile unavailable', progress: null })
+    delete packageRows.cuprate
+    await flushPromises()
+    expect(card().get('[role="alert"]').text()).toBe('Required AppArmor profile unavailable')
+    expect(card().get('[data-controller-install-btn]').attributes('disabled')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('shows Launch on the same card when an install started here completes', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) }))
+    const wrapper = mount(Marketplace, { global: { plugins: [createPinia()] } })
+    await flushPromises()
+    const card = () => wrapper.findAllComponents(MarketplaceAppCard).find(c => c.props('app').id === 'cuprate')!
+    card().vm.$emit('install', card().props('app'))
+    await flushPromises()
+    packageRows.cuprate = { state: 'running' }
+    installRows.delete('cuprate')
+    await flushPromises()
+    expect(card().props('installed')).toBe(true)
+    expect(card().props('startingUp')).toBe(false)
+    expect(card().find('[data-controller-install-btn]').exists()).toBe(false)
+    expect(card().findAll('button').some(button => /launch/i.test(button.text()))).toBe(true)
     wrapper.unmount()
   })
 

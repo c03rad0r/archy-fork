@@ -34,6 +34,22 @@ function makeBackup() {
 }
 
 describe('BackupSection', () => {
+  it('clears the previous channel backup when a second export is cancelled', async () => {
+    vi.mocked(rpcClient.call).mockResolvedValueOnce({ backups: [] })
+    const wrapper = mount(BackupSection)
+    await flushPromises()
+    const vm = wrapper.vm as unknown as { exportChannelBackup(): Promise<void> }
+    vi.mocked(rpcClient.call).mockResolvedValueOnce({ backup: 'fixture-channel-backup', channel_count: 1, timestamp: Date.now() })
+    await vm.exportChannelBackup()
+    await flushPromises()
+    expect((wrapper.get('textarea[readonly]').element as HTMLTextAreaElement).value).toBe('fixture-channel-backup')
+    vi.mocked(rpcClient.call).mockRejectedValueOnce(new Error('Authorization cancelled'))
+    await vm.exportChannelBackup()
+    await flushPromises()
+    expect(wrapper.find('textarea[readonly]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('keeps backups visible while refresh is pending or fails', async () => {
     vi.mocked(rpcClient.call).mockResolvedValueOnce({ backups: [makeBackup()] })
 

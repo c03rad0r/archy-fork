@@ -51,8 +51,9 @@
             {{ section.name }}
           </button>
         </div>
-        <AppSearchField v-model="searchQuery" placeholder="Search apps..." label="Search apps" />
-        <RefreshIndicator :state="catalogResource.entry.loadState" label="Refreshing app store catalog" />
+        <AppSearchField v-model="searchQuery" placeholder="Search apps..." label="Search apps">
+          <template #status><RefreshIndicator :state="catalogResource.entry.loadState" label="Refreshing app store catalog" /></template>
+        </AppSearchField>
       </div>
 
       <!-- Mobile: categories + search -->
@@ -116,10 +117,10 @@
             <button
               v-else-if="featuredBannerApp && !isInstalled(featuredBannerApp.id) && featuredBannerApp.dockerImage"
               @click.stop="handleInstall(featuredBannerApp)"
-              :disabled="installingApps.has(featuredBannerApp.id)"
+              :disabled="serverStore.isInstalling(featuredBannerApp.id)"
               class="glass-button rounded-lg px-6 py-2.5 text-sm font-medium disabled:opacity-50"
             >
-              <span v-if="installingApps.has(featuredBannerApp.id)">Installing...</span>
+              <span v-if="serverStore.isInstalling(featuredBannerApp.id)">Installing...</span>
               <span v-else>Install</span>
             </button>
             <span class="text-white/40 text-sm">{{ featuredBannerApp?.title }} {{ $ver(featuredBannerApp?.version) }}</span>
@@ -200,10 +201,10 @@
             <button
               v-else-if="featuredBannerApp && !isInstalled(featuredBannerApp.id) && featuredBannerApp.dockerImage"
               @click.stop="handleInstall(featuredBannerApp)"
-              :disabled="installingApps.has(featuredBannerApp.id)"
+              :disabled="serverStore.isInstalling(featuredBannerApp.id)"
               class="glass-button rounded-lg px-6 py-2.5 text-sm font-medium disabled:opacity-50"
             >
-              <span v-if="installingApps.has(featuredBannerApp.id)">Installing...</span>
+              <span v-if="serverStore.isInstalling(featuredBannerApp.id)">Installing...</span>
               <span v-else>Install</span>
             </button>
             <span class="text-white/40 text-sm">{{ featuredBannerApp?.title }} {{ $ver(featuredBannerApp?.version) }}</span>
@@ -244,9 +245,9 @@
             <button
               v-else-if="!isInstalled(promotion.app.id) && promotion.app.dockerImage"
               @click.stop="handleInstall(promotion.app)"
-              :disabled="installingApps.has(promotion.app.id)"
+              :disabled="serverStore.isInstalling(promotion.app.id)"
               class="glass-button rounded-lg px-6 py-2.5 text-sm font-medium disabled:opacity-50"
-            >{{ installingApps.has(promotion.app.id) ? 'Installing…' : (promotion.installLabel || 'Install') }}</button>
+            >{{ serverStore.isInstalling(promotion.app.id) ? 'Installing…' : (promotion.installLabel || 'Install') }}</button>
             <button
               @click.stop="viewAppDetails(promotion.app)"
               class="rounded-lg px-4 py-2.5 text-sm font-medium text-white/70 hover:text-white"
@@ -339,7 +340,7 @@ import { useUIModeStore } from '@/stores/uiMode'
 import { useStickyAppsHeader } from '@/composables/useStickyAppsHeader'
 import { normalizeStoreApps } from './apps/serviceNames'
 import AppSearchField from '@/components/AppSearchField.vue'
-import { ref, computed, onBeforeUnmount, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { useRouter, RouterLink } from 'vue-router'
 import { useAppStore } from '@/stores/app'
 import { useServerStore } from '@/stores/server'
@@ -613,6 +614,7 @@ const featuredApps = computed<FeaturedApp[]>(() => {
 
 
 function isInstalled(appId: string): boolean {
+  if (serverStore.isInstalling(appId)) return false
   if (appId in installedPackages.value) return true
   const aliases = INSTALLED_ALIASES[appId]
   return aliases ? aliases.some((a) => a in installedPackages.value) : false
@@ -654,7 +656,7 @@ async function handleInstall(app: MarketplaceApp) {
     toast.error(blocked)
     return
   }
-  if (installingApps.has(app.id) || isInstalled(app.id)) return
+  if (serverStore.isInstalling(app.id) || isInstalled(app.id)) return
   if (['bitcoin-core', 'bitcoin-knots'].includes(app.id)) {
     installModalApp.value = app
     showInstallModal.value = true
@@ -702,24 +704,6 @@ function viewAppDetails(app: MarketplaceApp) {
   }
 }
 
-// Timer management
-const activeTimers: ReturnType<typeof setTimeout>[] = []
-
-function trackTimeout(fn: () => void, ms: number) {
-  const id = setTimeout(() => {
-    const idx = activeTimers.indexOf(id)
-    if (idx !== -1) activeTimers.splice(idx, 1)
-    fn()
-  }, ms)
-  activeTimers.push(id)
-  return id
-}
-
-onBeforeUnmount(() => {
-  for (const t of activeTimers) clearTimeout(t)
-  activeTimers.length = 0
-})
-
 const toast = useToast()
 
 function installToast(app: MarketplaceApp) {
@@ -743,7 +727,7 @@ function queueInstall(app: MarketplaceApp) {
     id: app.id,
     title: app.title ?? app.id,
     status: 'downloading',
-    progress: 2,
+    progress: null,
     message: 'Queued…',
     attempt: 0,
   })
@@ -755,15 +739,15 @@ function failInstall(app: MarketplaceApp, err: unknown) {
     id: app.id,
     title: app.title ?? app.id,
     status: 'error',
-    progress: 0,
+    progress: null,
     message,
     attempt: 0,
   })
-  trackTimeout(() => { serverStore.clearInstallProgress(app.id) }, 5000)
+
 }
 
 async function installApp(app: MarketplaceApp, versionOverride?: string, prune?: boolean) {
-  if (installingApps.has(app.id) || isInstalled(app.id)) return
+  if (serverStore.isInstalling(app.id) || isInstalled(app.id)) return
   queueInstall(app)
   installToast(app)
   try {
@@ -776,7 +760,7 @@ async function installApp(app: MarketplaceApp, versionOverride?: string, prune?:
 }
 
 async function installCommunityApp(app: MarketplaceApp, versionOverride?: string, prune?: boolean) {
-  if (installingApps.has(app.id) || isInstalled(app.id) || !app.dockerImage) return
+  if (serverStore.isInstalling(app.id) || isInstalled(app.id) || !app.dockerImage) return
   queueInstall(app)
   installToast(app)
   try {

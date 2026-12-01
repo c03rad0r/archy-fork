@@ -51,9 +51,13 @@ def retained_update_bytes():
     return total
 
 
+class RecoveryStorageLimit(ValueError):
+    pass
+
+
 def require_retention_budget(additional):
     if retained_update_bytes() + additional > MAX_RETAINED_UPDATE_BYTES:
-        raise ValueError('OTA recovery storage budget reached; retained failed or unknown updates need review before another update')
+        raise RecoveryStorageLimit('OTA recovery storage budget reached; retained failed or unknown updates need review before another update')
 
 
 def pairs(items):

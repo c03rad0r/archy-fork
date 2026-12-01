@@ -41,6 +41,10 @@ describe('node-scoped demo catalog', () => {
     expect(await ensureNodeAppAvailable('node-demo-v4v')).toBe(true)
     expect(appHasMediaBridge('node-demo-v4v', digest)).toBe(true)
     expect(appRequiresHostFrame('node-demo-v4v', digest)).toBe(true)
+    expect(appHasMediaBridge('node-demo-v4v', `sha256:${digest}`)).toBe(true)
+    expect(appRequiresHostFrame('node-demo-v4v', `sha256:${digest}`)).toBe(true)
+    expect(appHasMediaBridge('node-demo-v4v', `sha256:${'b'.repeat(64)}`)).toBe(false)
+    expect(appHasMediaBridge('node-demo-v4v', `sha256:${digest.slice(0, 12)}`)).toBe(false)
     expect(appHasMediaBridge('node-demo-v4v', 'a'.repeat(64))).toBe(false)
     expect(appHasMediaBridge('node-demo-v4v', digest.slice(0, 12))).toBe(false)
     payload.apps['node-demo-v4v'].digest = `sha256:${'b'.repeat(64)}`

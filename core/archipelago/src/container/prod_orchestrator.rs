@@ -23,6 +23,24 @@
 //! everything else uses the bare app_id. This matches the running fixture on .116
 //! so adoption doesn't orphan anything.
 
+use crate::data_model::InstallPhase;
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum InstallActivity {
+    Phase(InstallPhase),
+    StagedBytes(u64),
+}
+
+// Scoped to the explicit install future. Concurrent reconciliation and other
+// installs cannot publish progress to this request.
+tokio::task_local! {
+    pub(crate) static INSTALL_PHASES: tokio::sync::mpsc::UnboundedSender<InstallActivity>;
+}
+
+fn report_install_phase(phase: InstallPhase) {
+    let _ = INSTALL_PHASES.try_with(|sender| sender.send(InstallActivity::Phase(phase)));
+}
+
 use anyhow::{Context, Result};
 use archipelago_container::{
     AppManifest, ContainerRuntime as ContainerRuntimeTrait, ContainerState, ContainerStatus,
@@ -675,6 +693,42 @@ async fn wait_for_http_host_port(port: u16, path: &str, timeout_secs: u64) -> bo
     }
 }
 
+// Jellyfin runs a temporary web server while it initializes. Only the final
+// server's health endpoint reports the plain-text ASP.NET health status.
+async fn wait_for_jellyfin_health(port: u16, timeout_secs: u64) -> bool {
+    let Ok(client) = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(3))
+        .build()
+    else {
+        return false;
+    };
+    let url = format!("http://127.0.0.1:{port}/health");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
+    loop {
+        if let Ok(mut response) = client.get(&url).send().await {
+            if response.status() == reqwest::StatusCode::OK {
+                let expected = b"Healthy";
+                let mut length = 0;
+                loop {
+                    match response.chunk().await {
+                        Ok(Some(chunk)) if expected[length..].starts_with(&chunk) => {
+                            length += chunk.len();
+                        }
+                        Ok(None) if length == expected.len() => return true,
+                        _ => break,
+                    }
+                }
+            }
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+}
+
 async fn http_host_port_ready(port: u16, path: &str) -> bool {
     let Ok(Ok(mut stream)) = tokio::time::timeout(
         std::time::Duration::from_secs(3),
@@ -732,16 +786,28 @@ async fn wait_for_manifest_host_ports(
     // loop (observed on .228 after netbird's manifest deploy). Default protocol
     // (empty) is tcp.
     let container_name = compute_container_name(manifest);
-    for port in manifest
+    for published in manifest
         .app
         .ports
         .iter()
         .filter(|p| matches!(p.protocol.to_ascii_lowercase().as_str(), "" | "tcp"))
-        .map(|p| p.host)
     {
+        let port = published.host;
         let ready = tokio::select! {
             ready = async {
                 match manifest.app.id.as_str() {
+                    "grafana" if published.container == 3000 => {
+                        report_install_phase(InstallPhase::WaitingHealthy);
+                        wait_for_http_host_port(port, "/api/health", timeout_secs).await
+                    }
+                    "jellyfin" if published.container == 8096 => {
+                        report_install_phase(InstallPhase::WaitingHealthy);
+                        wait_for_jellyfin_health(port, timeout_secs).await
+                    }
+                    "nginx-proxy-manager" if published.container == 81 => {
+                        report_install_phase(InstallPhase::WaitingHealthy);
+                        wait_for_http_host_port(port, "/api/", timeout_secs).await
+                    }
                     "uptime-kuma" => wait_for_http_host_port(port, "/", timeout_secs).await,
                     _ => wait_for_host_port(port, timeout_secs).await,
                 }
@@ -1088,6 +1154,32 @@ async fn repair_manifest_host_ports_after_stability(
         return Ok(());
     }
 
+    if manifest.app.id == "jellyfin" {
+        // A listener serving the startup page already has working networking.
+        // Let it finish migrating instead of restarting its database work.
+        if let Some(port) = manifest.app.ports.iter().find(|p| p.container == 8096) {
+            if wait_for_host_port(port.host, 1).await {
+                return wait_for_manifest_host_ports(
+                    manifest,
+                    host_port_wait_timeout_secs(manifest),
+                    data_dir,
+                )
+                .await;
+            }
+        }
+    }
+    // Kuma v2 can spend hours aggregating v1 heartbeat history. Restarting on
+    // an HTTP timeout can interrupt the database migration and require restore.
+    if manifest.app.id == "uptime-kuma" && crate::container::migration_backup::enabled(manifest)? {
+        return wait_for_manifest_host_ports(
+            manifest,
+            host_port_wait_timeout_secs(manifest),
+            data_dir,
+        )
+        .await
+        .context("Kuma HTTP is still unavailable; leaving the database migration running");
+    }
+
     tracing::warn!(
         app_id = %manifest.app.id,
         container = %name,
@@ -1114,7 +1206,12 @@ async fn repair_manifest_host_ports_after_stability(
     }
 
     wait_for_manifest_host_ports(manifest, host_port_wait_timeout_secs(manifest), data_dir).await?;
-    wait_for_container_stable_running(runtime, name, 15, 90).await
+    wait_for_container_stable_running(runtime, name, 15, 90).await?;
+    if manifest.app.id == "jellyfin" {
+        wait_for_manifest_host_ports(manifest, host_port_wait_timeout_secs(manifest), data_dir)
+            .await?;
+    }
+    Ok(())
 }
 
 async fn podman_user_scope(args: &[&str]) -> Result<()> {
@@ -3371,6 +3468,9 @@ impl ProdContainerOrchestrator {
 
     async fn install_fresh_with_pin(&self, lm: &LoadedManifest, pinned: bool) -> Result<()> {
         anyhow::ensure!(super::supervised_update::installed_unit(&self.data_dir, &compute_container_name(&lm.manifest))?.is_none(), "Reviewed managed runtime is missing; restore its saved unit/image explicitly instead of recreating from the current catalog");
+        self.runtime
+            .preflight_confinement(&lm.manifest.app.security)
+            .await?;
         if lm.manifest.app.id == "lnd" {
             self.ensure_lnd_tor(lm).await?;
         }
@@ -3427,6 +3527,7 @@ impl ProdContainerOrchestrator {
                     }
                 };
                 if !exists {
+                    report_install_phase(InstallPhase::PullingImage);
                     pull_authorized_image(
                         self.runtime.as_ref(),
                         &image,
@@ -3484,6 +3585,7 @@ impl ProdContainerOrchestrator {
                             "build context changed since last build; rebuilding image"
                         );
                     }
+                    report_install_phase(InstallPhase::BuildingImage);
                     self.runtime
                         .build_image(&bcfg)
                         .await
@@ -3512,6 +3614,7 @@ impl ProdContainerOrchestrator {
         // with the plaintext RPC auth substituted in. Failure is fatal: if we
         // can't render the config the bind-mount would resolve to either a
         // stale file or a missing path, and nginx would 502 every request.
+        report_install_phase(InstallPhase::CreatingContainer);
         self.prepare_for_start(&resolved_manifest).await?;
         self.ensure_container_network(&resolved_manifest).await?;
 
@@ -3532,6 +3635,7 @@ impl ProdContainerOrchestrator {
                 .create_container(&resolved_manifest, &name, 0)
                 .await
                 .with_context(|| format!("create_container {name}"))?;
+            report_install_phase(InstallPhase::StartingContainer);
             start_container_scoped_if_pasta(self.runtime.as_ref(), &resolved_manifest, &name)
                 .await
                 .with_context(|| format!("start_container {name}"))?;
@@ -4001,6 +4105,7 @@ impl ProdContainerOrchestrator {
                     }
                 };
                 if !exists {
+                    report_install_phase(InstallPhase::PullingImage);
                     pull_authorized_image(
                         self.runtime.as_ref(),
                         &image,
@@ -4059,6 +4164,7 @@ impl ProdContainerOrchestrator {
         quadlet::daemon_reload_user()
             .await
             .context("systemctl --user daemon-reload after writing quadlet unit")?;
+        report_install_phase(InstallPhase::StartingContainer);
         quadlet::enable_now(&unit.service_name())
             .await
             .with_context(|| format!("systemctl --user start {}", unit.service_name()))?;
@@ -5491,6 +5597,10 @@ impl ContainerOrchestrator for ProdContainerOrchestrator {
         anyhow::ensure!(super::staged_update::load(&self.data_dir, app_id).await?.is_none(),
             "An update is staged; use explicit start, or uninstall before selecting another installation");
         let lm = self.loaded(app_id).await?;
+        // Explicit installs prepare volumes and credentials before reconciliation.
+        self.runtime
+            .preflight_confinement(&lm.manifest.app.security)
+            .await?;
         if app_id == "lnd-tor"
             || (app_id == "lnd"
                 && manifest_dependency_app_ids(&lm.manifest)
@@ -6085,6 +6195,9 @@ impl ContainerOrchestrator for ProdContainerOrchestrator {
             !staged_update::marked(&self.data_dir, "user-uninstalled.json", app_id, &name).await?,
             "App was uninstalled; update cannot reinstall it"
         );
+        self.runtime
+            .preflight_confinement(&lm.manifest.app.security)
+            .await?;
         let stopped =
             staged_update::marked(&self.data_dir, "user-stopped.json", app_id, &name).await?;
         if stopped || existing.is_some() {
@@ -6092,6 +6205,35 @@ impl ContainerOrchestrator for ProdContainerOrchestrator {
                 staged_update::marked(&self.data_dir, "installed-apps.json", app_id, &name).await?,
                 "Stopped update needs durable installation evidence"
             );
+            // A stopped app must remain stopped, even if the backup fails.
+            // Snapshot before the staging record so a retry cannot skip the copy.
+            if existing.is_none() && crate::container::migration_backup::enabled(&lm.manifest)? {
+                let unit = quadlet::unit_dir().await?.join(format!("{name}.container"));
+                let previous_unit = match tokio::fs::read(unit).await {
+                    Ok(bytes) => Some(bytes),
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(err) => return Err(err.into()),
+                };
+                anyhow::ensure!(
+                    !self.runtime.list_containers().await?.iter().any(|c| c
+                        .name
+                        .trim_start_matches('/')
+                        == name
+                        && !matches!(
+                            c.state,
+                            ContainerState::Exited
+                                | ContainerState::Stopped
+                                | ContainerState::Created
+                        )),
+                    "Cannot snapshot an app marked stopped while its container is running"
+                );
+                crate::container::migration_backup::snapshot(
+                    &lm.manifest,
+                    &self.runtime_data_dir,
+                    previous_unit.as_deref(),
+                )
+                .await?;
+            }
             let mut record = match existing {
                 Some(record) => record,
                 None => {
@@ -6162,9 +6304,31 @@ impl ContainerOrchestrator for ProdContainerOrchestrator {
                 }
             }
         }
-        let _ = self.runtime.stop_container(&name).await;
-        let _ = self.runtime.remove_container(&name).await;
-        self.install_fresh(&lm).await?;
+        anyhow::ensure!(
+            super::supervised_update::installed_unit(&self.data_dir, &name)?.is_none(),
+            "Reviewed managed runtime requires its saved unit/image for replacement"
+        );
+        let selected = LoadedManifest {
+            manifest: resolved,
+            manifest_dir: lm.manifest_dir.clone(),
+        };
+        if crate::container::migration_backup::enabled(&selected.manifest)? {
+            self.ensure_resolved_source_available(&selected).await?;
+            self.backup_runtime_change(&name, &selected.manifest)
+                .await?;
+            if !self.quadlet_unit_exists(&name).await? {
+                self.runtime.remove_container(&name).await?;
+            }
+        } else if self.use_quadlet_backends && self.quadlet_unit_exists(&name).await? {
+            // systemd will respawn the old image if we stop only Podman. Fetch
+            // the authorized replacement while the current service is healthy.
+            self.ensure_resolved_source_available(&selected).await?;
+            quadlet::stop_service(&format!("{name}.service")).await?;
+        } else {
+            let _ = self.runtime.stop_container(&name).await;
+            let _ = self.runtime.remove_container(&name).await;
+        }
+        self.install_fresh_with_pin(&selected, true).await?;
         staged_update::clear_installed(&self.data_dir, app_id).await
     }
 
@@ -6879,6 +7043,7 @@ mod tests {
     /// the exact sequence of side effects.
     #[derive(Default)]
     struct MockRuntime {
+        reject_apparmor: bool,
         calls: StdMutex<Vec<String>>,
         /// container_name -> ContainerState. Absence = "doesn't exist".
         containers: StdMutex<HashMap<String, ContainerState>>,
@@ -6952,6 +7117,16 @@ mod tests {
 
     #[async_trait]
     impl ContainerRuntimeTrait for MockRuntime {
+        async fn preflight_confinement(
+            &self,
+            policy: &archipelago_container::SecurityPolicy,
+        ) -> Result<()> {
+            if self.reject_apparmor && policy.apparmor_profile.is_some() {
+                anyhow::bail!("runtime cannot enforce AppArmor");
+            }
+            Ok(())
+        }
+
         async fn pull_image(&self, image: &str, _sig: Option<&str>) -> Result<()> {
             self.record(format!("pull_image:{image}"));
             if let Some(msg) = self.fail_pull.lock().unwrap().clone() {
@@ -7340,6 +7515,30 @@ app:
         orch.set_bitcoin_ui_paths(test_bitcoin_ui_paths());
         orch.set_filebrowser_paths(test_filebrowser_paths());
         orch
+    }
+
+    #[tokio::test]
+    async fn explicit_install_refuses_apparmor_before_app_data_and_secrets() {
+        let runtime = Arc::new(MockRuntime {
+            reject_apparmor: true,
+            ..Default::default()
+        });
+        let mut orch = orch_with(runtime.clone()).await;
+        let root = tempfile::tempdir_in("/var/lib/archipelago").unwrap();
+        let data = root.path().join("botfights");
+        let secrets = root.path().join("secrets");
+        std::fs::create_dir(&secrets).unwrap();
+        orch.set_secrets_dir(secrets.clone());
+        let mut manifest =
+            AppManifest::parse(include_str!("../../../../apps/botfights/manifest.yml")).unwrap();
+        manifest.app.volumes[0].source = data.to_string_lossy().into_owned();
+        orch.insert_manifest_for_test(manifest, root.path().to_path_buf())
+            .await;
+        let error = orch.install("botfights").await.unwrap_err();
+        assert!(error.to_string().contains("cannot enforce AppArmor"));
+        assert!(!data.exists());
+        assert!(!secrets.join("botfights-jwt-secret").exists());
+        assert!(runtime.calls().is_empty());
     }
 
     #[tokio::test]
@@ -8225,7 +8424,24 @@ app:
         )
         .await;
 
-        let name = orch.install("bitcoin-knots").await.unwrap();
+        let (sender, mut phases) = tokio::sync::mpsc::unbounded_channel();
+        let name = INSTALL_PHASES
+            .scope(sender, orch.install("bitcoin-knots"))
+            .await
+            .unwrap();
+        assert_eq!(
+            phases.recv().await,
+            Some(InstallActivity::Phase(InstallPhase::PullingImage))
+        );
+        assert_eq!(
+            phases.recv().await,
+            Some(InstallActivity::Phase(InstallPhase::CreatingContainer))
+        );
+        assert_eq!(
+            phases.recv().await,
+            Some(InstallActivity::Phase(InstallPhase::StartingContainer))
+        );
+        assert_eq!(phases.recv().await, None);
         assert_eq!(name, "bitcoin-knots");
         let calls = rt.calls();
         assert!(calls.iter().any(|c| c.starts_with("pull_image:")));
@@ -8235,6 +8451,55 @@ app:
         assert!(calls.iter().any(|c| c == "start_container:bitcoin-knots"));
         // Must NOT build
         assert!(!calls.iter().any(|c| c.starts_with("build_image:")));
+    }
+
+    #[tokio::test]
+    async fn web_app_readiness_waits_for_http_health_after_tcp_accepts() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        for (app, internal_port, path) in [
+            ("grafana", 3000, "/api/health"),
+            ("jellyfin", 8096, "/health"),
+            ("nginx-proxy-manager", 81, "/api/"),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let manifest = AppManifest::parse(&format!(
+            "app:\n  id: {app}\n  name: Web app\n  version: 1.0.0\n  container:\n    image: grafana:1\n  ports:\n    - host: {port}\n      container: {internal_port}\n"
+        )).unwrap();
+            let data = tempfile::tempdir().unwrap();
+            let worker = tokio::spawn(async move {
+                wait_for_manifest_host_ports(&manifest, 10, data.path()).await
+            });
+            let responses: &[(&str, &str)] = if app == "jellyfin" {
+                &[
+                    ("302 Found", ""),
+                    ("200 OK", "Starting"),
+                    ("503 Service Unavailable", "Unhealthy"),
+                    ("200 OK", "Healthy"),
+                ]
+            } else {
+                &[("503 Service Unavailable", ""), ("200 OK", "")]
+            };
+            for (status, body) in responses {
+                let (mut socket, _) =
+                    tokio::time::timeout(std::time::Duration::from_secs(5), listener.accept())
+                        .await
+                        .unwrap()
+                        .unwrap();
+                let mut request = String::new();
+                BufReader::new(&mut socket)
+                    .read_line(&mut request)
+                    .await
+                    .unwrap();
+                assert_eq!(request, format!("GET {path} HTTP/1.1\r\n"));
+                assert!(!worker.is_finished());
+                socket
+                    .write_all(format!("HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes())
+                    .await
+                    .unwrap();
+            }
+            worker.await.unwrap().unwrap();
+        }
     }
 
     #[tokio::test]
@@ -8837,7 +9102,25 @@ app:
         )
         .await;
 
-        orch.install("bitcoin-ui").await.unwrap();
+        let (sender, mut phases) = tokio::sync::mpsc::unbounded_channel();
+        let name = INSTALL_PHASES
+            .scope(sender, orch.install("bitcoin-ui"))
+            .await
+            .unwrap();
+        assert_eq!(
+            phases.recv().await,
+            Some(InstallActivity::Phase(InstallPhase::BuildingImage))
+        );
+        assert_eq!(
+            phases.recv().await,
+            Some(InstallActivity::Phase(InstallPhase::CreatingContainer))
+        );
+        assert_eq!(
+            phases.recv().await,
+            Some(InstallActivity::Phase(InstallPhase::StartingContainer))
+        );
+        assert_eq!(phases.recv().await, None);
+        assert_eq!(name, "archy-bitcoin-ui");
         let calls = rt.calls();
         assert!(calls
             .iter()
@@ -10408,6 +10691,34 @@ app:
                 rt.calls()
             );
         }
+    }
+
+    #[tokio::test]
+    async fn pinned_managed_update_preserves_running_quadlet_when_pull_fails() {
+        let units = tempfile::tempdir().unwrap();
+        quadlet::TEST_UNIT_DIR
+            .scope(units.path().to_path_buf(), async {
+                let rt = Arc::new(MockRuntime::default());
+                rt.set_state("bitcoin-core", ContainerState::Running);
+                *rt.fail_pull.lock().unwrap() = Some("unavailable signed image".into());
+                let mut orch = orch_with(rt.clone()).await;
+                orch.use_quadlet_backends = true;
+                let previous = "[Container]\nImage=docker.io/library/bitcoin:old\n";
+                let unit = units.path().join("bitcoin-core.container");
+                std::fs::write(&unit, previous).unwrap();
+                orch.insert_manifest_for_test(
+                    pull_manifest("bitcoin-core", "docker.io/library/bitcoin:31.0"),
+                    units.path().to_path_buf(),
+                )
+                .await;
+                let error = orch.upgrade("bitcoin-core").await.unwrap_err();
+                assert!(format!("{error:#}").contains("unavailable signed image"));
+                assert_eq!(std::fs::read_to_string(unit).unwrap(), previous);
+                assert!(!rt.calls().iter().any(
+                    |s| s.starts_with("stop_container:") || s.starts_with("remove_container:")
+                ));
+            })
+            .await;
     }
 
     #[tokio::test]

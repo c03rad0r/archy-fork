@@ -71,6 +71,7 @@ export interface SignedAppEntry {
       description?: string
       category?: string
       container?: { image?: string; build?: { tag?: string } }
+      dependencies?: (string | { app_id?: string; storage?: string; version?: string })[]
       credentials?: { prompt_before_launch?: boolean; items?: unknown[] }
       metadata?: { screenshots?: AppScreenshot[]; icon?: string; author?: string; repo?: string; launch?: { media_controls?: string; video_pip?: string; iframe_permissions?: unknown; requires_host_frame?: boolean; open_in_new_tab?: boolean } }
       ports?: { host?: number | string; container?: number | string; auth?: string }[]
@@ -132,6 +133,24 @@ function verifiedLaunchEntry(id: string): SignedAppEntry | undefined {
     : signedCatalogCache.value?.apps[id]
   return entry?.manifest?.app?.id === id ? entry : undefined
 }
+/** Resolve declared package dependencies against the complete verified catalog,
+ * including components that are hidden from the Store listing. */
+export function signedAppDependencies(id: string) {
+  const manifest = verifiedLaunchEntry(id)?.manifest?.app
+  if (!manifest) return undefined
+  const result: { id: string; title: string; dockerImage: string }[] = []
+  for (const dep of manifest.dependencies ?? []) {
+    if (typeof dep !== 'object' || !dep?.app_id) continue
+    const target = verifiedLaunchEntry(dep.app_id)
+    const image = target?.image || target?.manifest?.app?.container?.image || ''
+    result.push({
+      id: dep.app_id,
+      title: target?.manifest?.app?.name || dep.app_id,
+      dockerImage: /@sha256:[a-f0-9]{64}$/i.test(image) ? image : '',
+    })
+  }
+  return result
+}
 /** Presentation only. Secret access still requires backend consent and verified
  * installed-runtime admission; this never reads credential values from catalog. */
 export function appCredentialPresentation(id: string): { promptBeforeLaunch: boolean } | undefined {
@@ -145,10 +164,11 @@ export function appCredentialPresentation(id: string): { promptBeforeLaunch: boo
  * a tag, abbreviated digest or conflicting catalog field cannot substitute. */
 function installedEntryMatches(entry: SignedAppEntry, installedVersion?: string): boolean {
   if (installedVersion === undefined || entry.version === installedVersion) return true
-  if (!/^[a-f0-9]{64}$/i.test(installedVersion)) return false
+  const installedDigest = installedVersion.match(/^(?:sha256:)?([a-f0-9]{64})$/i)?.[1]?.toLowerCase()
+  if (!installedDigest) return false
   const image = entry.image ?? entry.manifest?.app?.container?.image
   const pin = image?.match(/@sha256:([a-f0-9]{64})$/i)?.[1]?.toLowerCase()
-  if (!pin || pin !== installedVersion.toLowerCase()) return false
+  if (!pin || pin !== installedDigest) return false
   if (entry.digest !== undefined && entry.digest.toLowerCase() !== `sha256:${pin}`) return false
   const manifestImage = entry.manifest?.app?.container?.image
   return manifestImage === undefined || manifestImage.match(/@sha256:([a-f0-9]{64})$/i)?.[1]?.toLowerCase() === pin
@@ -510,7 +530,7 @@ export function getCuratedAppList(): MarketplaceApp[] {
     { id: 'filebrowser', title: 'File Browser', version: '2.27.0', description: 'Web-based file manager. Browse, upload, and manage files on your server.', icon: '/assets/img/app-icons/file-browser.webp', author: 'File Browser', dockerImage: `${R}/filebrowser:v2.27.0`, repoUrl: 'https://github.com/filebrowser/filebrowser' },
     { id: 'nginx-proxy-manager', title: 'Nginx Proxy Manager', version: '2.12.1', description: 'Reverse proxy with SSL. Beautiful web interface for managing proxies.', icon: '/assets/img/app-icons/nginx.svg', author: 'Nginx Proxy Manager', dockerImage: `${R}/nginx-proxy-manager:latest`, repoUrl: 'https://github.com/NginxProxyManager/nginx-proxy-manager' },
     { id: 'portainer', title: 'Portainer', version: '2.19.4', description: 'Container management UI. Manage your containerized services through the web.', icon: '/assets/img/app-icons/portainer.webp', author: 'Portainer', dockerImage: `${R}/portainer:latest`, repoUrl: 'https://github.com/portainer/portainer' },
-    { id: 'uptime-kuma', title: 'Uptime Kuma', version: '1.23.0', description: 'Self-hosted uptime monitoring. Track HTTP, TCP, DNS, and more.', icon: '/assets/img/app-icons/uptime-kuma.webp', author: 'Uptime Kuma', dockerImage: `${R}/uptime-kuma:1`, repoUrl: 'https://github.com/louislam/uptime-kuma' },
+    { id: 'uptime-kuma', title: 'Uptime Kuma', version: '2.5.12', description: 'Self-hosted uptime monitoring. Track HTTP, TCP, DNS, and more.', icon: '/assets/img/app-icons/uptime-kuma.webp', author: 'Uptime Kuma', dockerImage: 'docker.io/louislam/uptime-kuma@sha256:8e4b6bef96417ec98a35dc103c99cc64fc229a01e584e56d95d9004d2003c02a', repoUrl: 'https://github.com/louislam/uptime-kuma' },
     { id: 'tailscale', title: 'Tailscale', version: '1.78.0', description: 'Zero-config VPN. Secure remote access with WireGuard mesh networking.', icon: '/assets/img/app-icons/tailscale.webp', author: 'Tailscale', dockerImage: `${R}/tailscale:stable`, repoUrl: 'https://github.com/tailscale/tailscale' },
     { id: 'netbird', title: 'NetBird', version: '0.71.2', description: 'Self-hosted WireGuard mesh VPN control plane with dashboard, embedded identity provider, management API, signal, relay, and STUN.', icon: '/assets/img/app-icons/netbird.svg', author: 'NetBird', dockerImage: 'docker.io/netbirdio/dashboard:v2.38.0', repoUrl: 'https://github.com/netbirdio/netbird' },
     { id: 'electrumx', title: 'ElectrumX', version: '1.18.0', description: 'Electrum protocol server. Index the blockchain for fast wallet lookups, privately.', icon: '/assets/img/app-icons/electrumx.png', author: 'Luke Childs', dockerImage: `${R}/electrumx:v1.18.0`, repoUrl: 'https://github.com/spesmilo/electrumx' },

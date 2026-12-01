@@ -259,6 +259,9 @@ const channelBackupError = ref('')
 const channelBackupCopied = ref(false)
 
 async function exportChannelBackup() {
+  if (exportingChannelBackup.value) return
+  channelBackupData.value = ''
+  channelBackupCopied.value = false
   exportingChannelBackup.value = true
   channelBackupError.value = ''
   try {

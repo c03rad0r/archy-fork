@@ -66,8 +66,23 @@ describe('Web5Identities', () => {
     await unlock!.trigger('click')
     await flushPromises()
 
-    expect(rpcClient.call).toHaveBeenCalledWith({ method: 'identity.export-keys', params: { id: identity.id } })
+    expect(rpcClient.call).toHaveBeenCalledWith({ method: 'identity.export-keys', params: { id: identity.id }, signal: expect.any(AbortSignal) })
     expect(wrapper.text()).toContain('secret')
+  })
+
+  it('discards a late key export after switching identities', async () => {
+    const pending = deferred<{ ed25519_secret_hex: string }>()
+    vi.mocked(rpcClient.call).mockReturnValueOnce(pending.promise)
+    const wrapper = mount(Web5Identities, { props: { showStagger: false }, global: { stubs: { Teleport: true } } })
+    const vm = wrapper.vm as unknown as { openKeyViewer(i: ManagedIdentity): void; unlockPrivateKeys(): Promise<void> }
+    vm.openKeyViewer(makeIdentity('First'))
+    const unlock = vm.unlockPrivateKeys()
+    vm.openKeyViewer(makeIdentity('Second'))
+    pending.resolve({ ed25519_secret_hex: 'fixture-private-key' })
+    await unlock
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('fixture-private-key')
+    wrapper.unmount()
   })
 
   it('keeps identities visible while refresh is pending or fails', async () => {

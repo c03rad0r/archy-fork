@@ -805,6 +805,11 @@ fn podman_network_settings(
 /// window is the effective bound), while a slow-but-moving multi-GB pull is
 /// left alone. Same design as the legacy installer's
 /// pull_one_url_with_progress (LND "first install fails" fix).
+tokio::task_local! {
+    /// Observes only files in this pull process's private staging directory.
+    pub static PULL_STAGED_BYTES: std::sync::Arc<dyn Fn(u64) + Send + Sync>;
+}
+
 async fn pull_image_stall_aware(image: &str) -> Result<()> {
     const PULL_STALL_TIMEOUT_SECS: u64 = 180;
     const PULL_MAX_SECS: u64 = 1800;
@@ -818,12 +823,22 @@ async fn pull_image_stall_aware(image: &str) -> Result<()> {
         std::env::var("HOME").unwrap_or_else(|_| "/home/archipelago".to_string())
     );
     let _ = std::fs::create_dir_all(&user_tmp);
+    let scratch = tempfile::Builder::new()
+        .prefix("archy-pull-")
+        .tempdir_in(&user_tmp)
+        .ok();
+    // Protected runtime views can lack a manager-visible staging area.
+    // Preserve their pull path and never attribute shared files to one app.
+    let staging = scratch
+        .as_ref()
+        .map(|d| d.path())
+        .unwrap_or(std::path::Path::new(&user_tmp));
 
     let mut cmd = tokio::process::Command::new("podman");
     cmd.args(["pull", "--tls-verify=true"]);
     cmd.arg(image);
-    cmd.env("TMPDIR", &user_tmp);
-    cmd.stdout(std::process::Stdio::piped());
+    cmd.env("TMPDIR", staging);
+    cmd.stdout(std::process::Stdio::null());
     cmd.stderr(std::process::Stdio::piped());
     cmd.kill_on_drop(true);
     let mut child = cmd.spawn().context("Failed to start podman pull")?;
@@ -865,7 +880,7 @@ async fn pull_image_stall_aware(image: &str) -> Result<()> {
             .unwrap_or_default()
     };
 
-    let mut last_staged_bytes = dir_size_bytes(&user_tmp);
+    let mut last_staged_bytes = dir_size_bytes(staging);
     let mut last_staged_change = std::time::Instant::now();
     loop {
         match child.try_wait() {
@@ -898,8 +913,11 @@ async fn pull_image_stall_aware(image: &str) -> Result<()> {
             .as_secs()
             .saturating_sub(last_line_at.load(std::sync::atomic::Ordering::Relaxed));
         // Activity signal 2: staged layer bytes growing in TMPDIR.
-        let staged = dir_size_bytes(&user_tmp);
+        let staged = dir_size_bytes(staging);
         if staged != last_staged_bytes {
+            if scratch.is_some() {
+                let _ = PULL_STAGED_BYTES.try_with(|report| report(staged));
+            }
             last_staged_bytes = staged;
             last_staged_change = std::time::Instant::now();
         }
@@ -921,7 +939,7 @@ async fn pull_image_stall_aware(image: &str) -> Result<()> {
 /// Total bytes under `path` (bounded recursive walk). Used as a coarse
 /// "bytes are moving" signal for pull stall detection — exact size doesn't
 /// matter, only whether it CHANGES between polls. Errors count as 0.
-fn dir_size_bytes(path: &str) -> u64 {
+fn dir_size_bytes(path: &std::path::Path) -> u64 {
     fn walk(dir: &std::path::Path, depth: u32) -> u64 {
         if depth > 8 {
             return 0;
@@ -934,13 +952,13 @@ fn dir_size_bytes(path: &str) -> u64 {
             let Ok(meta) = entry.metadata() else { continue };
             if meta.is_dir() {
                 total = total.saturating_add(walk(&entry.path(), depth + 1));
-            } else {
+            } else if meta.is_file() {
                 total = total.saturating_add(meta.len());
             }
         }
         total
     }
-    walk(std::path::Path::new(path), 0)
+    walk(path, 0)
 }
 
 fn parse_port_bindings(bindings: &serde_json::Value) -> Vec<String> {
@@ -1109,6 +1127,19 @@ fn parse_memory_limit(limit: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn staged_bytes_measure_only_the_active_pull_files() {
+        let root = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir_in(root.path()).unwrap();
+        let sibling = root.path().join("concurrent-pull");
+        std::fs::write(&sibling, vec![0; 2048]).unwrap();
+        std::os::unix::fs::symlink(&sibling, scratch.path().join("outside")).unwrap();
+        let layers = scratch.path().join("layers");
+        std::fs::create_dir(&layers).unwrap();
+        std::fs::write(layers.join("partial"), vec![0; 1536]).unwrap();
+        assert_eq!(dir_size_bytes(scratch.path()), 1536);
+    }
 
     #[test]
     fn no_registry_may_bypass_tls() {
