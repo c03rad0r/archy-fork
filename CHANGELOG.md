@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.1.31 — Private x86 boot service repair
+
+- Restore the installed scripts for device key checks, Tor setup, container image loading and first-boot diagnostics when upgrading from 2.1.30.
+
 ## 2.1.30 — Private x86 beta qualification
 
 - Require the node owner session for the native Nostr provider and broker, and exclude those routes from managed public app ingress. Preserve declared dashboard framing in Companion.
