@@ -2611,13 +2611,26 @@ mod tests {
     fn node_signer_mixed_legacy_and_missing_routes_heal_once() {
         let main = "server {\n    location = /nostr-signer {\n        try_files /index.html =404;\n    }\n    location /aiui/ {}\n}\nserver {\n    location /aiui/ {}\n}";
         let result = heal_missing_nostr_signer(main).unwrap();
-        assert_eq!(result.matches("location = /__archipelago_signer_owner {").count(), 2);
-        assert_eq!(result.matches("auth_request /__archipelago_signer_owner;").count(), 4);
+        assert_eq!(
+            result
+                .matches("location = /__archipelago_signer_owner {")
+                .count(),
+            2
+        );
+        assert_eq!(
+            result
+                .matches("auth_request /__archipelago_signer_owner;")
+                .count(),
+            4
+        );
         assert_eq!(result.matches("location = /nostr-provider.js {").count(), 2);
         assert!(heal_missing_nostr_signer(&result).is_none());
         let shipped = include_str!("../../../image-recipe/configs/nginx-archipelago.conf");
         assert!(heal_missing_nostr_signer(shipped).is_none());
-        assert_eq!(shipped.matches(NGINX_NOSTR_SIGNER_BLOCK.trim_end()).count(), 2);
+        assert_eq!(
+            shipped.matches(NGINX_NOSTR_SIGNER_BLOCK.trim_end()).count(),
+            2
+        );
     }
 
     /// The exact ExecStart framework-pt shipped with must parse, and the
