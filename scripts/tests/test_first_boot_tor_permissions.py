@@ -11,8 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 class FirstBootTorTests(unittest.TestCase):
     def test_first_boot_keeps_identity_private_and_restart_valid(self):
-        builder = (ROOT / 'image-recipe/_archived/build-auto-installer-iso.sh').read_text()
-        setup = builder.split("<<'TORSCRIPT'\n", 1)[1].split('\nTORSCRIPT', 1)[0]
+        setup = (ROOT / 'scripts/setup-tor.sh').read_text()
         block = setup[setup.index('# Wait for Tor to create'):setup.index('# Sync hostnames')]
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
