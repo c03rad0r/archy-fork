@@ -1,0 +1,35 @@
+{
+  "application_update": {
+    "mode": "signed-application-runtime",
+    "version": 2
+  },
+  "architecture": "aarch64",
+  "changelog": [
+    "Restore device key checks after upgrading a node from 2.1.30, preserving its existing host identity.",
+    "Restore the Tor setup helper that installed nodes use to configure their onion services.",
+    "Restore the container image loader and first-boot diagnostics used by the installed system services."
+  ],
+  "components": [
+    {
+      "current_version": "2.1.31",
+      "download_url": "https://source.archipelago-foundation.org/lfg2025/archy/releases/download/v2.1.31/archipelago-aarch64",
+      "name": "archipelago",
+      "new_version": "2.1.31",
+      "sha256": "397495284b708551bce9381189a4e115ce5a17209586dee414b6c0b829681aee",
+      "size_bytes": 96136176
+    },
+    {
+      "current_version": "2.1.31",
+      "download_url": "https://source.archipelago-foundation.org/lfg2025/archy/releases/download/v2.1.31/archipelago-frontend-2.1.31-aarch64.tar.gz",
+      "name": "archipelago-frontend-2.1.31.tar.gz",
+      "new_version": "2.1.31",
+      "sha256": "b5a63fa4b482bd7790cb54ec8bd4e50a87d4ba2e2f3fa0640330753ecab21db3",
+      "size_bytes": 182945548
+    }
+  ],
+  "release_date": "2026-12-01",
+  "signature": "24471d3cea332e01b9ad6f1f44b79e0dd1a4705c7424b31dc236adc66a6acc159cd5c8af5608e7ff04760fe1b41c07e90864374040f00406fc54f06de40c2d03",
+  "signed_by": "did:key:z6Mkfu5LT8d4DjETtrkATvHh9Dvcbnr7zBCUwfau8Sw7DLWT",
+  "source_commit": "40cc6ca87acb69f792d371ff00ec04329b4c7168",
+  "version": "2.1.31"
+}
