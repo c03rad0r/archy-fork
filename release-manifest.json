@@ -3,34 +3,33 @@
     "mode": "signed-application-runtime",
     "version": 2
   },
+  "architecture": "x86_64",
   "changelog": [
-    "Prevent upgrade rollback caused by private systemd drop-in directory permissions.",
-    "Restore the public App Store catalog with a verified release-root signature.",
-    "Fix update status checks on nodes with private updater journals.",
-    "Allow the next download after a completed root-staged update while retaining the previous signed files.",
-    "Retain the approved first-install account, password and Wi-Fi setup and Companion Bump28."
+    "Restore device key checks after upgrading a node from 2.1.30, preserving its existing host identity.",
+    "Restore the Tor setup helper that installed nodes use to configure their onion services.",
+    "Restore the container image loader and first-boot diagnostics used by the installed system services."
   ],
   "components": [
     {
-      "current_version": "2.1.25",
-      "download_url": "https://source.archipelago-foundation.org/lfg2025/archy/releases/download/v2.1.25/archipelago",
+      "current_version": "2.1.30",
+      "download_url": "https://source.archipelago-foundation.org/lfg2025/archy/releases/download/v2.1.31/archipelago",
       "name": "archipelago",
-      "new_version": "2.1.25",
-      "sha256": "11e82fd4c9b9f301b59d51e2788726e29b8c4a893d32cd811e61e67939251093",
-      "size_bytes": 80901352
+      "new_version": "2.1.31",
+      "sha256": "2df6ff3f8040194f56a39413504e719a33ad11a6b6e0bb1517f26c8e12e48fca",
+      "size_bytes": 90933792
     },
     {
-      "current_version": "2.1.25",
-      "download_url": "https://source.archipelago-foundation.org/lfg2025/archy/releases/download/v2.1.25/archipelago-frontend-2.1.25.tar.gz",
-      "name": "archipelago-frontend-2.1.25.tar.gz",
-      "new_version": "2.1.25",
-      "sha256": "0e4c119a97c8499c219e4582259705e484b754f450e30dfb9e3f9ad44b2733f4",
-      "size_bytes": 127584940
+      "current_version": "2.1.30",
+      "download_url": "https://source.archipelago-foundation.org/lfg2025/archy/releases/download/v2.1.31/archipelago-frontend-2.1.31.tar.gz",
+      "name": "archipelago-frontend-2.1.31.tar.gz",
+      "new_version": "2.1.31",
+      "sha256": "bcf8a0107ee53688da3c886df1c5966d378e1ff8d3cbe570d3cc00995e45f871",
+      "size_bytes": 264914002
     }
   ],
-  "release_date": "2026-11-15",
-  "signature": "cb0899bbbde4685db17259ae0013dd11fb8dd80a105716cb2f8343715cad094d1ee86ba778ec92d5eccec875f0c108e96a3eed3e1aac1bd22fae3337bf49e009",
+  "release_date": "2026-12-01",
+  "signature": "9cc5c7360ef91208ffaf36f052a5409759aa11aef8fb93fb1b247fd6dde8bb08448f64415e31f7d38ac1ce183386a080b4599c06915b60528ab9b51935c72b0c",
   "signed_by": "did:key:z6Mkfu5LT8d4DjETtrkATvHh9Dvcbnr7zBCUwfau8Sw7DLWT",
-  "source_commit": "caf945bee4c106e2e9a0c6abcda79f3a47be3331",
-  "version": "2.1.25"
+  "source_commit": "40cc6ca87acb69f792d371ff00ec04329b4c7168",
+  "version": "2.1.31"
 }

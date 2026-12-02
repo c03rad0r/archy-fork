@@ -3,35 +3,33 @@
     "mode": "signed-application-runtime",
     "version": 2
   },
+  "architecture": "x86_64",
   "changelog": [
-    "Bound OTA backup storage with automatic retention and space checks while preserving rollback and unfinished recovery.",
-    "Restore fresh-install FIPS configuration, activation and peer connections through restricted privileged operations.",
-    "Respect Bitcoin UI stop and uninstall decisions during companion recovery.",
-    "Separate Display and Graphics settings, hide Language, improve mobile actions and shorten the mobile wallet tab to Chain.",
-    "Show current OS information and cached Debian package updates separately from application OTA and kernel activation.",
-    "Correct installer shutdown instructions and red GRUB lettering, and compress ISO payloads without changing their contents."
+    "Restore device key checks after upgrading a node from 2.1.30, preserving its existing host identity.",
+    "Restore the Tor setup helper that installed nodes use to configure their onion services.",
+    "Restore the container image loader and first-boot diagnostics used by the installed system services."
   ],
   "components": [
     {
-      "current_version": "2.1.26",
-      "download_url": "https://source.archipelago-foundation.org/lfg2025/archy/releases/download/v2.1.26/archipelago",
+      "current_version": "2.1.30",
+      "download_url": "https://source.archipelago-foundation.org/lfg2025/archy/releases/download/v2.1.31/archipelago",
       "name": "archipelago",
-      "new_version": "2.1.26",
-      "sha256": "6366f98f8ac427ef0a5f8c93e9c7274dee6851185d5db8cb36b644bcdf8556ec",
-      "size_bytes": 80971928
+      "new_version": "2.1.31",
+      "sha256": "2df6ff3f8040194f56a39413504e719a33ad11a6b6e0bb1517f26c8e12e48fca",
+      "size_bytes": 90933792
     },
     {
-      "current_version": "2.1.26",
-      "download_url": "https://source.archipelago-foundation.org/lfg2025/archy/releases/download/v2.1.26/archipelago-frontend-2.1.26.tar.gz",
-      "name": "archipelago-frontend-2.1.26.tar.gz",
-      "new_version": "2.1.26",
-      "sha256": "1a00edc696fcd362c0f992361406f291cd7137abbd48844d87d2d5c6433296f4",
-      "size_bytes": 131944894
+      "current_version": "2.1.30",
+      "download_url": "https://source.archipelago-foundation.org/lfg2025/archy/releases/download/v2.1.31/archipelago-frontend-2.1.31.tar.gz",
+      "name": "archipelago-frontend-2.1.31.tar.gz",
+      "new_version": "2.1.31",
+      "sha256": "bcf8a0107ee53688da3c886df1c5966d378e1ff8d3cbe570d3cc00995e45f871",
+      "size_bytes": 264914002
     }
   ],
-  "release_date": "2026-11-15",
-  "signature": "9a93eae0890c57acec3cb9f2dcd7ae013dd5f80bc2020598f62df5e877becd5e07059dd4b7a23ce6176ad2acad09d00ce5d1f531116ebb6a454fae073eca900e",
+  "release_date": "2026-12-01",
+  "signature": "9cc5c7360ef91208ffaf36f052a5409759aa11aef8fb93fb1b247fd6dde8bb08448f64415e31f7d38ac1ce183386a080b4599c06915b60528ab9b51935c72b0c",
   "signed_by": "did:key:z6Mkfu5LT8d4DjETtrkATvHh9Dvcbnr7zBCUwfau8Sw7DLWT",
-  "source_commit": "1e13f59e96532acd5719c03c05e79d88ad2569b3",
-  "version": "2.1.26"
+  "source_commit": "40cc6ca87acb69f792d371ff00ec04329b4c7168",
+  "version": "2.1.31"
 }
