@@ -5,15 +5,8 @@
 # This creates an ISO that automatically installs to the internal disk
 # with minimal user interaction - similar to StartOS experience.
 #
-# CRITICAL: This script CAPTURES the LIVE SERVER state by default.
-# Set DEV_SERVER to point to your development server.
-#
-# Usage: 
-#   DEV_SERVER=archipelago@192.0.2.10 ./build-auto-installer-iso.sh
-#   OR just: ./build-auto-installer-iso.sh (uses default server)
-#
-# To build from source instead:
-#   BUILD_FROM_SOURCE=1 ./build-auto-installer-iso.sh
+# Requires --source-ref <full reviewed commit> and --input-manifest <JSON>.
+# Inputs are verified before host/build operations. No live-node captures.
 #
 # Features:
 # - Pre-built root filesystem (no network needed during install)
@@ -44,6 +37,30 @@
 
 set -e
 
+# Explicit private-UAT input only. Never inherit this from sudo -E/environment:
+# signed wrappers do not pass this option and retain their existing byte gates.
+UAT_OCI=""
+UAT_KERNEL=""
+INPUT_MANIFEST=""
+SOURCE_REF=""
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --input-manifest) [ "$#" -ge 2 ] && [ -z "$INPUT_MANIFEST" ] || exit 2; INPUT_MANIFEST="$2"; shift 2 ;;
+        --source-ref) [ "$#" -ge 2 ] && [ -z "$SOURCE_REF" ] || exit 2; SOURCE_REF="$2"; shift 2 ;;
+        --unsigned-uat-oci)
+            [ "$#" -ge 2 ] && [ -z "$UAT_OCI" ] && [ -f "$2/BUNDLE.json" ] || exit 2
+            UAT_OCI="$2"; shift 2 ;;
+        --uat-kernel)
+            [ "$#" -ge 2 ] && [ -z "$UAT_KERNEL" ] && [ -f "$2" ] || exit 2
+            UAT_KERNEL="$2"; shift 2 ;;
+        *) echo "Unsupported ISO builder option: $1" >&2; exit 2 ;;
+    esac
+done
+if { [ -n "$UAT_OCI" ] && [ -z "$UAT_KERNEL" ]; } || { [ -z "$UAT_OCI" ] && [ -n "$UAT_KERNEL" ]; }; then
+    echo 'Unsigned UAT requires both explicit OCI and exact kernel inputs' >&2
+    exit 2
+fi
+
 # Source pinned image versions (single source of truth)
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 [ -f "$SCRIPT_DIR/../../scripts/image-versions.sh" ] && . "$SCRIPT_DIR/../../scripts/image-versions.sh"
@@ -53,22 +70,18 @@ DEV_SERVER="${DEV_SERVER:-archipelago@192.0.2.10}"
 BUILD_FROM_SOURCE="${BUILD_FROM_SOURCE:-0}"
 UNBUNDLED="${UNBUNDLED:-0}"
 ARCH="${ARCH:-x86_64}"
-
-# ── Sequential build numbering ─────────────────────────────────────────
-# Increments on each build. Users see this in UI (Settings, sidebar).
-# Counter persists in /opt/archipelago/build-counter (on build machine).
-BUILD_COUNTER_FILE="/opt/archipelago/build-counter"
-if [ -f "$BUILD_COUNTER_FILE" ]; then
-    BUILD_NUM=$(( $(cat "$BUILD_COUNTER_FILE") + 1 ))
-else
-    BUILD_NUM=1
+UAT_KERNEL_SPEC=""
+if [ -n "$UAT_KERNEL" ]; then
+    case "$ARCH" in x86_64|amd64) UAT_DEB_ARCH=amd64 ;; arm64|aarch64) UAT_DEB_ARCH=arm64 ;; *) exit 2 ;; esac
+    UAT_KERNEL_SPEC=$(python3 "$SCRIPT_DIR/../../scripts/uat_kernel.py" validate "$UAT_KERNEL" --architecture "$UAT_DEB_ARCH")
 fi
-echo "$BUILD_NUM" | sudo tee "$BUILD_COUNTER_FILE" > /dev/null 2>/dev/null || BUILD_NUM=1
-GIT_SHORT=$(cd "$SCRIPT_DIR/.." && git rev-parse --short HEAD 2>/dev/null || echo "dev")
-# Version format: major.minor.patch-prerelease (semver)
-# Read version from Cargo.toml (single source of truth)
-BUILD_VERSION=$(grep '^version' "$SCRIPT_DIR/../../core/archipelago/Cargo.toml" 2>/dev/null | head -1 | sed 's/version = "//;s/"//' || echo "0.0.0")
-echo "Build #${BUILD_NUM} (${BUILD_VERSION}, commit ${GIT_SHORT})"
+
+# Every build starts from explicitly reviewed input bytes and an immutable source.
+[ -n "$INPUT_MANIFEST" ] && [ -n "$SOURCE_REF" ] || {
+    echo 'Required: --source-ref <full commit> --input-manifest <reviewed JSON>' >&2; exit 2;
+}
+BUILD_VERSION=$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$SCRIPT_DIR/../../core/archipelago/Cargo.toml" | head -1)
+GIT_SHORT=${SOURCE_REF:0:12}
 
 # Architecture-dependent variables
 case "$ARCH" in
@@ -78,11 +91,13 @@ case "$ARCH" in
         LINUX_IMAGE_PKG="linux-image-amd64"
         GRUB_EFI_PKG="grub-efi-amd64"
         GRUB_EFI_SIGNED_PKG="grub-efi-amd64-signed"
+        SHIM_HELPERS_PKG="shim-helpers-amd64-signed"
         GRUB_PC_PKG="grub-pc-bin"
         GRUB_TARGET="x86_64-efi"
         GRUB_BIOS_TARGET="i386-pc"
         CONTAINER_PLATFORM="linux/amd64"
-        LIB_DIR="${LIB_DIR}"
+        LIB_DIR="x86_64-linux-gnu"
+        ARCH_PACKAGES=(intel-microcode amd64-microcode intel-media-va-driver i965-va-driver)
         ;;
     arm64|aarch64)
         ARCH="arm64"
@@ -90,11 +105,13 @@ case "$ARCH" in
         LINUX_IMAGE_PKG="linux-image-arm64"
         GRUB_EFI_PKG="grub-efi-arm64"
         GRUB_EFI_SIGNED_PKG="grub-efi-arm64-signed"
+        SHIM_HELPERS_PKG="shim-helpers-arm64-signed"
         GRUB_PC_PKG=""
         GRUB_TARGET="arm64-efi"
         GRUB_BIOS_TARGET=""
         CONTAINER_PLATFORM="linux/arm64"
         LIB_DIR="aarch64-linux-gnu"
+        ARCH_PACKAGES=()
         ;;
     *)
         echo "❌ Unsupported architecture: $ARCH (use x86_64 or arm64)"
@@ -103,10 +120,21 @@ case "$ARCH" in
 esac
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+if [ -n "$UAT_KERNEL_SPEC" ]; then LINUX_IMAGE_PKG="$UAT_KERNEL_SPEC"; fi
 WORK_DIR="$SCRIPT_DIR/build/auto-installer"
 OUTPUT_DIR="$SCRIPT_DIR/results"
 ROOTFS_DIR="$WORK_DIR/rootfs"
 INSTALLER_DIR="$WORK_DIR/installer"
+mkdir -p "$WORK_DIR"
+INPUT_STAGE=$(mktemp -d "$WORK_DIR/input-stage.XXXXXX")
+rmdir "$INPUT_STAGE"
+python3 "$SCRIPT_DIR/../../scripts/image_inputs.py" --manifest "$INPUT_MANIFEST" \
+    --source-ref "$SOURCE_REF" --repo "$SCRIPT_DIR/../.." --architecture "$DEB_ARCH" --stage "$INPUT_STAGE"
+mkdir "$INPUT_STAGE/source"
+tar -xf "$INPUT_STAGE/source.tar" -C "$INPUT_STAGE/source" image-recipe/host-policy
+BUILD_NUM=$(cat "$INPUT_STAGE/build-number")
+export SOURCE_DATE_EPOCH=$(cat "$INPUT_STAGE/source-date-epoch")
+echo "Build #$BUILD_NUM ($BUILD_VERSION, commit $SOURCE_REF)"
 
 if [ "$UNBUNDLED" = "1" ]; then
     echo "╔════════════════════════════════════════════════════════════════╗"
@@ -155,41 +183,17 @@ check_tools() {
         fi
     done
     # Check for isolinux MBR (needed for hybrid USB boot)
-    if [ ! -f /usr/lib/ISOLINUX/isohdpfx.bin ] && [ ! -f /usr/share/syslinux/isohdpfx.bin ]; then
+    if [ "$DEB_ARCH" = amd64 ] && [ ! -f /usr/lib/ISOLINUX/isohdpfx.bin ] && [ ! -f /usr/share/syslinux/isohdpfx.bin ]; then
         missing="$missing isolinux"
     fi
 
     if [ -n "$missing" ]; then
         echo "Missing required tools:$missing"
 
-        if [ "$can_install" = true ]; then
-            echo "   Auto-installing missing dependencies..."
-            apt-get update -qq
-
-            if [[ "$missing" == *"xorriso"* ]]; then
-                apt-get install -y xorriso
-            fi
-            if [[ "$missing" == *"mksquashfs"* ]]; then
-                apt-get install -y squashfs-tools
-            fi
-            if [[ "$missing" == *"isolinux"* ]]; then
-                apt-get install -y isolinux syslinux-common
-            fi
-
-            if [[ "$missing" == *"docker-or-podman"* ]]; then
-                echo "   Installing podman..."
-                apt-get install -y podman
-                CONTAINER_CMD="podman"
-            fi
-
-            echo "   Dependencies installed successfully!"
-        else
-            echo "   Install with: sudo apt install xorriso squashfs-tools isolinux podman"
-            echo "   Or run this script with sudo to auto-install"
-            exit 1
-        fi
+        echo "Install the reviewed builder prerequisites before running this recipe." >&2
+        exit 1
     fi
-    
+
     # Re-check after potential installation
     if command -v docker >/dev/null 2>&1; then
         CONTAINER_CMD="docker"
@@ -205,48 +209,40 @@ check_tools() {
     # Fix root podman D-Bus issue (sd-bus: Transport endpoint is not connected)
     # When running as sudo, systemd cgroup manager can't reach the user D-Bus session.
     if [ "$CONTAINER_CMD" = "podman" ] && [ "$(id -u)" = "0" ]; then
-        if ! $CONTAINER_CMD run --rm debian:trixie true 2>/dev/null; then
+        if ! $CONTAINER_CMD run --rm docker.io/library/debian:trixie@sha256:9c6e381421d0f48d1b8133e573f33c185ee16cbf505eda9c4a8a4791b25ea8a6 true 2>/dev/null; then
             echo "   Root podman D-Bus issue detected, using cgroupfs manager"
             CONTAINER_CMD="podman --cgroup-manager=cgroupfs"
         fi
     fi
 
-    # Ensure insecure registry config for Archipelago app registries that are
-    # intentionally served over HTTP during ISO builds. Rootless podman reads
-    # the per-user config dir; only root can write /etc. Never fatal — the
-    # node may already carry this config.
-    if [[ "$CONTAINER_CMD" == podman* ]]; then
-        if [ "$(id -u)" = "0" ]; then
-            REGCONF_DIR="/etc/containers/registries.conf.d"
-        else
-            REGCONF_DIR="${HOME}/.config/containers/registries.conf.d"
-        fi
-        if mkdir -p "$REGCONF_DIR" 2>/dev/null && cat > "$REGCONF_DIR/archipelago.conf" 2>/dev/null <<'REGCONF'
-[[registry]]
-location = "source.archipelago-foundation.org"
-insecure = true
-REGCONF
-        then
-            :
-        else
-            echo "   ⚠️  Could not write $REGCONF_DIR/archipelago.conf — assuming registry config already present"
-        fi
-    fi
+    # Registry TLS verification is never disabled by this builder.
+
 }
 
 check_tools
 
 mkdir -p "$WORK_DIR"
-mkdir -p "$OUTPUT_DIR"
+cp "$SCRIPT_DIR/../../scripts/kernel-security.py" "$WORK_DIR/kernel-security.py"
+cp "$SCRIPT_DIR/../../scripts/secure_boot.py" "$WORK_DIR/secure_boot.py"
+cp "$SCRIPT_DIR/../../scripts/check-console-wordmark-font.py" "$WORK_DIR/check-console-wordmark-font.py"
+cp "$SCRIPT_DIR/../../scripts/uat_kernel.py" "$WORK_DIR/uat_kernel.py"
+cp "$SCRIPT_DIR/../configs/build-snapshot-sources.sh" "$WORK_DIR/build-snapshot-sources.sh"
+cp "$SCRIPT_DIR/../configs/90-alsa-restore.rules" "$WORK_DIR/90-alsa-restore.rules"
+cp "$INPUT_STAGE/artifacts/fips.deb" "$INPUT_STAGE/artifacts/tailscale.deb" "$WORK_DIR/"
+mkdir -p "$WORK_DIR/architecture-debs"
+if [ "$DEB_ARCH" = amd64 ]; then
+    install -m 0644 "$INPUT_STAGE/artifacts/podman.deb" "$WORK_DIR/architecture-debs/podman.deb"
+else
+    rm -f -- "$WORK_DIR/architecture-debs/podman.deb"
+fi
+cp "$INPUT_STAGE/artifacts/cosign" "$WORK_DIR/cosign"
+cp "$SCRIPT_DIR/../../scripts/cosign.pub" "$WORK_DIR/cosign.pub"
+cp "$SCRIPT_DIR/../configs/live-shutdown.py" "$WORK_DIR/live-shutdown.py"
+cp "$SCRIPT_DIR/../configs/archipelago-live-shutdown.service" "$WORK_DIR/archipelago-live-shutdown.service"
+cp "$SCRIPT_DIR/../../scripts/image_verifier_inputs.py" "$WORK_DIR/image_verifier_inputs.py"
 
-container_pull() {
-    local image="$1"
-    if [[ "$CONTAINER_CMD" == podman* && "$image" == source.archipelago-foundation.org/* ]]; then
-        $CONTAINER_CMD pull --tls-verify=false --platform "$CONTAINER_PLATFORM" "$image"
-    else
-        $CONTAINER_CMD pull --platform "$CONTAINER_PLATFORM" "$image"
-    fi
-}
+if [ -n "$UAT_KERNEL" ]; then cp "$UAT_KERNEL" "$WORK_DIR/uat-kernel.json"; else : > "$WORK_DIR/uat-kernel.json"; fi
+mkdir -p "$OUTPUT_DIR"
 
 # =============================================================================
 # STEP 1: Build complete root filesystem using Docker
@@ -255,6 +251,7 @@ echo "📦 Step 1: Building root filesystem..."
 
 ROOTFS_TAR="$WORK_DIR/archipelago-rootfs.tar"
 ROOTFS_STAMP="$WORK_DIR/archipelago-rootfs.recipe.sha256"
+ROOTFS_DIGEST="$WORK_DIR/archipelago-rootfs.payload.sha256"
 
 # The cached rootfs must be invalidated when its recipe changes: a stale
 # archipelago-rootfs.tar on the build machine shipped ISOs with NO
@@ -266,10 +263,18 @@ RECIPE_HASH=$(
     {
         sed -n '/^# STEP 1: Build complete root filesystem/,/^# STEP 2: Build minimal installer/p' "$0"
         cat "$SCRIPT_DIR/../configs/install-ngit.sh"
+        cat "$WORK_DIR/kernel-security.py"
+        cat "$WORK_DIR/secure_boot.py"
+        cat "$WORK_DIR/check-console-wordmark-font.py"
+        cat "$WORK_DIR/uat_kernel.py"
+        cat "$WORK_DIR/uat-kernel.json"
+        cat "$INPUT_STAGE/inputs.json"
+        cat "$WORK_DIR/build-snapshot-sources.sh"
+        find "$INPUT_STAGE/source/image-recipe/host-policy" -type f ! -path "*/__pycache__/*" -print0 | sort -z | xargs -0 sha256sum
     } | sha256sum | cut -d' ' -f1
 )
 
-if [ ! -f "$ROOTFS_TAR" ] || [ "${1:-}" == "--rebuild" ] || [ "$(cat "$ROOTFS_STAMP" 2>/dev/null)" != "$RECIPE_HASH" ]; then
+if [ ! -f "$ROOTFS_TAR" ] || [ "$(sha256sum "$ROOTFS_TAR" 2>/dev/null | cut -d' ' -f1)" != "$(cat "$ROOTFS_DIGEST" 2>/dev/null)" ] || [ "${1:-}" == "--rebuild" ] || [ "$(cat "$ROOTFS_STAMP" 2>/dev/null)" != "$RECIPE_HASH" ]; then
     echo "   Using Docker to create Debian root filesystem..."
     
     # Create a Dockerfile for building the rootfs
@@ -337,21 +342,26 @@ RUN cp target/debian/fips_*_amd64.deb /tmp/fips.deb
 FROM docker.io/library/debian:trixie@sha256:9c6e381421d0f48d1b8133e573f33c185ee16cbf505eda9c4a8a4791b25ea8a6
 
 ENV DEBIAN_FRONTEND=noninteractive
+COPY uat_kernel.py /usr/local/lib/archipelago/uat_kernel.py
+COPY uat-kernel.json /usr/local/lib/archipelago/uat-kernel.json
 
 # Preseed keyboard/console config to prevent console-setup.service failure
 RUN echo "keyboard-configuration keyboard-configuration/layoutcode string us" | debconf-set-selections && \
     echo "keyboard-configuration keyboard-configuration/model select Generic 105-key PC" | debconf-set-selections && \
     echo "console-setup console-setup/charmap47 select UTF-8" | debconf-set-selections && \
     echo "console-setup console-setup/codeset47 select Uni2" | debconf-set-selections && \
-    echo "console-setup console-setup/fontface47 select Terminus" | debconf-set-selections && \
-    echo "console-setup console-setup/fontsize-fb47 select 16" | debconf-set-selections
+    echo "console-setup console-setup/fontface47 select VGA" | debconf-set-selections && \
+    echo "console-setup console-setup/fontsize-fb47 select 14" | debconf-set-selections
 
-# Enable non-free-firmware repo — replace DEB822 sources with traditional format
-# (DEB822 sed was silently failing, so just overwrite with known-good sources.list)
-RUN echo "deb http://deb.debian.org/debian trixie main non-free-firmware" > /etc/apt/sources.list && \
-    echo "deb http://deb.debian.org/debian trixie-updates main non-free-firmware" >> /etc/apt/sources.list && \
-    echo "deb http://deb.debian.org/debian-security trixie-security main non-free-firmware" >> /etc/apt/sources.list && \
-    rm -f /etc/apt/sources.list.d/debian.sources
+COPY build-snapshot-sources.sh /tmp/build-snapshot-sources.sh
+RUN sh /tmp/build-snapshot-sources.sh /
+
+# UAT policy precedes full-upgrade and any kernel install/recommendation. A fresh
+# authenticated index must contain the exact version/hash; no local-deb bypass.
+RUN if [ -s /usr/local/lib/archipelago/uat-kernel.json ]; then \
+    apt-get -o Acquire::ForceIPv4=true update && \
+    apt-get install -y --no-install-recommends python3 python3-apt && \
+    python3 /usr/local/lib/archipelago/uat_kernel.py prepare /usr/local/lib/archipelago/uat-kernel.json; fi
 
 # Install all packages we need including nginx, podman, tor, and openssl (for self-signed certs)
 RUN apt-get -o Acquire::ForceIPv4=true update && apt-get -o Acquire::ForceIPv4=true -y full-upgrade && apt-get -o Acquire::ForceIPv4=true install -y --no-install-recommends \
@@ -360,10 +370,12 @@ DOCKERFILE_HEAD
     # The ONLY build-time interpolation in the entire Dockerfile: the kernel and
     # GRUB package names, which vary by architecture and Debian suite.
     printf '    %s \\\n' \
-        "$LINUX_IMAGE_PKG" "$GRUB_EFI_PKG" "$GRUB_EFI_SIGNED_PKG" "$GRUB_PC_PKG" \
+        "$LINUX_IMAGE_PKG" "$GRUB_EFI_PKG" "$GRUB_EFI_SIGNED_PKG" "$SHIM_HELPERS_PKG" ${GRUB_PC_PKG:+"$GRUB_PC_PKG"} "${ARCH_PACKAGES[@]}" \
         >> "$WORK_DIR/Dockerfile.rootfs"
 
     cat >> "$WORK_DIR/Dockerfile.rootfs" <<'DOCKERFILE_TAIL'
+    shim-signed \
+    sbsigntool \
     systemd \
     systemd-sysv \
     dbus \
@@ -376,6 +388,7 @@ DOCKERFILE_HEAD
     polkitd \
     openssh-server \
     nginx \
+    ffmpeg \
     avahi-daemon \
     avahi-utils \
     libnss-mdns \
@@ -386,10 +399,13 @@ DOCKERFILE_HEAD
     passt \
     aardvark-dns \
     netavark \
-    nftables \
+    nftables apparmor apparmor-utils \
     fuse-overlayfs \
     tor \
     python3 \
+    python3-apt \
+    python3-gi \
+    gir1.2-glib-2.0 \
     curl \
     git \
     tmux \
@@ -415,14 +431,10 @@ DOCKERFILE_HEAD
     firmware-linux-nonfree \
     firmware-intel-graphics \
     firmware-amd-graphics \
-    intel-microcode \
-    amd64-microcode \
     xorg \
     xdotool \
     chromium \
     mesa-va-drivers \
-    intel-media-va-driver \
-    i965-va-driver \
     vainfo \
     pipewire \
     pipewire-pulse \
@@ -445,23 +457,64 @@ DOCKERFILE_HEAD
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
+# NetworkSettingsOwner uses system PyGObject for its Gio D-Bus adapter.
+# Film uses the system ffmpeg binary. Verify runtime dependencies in the image
+# before spending time constructing the live installer and final ISO.
+RUN /usr/bin/python3 -I -c 'import apt_pkg; from gi.repository import Gio, GLib; assert Gio.DBusProxy and GLib.MainLoop; apt_pkg.init_system()' && \
+    /usr/bin/ffmpeg -version >/dev/null && \
+    /usr/bin/ffprobe -version >/dev/null
+
+# Uni2-Terminus16 lacks the upper/lower half-block glyphs in the wordmark.
+# Check the actual packaged font, not only successful console-setup execution.
+COPY check-console-wordmark-font.py /usr/local/lib/archipelago/check-console-wordmark-font.py
+RUN python3 /usr/local/lib/archipelago/check-console-wordmark-font.py /usr/share/consolefonts/Uni2-VGA14.psf.gz
+
+# alsa-utils 1.2.14-1 repeats the entry label instead of defining its restore
+# target. Preserve the package file; same-name /etc rules override it. Fail if
+# Debian changes this known input so the override is reviewed, not carried blindly.
+COPY 90-alsa-restore.rules /tmp/90-alsa-restore.rules
+RUN echo "78db137bced7b3e9ea57659d098f49ee8636e665bb856af929164cbf80b67880  /usr/lib/udev/rules.d/90-alsa-restore.rules" | sha256sum -c - && \
+    install -D -m 0644 /tmp/90-alsa-restore.rules /etc/udev/rules.d/90-alsa-restore.rules && \
+    udevadm verify --no-style /etc/udev/rules.d/90-alsa-restore.rules && \
+    rm /tmp/90-alsa-restore.rules
+
+COPY kernel-security.py /usr/local/lib/archipelago/kernel-security.py
+COPY secure_boot.py /usr/local/lib/archipelago/secure_boot.py
+# CVE-2026-98432: fail the rootfs build if the signed Debian package floor
+# has not reached this security fix. A newer userspace does not patch a kernel.
+RUN apt-get update && \
+    if [ -s /usr/local/lib/archipelago/uat-kernel.json ]; then \
+        python3 /usr/local/lib/archipelago/uat_kernel.py prepare /usr/local/lib/archipelago/uat-kernel.json && \
+        KVER=$(python3 -c 'import json; print(json.load(open("/usr/local/lib/archipelago/uat-kernel.json"))["package"].removeprefix("linux-image-"))') && \
+        python3 /usr/local/lib/archipelago/kernel-security.py --record-provenance --image "$KVER" && \
+        python3 /usr/local/lib/archipelago/uat_kernel.py verify /usr/local/lib/archipelago/uat-kernel.json; \
+    else \
+        dpkg --compare-versions "$(dpkg-query -W -f='${Version}' linux-image-$(dpkg --print-architecture))" ge 6.12.113-1 && \
+        python3 /usr/local/lib/archipelago/kernel-security.py --record-provenance --image "$(ls /lib/modules/ | sort -V | tail -1)"; fi
+
 # Strip docs, man pages, and unused locales
 RUN find /usr/share/doc -depth -type f ! -name copyright -delete 2>/dev/null || true && \
     find /usr/share/doc -empty -delete 2>/dev/null || true && \
     rm -rf /usr/share/man /usr/share/info /usr/share/lintian /usr/share/linda && \
     find /usr/share/locale -maxdepth 1 -mindepth 1 ! -name 'en_US' ! -name 'locale.alias' -exec rm -rf {} + 2>/dev/null || true
 
-# Install Tailscale from official repo
-RUN curl -fsSL https://pkgs.tailscale.com/stable/debian/trixie.noarmor.gpg | tee /usr/share/keyrings/tailscale-archive-keyring.gpg >/dev/null && \
-    curl -fsSL https://pkgs.tailscale.com/stable/debian/trixie.tailscale-keyring.list | tee /etc/apt/sources.list.d/tailscale.list && \
-    apt-get -o Acquire::ForceIPv4=true update && apt-get -o Acquire::ForceIPv4=true -y full-upgrade && apt-get -o Acquire::ForceIPv4=true install -y --no-install-recommends tailscale && \
-    apt-get clean && rm -rf /var/lib/apt/lists/*
-
-# Install FIPS mesh daemon from the .deb built in stage 1. apt-get install
-# resolves dependencies from trixie so a cross-dist build still lands cleanly.
-COPY --from=fips-builder /tmp/fips.deb /tmp/fips.deb
-RUN apt-get update && apt-get -y full-upgrade && apt-get install -y --no-install-recommends /tmp/fips.deb && \
-    apt-get clean && rm -rf /var/lib/apt/lists/* && rm /tmp/fips.deb
+# Exact reviewed package artifacts; dependencies resolve only from build snapshots.
+COPY cosign /opt/archipelago/scripts/cosign-native.sh
+COPY cosign.pub /opt/archipelago/scripts/cosign.pub
+COPY image_verifier_inputs.py /opt/archipelago/scripts/image_verifier_inputs.py
+RUN chmod 0755 /opt/archipelago/scripts/cosign-native.sh && chmod 0644 /opt/archipelago/scripts/cosign.pub
+COPY architecture-debs/ /tmp/architecture-debs/
+RUN if [ "$(dpkg --print-architecture)" = amd64 ]; then \
+        set -e; runtime=/tmp/architecture-debs/podman.deb; \
+        test "$(dpkg-deb -f "$runtime" Package)" = podman; \
+        test "$(dpkg-deb -f "$runtime" Architecture)" = amd64; \
+        dpkg -i "$runtime"; \
+        test "$(dpkg-query -W -f='${Version}' podman)" = "$(dpkg-deb -f "$runtime" Version)"; \
+        test -s /etc/apparmor.d/containers-default-0.62.2; \
+    else test ! -e /tmp/architecture-debs/podman.deb; fi && rm -rf /tmp/architecture-debs
+COPY tailscale.deb fips.deb /tmp/
+RUN apt-get update && apt-get install -y --no-install-recommends /tmp/tailscale.deb /tmp/fips.deb && \
+    apt-get clean && rm -rf /var/lib/apt/lists/* /tmp/tailscale.deb /tmp/fips.deb
 
 # Install the pinned Nostr Git runtime. The installer verifies the release
 # archive before copying ngit and git-remote-nostr into /usr/bin.
@@ -473,24 +526,33 @@ RUN chmod 0755 /tmp/install-ngit.sh && \
 # Configure locale
 RUN echo "en_US.UTF-8 UTF-8" > /etc/locale.gen && locale-gen
 
-# Create archipelago user with password "archipelago"
+# Password logins stay locked until owner setup chooses a password. Never bake
+# a reusable credential into an image; the local kiosk remains available.
 # audio group: PipeWire runs under the lingering user manager (no logind seat
 # session), so udev's seat ACLs on /dev/snd never apply — group access is the
 # only way the kiosk's audio can open the hardware.
 RUN useradd -m -s /bin/bash -G sudo,dialout,audio archipelago && \
-    echo "archipelago:archipelago" | chpasswd && \
-    echo "root:archipelago" | chpasswd && \
-    echo "archipelago ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/archipelago
-# Verify password hash was set (not locked)
-RUN grep -q "^archipelago:$" /etc/shadow && echo "Password set OK" || echo "WARNING: password may not be set"
+    passwd --lock archipelago && \
+    passwd --lock root
+# Privileged node operations must use the installed typed owners/scoped policy.
+# Never grant the network-facing daemon unrestricted passwordless root.
+# Each CLI validates its finite operation/argument schema before root work.
+RUN printf '%s\n' \
+      'archipelago ALL=(root) NOPASSWD: /usr/local/bin/archipelago fips-owner-v1' \
+      'archipelago ALL=(root) NOPASSWD: /usr/local/bin/archipelago public-update-prepare-v1' \
+      'archipelago ALL=(root) NOPASSWD: /usr/local/bin/archipelago public-update-owner-v1 *' \
+      > /etc/sudoers.d/archipelago-owners && \
+    chmod 0440 /etc/sudoers.d/archipelago-owners && visudo -cf /etc/sudoers.d/archipelago-owners
+# Fail the build if a login credential was introduced before owner setup.
+RUN awk -F: '($1 == "archipelago" || $1 == "root") { seen++; if ($2 !~ /^[!*]/) bad=1 } END { exit (seen != 2 || bad) }' /etc/shadow
 
 # Set hostname
 RUN echo "archipelago" > /etc/hostname
 
 # Configure SSH
-RUN mkdir -p /etc/ssh && \
-    sed -i 's/#PermitRootLogin.*/PermitRootLogin no/' /etc/ssh/sshd_config || true && \
-    sed -i 's/#PasswordAuthentication.*/PasswordAuthentication yes/' /etc/ssh/sshd_config || true
+RUN mkdir -p /etc/ssh/sshd_config.d && \
+    printf '%s\n' 'PasswordAuthentication no' 'KbdInteractiveAuthentication no' 'PermitRootLogin no' \
+      > /etc/ssh/sshd_config.d/00-archipelago-hardening.conf
 
 # Configure nginx for Archipelago
 RUN rm -f /etc/nginx/sites-enabled/default
@@ -538,8 +600,6 @@ RUN set -e; \
 
 # Create archipelago systemd service
 COPY archipelago.service /etc/systemd/system/archipelago.service
-COPY archipelago-update.service /etc/systemd/system/archipelago-update.service
-COPY archipelago-update.timer /etc/systemd/system/archipelago-update.timer
 COPY archipelago-doctor.service /etc/systemd/system/archipelago-doctor.service
 COPY archipelago-doctor.timer /etc/systemd/system/archipelago-doctor.timer
 COPY archipelago-tor-helper.service /etc/systemd/system/archipelago-tor-helper.service
@@ -592,7 +652,7 @@ RUN mkdir -p /etc/polkit-1/rules.d && \
 # already-deployed nodes over OTA (idempotent no-op here once applied).
 RUN set -eu; \
     apt-get update; \
-    apt-get install -y --no-install-recommends kdump-tools kexec-tools makedumpfile rasdaemon; \
+    apt-get install -y --no-install-recommends kdump-tools kexec-tools makedumpfile rasdaemon dmidecode; \
     apt-get clean; rm -rf /var/lib/apt/lists/*; \
     CONF=/etc/default/kdump-tools; \
     sed -i 's|^#\?USE_KDUMP=.*|USE_KDUMP="1"|' "$CONF"; \
@@ -623,7 +683,6 @@ RUN systemctl enable NetworkManager || true && \
     systemctl enable tor || true && \
     systemctl enable tailscaled || true && \
     systemctl enable chrony || true && \
-    systemctl enable archipelago-update.timer || true && \
     systemctl enable archipelago-doctor.timer || true && \
     systemctl enable archipelago-tor-helper.path || true && \
     systemctl enable nostr-relay || true && \
@@ -671,6 +730,16 @@ RUN mkdir -p /var/log/journal && \
     systemd-tmpfiles --create --prefix /var/log/journal 2>/dev/null || true && \
     install -d -m 0755 /etc/systemd/journald.conf.d && \
     printf '[Journal]\nStorage=persistent\nSystemMaxUse=500M\nRuntimeMaxUse=100M\nForwardToSyslog=no\nRateLimitIntervalSec=30s\nRateLimitBurst=10000\n' > /etc/systemd/journald.conf.d/10-archipelago-persistent.conf
+
+# Requalify after every package operation and intentional documentation stripping.
+RUN apt-get update && \
+    python3 /usr/local/lib/archipelago/kernel-security.py --record-provenance --image "$(basename "$(readlink /vmlinuz)" | sed 's/^vmlinuz-//')" && \
+    if [ -s /usr/local/lib/archipelago/uat-kernel.json ]; then \
+        python3 /usr/local/lib/archipelago/uat_kernel.py prepare /usr/local/lib/archipelago/uat-kernel.json && \
+        python3 /usr/local/lib/archipelago/uat_kernel.py verify /usr/local/lib/archipelago/uat-kernel.json; fi
+
+# Record exact signed EFI bytes from authenticated Debian archives before indexes disappear.
+RUN python3 /usr/local/lib/archipelago/secure_boot.py record --architecture "$(dpkg --print-architecture)"
 
 # Clean up
 RUN apt-get clean && \
@@ -751,12 +820,7 @@ NGINXCONF
         echo "   Using 99-mesh-radio.rules from configs/"
     fi
 
-    # Copy update service and timer
-    if [ -f "$SCRIPT_DIR/../configs/archipelago-update.service" ]; then
-        cp "$SCRIPT_DIR/../configs/archipelago-update.service" "$WORK_DIR/archipelago-update.service"
-        cp "$SCRIPT_DIR/../configs/archipelago-update.timer" "$WORK_DIR/archipelago-update.timer"
-        echo "   Using archipelago-update.service + timer from configs/"
-    fi
+    # Legacy self-update units are masked by the offline D09 policy.
 
     # Copy container doctor timer + reconcile script (the reconcile systemd
     # timer is gone as of Step 8a — BootReconciler replaces it — but the
@@ -861,11 +925,55 @@ SYSTEMDSERVICE
     $CONTAINER_CMD create --platform $CONTAINER_PLATFORM --name archipelago-rootfs-tmp archipelago-rootfs
     $CONTAINER_CMD export archipelago-rootfs-tmp > "$ROOTFS_TAR"
     $CONTAINER_CMD rm archipelago-rootfs-tmp
-    
+    # Apply offline policy after all package/service build operations.
+    POLICY_ROOT=$(mktemp -d "$WORK_DIR/policy-root.XXXXXX")
+    if [ "$EUID" -eq 0 ]; then
+        tar --numeric-owner -xf "$ROOTFS_TAR" -C "$POLICY_ROOT"
+        # mktemp creates the extraction directory as 0700. Tar exports that
+        # directory as /, so a nonroot service cannot execute /bin/bash.
+        chmod 755 "$POLICY_ROOT"
+        /usr/sbin/chroot "$POLICY_ROOT" /usr/sbin/runuser -u archipelago -- /bin/bash -c true
+        mkdir -p "$POLICY_ROOT/usr/lib/archipelago/host-policy"
+        cp -a "$INPUT_STAGE/source/image-recipe/host-policy/." "$POLICY_ROOT/usr/lib/archipelago/host-policy/"
+        python3 "$INPUT_STAGE/source/image-recipe/host-policy/provision.py" --root "$POLICY_ROOT"
+        tar --numeric-owner -cf "$ROOTFS_TAR" -C "$POLICY_ROOT" .
+        rm -rf "$POLICY_ROOT"
+    elif [ "$CONTAINER_CMD" = podman ]; then
+        # Extract and repack inside the rootless user namespace so tar retains
+        # root and service UIDs. Running only provision.py there would make the
+        # installed image's files belong to the build host's user instead.
+        $CONTAINER_CMD unshare bash -euo pipefail -c '
+            root=$1; archive=$2; policy=$3
+            tar --numeric-owner --same-owner -xf "$archive" -C "$root"
+            chmod 755 "$root"
+            test "$(stat -c %u "$root/etc")" = 0
+            test "$(stat -c %u "$root/home/archipelago")" = 1000
+            test "$(stat -c %a "$root")" = 755
+            /usr/sbin/chroot "$root" /usr/sbin/runuser -u archipelago -- /bin/bash -c true
+            mkdir -p "$root/usr/lib/archipelago/host-policy"
+            cp -a "$policy/." "$root/usr/lib/archipelago/host-policy/"
+            python3 "$policy/provision.py" --root "$root"
+            tar --numeric-owner -cf "$archive" -C "$root" .
+            rm -rf "$root"
+        ' _ "$POLICY_ROOT" "$ROOTFS_TAR" "$INPUT_STAGE/source/image-recipe/host-policy"
+    else
+        echo 'Offline image policy needs root or isolated rootless Podman' >&2
+        exit 1
+    fi
+    sha256sum "$ROOTFS_TAR" | cut -d' ' -f1 > "$ROOTFS_DIGEST"
     echo "$RECIPE_HASH" > "$ROOTFS_STAMP"
     echo "✅ Root filesystem created: $(du -h "$ROOTFS_TAR" | cut -f1)"
 else
     echo "✅ Using cached root filesystem: $(du -h "$ROOTFS_TAR" | cut -f1)"
+fi
+# A service-user execution failure here would otherwise surface only after
+# the operator has partitioned and formatted the install target.
+if [ "$(tar --occurrence=1 -tvf "$ROOTFS_TAR" . | awk 'NR == 1 {print $1}')" != drwxr-xr-x ]; then
+    echo 'Root filesystem archive root must be mode 0755' >&2
+    exit 1
+fi
+if [ -n "$UAT_KERNEL" ]; then
+    python3 "$WORK_DIR/uat_kernel.py" cache "$WORK_DIR/uat-kernel.json" --archive "$ROOTFS_TAR"
 fi
 
 # =============================================================================
@@ -874,6 +982,12 @@ fi
 echo ""
 echo "Step 2: Building minimal installer environment via debootstrap..."
 
+# The release wrapper keeps receipts and input custody private with umask 077.
+# From this point the tree is public boot media; xorriso preserves its modes.
+# Without an explicit stage umask, /, live/, archipelago/ and generated boot
+# files become 0700/0600, so the unprivileged ISO smoke check cannot read them.
+# Rootfs extraction and private image policy work above retain their own modes.
+umask 022
 INSTALLER_ISO="$WORK_DIR/installer-iso"
 INSTALLER_SQUASHFS="$WORK_DIR/installer-squashfs"
 rm -rf "$INSTALLER_ISO" "$INSTALLER_SQUASHFS"
@@ -896,10 +1010,19 @@ set -e
 # per-package fetch fails ("Couldn't download packages", repro'd twice on
 # 2026-08-07). Force v4 for every retrieval tool this script drives.
 APT_V4='-o Acquire::ForceIPv4=true'
+sh /output/build-snapshot-sources.sh /
 
 apt-get $APT_V4 update -qq
-apt-get $APT_V4 install -y -qq debootstrap squashfs-tools initramfs-tools dosfstools mtools \
-    grub-efi-amd64-bin grub-pc-bin grub-common isolinux syslinux-common
+BIOS_PACKAGES=()
+BIOS_INCLUDE=""
+BCJ=()
+case "$DEB_ARCH" in
+    amd64) BIOS_PACKAGES=(grub-pc-bin isolinux syslinux-common); BIOS_INCLUDE="grub-pc-bin,"; BCJ=(-Xbcj x86) ;;
+    arm64) ;; # UEFI only; no x86 BIOS code or x86 compression filter.
+    *) echo 'Unsupported installer architecture' >&2; exit 2 ;;
+esac
+apt-get $APT_V4 install -y -qq debootstrap squashfs-tools initramfs-tools dosfstools mtools python3 \
+    "grub-efi-${DEB_ARCH}-bin" grub-common sbsigntool "${BIOS_PACKAGES[@]}"
 
 # wget gets its v4 pin AFTER its package is installed — editing /etc/wgetrc
 # beforehand makes dpkg's conffile prompt fatal on a non-interactive shell
@@ -907,19 +1030,26 @@ apt-get $APT_V4 install -y -qq debootstrap squashfs-tools initramfs-tools dosfst
 echo 'inet4_only = on' >> /etc/wgetrc
 
 echo "   [container] Running debootstrap --variant=minbase..."
+KERNEL_INCLUDE="linux-image-${DEB_ARCH},"
+KERNEL_INSTALL="linux-image-${DEB_ARCH}"
+if [ -s /output/uat-kernel.json ]; then
+    # No generic metapackage first: it could leave a newer image selected later.
+    KERNEL_INCLUDE=""
+    KERNEL_INSTALL=$(python3 /output/uat_kernel.py validate /output/uat-kernel.json --architecture "$DEB_ARCH")
+fi
 # ifupdown + isc-dhcp-client added because live-boot's /init writes
 # /etc/network/interfaces on the target — without ifupdown, /etc/network/
 # doesn't exist and the initramfs throws a non-fatal but noisy
 # "can't create /root/etc/network/interfaces: nonexistent directory".
 debootstrap --variant=minbase --arch=${DEB_ARCH} \
     --include=systemd,systemd-sysv,udev,dbus,bash,coreutils,mount,util-linux,\
-kmod,procps,iproute2,ca-certificates,gdisk,\
+kmod,procps,iproute2,ca-certificates,gdisk,python3,\
 cryptsetup,cryptsetup-initramfs,parted,dosfstools,e2fsprogs,\
-linux-image-${DEB_ARCH},grub-efi-${DEB_ARCH},grub-pc-bin,\
+${KERNEL_INCLUDE}grub-efi-${DEB_ARCH},grub-efi-${DEB_ARCH}-signed,shim-signed,shim-helpers-${DEB_ARCH}-signed,sbsigntool,${BIOS_INCLUDE}\
 ifupdown,isc-dhcp-client,\
-wpasupplicant,wireless-regdb,iw,rfkill,\
+network-manager,wpasupplicant,wireless-regdb,iw,rfkill,\
 pciutils,usbutils,less,nano \
-    trixie /installer http://deb.debian.org/debian
+    trixie /installer http://snapshot.debian.org/archive/debian/20261109T224401Z/
 
 # Install live-boot via chroot — debootstrap minbase resolver cannot handle it.
 # The chroot approach works (confirmed in CI run 90) — just needs proc/sys/dev mounts.
@@ -927,14 +1057,31 @@ echo "   [container] Installing live-boot for squashfs root support..."
 cp /etc/resolv.conf /installer/etc/resolv.conf 2>/dev/null || true
 mount --bind /proc /installer/proc
 mount --bind /sys /installer/sys
-mount --bind /dev /installer/dev
+# Rootless Podman bind-mounts devices beneath /dev. A nonrecursive bind
+# exposes empty placeholders instead, breaking sandboxed package downloads.
+mount --rbind /dev /installer/dev
+mount --make-rslave /installer/dev
+test -c /installer/dev/null && test -c /installer/dev/urandom
+chroot /installer /usr/sbin/runuser -u _apt -- /bin/sh -ec 'test -r /dev/urandom; test -w /dev/null'
 # Same v6-blackhole discipline inside the chroot (its apt reads the
 # chroot's own config, not the container's).
+sh /output/build-snapshot-sources.sh /installer
 chroot /installer apt-get -o Acquire::ForceIPv4=true update -qq
+mkdir -p /installer/usr/local/lib/archipelago
+cp /output/uat_kernel.py /output/uat-kernel.json /installer/usr/local/lib/archipelago/
+if [ -s /output/uat-kernel.json ]; then
+    chroot /installer apt-get install -y --no-install-recommends python3-apt
+    chroot /installer python3 /usr/local/lib/archipelago/uat_kernel.py prepare /usr/local/lib/archipelago/uat-kernel.json
+fi
 chroot /installer apt-get -o Acquire::ForceIPv4=true -y -qq full-upgrade
-chroot /installer apt-get -o Acquire::ForceIPv4=true install -y --no-install-recommends live-boot live-boot-initramfs-tools
+chroot /installer apt-get -o Acquire::ForceIPv4=true install -y --no-install-recommends live-boot live-boot-initramfs-tools "$KERNEL_INSTALL" python3-apt
+mkdir -p /installer/usr/local/lib/archipelago
+cp /output/kernel-security.py /installer/usr/local/lib/archipelago/kernel-security.py
+cp /output/secure_boot.py /installer/usr/local/lib/archipelago/secure_boot.py
+chroot /installer python3 /usr/local/lib/archipelago/secure_boot.py record --architecture "$DEB_ARCH"
+chroot /installer python3 /usr/local/lib/archipelago/kernel-security.py --installed --record-provenance
 chroot /installer apt-get clean
-umount /installer/dev 2>/dev/null || true
+umount -R /installer/dev
 umount /installer/sys 2>/dev/null || true
 umount /installer/proc 2>/dev/null || true
 
@@ -951,9 +1098,10 @@ echo "   [container] Configuring installer environment..."
 
 # Set hostname
 echo "archipelago-installer" > /installer/etc/hostname
+chroot /installer systemctl enable NetworkManager.service
 
-# Set root password
-echo "root:archipelago" | chroot /installer chpasswd
+# The installer console uses physical autologin, never a shared root password.
+chroot /installer passwd --lock root
 
 # Auto-login on tty1
 mkdir -p /installer/etc/systemd/system/getty@tty1.service.d
@@ -977,10 +1125,11 @@ export INSTALLER_STARTED=1
 sleep 1
 clear
 echo ""
-echo -e "\033[38;5;208m  ▄▀█ █▀▄ █▀▀ █ █ █ █▀█ █▀▀ █   ▄▀█ █▀▀ █▀█\033[0m"
-echo -e "\033[38;5;208m  █▀█ █▀▄ █   █▀█ █ █▀▀ ██▀ █   █▀█ █ █ █ █\033[0m"
-echo -e "\033[38;5;208m  ▀ ▀ ▀ ▀ ▀▀▀ ▀ ▀ ▀ ▀   ▀▀▀ ▀▀▀ ▀ ▀ ▀▀▀ ▀▀▀\033[0m"
-echo -e "                              \033[38;5;130mbitcoin node os\033[0m"
+printf '\033%%G'
+echo -e "\033[91m  ▄▀█ █▀▄ █▀▀ █ █ █ █▀█ █▀▀ █   ▄▀█ █▀▀ █▀█\033[0m"
+echo -e "\033[91m  █▀█ █▀▄ █   █▀█ █ █▀▀ ██▀ █   █▀█ █ █ █ █\033[0m"
+echo -e "\033[91m  ▀ ▀ ▀ ▀ ▀▀▀ ▀ ▀ ▀ ▀   ▀▀▀ ▀▀▀ ▀ ▀ ▀▀▀ ▀▀▀\033[0m"
+echo -e "                              \033[31mbitcoin node os\033[0m"
 echo ""
 
 BOOT_MEDIA=""
@@ -1024,6 +1173,21 @@ else
 fi
 PROFILE
 chmod +x /installer/etc/profile.d/z99-archipelago-installer.sh
+
+# The live root is backed by the medium's squashfs/loop device. Stock shutdown
+# cannot release its own backing root. Stage the same systemd shutdown engine
+# and libraries in RAM so its documented exitrd pivot can release oldroot first.
+cp /output/live-shutdown.py /installer/usr/local/lib/archipelago/live-shutdown.py
+cp /output/archipelago-live-shutdown.service /installer/etc/systemd/system/
+chroot /installer python3 /usr/local/lib/archipelago/live-shutdown.py build
+mkdir -p /installer/etc/systemd/system/sysinit.target.wants
+ln -s ../archipelago-live-shutdown.service /installer/etc/systemd/system/sysinit.target.wants/archipelago-live-shutdown.service
+# These mounts are still in use by the live root until the exitrd pivot. Leave
+# their real unmount to the shutdown engine after it leaves that root.
+for unit in run-live-medium.mount run-live-rootfs-filesystem.squashfs.mount run-archiso.mount run-initramfs.mount; do
+    mkdir -p "/installer/etc/systemd/system/$unit.d"
+    printf '[Unit]\nDefaultDependencies=no\n' > "/installer/etc/systemd/system/$unit.d/live-exitrd.conf"
+done
 
 # Custom initramfs hook: mount ISO boot media at /run/archiso
 mkdir -p /installer/etc/initramfs-tools/hooks
@@ -1079,76 +1243,58 @@ rm -rf /installer/var/lib/apt/lists/* /installer/var/cache/apt/*
 
 # Extract kernel
 KVER=$(ls /installer/lib/modules/ | sort -V | tail -1)
+if [ -s /output/uat-kernel.json ]; then
+    KVER=${KERNEL_INSTALL%%=*}
+    KVER=${KVER#linux-image-}
+fi
+chroot /installer python3 /usr/local/lib/archipelago/kernel-security.py --image "$KVER"
 echo "   [container] Kernel version: $KVER"
 cp /installer/boot/vmlinuz-$KVER /output/vmlinuz
 
 # Mount virtual filesystems for proper initramfs generation
 mount --bind /proc /installer/proc
 mount --bind /sys /installer/sys
-mount --bind /dev /installer/dev
+# Rootless Podman bind-mounts devices beneath /dev. A nonrecursive bind
+# exposes empty placeholders instead, breaking sandboxed package downloads.
+mount --rbind /dev /installer/dev
+mount --make-rslave /installer/dev
+test -c /installer/dev/null && test -c /installer/dev/urandom
+chroot /installer /usr/sbin/runuser -u _apt -- /bin/sh -ec 'test -r /dev/urandom; test -w /dev/null'
 
 # Build initramfs with live-boot hooks + our custom hooks
 chroot /installer update-initramfs -c -k $KVER
 cp /installer/boot/initrd.img-$KVER /output/initrd.img
+if [ -s /output/uat-kernel.json ]; then
+    chroot /installer python3 /usr/local/lib/archipelago/uat_kernel.py verify /usr/local/lib/archipelago/uat-kernel.json
+fi
 
 # Cleanup mounts
-umount /installer/dev 2>/dev/null || true
+umount -R /installer/dev
 umount /installer/sys 2>/dev/null || true
 umount /installer/proc 2>/dev/null || true
 
 # Create squashfs
 echo "   [container] Creating installer squashfs..."
-mksquashfs /installer /output/filesystem.squashfs -comp xz -Xbcj x86 -noappend -quiet
-
-# Build GRUB EFI image with embedded bootstrap config (grub-mkstandalone)
-echo "   [container] Building GRUB EFI image..."
-cat > /tmp/grub-embed.cfg <<GRUBEMBED
-insmod part_gpt
-insmod part_msdos
-insmod fat
-insmod iso9660
-insmod search
-insmod search_label
-insmod search_fs_file
-insmod normal
-insmod linux
-insmod all_video
-
-# Try label first (standard path)
-search --no-floppy --set=root --label ARCHIPELAGO
-
-# Fallback: search for a known file on the ISO
-if [ -z "\$root" ]; then
-    search --no-floppy --set=root --file /archipelago/auto-install.sh
+if findmnt -rn -o TARGET | grep -q '^/installer/'; then
+    echo 'Unexpected nested mount remains before installer compression' >&2
+    exit 1
 fi
+mksquashfs /installer /output/filesystem.squashfs -comp xz "${BCJ[@]}" -noappend -quiet
 
-# Fallback: try configfile from the EFI partition path
-if [ -z "\$root" ]; then
-    set root=\$cmdpath
-fi
+# Preserve the Debian shim -> signed GRUB -> signed kernel chain on the media.
+# Authentication was recorded from APT before its indexes were removed. The
+# helper refuses changed/unsigned EFI payloads and never generates an EFI binary.
+python3 /output/secure_boot.py stage --root /installer --esp /output/efi-tree \
+    --architecture "$DEB_ARCH" --label ARCHIPELAGO
 
-set prefix=(\$root)/boot/grub
-configfile (\$root)/boot/grub/grub.cfg
-
-# If configfile fails, try normal
-normal
-GRUBEMBED
-
-grub-mkstandalone -O x86_64-efi \
-    --modules="part_gpt part_msdos fat iso9660 search search_label search_fs_file normal linux all_video font gfxterm configfile echo cat ls test true loopback png" \
-    --locales="" \
-    --themes="" \
-    --fonts="" \
-    --output=/output/BOOTX64.EFI \
-    "boot/grub/grub.cfg=/tmp/grub-embed.cfg"
-
-# Create EFI FAT image (20MB — includes GRUB binary + grub.cfg)
+# Include both removable and Debian vendor paths; the bootstrap config searches
+# the ISO label and loads /boot/grub/grub.cfg from the ISO filesystem.
 dd if=/dev/zero of=/output/efi.img bs=1M count=20 2>/dev/null
 mkfs.vfat /output/efi.img >/dev/null
-mmd -i /output/efi.img ::/EFI ::/EFI/BOOT
-mcopy -i /output/efi.img /output/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI
+mcopy -s -i /output/efi.img /output/efi-tree/EFI ::/
 
-# Copy ISOLINUX files for legacy BIOS boot
+# Copy ISOLINUX files only for x86 legacy BIOS boot.
+if [ "$DEB_ARCH" = amd64 ]; then
 cp /usr/lib/ISOLINUX/isolinux.bin /output/isolinux.bin
 cp /usr/lib/syslinux/modules/bios/ldlinux.c32 /output/ldlinux.c32
 cp /usr/lib/syslinux/modules/bios/menu.c32 /output/menu.c32 2>/dev/null || true
@@ -1156,15 +1302,17 @@ cp /usr/lib/syslinux/modules/bios/vesamenu.c32 /output/vesamenu.c32 2>/dev/null 
 cp /usr/lib/syslinux/modules/bios/libutil.c32 /output/libutil.c32 2>/dev/null || true
 cp /usr/lib/syslinux/modules/bios/libcom32.c32 /output/libcom32.c32 2>/dev/null || true
 cp /usr/lib/ISOLINUX/isohdpfx.bin /output/isohdpfx.bin
+fi
 
 # Generate GRUB fonts for theme
 echo "   [container] Generating GRUB fonts..."
 apt-get install -y -qq fonts-dejavu-core grub-common >/dev/null 2>&1
 mkdir -p /output/grub-fonts
-grub-mkfont -s 12 -o /output/grub-fonts/dejavu_12.pf2 /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf
-grub-mkfont -s 14 -o /output/grub-fonts/dejavu_14.pf2 /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf
-grub-mkfont -s 16 -o /output/grub-fonts/dejavu_16.pf2 /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf
+grub-mkfont -s 12 -o /output/grub-fonts/dejavu_12.pf2 /usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf
+grub-mkfont -s 14 -o /output/grub-fonts/dejavu_14.pf2 /usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf
+grub-mkfont -s 16 -o /output/grub-fonts/dejavu_16.pf2 /usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf
 grub-mkfont -s 24 -o /output/grub-fonts/dejavu_24.pf2 /usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf
+grub-mkfont -s 32 -o /output/grub-fonts/dejavu_32.pf2 /usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf
 
 echo "   [container] Done!"
 INSTALLER_ENV_EOF
@@ -1174,10 +1322,12 @@ $CONTAINER_CMD run --rm --privileged --platform $CONTAINER_PLATFORM \
     -v "$_INSTALLER_ENV_SCRIPT:/installer-env.sh:ro" \
     -e DEB_ARCH="$DEB_ARCH" \
     -e LIB_DIR="$LIB_DIR" \
-    debian:trixie bash /installer-env.sh
+    docker.io/library/debian:trixie@sha256:9c6e381421d0f48d1b8133e573f33c185ee16cbf505eda9c4a8a4791b25ea8a6 bash /installer-env.sh
 
 # Verify artifacts
-for artifact in vmlinuz initrd.img filesystem.squashfs BOOTX64.EFI efi.img isolinux.bin isohdpfx.bin; do
+artifacts=(vmlinuz initrd.img filesystem.squashfs efi.img)
+if [ "$DEB_ARCH" = amd64 ]; then artifacts+=(isolinux.bin isohdpfx.bin); fi
+for artifact in "${artifacts[@]}"; do
     if [ ! -f "$WORK_DIR/$artifact" ]; then
         echo "   FATAL: Missing build artifact: $artifact"
         exit 1
@@ -1188,14 +1338,16 @@ done
 cp "$WORK_DIR/vmlinuz" "$INSTALLER_ISO/live/vmlinuz"
 cp "$WORK_DIR/initrd.img" "$INSTALLER_ISO/live/initrd.img"
 cp "$WORK_DIR/filesystem.squashfs" "$INSTALLER_ISO/live/filesystem.squashfs"
-cp "$WORK_DIR/BOOTX64.EFI" "$INSTALLER_ISO/EFI/BOOT/BOOTX64.EFI"
+cp -a "$WORK_DIR/efi-tree/EFI/." "$INSTALLER_ISO/EFI/"
 cp "$WORK_DIR/efi.img" "$INSTALLER_ISO/boot/grub/efi.img"
+if [ "$DEB_ARCH" = amd64 ]; then
 cp "$WORK_DIR/isolinux.bin" "$INSTALLER_ISO/isolinux/isolinux.bin"
 cp "$WORK_DIR/ldlinux.c32" "$INSTALLER_ISO/isolinux/ldlinux.c32"
 cp "$WORK_DIR/menu.c32" "$INSTALLER_ISO/isolinux/menu.c32" 2>/dev/null || true
 cp "$WORK_DIR/vesamenu.c32" "$INSTALLER_ISO/isolinux/vesamenu.c32" 2>/dev/null || true
 cp "$WORK_DIR/libutil.c32" "$INSTALLER_ISO/isolinux/libutil.c32" 2>/dev/null || true
 cp "$WORK_DIR/libcom32.c32" "$INSTALLER_ISO/isolinux/libcom32.c32" 2>/dev/null || true
+fi
 
 # Install GRUB theme
 THEME_SRC="$SCRIPT_DIR/branding/grub-theme"
@@ -1211,16 +1363,7 @@ if [ -d "$WORK_DIR/grub-fonts" ]; then
     # Also copy unicode font for GRUB to load
     cp "$WORK_DIR/grub-fonts/dejavu_16.pf2" "$INSTALLER_ISO/boot/grub/font.pf2"
 fi
-# Copy GRUB background image (static asset or generate if missing)
-GRUB_BG="$SCRIPT_DIR/branding/grub-theme/background.png"
-if [ -f "$GRUB_BG" ]; then
-    cp "$GRUB_BG" "$THEME_DST/background.png"
-    echo "   Installed GRUB background"
-elif [ -f "$SCRIPT_DIR/branding/generate-grub-background.py" ]; then
-    echo "   Generating GRUB background..."
-    python3 "$SCRIPT_DIR/branding/generate-grub-background.py" "$THEME_DST/background.png" 2>/dev/null || \
-        echo "   WARNING: Could not generate GRUB background"
-fi
+# No bitmap backdrop: the theme uses its solid desktop color on all screens.
 
 echo "   Installer squashfs: $(du -h "$INSTALLER_ISO/live/filesystem.squashfs" | cut -f1)"
 echo "   Kernel: $(du -h "$INSTALLER_ISO/live/vmlinuz" | cut -f1)"
@@ -1238,13 +1381,34 @@ mkdir -p "$ARCH_DIR"
 mkdir -p "$ARCH_DIR/bin"
 mkdir -p "$ARCH_DIR/scripts"
 
+# Kept separate from container-images: its generic first-boot loader must never
+# import this private candidate into root's or the legacy shared default store.
+if [ -n "$UAT_OCI" ]; then
+    mkdir -p "$ARCH_DIR/unsigned-uat-oci"
+    cp -a "$UAT_OCI/." "$ARCH_DIR/unsigned-uat-oci/"
+fi
+
 # netavark + aardvark-dns are installed in the rootfs via Dockerfile.rootfs (Debian 13 packages).
 # Do NOT copy from the build host — the host may run a different glibc version.
 echo "   netavark + aardvark-dns: included in rootfs (Debian 13 packages)"
 
 # Copy the pre-built rootfs
 echo "   Including root filesystem..."
-cp "$ROOTFS_TAR" "$ARCH_DIR/rootfs.tar"
+compress_iso_archive() {
+    local input="$1" output="$2" expected actual
+    # GNU tar in the live installer detects gzip from its bytes, including
+    # these established .tar paths. Preserve every unpacked byte and metadata.
+    gzip -n -6 -c "$input" > "$output"
+    gzip -t "$output"
+    expected=$(sha256sum "$input" | cut -d' ' -f1)
+    actual=$(gzip -dc "$output" | sha256sum | cut -d' ' -f1)
+    [ "$expected" = "$actual" ] || { echo 'ISO archive content changed' >&2; return 1; }
+    if [ "$(stat -c %s "$output")" -ge "$(stat -c %s "$input")" ]; then
+        cp "$input" "$output"
+    fi
+    echo "   $(basename "$output"): $(stat -c %s "$input") -> $(stat -c %s "$output") bytes; unpacked SHA256 $expected"
+}
+compress_iso_archive "$ROOTFS_TAR" "$ARCH_DIR/rootfs.tar"
 
 # Ship the canonical systemd unit on the ISO. The rootfs tar is a cached
 # artifact that can predate unit fixes (B17: RequiresMountsFor on the data
@@ -1252,184 +1416,17 @@ cp "$ROOTFS_TAR" "$ARCH_DIR/rootfs.tar"
 # mount lands), so the installer overwrites the rootfs copy with this one.
 mkdir -p "$ARCH_DIR/configs"
 cp "$SCRIPT_DIR/../configs/archipelago.service" "$ARCH_DIR/configs/archipelago.service"
+cp "$SCRIPT_DIR/../configs/prepare-terminal-workspace.sh" "$ARCH_DIR/configs/prepare-terminal-workspace.sh"
 echo "   Using archipelago.service from configs/ (installer overrides rootfs copy)"
 
-# Capture backend binary from live server
-if [ "$BUILD_FROM_SOURCE" = "1" ]; then
-    echo "   Building backend binary from source..."
-else
-    echo "   Capturing backend binary from live server..."
-fi
-
-# Try to get backend binary: local release build → local install → remote → container build
-BACKEND_CAPTURED=0
-
-# The captured binary MUST report the same version as the checked-out
-# core/archipelago/Cargo.toml, otherwise we're shipping a stale binary
-# from an earlier version bump (which is what happened with the 14:40
-# ISO — it grabbed an Apr-18 1.4.0 binary and the fleet rejected the
-# fips.yaml it wrote out on Activate). The expected version is the one
-# compiled into this build run.
-EXPECTED_VERSION="$(grep '^version' "$(cd "$SCRIPT_DIR/../.." && pwd)/core/archipelago/Cargo.toml" | head -1 | sed 's/.*"\(.*\)".*/\1/')"
-echo "   Expected backend version (from Cargo.toml): $EXPECTED_VERSION"
-
-verify_backend_version() {
-    local bin="$1"
-    # CARGO_PKG_VERSION is compiled into the binary as a string literal.
-    # `strings` output concatenates adjacent printable bytes, so the
-    # version rarely sits on its own line — a fixed-string substring
-    # match is the right tool. The version is specific enough (e.g.
-    # "1.5.0-alpha") that accidental collisions with unrelated data
-    # are vanishingly unlikely.
-    if strings "$bin" 2>/dev/null | grep -qF "$EXPECTED_VERSION"; then
-        echo "   ✅ Version match: binary contains $EXPECTED_VERSION"
-        return 0
-    fi
-    echo "   ⚠️  Captured binary does NOT contain expected version $EXPECTED_VERSION — it is stale"
-    return 1
-}
-
-# Check for local release binary first (works for both BUILD_FROM_SOURCE and normal mode)
-LOCAL_RELEASE="$(cd "$SCRIPT_DIR/../.." && pwd)/core/target/release/archipelago"
-if [ -f "$LOCAL_RELEASE" ]; then
-    if verify_backend_version "$LOCAL_RELEASE"; then
-        cp "$LOCAL_RELEASE" "$ARCH_DIR/bin/archipelago"
-        chmod +x "$ARCH_DIR/bin/archipelago"
-        echo "   ✅ Backend from local release build ($(du -h "$ARCH_DIR/bin/archipelago" | cut -f1))"
-        BACKEND_CAPTURED=1
-    else
-        echo "   Skipping stale local release binary; trying next source"
-    fi
-fi
-
-if [ "$BACKEND_CAPTURED" = "0" ] && [ "$BUILD_FROM_SOURCE" != "1" ]; then
-    # Direct copy from ARCHIPELAGO_BIN env or local install
-    BIN="${ARCHIPELAGO_BIN:-/usr/local/bin/archipelago}"
-    if [ -f "$BIN" ] && verify_backend_version "$BIN"; then
-        cp "$BIN" "$ARCH_DIR/bin/archipelago"
-        chmod +x "$ARCH_DIR/bin/archipelago"
-        echo "   ✅ Backend captured from local system ($(du -h "$ARCH_DIR/bin/archipelago" | cut -f1))"
-        BACKEND_CAPTURED=1
-    fi
-    # Remote copy via SCP if local failed
-    if [ "$BACKEND_CAPTURED" = "0" ] && [ "$DEV_SERVER" != "localhost" ] && [ "$DEV_SERVER" != "127.0.0.1" ]; then
-        if scp "$DEV_SERVER:/usr/local/bin/archipelago" "$ARCH_DIR/bin/archipelago" 2>/dev/null && verify_backend_version "$ARCH_DIR/bin/archipelago"; then
-            chmod +x "$ARCH_DIR/bin/archipelago"
-            echo "   ✅ Backend captured from remote server ($(du -h "$ARCH_DIR/bin/archipelago" | cut -f1))"
-            BACKEND_CAPTURED=1
-        else
-            rm -f "$ARCH_DIR/bin/archipelago"
-        fi
-    fi
-fi
-
-# Bundle the Reticulum RNode daemon alongside the backend. install-to-disk
-# copies everything in archipelago/bin/ to /usr/local/bin, and the mesh
-# listener spawns /usr/local/bin/archy-reticulum-daemon for RNode radios —
-# a node imaged without it can never connect a Reticulum stick
-# (a test node, 2026-07-22: silent connect failures until hand-copied).
-RETICULUM_DAEMON="${ARCHY_RETICULUM_DAEMON:-/usr/local/bin/archy-reticulum-daemon}"
-if [ -f "$RETICULUM_DAEMON" ]; then
-    cp "$RETICULUM_DAEMON" "$ARCH_DIR/bin/archy-reticulum-daemon"
-    chmod +x "$ARCH_DIR/bin/archy-reticulum-daemon"
-    echo "   ✅ Reticulum daemon bundled ($(du -h "$ARCH_DIR/bin/archy-reticulum-daemon" | cut -f1))"
-else
-    echo "   ⚠️  archy-reticulum-daemon not found at $RETICULUM_DAEMON — ISO nodes won't support RNode radios until it's sideloaded"
-fi
-
-# archy-rnodeconf drives the in-app "Flash LoRa" flow for RNode firmware
-# (mesh/flash.rs spawns /usr/local/bin/archy-rnodeconf --autoinstall). A node
-# imaged without it fails every RNode flash with "No such file or directory"
-# (a test node, 2026-07-29, v1.7.117).
-RNODECONF="${ARCHY_RNODECONF:-/usr/local/bin/archy-rnodeconf}"
-if [ -f "$RNODECONF" ]; then
-    cp "$RNODECONF" "$ARCH_DIR/bin/archy-rnodeconf"
-    chmod +x "$ARCH_DIR/bin/archy-rnodeconf"
-    echo "   ✅ rnodeconf bundled ($(du -h "$ARCH_DIR/bin/archy-rnodeconf" | cut -f1))"
-else
-    echo "   ⚠️  archy-rnodeconf not found at $RNODECONF — ISO nodes can't flash RNode firmware until it's sideloaded"
-fi
-
-# Mandatory offline flasher: cached rootfs images may lack system esptool.
-ESPTOOL_BUNDLE="${ARCHY_ESPTOOL:-$SCRIPT_DIR/../../reticulum-daemon/dist/archy-esptool}"
-if [ ! -x "$ESPTOOL_BUNDLE" ]; then
-    echo "ERROR: packaged archy-esptool missing; build reticulum-daemon/build-esptool.sh" >&2
-    exit 1
-fi
-"$ESPTOOL_BUNDLE" --archy-self-test || exit 1
-install -m 755 "$ESPTOOL_BUNDLE" "$ARCH_DIR/bin/archy-esptool"
-
-if [ "$BACKEND_CAPTURED" = "0" ]; then
-    if [ "$BUILD_FROM_SOURCE" != "1" ]; then
-        echo "   ⚠️  Could not capture from live server, building from source..."
-    fi
-    BACKEND_DOCKERFILE="$WORK_DIR/Dockerfile.backend"
-    cat > "$BACKEND_DOCKERFILE" <<'BACKENDFILE'
-FROM rust:1.93-trixie as builder
-WORKDIR /build
-COPY core ./core
-COPY scripts ./scripts
-COPY image-recipe/configs ./image-recipe/configs
-RUN cd core && cargo build --release --bin archipelago
-BACKENDFILE
-
-    BACKEND_IMAGE="localhost/archipelago-backend:iso"
-    if $CONTAINER_CMD build --platform $CONTAINER_PLATFORM -t "$BACKEND_IMAGE" -f "$BACKEND_DOCKERFILE" "$SCRIPT_DIR/../.."; then
-        echo "   Extracting backend binary..."
-        BACKEND_CONTAINER=$($CONTAINER_CMD create --platform $CONTAINER_PLATFORM "$BACKEND_IMAGE")
-        $CONTAINER_CMD cp "$BACKEND_CONTAINER:/build/core/target/release/archipelago" "$ARCH_DIR/bin/" && \
-            echo "   ✅ Backend binary built ($(du -h "$ARCH_DIR/bin/archipelago" | cut -f1))"
-        $CONTAINER_CMD rm "$BACKEND_CONTAINER"
-    else
-        echo "   ❌ Backend build failed and server capture failed"
-        exit 1
-    fi
-fi
-
-# NostrVPN (the native `nvpn` mesh-VPN daemon) has been removed from the
-# product — the active VPN path is WireGuard/Tailscale (see core vpn.rs). Its
-# service is already masked below (ln -sf /dev/null nostr-vpn.service) and the
-# binary is never spawned at runtime, so we no longer extract it. The
-# nostr-vpn image was deleted from the registry, which is why hard-requiring
-# it here bricked the build. Intentionally left out; do not re-add without
-# restoring the daemon.
-
-# Extract nostr-rs-relay binary from container image (native system service for VPN signaling)
-echo "   Extracting nostr-rs-relay binary..."
-RELAY_IMAGE="$($CONTAINER_CMD images -q source.archipelago-foundation.org/lfg2025/nostr-rs-relay:0.9.0 2>/dev/null)"
-if [ -z "$RELAY_IMAGE" ]; then
-    $CONTAINER_CMD pull source.archipelago-foundation.org/lfg2025/nostr-rs-relay:0.9.0 2>/dev/null || true
-fi
-RELAY_CONTAINER=$($CONTAINER_CMD create source.archipelago-foundation.org/lfg2025/nostr-rs-relay:0.9.0 2>/dev/null) || true
-if [ -n "$RELAY_CONTAINER" ]; then
-    # The relay image builds to its WORKDIR /usr/src/app and execs
-    # ./nostr-rs-relay from there (not /usr/local/bin — that path was from an
-    # older image build and silently broke extraction once the image was
-    # rebuilt to the standard layout).
-    $CONTAINER_CMD cp "$RELAY_CONTAINER:/usr/src/app/nostr-rs-relay" "$ARCH_DIR/bin/nostr-rs-relay" 2>/dev/null && \
-        chmod +x "$ARCH_DIR/bin/nostr-rs-relay" && \
-        echo "   ✅ nostr-rs-relay binary extracted ($(du -h "$ARCH_DIR/bin/nostr-rs-relay" | cut -f1))"
-    $CONTAINER_CMD rm "$RELAY_CONTAINER" 2>/dev/null || true
-else
-    echo "   ⚠  nostr-rs-relay image not available — relay binary will be missing"
-fi
-
-# A missing nostr-rs-relay used to be a warning, and the resulting ISO shipped
-# an enabled nostr-relay unit that crash-looped on every install. Refuse to
-# produce that ISO unless explicitly overridden. (nvpn is intentionally no
-# longer required — NostrVPN was removed; see the note above.)
-MISSING_VPN_BINARIES=""
-[ -f "$ARCH_DIR/bin/nostr-rs-relay" ] || MISSING_VPN_BINARIES="$MISSING_VPN_BINARIES nostr-rs-relay"
-if [ -n "$MISSING_VPN_BINARIES" ]; then
-    if [ "${ALLOW_MISSING_VPN_BINARIES:-0}" = "1" ]; then
-        echo "   ⚠  Building WITHOUT:$MISSING_VPN_BINARIES (ALLOW_MISSING_VPN_BINARIES=1)"
-    else
-        echo "   ❌ Required binaries not extracted:$MISSING_VPN_BINARIES"
-        echo "      The registry (source.archipelago-foundation.org) must be reachable and hold the images,"
-        echo "      or set ALLOW_MISSING_VPN_BINARIES=1 to ship without VPN signaling."
-        exit 1
-    fi
-fi
+# Copy only prequalified bytes selected by the manifest, never installed binaries.
+for name in archipelago archy-reticulum-daemon archy-rnodeconf archy-esptool nostr-rs-relay; do
+    install -m 755 "$INPUT_STAGE/artifacts/$name" "$ARCH_DIR/bin/$name"
+done
+"$ARCH_DIR/bin/archy-esptool" --archy-self-test
+cp "$INPUT_STAGE/inputs.json" "$ARCH_DIR/image-inputs.json"
+compress_iso_archive "$INPUT_STAGE/source.tar" "$ARCH_DIR/source.tar"
+cp -a "$INPUT_STAGE/source/image-recipe/host-policy" "$ARCH_DIR/host-policy"
 
 # Copy WireGuard helper script
 if [ -f "$WORK_DIR/archipelago-wg" ]; then
@@ -1445,128 +1442,14 @@ if [ -d "$SCRIPT_DIR/../../docker/nostr-vpn-ui" ]; then
     echo "   ✅ NostrVPN UI dashboard included"
 fi
 
-# Capture web UI from live server
-if [ "$BUILD_FROM_SOURCE" = "1" ]; then
-    echo "   Building web UI from source..."
-else
-    echo "   Capturing web UI from live server..."
-fi
+# Native AIUI is part of the qualified dashboard graph; no standalone fallback.
 mkdir -p "$ARCH_DIR/web-ui"
-
-# Try to get from live server first (unless BUILD_FROM_SOURCE=1)
-WEBUI_CAPTURED=0
-if [ -n "${ARCHIPELAGO_WEB_UI:-}" ]; then
-    # Release builds supply the qualified payload explicitly. Never substitute
-    # a running node's cached runtime files or an older installed dashboard.
-    if [ ! -f "$ARCHIPELAGO_WEB_UI/index.html" ] || \
-       [ ! -f "$ARCHIPELAGO_WEB_UI/aiui/index.html" ] || \
-       [ ! -f "$ARCHIPELAGO_WEB_UI/aiui/BUILD-INFO" ]; then
-        echo "ERROR: ARCHIPELAGO_WEB_UI must contain the qualified dashboard and AIUI"
-        exit 1
-    fi
-    cp -r "$ARCHIPELAGO_WEB_UI/." "$ARCH_DIR/web-ui/"
-    WEBUI_CAPTURED=1
-fi
-if [ "$WEBUI_CAPTURED" = "0" ] && [ "$BUILD_FROM_SOURCE" != "1" ]; then
-    # Direct copy from local filesystem (when running on target with sudo)
-    if [ -d "/opt/archipelago/web-ui" ] && [ "$(ls -A /opt/archipelago/web-ui 2>/dev/null)" ]; then
-        cp -r /opt/archipelago/web-ui/* "$ARCH_DIR/web-ui/"
-        echo "   ✅ Web UI captured from local system ($(du -sh "$ARCH_DIR/web-ui" | cut -f1))"
-        WEBUI_CAPTURED=1
-    fi
-    # Remote copy via rsync if local failed
-    if [ "$WEBUI_CAPTURED" = "0" ] && [ "$DEV_SERVER" != "localhost" ] && [ "$DEV_SERVER" != "127.0.0.1" ]; then
-        if rsync -az "$DEV_SERVER:/opt/archipelago/web-ui/" "$ARCH_DIR/web-ui/" 2>/dev/null && [ "$(ls -A "$ARCH_DIR/web-ui")" ]; then
-            echo "   ✅ Web UI captured from remote server ($(du -sh "$ARCH_DIR/web-ui" | cut -f1))"
-            WEBUI_CAPTURED=1
-        fi
-    fi
-fi
-
-if [ "$WEBUI_CAPTURED" = "0" ]; then
-    if [ "$BUILD_FROM_SOURCE" != "1" ]; then
-        echo "   ⚠️  Could not capture from live server, building from source..."
-    fi
-    cd "$SCRIPT_DIR/../../neode-ui"
-    echo "   Installing frontend dependencies..."
-    npm ci --prefer-offline 2>&1 | tail -3
-    if npm run build 2>&1 | tail -5; then
-        if [ -d "$SCRIPT_DIR/../../web/dist/neode-ui" ]; then
-            echo "   Including web UI from web/dist/neode-ui..."
-            cp -r "$SCRIPT_DIR/../../web/dist/neode-ui/"* "$ARCH_DIR/web-ui/"
-            echo "   ✅ Web UI built ($(du -sh "$ARCH_DIR/web-ui" | cut -f1))"
-        fi
-    else
-        echo "   ⚠️  Web UI build failed"
-        # Try to use existing build
-        if [ -d "$SCRIPT_DIR/../../web/dist/neode-ui" ]; then
-            echo "   Using existing web UI build..."
-            cp -r "$SCRIPT_DIR/../../web/dist/neode-ui/"* "$ARCH_DIR/web-ui/"
-        elif [ -d "$SCRIPT_DIR/../../neode-ui/dist" ]; then
-            echo "   Using neode-ui/dist..."
-            cp -r "$SCRIPT_DIR/../../neode-ui/dist/"* "$ARCH_DIR/web-ui/"
-        else
-            echo "   ❌ No web UI available"
-            exit 1
-        fi
-    fi
-    cd "$SCRIPT_DIR"
-fi
-
-# Include AIUI web app (Claude chat interface)
-AIUI_INCLUDED=0
-# Pick the NEWEST valid AIUI build across the candidate locations, not the
-# first: demo/aiui is the checked-in fallback so fresh clones can build an
-# ISO, but on a dev box it is older than the tree's dist and silently won —
-# 2026-08-07's RC1 shipped an index.html pointing at the stale demo bundle
-# while the fresh one sat unused beside it. The merge also needs --delete,
-# or yesterday's hashed assets linger next to today's forever.
-AIUI_SRC=""
-AIUI_NEWEST=0
-if [ -n "${ARCHIPELAGO_WEB_UI:-}" ]; then
-    AIUI_SRC="$ARCHIPELAGO_WEB_UI/aiui"
-else
-for AIUI_DIR in \
-    "$SCRIPT_DIR/../../aiui/packages/app/dist" \
-    "$SCRIPT_DIR/../../AIUI/packages/app/dist" \
-    "$HOME/AIUI/packages/app/dist" \
-    "/home/archipelago/AIUI/packages/app/dist" \
-    "/opt/archipelago/web-ui/aiui" \
-    "/home/archipelago/archy/AIUI/packages/app/dist" \
-    "$SCRIPT_DIR/../../demo/aiui"; do
-    if [ -d "$AIUI_DIR" ] && [ -f "$AIUI_DIR/index.html" ]; then
-        m="$(stat -c %Y "$AIUI_DIR/index.html" 2>/dev/null || echo 0)"
-        if [ "$m" -gt "$AIUI_NEWEST" ]; then
-            AIUI_NEWEST="$m"
-            AIUI_SRC="$AIUI_DIR"
-        fi
-    fi
-done
-fi
-if [ -n "$AIUI_SRC" ]; then
-    echo "   Including AIUI from $AIUI_SRC (newest of the candidates)..."
-    mkdir -p "$ARCH_DIR/web-ui/aiui"
-    # Use rsync to handle same-file (CI workspace == /opt/archipelago) gracefully
-    if command -v rsync >/dev/null 2>&1; then
-        rsync -a --delete "$AIUI_SRC/" "$ARCH_DIR/web-ui/aiui/"
-    else
-        rm -rf "${ARCH_DIR:?}/web-ui/aiui"
-        mkdir -p "$ARCH_DIR/web-ui/aiui"
-        cp -r "$AIUI_SRC/"* "$ARCH_DIR/web-ui/aiui/" 2>/dev/null || true
-    fi
-    echo "   ✅ AIUI included ($(du -sh "$ARCH_DIR/web-ui/aiui" | cut -f1))"
-    AIUI_INCLUDED=1
-fi
-if [ "$AIUI_INCLUDED" = "0" ]; then
-    echo "   ⚠️  AIUI not found — build it first:"
-    echo "      cd aiui/packages/app && VITE_BASE_PATH=/aiui/ npx vite build"
-    echo "   Searched: aiui/packages/app/dist, AIUI/packages/app/dist, ~/AIUI, /opt/archipelago/web-ui/aiui, demo/aiui"
-fi
+cp -a "$INPUT_STAGE/web-ui/." "$ARCH_DIR/web-ui/"
 
 # Copy app manifests
 if [ -d "$SCRIPT_DIR/../../apps" ]; then
     echo "   Including app manifests..."
-    cp -r "$SCRIPT_DIR/../../apps" "$ARCH_DIR/"
+    python3 "$SCRIPT_DIR/../../scripts/public_app_policy.py" "$SCRIPT_DIR/../../apps" "$ARCH_DIR/apps"
 fi
 
 # Copy Plymouth theme files for installation on target
@@ -1582,129 +1465,11 @@ fi
 # =============================================================================
 echo ""
 
-if [ "$UNBUNDLED" = "1" ]; then
-    echo "📦 Step 3b: Bundling core containers only (UNBUNDLED mode)"
-    echo "   Optional apps will be downloaded on-demand from the Marketplace after install."
-    # Marker file: first-boot-containers.sh checks this to skip app creation
-    touch "$ARCH_DIR/.unbundled"
-    IMAGES_DIR="$ARCH_DIR/container-images"
-    # Clean stale images from previous builds (e.g. bundled build tars leaking into unbundled)
-    rm -rf "$IMAGES_DIR"
-    mkdir -p "$IMAGES_DIR"
-    # Core baseline apps created by first-boot-containers.sh even in
-    # unbundled mode — their images must ride on the ISO so a fresh install
-    # works with no internet: FileBrowser (Cloud file manager) and fmcd
-    # (fedimint-clientd, ecash/sats out of the box).
-    # Shipped zstd-compressed: podman load auto-detects compression, and an
-    # uncompressed fmcd.tar alone added ~220MB to the ISO (RC9 size regression).
-    CORE_BUNDLE="
-${FILEBROWSER_IMAGE} filebrowser.tar.zst
-${FMCD_IMAGE} fmcd.tar.zst
-"
-    echo "$CORE_BUNDLE" | while read -r CORE_IMAGE CORE_FILE; do
-        [ -n "$CORE_IMAGE" ] || continue
-        if [ -f "$IMAGES_DIR/$CORE_FILE" ]; then
-            echo "   ✅ Using cached: $CORE_FILE"
-        else
-            echo "   Pulling $CORE_IMAGE ($CONTAINER_PLATFORM)..."
-            if container_pull "$CORE_IMAGE"; then
-                RAW_TAR="$IMAGES_DIR/${CORE_FILE%.zst}"
-                if $CONTAINER_CMD save "$CORE_IMAGE" -o "$RAW_TAR" 2>/dev/null && \
-                    zstd -q -T0 -15 --rm "$RAW_TAR" -o "$IMAGES_DIR/$CORE_FILE"; then
-                    echo "   ✅ Saved core: $CORE_FILE ($(du -h "$IMAGES_DIR/$CORE_FILE" | cut -f1))"
-                else
-                    rm -f "$RAW_TAR" "$IMAGES_DIR/$CORE_FILE"
-                    echo "   ⚠️  Failed to save $CORE_IMAGE"
-                fi
-            else
-                echo "   ⚠️  Failed to pull $CORE_IMAGE — baseline app won't work offline"
-            fi
-        fi
-    done
-else
-echo "📦 Step 3b: Bundling container images for offline use..."
-
+# Hash-bound offline image archives, with no remote capture/tag pull/cache fallback.
 IMAGES_DIR="$ARCH_DIR/container-images"
 mkdir -p "$IMAGES_DIR"
-
-# When DEV_SERVER is set (and not localhost), try to capture images from live server
-# so the ISO includes the same set as the dev server (including custom UIs: bitcoin-ui, lnd-ui).
-IMAGES_CAPTURED_FROM_SERVER=0
-if [ -n "$DEV_SERVER" ] && [ "$DEV_SERVER" != "localhost" ] && [ "$DEV_SERVER" != "127.0.0.1" ]; then
-    echo "   Capturing container images from live server ($DEV_SERVER)..."
-    # Patterns match against `podman images` repository names (not container names)
-    CAPTURE_PATTERNS="bitcoin-ui bitcoinknots lnd lnd-ui electrs-ui filebrowser mempool backend frontend electrs tailscale homeassistant home-assistant btcpayserver nbxplorer postgres alpine-tor nostr-rs-relay strfry fedimintd gatewayd dwn-server vaultwarden searxng mariadb valkey nginx-alpine portainer nginx-proxy-manager"
-    REMOTE_TMP="/tmp/archipelago-image-capture-$$"
-    SAVED_LIST=$(ssh "$DEV_SERVER" "mkdir -p $REMOTE_TMP && for p in $CAPTURE_PATTERNS; do img=\$(podman images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep -i \"\$p\" | head -1); [ -n \"\$img\" ] && podman save -o \"$REMOTE_TMP/\$p.tar\" \"\$img\" 2>/dev/null && echo \"\$p\"; done" 2>/dev/null) || true
-    for p in $SAVED_LIST; do
-        if [ -n "$p" ] && scp "$DEV_SERVER:$REMOTE_TMP/$p.tar" "$IMAGES_DIR/$p.tar" 2>/dev/null; then
-            echo "   ✅ Captured from server: $p.tar"
-            IMAGES_CAPTURED_FROM_SERVER=1
-        fi
-    done
-    ssh "$DEV_SERVER" "rm -rf $REMOTE_TMP" 2>/dev/null || true
-    if [ "$IMAGES_CAPTURED_FROM_SERVER" = "0" ]; then
-        echo "   ⚠️  No images captured from server, will use registry pull fallback"
-    fi
-fi
-
-# Define images to bundle for fallback (when not from server or missing). Includes filebrowser.
-# bitcoin-ui and lnd-ui are custom and normally captured from server or built separately.
-# Alpha: core Bitcoin/Lightning stack + essential apps. Others pulled on-demand from Marketplace.
-CONTAINER_IMAGES="
-${BITCOIN_KNOTS_IMAGE} bitcoin-knots.tar
-${LND_IMAGE} lnd.tar
-${HOMEASSISTANT_IMAGE} homeassistant.tar
-${BTCPAY_IMAGE} btcpayserver.tar
-${NBXPLORER_IMAGE} nbxplorer.tar
-${POSTGRES_IMAGE} postgres-btcpay.tar
-${MEMPOOL_BACKEND_IMAGE} mempool-backend.tar
-${MEMPOOL_WEB_IMAGE} mempool-frontend.tar
-${ELECTRUMX_IMAGE} electrumx.tar
-${MARIADB_IMAGE} mariadb-mempool.tar
-${FEDIMINT_IMAGE} fedimint.tar
-${FEDIMINT_GATEWAY_IMAGE} fedimint-gateway.tar
-${FMCD_IMAGE} fmcd.tar
-${FILEBROWSER_IMAGE} filebrowser.tar
-${ALPINE_TOR_IMAGE} alpine-tor.tar
-${NGINX_ALPINE_IMAGE} nginx-alpine.tar
-${DWN_SERVER_IMAGE} dwn-server.tar
-${GRAFANA_IMAGE} grafana.tar
-${UPTIME_KUMA_IMAGE} uptime-kuma.tar
-${VAULTWARDEN_IMAGE} vaultwarden.tar
-${SEARXNG_IMAGE} searxng.tar
-${PORTAINER_IMAGE} portainer.tar
-${TAILSCALE_IMAGE} tailscale.tar
-${JELLYFIN_IMAGE} jellyfin.tar
-${PHOTOPRISM_IMAGE} photoprism.tar
-${NEXTCLOUD_IMAGE} nextcloud.tar
-${NPM_IMAGE} nginx-proxy-manager.tar
-${ONLYOFFICE_IMAGE} onlyoffice.tar
-"
-
-# Pull and save each image (force target arch) only if not already present
-echo "$CONTAINER_IMAGES" | while read -r image filename; do
-    [ -z "$image" ] && continue
-    tarpath="$IMAGES_DIR/$filename"
-
-    if [ -f "$tarpath" ]; then
-        echo "   ✅ Using cached: $filename"
-    else
-        echo "   Pulling $image ($CONTAINER_PLATFORM)..."
-        if container_pull "$image"; then
-            echo "   Saving $filename..."
-            if $CONTAINER_CMD save "$image" -o "$tarpath" 2>/dev/null; then
-                echo "   ✅ Saved: $(du -h "$tarpath" | cut -f1)"
-            else
-                echo "   ⚠️  Failed to save $image (zstd/format issue) - skipping"
-                rm -f "$tarpath"
-            fi
-        else
-            echo "   ⚠️  Failed to pull $image - skipping"
-        fi
-    fi
-done
-fi  # end UNBUNDLED check
+cp -a "$INPUT_STAGE/container-images/." "$IMAGES_DIR/"
+if [ "$UNBUNDLED" = "1" ]; then touch "$ARCH_DIR/.unbundled"; fi
 
 # Create first-boot service to load images into Podman
 echo "   Creating first-boot image loader service..."
@@ -1725,60 +1490,12 @@ RemainAfterExit=yes
 WantedBy=multi-user.target
 LOADSERVICE
 
-cat > "$WORK_DIR/load-container-images.sh" <<'LOADSCRIPT'
-#!/bin/bash
-# Load pre-bundled container images into Podman
-#
-# CRITICAL: all Archipelago containers run ROOTLESS as the archipelago user.
-# This script runs as root (systemd oneshot), so a plain `podman load` here
-# puts the images into root's storage where the rootless runtime can never
-# see them — containers then silently depend on registry pulls, and a fresh
-# install without internet gets no apps at all. Always load into the
-# archipelago user's storage.
 
-IMAGES_DIR="/opt/archipelago/container-images"
-LOG_FILE="/var/log/archipelago-images.log"
-
-echo "$(date): Starting container image load" >> "$LOG_FILE"
-
-if [ ! -d "$IMAGES_DIR" ]; then
-    echo "$(date): No images directory found" >> "$LOG_FILE"
-    exit 0
-fi
-
-ARCH_UID=$(id -u archipelago)
-# Linger gives the archipelago user a runtime dir (/run/user/UID) at boot,
-# before any login — required for rootless podman.
-loginctl enable-linger archipelago 2>/dev/null || true
-for _ in $(seq 1 30); do
-    [ -d "/run/user/$ARCH_UID" ] && break
-    sleep 1
-done
-PODMAN="runuser -u archipelago -- env XDG_RUNTIME_DIR=/run/user/$ARCH_UID podman"
-$PODMAN system migrate >> "$LOG_FILE" 2>&1 || true
-
-for tarfile in "$IMAGES_DIR"/*.tar "$IMAGES_DIR"/*.tar.zst; do
-    if [ -f "$tarfile" ]; then
-        echo "$(date): Loading $(basename "$tarfile")..." >> "$LOG_FILE"
-        $PODMAN load -i "$tarfile" >> "$LOG_FILE" 2>&1 && \
-            echo "$(date): Successfully loaded $(basename "$tarfile")" >> "$LOG_FILE" || \
-            echo "$(date): Failed to load $(basename "$tarfile")" >> "$LOG_FILE"
-    fi
-done
-
-# Ensure archy-net exists for mempool stack (db, api, frontend)
-$PODMAN network create archy-net 2>/dev/null || true
-
-echo "$(date): Container image load complete" >> "$LOG_FILE"
-echo "$(date): Available images:" >> "$LOG_FILE"
-$PODMAN images >> "$LOG_FILE" 2>&1
-LOADSCRIPT
-
-chmod +x "$WORK_DIR/load-container-images.sh"
 
 # Copy scripts to ISO
 mkdir -p "$ARCH_DIR/scripts"
-cp "$WORK_DIR/load-container-images.sh" "$ARCH_DIR/scripts/"
+install -m 0755 "$SCRIPT_DIR/../../scripts/load-container-images.sh" "$ARCH_DIR/scripts/load-container-images.sh"
+install -m 0755 "$SCRIPT_DIR/../../scripts/first-boot-diag.sh" "$ARCH_DIR/scripts/first-boot-diag.sh"
 cp "$WORK_DIR/archipelago-load-images.service" "$ARCH_DIR/scripts/"
 
 # First-boot per-device secrets: the squashfs bakes one TLS key and one set
@@ -1813,6 +1530,7 @@ Before=ssh.service nginx.service archipelago.service
 [Service]
 Type=oneshot
 ExecStart=/opt/archipelago/scripts/first-boot-secrets.sh
+ExecStartPre=/usr/local/bin/archipelago migrate-login-v1
 RemainAfterExit=yes
 
 [Install]
@@ -1849,454 +1567,7 @@ Unit=archipelago-first-boot-secrets.service
 WantedBy=timers.target
 SECRETSTIMER
 
-cat > "$WORK_DIR/first-boot-secrets.sh" <<'SECRETSSCRIPT'
-#!/bin/bash
-# Create this device's own TLS keypair and SSH host keys on first boot.
-#
-# ── FAIL CLOSED — read this before changing anything below (audit F-03) ──
-#
-# The rootfs tar is byte-identical on every node flashed from one ISO, and the
-# ISO is a published artefact. It therefore no longer carries any identity
-# material: the rootfs Dockerfile in STEP 1 of this builder strips the SSH
-# host keys, the TLS keypair and machine-id out of the shared image. THIS
-# SCRIPT IS THE ONLY THING THAT CREATES THEM. That is deliberate.
-#
-# SINGLE PRODUCER. gen_tls() below is the only code anywhere in the ISO build
-# that creates /etc/archipelago/ssl/archipelago.{key,crt}; gen_ssh() is the only
-# code that creates /etc/ssh/ssh_host_*. The Dockerfile no longer bakes a
-# keypair and the installer's old "ensure SSL cert exists" fallback is gone.
-# That is the actual lesson of F-03: the bug was never "a second attempt to
-# create a key exists", it was that failure was silent and the marker lied
-# about it. A second producer is dangerous precisely because it has its own
-# accounting — its own idea of success, its own (absent) retry policy, its own
-# (absent) failure record. One producer means one place that can fail, one
-# place that retries, one place that reports.
-#
-# FAIL CLOSED applies to SERVING: if generation fails, no key exists, so sshd
-# and the nginx TLS listener refuse to start. They never come up on a
-# placeholder, a zero-length file, or a key from anywhere else. gen_tls swaps
-# into place only after openssl has parsed both halves back, so a truncated or
-# corrupt artefact is never what a service reads.
-#
-# SELF-HEAL applies to RECOVERING, and it is a different thing: a failure must
-# never dead-end the node. Three attempts with backoff inside the boot, then
-# archipelago-first-boot-secrets.timer retries every 15 minutes, and every
-# subsequent boot retries too — all because the marker is never written on
-# failure. A transient cause that later clears (a full disk that gets freed, a
-# pool that eventually seeds) repairs the node with nobody at a console. On
-# success the script restarts whatever refused to start, so recovery is
-# complete rather than pending-a-reboot.
-#
-# The only failure that survives all of that is a deterministic one — a missing
-# generator binary — and the rootfs build asserts openssl and ssh-keygen are
-# present and executable, so the build fails rather than the fleet.
-#
-# What this replaces was worse in every direction: log a warning, set the
-# completion marker anyway, never retry, and run forever on the SSH host key and
-# TLS private key that every downloader of the ISO also holds — undetectable
-# host impersonation and transparent MITM of the web UI, on a node whose
-# operator has no idea.
-#
-# Testability seam: FIRST_BOOT_SECRETS_ROOT prefixes every absolute path. It is
-# unset in production — the expansion is empty and behaviour is identical to a
-# script with the paths hard-coded — and set to a temp dir by
-# tests/first-boot-secrets/run-tests.sh, which is what makes the fail-closed
-# property assertable instead of merely claimed.
-set -u
-
-ROOT="${FIRST_BOOT_SECRETS_ROOT:-}"
-
-# Waits between attempts at one generator. The attempt count is the number of
-# entries; the wait after the final attempt is skipped, because a failed last
-# attempt is terminal and there is nothing left to wait for. With the default
-# 3-entry list that means 3 attempts at t=0s, t=2s and t=10s, and the trailing
-# 20 is the ceiling that applies if the list is ever lengthened. Tests override
-# this with zeros so the suite does not sleep.
-BACKOFF="${FIRST_BOOT_SECRETS_BACKOFF:-2 8 20}"
-
-LOG="$ROOT/var/log/archipelago-first-boot-secrets.log"
-MARKER="$ROOT/var/lib/archipelago/.secrets-regenerated"
-FAILED="$ROOT/var/lib/archipelago/first-boot-secrets.failed"
-CONSOLE="$ROOT/dev/console"
-SSL_DIR="$ROOT/etc/archipelago/ssl"
-SSH_DIR="$ROOT/etc/ssh"
-
-# Clock plausibility window. A node cannot legitimately believe it is running
-# before this software existed, and one that thinks it is decades ahead is just
-# as broken. Used to decide whether the clock can be trusted to date a
-# certificate — see the CLOCK section below.
-CLOCK_FLOOR_EPOCH=1767225600   # 2026-01-01T00:00:00Z
-CLOCK_CEIL_EPOCH=2713910400    # 2056-01-01T00:00:00Z
-# How far back to date notBefore, so ordinary skew between this node and a
-# client cannot make a freshly minted cert "not yet valid".
-BACKDATE_SECONDS=86400
-
-mkdir -p "$ROOT/var/lib/archipelago" "$ROOT/var/log"
-NODE_NAME=$(hostname 2>/dev/null || echo archipelago)
-
-log() { echo "$(date): $*" >> "$LOG"; }
-
-# Test seam, same idea as FIRST_BOOT_SECRETS_ROOT: unset in production this is
-# the real clock. A wrong clock is the whole subject of the CLOCK section and
-# cannot be exercised otherwise.
-now_epoch() { echo "${FIRST_BOOT_SECRETS_NOW:-$(date -u +%s)}"; }
-
-# A terminal failure must be impossible to miss: journal, console and stderr,
-# on top of the durable on-disk record. Every channel is guarded so that a
-# missing /dev/console (test root, or an early boot without one) cannot itself
-# make the failure path fail.
-shout() {
-    log "$*"
-    if command -v logger >/dev/null 2>&1; then
-        logger -t archipelago-first-boot-secrets "$*" 2>/dev/null || true
-    fi
-    if [ -w "$CONSOLE" ]; then
-        printf '%s\n' "$*" | tee -a "$CONSOLE" >/dev/null 2>&1 || true
-    fi
-    printf '%s\n' "$*" >&2
-}
-
-# retry <label> <command...> — run the command up to N times with backoff.
-retry() {
-    local label="$1"; shift
-    local -a waits
-    # shellcheck disable=SC2206
-    waits=($BACKOFF)
-    local n=${#waits[@]}
-    local i=1
-    while [ "$i" -le "$n" ]; do
-        if "$@"; then
-            [ "$i" -gt 1 ] && log "$label succeeded on attempt $i of $n"
-            return 0
-        fi
-        log "$label attempt $i of $n failed"
-        if [ "$i" -lt "$n" ]; then
-            sleep "${waits[$((i-1))]}" 2>/dev/null || true
-        fi
-        i=$((i+1))
-    done
-    return 1
-}
-
-# ── CLOCK ────────────────────────────────────────────────────────────────
-#
-# The failure fail-closed cannot catch, because generation SUCCEEDS.
-#
-# This unit runs very early (DefaultDependencies=no, Before=ssh/nginx), long
-# before chrony has corrected the clock. `openssl req -x509` stamps notBefore
-# from whatever the clock says. On a node with a dead RTC or a flat CMOS
-# battery — routine on cheap SBCs — that can be years off:
-#   - clock ahead  -> notBefore in the future -> clients reject the cert as
-#                     "not yet valid", which is a harder failure than the usual
-#                     self-signed warning;
-#   - clock behind -> notAfter already in the past once time syncs -> expired.
-# Either way the old code would have set the completion marker and never
-# revisited it: a node permanently serving a certificate nothing accepts.
-#
-# NOT fixed by ordering After=time-sync.target. This image syncs time with
-# chrony (installed and enabled), and chrony-wait.service — the unit that is
-# Before=time-sync.target — is NOT enabled, so that target is inert here and
-# the ordering would buy nothing. Enabling chrony-wait to make it meaningful
-# would stall boot behind NTP on a node with no network, and these nodes are
-# routinely offline at first boot. Not deadlocking boot outranks cert-date
-# elegance, so ordering is left alone.
-#
-# Fixed instead by two cheap, local rules:
-#   1. Backdate notBefore by BACKDATE_SECONDS so ordinary skew between this
-#      node and a client cannot invalidate a fresh cert. Costs nothing: a
-#      self-signed cert's notBefore is not a security control here.
-#   2. Refuse to BLESS a cert minted under an implausible clock. The keypair is
-#      still installed (the node stays usable and sshd comes up), but the
-#      completion marker is withheld, so the self-heal timer revisits it and
-#      regenerates once chrony has fixed the clock.
-#
-# Anti-spin, which is the thing to get right: a date-driven regeneration only
-# happens when the clock is CURRENTLY plausible. A node whose clock is still
-# wrong re-checks and does nothing — it never mints a fresh bad cert every 15
-# minutes. See needs_tls().
-clock_plausible() {
-    local now; now=$(now_epoch)
-    [ "$now" -ge "$CLOCK_FLOOR_EPOCH" ] && [ "$now" -le "$CLOCK_CEIL_EPOCH" ]
-}
-
-# Epoch of a certificate's notBefore / notAfter, or empty if unreadable.
-cert_date_epoch() {
-    local crt="$1" field="$2" raw
-    raw=$(openssl x509 -noout "-$field" -in "$crt" 2>/dev/null | cut -d= -f2-)
-    [ -n "$raw" ] || return 1
-    date -u -d "$raw" +%s 2>/dev/null
-}
-
-# Is the installed cert dated sanely relative to the clock we trust now?
-cert_dates_ok() {
-    local crt="$1" nb na now
-    [ -s "$crt" ] || return 1
-    nb=$(cert_date_epoch "$crt" startdate) || return 1
-    na=$(cert_date_epoch "$crt" enddate) || return 1
-    [ -n "$nb" ] && [ -n "$na" ] || return 1
-    now=$(now_epoch)
-    # Minted before this software existed -> the clock was wrong when it was made.
-    [ "$nb" -ge "$CLOCK_FLOOR_EPOCH" ] || return 1
-    # Not yet valid, or already expired, against the clock we trust.
-    [ "$nb" -le "$now" ] || return 1
-    [ "$na" -gt "$now" ] || return 1
-    return 0
-}
-
-# Do the key and the cert actually belong together?
-#
-# Parsing each half back proves each is well-formed; it does NOT prove they are
-# a pair. A key from one generation beside a cert from another passes both
-# individual checks, gets blessed, and then nginx refuses to start with a
-# confusing error at the exact moment the marker claims everything succeeded.
-# Extracting the public key from each half and comparing closes that: a stale
-# cert can never be paired with a fresh key.
-#
-# Extraction subsumes parsing, so this replaces the separate -noout parse
-# checks rather than adding to them. Note the asymmetry in the flags: `pkey`
-# needs -pubout WITHOUT -noout (which would suppress the very output we want),
-# while `x509` needs -noout WITH -pubkey.
-#
-# Kept deliberately identical in intent to regenerate_tls_cert() in
-# core/archipelago/src/api/rpc/system/handlers.rs, which performs the same
-# comparison on the running node.
-tls_pair_matches() {
-    local key="$1" crt="$2" kp cp
-    kp=$(openssl pkey -in "$key" -pubout 2>> "$LOG") || return 1
-    cp=$(openssl x509 -in "$crt" -noout -pubkey 2>> "$LOG") || return 1
-    [ -n "$kp" ] || return 1
-    [ "$kp" = "$cp" ]
-}
-
-# THE SINGLE PRODUCER of this node's first-boot TLS keypair, WITHIN THE ISO
-# BUILD. No other code in the ISO build creates
-# /etc/archipelago/ssl/archipelago.{key,crt}. Do not add one here; add a caller
-# of this instead. tests/first-boot-secrets/run-tests.sh case 6 fails the test
-# suite if a second producer appears in this builder.
-#
-# There IS a second, sanctioned producer at runtime:
-# regenerate_tls_cert() in core/archipelago/src/api/rpc/system/handlers.rs
-# re-mints the cert after `server.set-name`, so the SAN matches the node's new
-# hostname. It is deliberately separate rather than unified with this function:
-# unifying would mean either shipping an ISO build script as a runtime
-# dependency of the RPC layer, or making a rename shell out to a build
-# artefact. Two careful producers beat either of those.
-#
-# So if you are here to delete a "duplicate" — don't. What matters is that both
-# producers stay careful and stay in step: stage to .new siblings, parse both
-# halves back, prove they are a matching pair, then swap. Both emit rsa:2048
-# for a self-signed LAN cert; do not let the key size or algorithm drift apart
-# in one of them.
-#
-# Fresh keypair with this device's hostname in the SAN (server.set-name
-# regenerates again if the node is renamed later). Generated to .new, PARSED
-# BACK, and only then swapped in — so nginx can never be handed a truncated,
-# zero-length or half-written artefact, which is the "never serve with a bogus
-# key" half of fail-closed.
-gen_tls() {
-    mkdir -p "$SSL_DIR" || return 1
-    rm -f "$SSL_DIR/archipelago.key.new" "$SSL_DIR/archipelago.crt.new"
-
-    # Backdate notBefore when this openssl can. -not_before/-not_after arrived
-    # in OpenSSL 3.5; the rootfs is debian:trixie, which ships 3.5, but this is
-    # probed rather than assumed — guessing wrong would make every attempt fail
-    # and brick the node, which is precisely the outcome all of this exists to
-    # avoid. Without the flags we simply do not backdate; the plausibility rule
-    # below still catches the dangerous case.
-    local -a dateargs=(-days 3650)
-    if openssl req -help 2>&1 | grep -q -- '-not_before'; then
-        local now nb na
-        now=$(now_epoch)
-        nb=$(date -u -d "@$((now - BACKDATE_SECONDS))" +%Y%m%d%H%M%SZ 2>/dev/null || echo "")
-        na=$(date -u -d "@$((now + 3650 * 86400))" +%Y%m%d%H%M%SZ 2>/dev/null || echo "")
-        if [ -n "$nb" ] && [ -n "$na" ]; then
-            dateargs=(-not_before "$nb" -not_after "$na")
-        fi
-    fi
-
-    if openssl req -x509 -nodes "${dateargs[@]}" -newkey rsa:2048 \
-        -keyout "$SSL_DIR/archipelago.key.new" \
-        -out "$SSL_DIR/archipelago.crt.new" \
-        -subj "/C=XX/ST=Bitcoin/L=Node/O=Archipelago/CN=${NODE_NAME}" \
-        -addext "subjectAltName=DNS:${NODE_NAME},DNS:${NODE_NAME}.local,DNS:archipelago,DNS:archipelago.local,DNS:localhost,IP:127.0.0.1" \
-        >> "$LOG" 2>&1 \
-        && [ -s "$SSL_DIR/archipelago.key.new" ] \
-        && [ -s "$SSL_DIR/archipelago.crt.new" ] \
-        && tls_pair_matches "$SSL_DIR/archipelago.key.new" "$SSL_DIR/archipelago.crt.new"; then
-        chmod 600 "$SSL_DIR/archipelago.key.new"
-        if getent passwd archipelago >/dev/null 2>&1; then
-            chgrp "$(id -gn archipelago)" "$SSL_DIR/archipelago.key.new" || return 1
-            chmod 640 "$SSL_DIR/archipelago.key.new" || return 1
-        fi
-        mv "$SSL_DIR/archipelago.key.new" "$SSL_DIR/archipelago.key" \
-            && mv "$SSL_DIR/archipelago.crt.new" "$SSL_DIR/archipelago.crt" || return 1
-        # Keep staged permissions: nginx and the app gate both read this leaf.
-        return 0
-    fi
-    rm -f "$SSL_DIR/archipelago.key.new" "$SSL_DIR/archipelago.crt.new"
-    return 1
-}
-
-# THE SINGLE PRODUCER of this node's SSH host keys. Same rule as gen_tls: no
-# second producer anywhere, add a caller instead.
-#
-# Generates a full fresh set in staging, then swaps.
-gen_ssh() {
-    local staging
-    staging=$(mktemp -d) || return 1
-    mkdir -p "$staging/etc/ssh"
-    if ssh-keygen -A -f "$staging" >> "$LOG" 2>&1 \
-        && ls "$staging"/etc/ssh/ssh_host_*_key >/dev/null 2>&1; then
-        mkdir -p "$SSH_DIR"
-        rm -f "$SSH_DIR"/ssh_host_*
-        mv "$staging"/etc/ssh/ssh_host_* "$SSH_DIR"/
-        rm -rf "$staging"
-        return 0
-    fi
-    rm -rf "$staging"
-    return 1
-}
-
-# Hand the new material to whatever consumes it.
-#
-# Two different situations, and getting this wrong is what would turn the timer
-# into theatre:
-#   - First boot. We are ordered Before= these units, so they have not started
-#     yet. try-reload-or-restart is a no-op on an inactive unit, which is
-#     exactly right — they will start on their own moments later and read the
-#     keys we just wrote.
-#   - Self-heal, minutes or hours later. The unit already tried to start with no
-#     key and is sitting in `failed`. try-reload-or-restart would be a no-op
-#     there too, which would leave the node broken with valid keys on disk — the
-#     recovery would be "complete" but the service still down. So a failed unit
-#     is explicitly restarted.
-# --no-block because on first boot we are inside a unit these services are
-# ordered after; a blocking start could deadlock the boot transaction.
-refresh_consumer() {
-    local unit="$1"
-    if systemctl is-failed --quiet "$unit" 2>/dev/null; then
-        log "$unit is failed (it started without a key); restarting it"
-        systemctl --no-block restart "$unit" >> "$LOG" 2>&1 || true
-    else
-        systemctl try-reload-or-restart "$unit" >> "$LOG" 2>&1 || true
-    fi
-}
-
-# What needs generating right now?
-#
-# The marker means what it always meant: "this node has generated its own key
-# material". Until it exists, whatever is on disk came from the shared image and
-# MUST be replaced — that is F-03 and it outranks everything else here. Do not
-# be tempted to make these functions purely content-based: a rootfs that still
-# carried baked keys would then look "fine" and the fleet-shared key would
-# survive first boot. That regression is caught by case 1, which prestages a
-# baked key and asserts it was replaced.
-needs_tls() {
-    [ -f "$MARKER" ] || return 0
-    [ -s "$SSL_DIR/archipelago.key" ] || return 0
-    [ -s "$SSL_DIR/archipelago.crt" ] || return 0
-    # Same pair check as before the swap, applied to what is actually installed.
-    # A mismatched pair that reached disk some other way — an older build, a
-    # half-finished manual edit — is repaired here instead of quietly breaking
-    # nginx. One regeneration fixes it and the check then passes, so no spin.
-    tls_pair_matches "$SSL_DIR/archipelago.key" "$SSL_DIR/archipelago.crt" || return 0
-    # Bad dates are worth fixing ONLY when the clock can be trusted to do
-    # better. This single condition is the entire anti-spin guard: a node whose
-    # clock is still wrong re-checks and mints nothing.
-    if clock_plausible && ! cert_dates_ok "$SSL_DIR/archipelago.crt"; then
-        log "installed cert has implausible dates and the clock is now trustworthy; will regenerate"
-        return 0
-    fi
-    return 1
-}
-
-needs_ssh() {
-    [ -f "$MARKER" ] || return 0
-    ls "$SSH_DIR"/ssh_host_*_key >/dev/null 2>&1 || return 0
-    return 1
-}
-
-TLS_OK=1
-SSH_OK=1
-
-if needs_tls; then
-    log "generating per-device TLS keypair"
-    TLS_OK=0
-    if retry "TLS keypair generation" gen_tls; then
-        TLS_OK=1
-        log "TLS keypair generated (CN=${NODE_NAME})"
-        refresh_consumer nginx
-    fi
-fi
-
-if needs_ssh; then
-    log "generating per-device SSH host keys"
-    SSH_OK=0
-    if retry "SSH host key generation" gen_ssh; then
-        SSH_OK=1
-        log "SSH host keys generated"
-        refresh_consumer ssh
-    fi
-fi
-
-if [ "$TLS_OK" -eq 1 ] && [ "$SSH_OK" -eq 1 ]; then
-    # The node now holds its own key material, so the marker goes down. It
-    # means exactly what it has always meant — "generated locally, not the
-    # image's" — and writing it here is what stops the next boot from
-    # regenerating and churning the host key on every reboot.
-    [ -f "$MARKER" ] || touch "$MARKER"
-
-    # Separate question: can the clock that dated the cert be trusted? If not,
-    # the material stays installed (the node is usable and sshd is up) but the
-    # cert is flagged for regeneration once chrony fixes the clock. Silently
-    # accepting it is how a node ends up permanently serving a cert nothing
-    # accepts — generation SUCCEEDED, so fail-closed never sees it.
-    if clock_plausible && cert_dates_ok "$SSL_DIR/archipelago.crt"; then
-        # Clear any alarm left by an earlier run that failed and then recovered,
-        # so a healthy node does not carry a stale record forever.
-        rm -f "$FAILED"
-        log "per-device secrets done"
-        exit 0
-    fi
-
-    {
-        echo "timestamp=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date)"
-        echo "failed=cert-dates"
-        echo "tls_ok=1"
-        echo "ssh_ok=1"
-        echo "clock_epoch=$(now_epoch)"
-        echo "clock_plausible=$(clock_plausible && echo yes || echo no)"
-        echo "detail=key material is installed and the node is usable, but the certificate was dated by a clock outside the plausible window; it will be regenerated automatically once time syncs"
-    } > "$FAILED"
-    log "clock not trustworthy ($(now_epoch)); cert flagged for regeneration once time syncs"
-    # Deliberately exit 0: nothing failed, the node is serving, and we are
-    # waiting on NTP. Failing the unit here would cry wolf on every boot of an
-    # offline node and bury the real failures.
-    exit 0
-fi
-
-# Fail closed on serving, self-heal on recovering.
-#
-# Deliberately NO marker. Its absence is the entire retry mechanism:
-# archipelago-first-boot-secrets.timer re-runs this in 15 minutes and every
-# subsequent boot re-runs it too. This is a failure, not a dead end — do not
-# "fix" it by writing the marker.
-WHICH=""
-[ "$TLS_OK" -eq 0 ] && WHICH="TLS"
-[ "$SSH_OK" -eq 0 ] && WHICH="${WHICH:+$WHICH and }SSH"
-{
-    echo "timestamp=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date)"
-    echo "failed=$WHICH"
-    echo "tls_ok=$TLS_OK"
-    echo "ssh_ok=$SSH_OK"
-    echo "detail=per-device secret generation failed after all retries; the completion marker was NOT set, so archipelago-first-boot-secrets.timer retries in 15 minutes and every subsequent boot retries too"
-} > "$FAILED"
-shout "ARCHIPELAGO: could not generate this device's $WHICH key material. The affected services will NOT start rather than run on a key we did not generate. Retrying automatically every 15 minutes and on every boot. Record: $FAILED  Log: $LOG"
-exit 1
-SECRETSSCRIPT
-
-chmod +x "$WORK_DIR/first-boot-secrets.sh"
-cp "$WORK_DIR/first-boot-secrets.sh" "$ARCH_DIR/scripts/"
+install -m 0755 "$SCRIPT_DIR/../../scripts/first-boot-secrets.sh" "$ARCH_DIR/scripts/first-boot-secrets.sh"
 cp "$WORK_DIR/archipelago-first-boot-secrets.service" "$ARCH_DIR/scripts/"
 cp "$WORK_DIR/archipelago-first-boot-secrets.timer" "$ARCH_DIR/scripts/"
 
@@ -2329,114 +1600,8 @@ RemainAfterExit=yes
 WantedBy=multi-user.target
 TORSERVICE
 
-cat > "$WORK_DIR/setup-tor.sh" <<'TORSCRIPT'
-#!/bin/bash
-# Setup and start Tor hidden services (autoinstaller first-boot)
-# Prefers system Tor (apt package) over container
 
-ARCHY_TOR_DIR="/var/lib/archipelago/tor"
-TOR_CONFIG_DIR="/var/lib/archipelago/tor-config"
-TOR_DIR="/var/lib/tor"
-LOG="/var/log/archipelago-tor.log"
-
-mkdir -p "$ARCHY_TOR_DIR" "$TOR_CONFIG_DIR"
-
-# First boot only: seed services.json + torrc. The unit runs on EVERY boot
-# (oneshot, multi-user.target), and rewriting these unconditionally clobbered
-# hidden services the backend added after app installs. Only the node's own
-# service is pre-baked — apps get their hidden service created on install
-# (auto_add_tor_service / tor.create-service), never pre-created for apps
-# that may never be installed (issue #79).
-if [ ! -f "$TOR_CONFIG_DIR/services.json" ]; then
-cat > "$ARCHY_TOR_DIR/services.json" <<TORJSON
-{
-  "services": [
-    {"name": "archipelago", "local_port": 80, "enabled": true}
-  ]
-}
-TORJSON
-echo "services.json created"
-# Backend reads from tor-config/, not tor/
-cp "$ARCHY_TOR_DIR/services.json" "$TOR_CONFIG_DIR/services.json"
-chown -R archipelago:archipelago "$TOR_CONFIG_DIR" 2>/dev/null || true
-
-# Generate torrc — use /var/lib/tor/ for hidden services (AppArmor-safe)
-cat > /etc/tor/torrc <<TORRC
-SocksPort 0.0.0.0:9050
-SocksPolicy accept 10.89.0.0/16
-SocksPolicy accept 127.0.0.0/8
-SocksPolicy reject *
-# ControlPort disabled for security
-
-HiddenServiceDir $TOR_DIR/hidden_service_archipelago
-HiddenServicePort 80 127.0.0.1:80
-
-HiddenServiceDir $TOR_DIR/hidden_service_relay
-HiddenServicePort 7777 127.0.0.1:7777
-TORRC
-else
-    echo "$(date): tor already initialized — leaving services.json/torrc alone" >> "$LOG"
-fi
-
-# Create hidden service dirs with correct ownership and permissions (700, not 750)
-# Tor refuses to start if permissions are too permissive
-for svc in archipelago relay; do
-    mkdir -p "$TOR_DIR/hidden_service_$svc"
-    chown debian-tor:debian-tor "$TOR_DIR/hidden_service_$svc"
-    chmod 700 "$TOR_DIR/hidden_service_$svc"
-done
-
-# Prefer system Tor (installed via apt)
-if command -v tor >/dev/null 2>&1; then
-    echo "$(date): Using system Tor daemon" >> "$LOG"
-    systemctl enable tor 2>/dev/null
-    systemctl restart tor@default 2>/dev/null
-else
-    # Fallback: use container
-    echo "$(date): System Tor not found, using container" >> "$LOG"
-    DOCKER=podman
-    command -v podman >/dev/null 2>&1 || DOCKER=docker
-    for c in $(sudo $DOCKER ps -a --format '{{.Names}}' 2>/dev/null | grep -E 'archy-tor|^tor$'); do
-        [ -n "$c" ] && sudo $DOCKER stop "$c" 2>/dev/null; sudo $DOCKER rm -f "$c" 2>/dev/null
-    done
-    if ! sudo $DOCKER ps --format '{{.Names}}' 2>/dev/null | grep -q archy-tor; then
-        sudo $DOCKER run -d --name archy-tor --restart unless-stopped --network host \
-            -v "$TOR_DIR:$TOR_DIR" \
-            --entrypoint tor \
-            ${ALPINE_TOR_IMAGE} \
-            -f /etc/tor/torrc >> "$LOG" 2>&1
-        echo "$(date): Tor container started" >> "$LOG"
-    fi
-fi
-
-# Wait for Tor to create hostname files (~30-60s), then chmod so archipelago user can read
-for i in 1 2 3 4 5 6 7 8 9 10; do
-    sleep 6
-    if [ -f "$TOR_DIR/hidden_service_archipelago/hostname" ]; then
-        chmod 750 "$TOR_DIR"/hidden_service_*/ 2>/dev/null || true
-        for f in "$TOR_DIR"/hidden_service_*/hostname; do
-            [ -f "$f" ] && chmod 640 "$f" && echo "$(date): chmod hostname $f" >> "$LOG"
-        done
-        echo "$(date): Tor hostname files readable by archipelago" >> "$LOG"
-        break
-    fi
-done
-
-# Sync hostnames to backend-readable directory
-HOSTNAMES_DIR="/var/lib/archipelago/tor-hostnames"
-mkdir -p "$HOSTNAMES_DIR"
-for svc in archipelago relay; do
-    if [ -f "$TOR_DIR/hidden_service_${svc}/hostname" ]; then
-        cp "$TOR_DIR/hidden_service_${svc}/hostname" "$HOSTNAMES_DIR/$svc"
-        echo "$(date): Synced hostname: $svc" >> "$LOG"
-    fi
-done
-chown -R archipelago:archipelago "$HOSTNAMES_DIR" 2>/dev/null || true
-echo "$(date): Hostnames synced: $(ls $HOSTNAMES_DIR 2>/dev/null | tr '\n' ' ')" >> "$LOG"
-TORSCRIPT
-
-chmod +x "$WORK_DIR/setup-tor.sh"
-cp "$WORK_DIR/setup-tor.sh" "$ARCH_DIR/scripts/"
+install -m 0755 "$SCRIPT_DIR/../../scripts/setup-tor.sh" "$ARCH_DIR/scripts/setup-tor.sh"
 cp "$WORK_DIR/archipelago-setup-tor.service" "$ARCH_DIR/scripts/"
 
 # First-boot: create core containers (bitcoin, mempool, btcpay, lnd, fedimint, homeassistant)
@@ -2627,12 +1792,13 @@ fi
 
 # Always overlay the current doctor, including when rootfs.tar is cached.
 cp "$SCRIPT_DIR/../../scripts/container-doctor.sh" "$ARCH_DIR/scripts/"
+cp "$SCRIPT_DIR/../../scripts/ota-crash-guard.sh" "$ARCH_DIR/scripts/"
 cp "$SCRIPT_DIR/../configs/archipelago-doctor.service" "$ARCH_DIR/scripts/"
 cp "$SCRIPT_DIR/../configs/archipelago-doctor.timer" "$ARCH_DIR/scripts/"
-for npm_file in dashboard-public-guard.py npm-public-bridge.py sync-npm-public-hosts.sh filebrowser-credentials.py; do
+for npm_file in dashboard-public-guard.py npm-public-bridge.py sync-npm-public-hosts.sh filebrowser-credentials.py drain-rootless-apps.py; do
     cp "$SCRIPT_DIR/../../scripts/$npm_file" "$ARCH_DIR/scripts/"
 done
-for npm_unit in archipelago-npm-bridge.service archipelago-npm-bridge.timer; do
+for npm_unit in archipelago-npm-bridge.service archipelago-npm-bridge.timer archipelago-app-shutdown.service; do
     cp "$SCRIPT_DIR/../configs/$npm_unit" "$ARCH_DIR/scripts/"
 done
 
@@ -2641,8 +1807,7 @@ done
 # omitted GitWorkshop, FIPS and Cuprate and made fresh installs fail at 70%.
 DOCKER_UI_DIR="$SCRIPT_DIR/../../docker"
 [ -d "$DOCKER_UI_DIR" ] || { echo "Missing docker build sources" >&2; exit 1; }
-mkdir -p "$ARCH_DIR/docker"
-cp -a "$DOCKER_UI_DIR/." "$ARCH_DIR/docker/"
+python3 "$SCRIPT_DIR/../../scripts/public_app_policy.py" "$DOCKER_UI_DIR" "$ARCH_DIR/docker"
 python3 "$SCRIPT_DIR/../../scripts/check-app-build-contexts.py" "$ARCH_DIR"
 
 if [ "$UNBUNDLED" = "1" ]; then
@@ -2664,7 +1829,7 @@ cat > "$ARCH_DIR/auto-install.sh" <<'INSTALLER_SCRIPT'
 # Automatically installs to internal disk (StartOS-like experience)
 #
 
-set -e
+set -eE
 
 # Log file — verbose command output goes here, TUI stays on console
 INSTALL_LOG="/tmp/archipelago-install.log"
@@ -2672,6 +1837,29 @@ INSTALL_LOG="/tmp/archipelago-install.log"
 # TUI functions (p, step, ok, etc.) print directly to console
 run() { "$@" >> "$INSTALL_LOG" 2>&1; }
 runq() { "$@" >>"$INSTALL_LOG" 2>&1 || true; }
+
+# The live login shell resumes when this script exits. Keep an installation
+# failure on a clear recovery screen and retain the command output on disk.
+installer_abort() {
+    local status="$1" line="$2" command="$3"
+    trap - ERR
+    set +e
+    printf '\n  Installation stopped (exit %s, line %s).\n' "$status" "$line"
+    printf '  Command: %s\n\n' "$command"
+    if [ -s "$INSTALL_LOG" ]; then
+        tail -n 30 "$INSTALL_LOG"
+    fi
+    if mountpoint -q /mnt/target && [ -d /mnt/target/var/log ] && [ -f "$INSTALL_LOG" ]; then
+        install -m 600 "$INSTALL_LOG" /mnt/target/var/log/archipelago-install.log
+        printf '\n  Full log saved on the installed disk.\n'
+    fi
+    printf '\n  Leave the installer USB inserted. Press Enter to restart it.\n'
+    read -r _ < /dev/tty
+    /sbin/reboot -f
+    printf '  Restart failed; hold the power button to turn off this machine.\n'
+    while :; do sleep 3600; done
+}
+trap 'installer_abort "$?" "$LINENO" "$BASH_COMMAND"' ERR
 
 # Detect architecture at install time
 case "$(uname -m)" in
@@ -2687,10 +1875,12 @@ case "$(uname -m)" in
         ;;
 esac
 
-# Colors — 256-color ANSI (works on Linux fbcon console)
-ORANGE=$'\033[38;5;208m'
-ORANGE_DIM=$'\033[38;5;130m'
-ORANGE_BRIGHT=$'\033[38;5;214m'
+# Keep the established red console branding. Basic ANSI colours work on
+# Linux virtual terminals; the previous 256-colour orange escapes rendered red
+# there but orange in GRUB. GRUB now uses the same bright red (#ff5555).
+ORANGE=$'\033[91m'
+ORANGE_DIM=$'\033[31m'
+ORANGE_BRIGHT=$'\033[1;91m'
 RED=$'\033[31m'
 GREEN=$'\033[32m'
 WHITE=$'\033[1;37m'
@@ -2720,7 +1910,7 @@ typewrite() {
 
 # Phase display
 STEP=0
-TOTAL_STEPS=8
+TOTAL_STEPS=9
 step() {
     STEP=$((STEP + 1))
     echo ""
@@ -2755,6 +1945,7 @@ if [ "${TUI_AVAILABLE:-}" = "1" ]; then
 else
     clear
     echo ""
+    printf '\033%%G'
     echo -e "${PADS}${ORANGE}▄▀█ █▀▄ █▀▀ █ █ █ █▀█ █▀▀ █   ▄▀█ █▀▀ █▀█${NC}"
     echo -e "${PADS}${ORANGE}█▀█ █▀▄ █   █▀█ █ █▀▀ ██▀ █   █▀█ █ █ █ █${NC}"
     echo -e "${PADS}${ORANGE}▀ ▀ ▀ ▀ ▀▀▀ ▀ ▀ ▀ ▀   ▀▀▀ ▀▀▀ ▀ ▀ ▀▀▀ ▀▀▀${NC}"
@@ -2803,6 +1994,14 @@ if [ ! -f "$ROOTFS_TAR" ]; then
     echo -e "${RED}❌ Root filesystem not found: $ROOTFS_TAR${NC}"
     exit 1
 fi
+
+OWNER_HELPER="$BOOT_MEDIA/archipelago/scripts/lib/installer-owner.sh"
+if [ ! -f "$OWNER_HELPER" ]; then
+    fail "Owner setup is missing from the installer media"
+    exit 1
+fi
+source "$OWNER_HELPER"
+installer_collect_owner || { fail "Owner setup was not completed"; exit 1; }
 
 # Find the boot USB device to exclude it
 BOOT_DEV=$(findmnt -n -o SOURCE "$BOOT_MEDIA" 2>/dev/null | sed 's/[0-9]*$//' | sed 's/p[0-9]*$//')
@@ -2919,6 +2118,14 @@ mount "$EFI_PART" /mnt/target/boot/efi
 
 step "Installing system"
 run tar -xf "$ROOTFS_TAR" -C /mnt/target
+# Tar may restore the archive's top-level mode onto the mounted root. Keep /
+# traversable for the fixed service account before any runuser handoff.
+run chmod 755 /mnt/target
+# The encrypted data mount covers /var/lib/archipelago. Preserve the signed
+# kernel package receipt from the rootfs before that mount hides it; the
+# installer and first boot both verify this exact receipt against the kernel.
+KERNEL_RECEIPT_STAGE=$(mktemp -d /tmp/archipelago-kernel-receipts.XXXXXX)
+run cp -a /mnt/target/var/lib/archipelago/kernel-security/. "$KERNEL_RECEIPT_STAGE/"
 
 # LUKS2 encryption for data partition
 step "Encrypting data partition"
@@ -2936,13 +2143,13 @@ mount --bind /dev /mnt/target/dev
 mount --bind /proc /mnt/target/proc
 mount --bind /sys /mnt/target/sys
 
-# Detect AES-NI support for cipher selection
+# AES-XTS is available with or without AES-NI. The old non-AES fallback
+# selected Adiantum, which this kernel does not support on some machines.
+LUKS_CIPHER="aes-xts-plain64"
 if grep -q aes /proc/cpuinfo 2>/dev/null; then
-    LUKS_CIPHER="aes-xts-plain64"
     echo "   AES-NI detected — using AES-256-XTS"
 else
-    LUKS_CIPHER="xchacha20,aes-adiantum-plain64"
-    echo "   No AES-NI — using ChaCha20-Adiantum"
+    echo "   No AES-NI — using AES-256-XTS in software"
 fi
 
 # Format LUKS2 partition with key file
@@ -2978,6 +2185,11 @@ if [ -f /mnt/target/etc/archipelago/nostr-relay-config.toml ]; then
   cp /mnt/target/etc/archipelago/nostr-relay-config.toml /mnt/target/var/lib/archipelago/nostr-relay/config.toml
 fi
 chown -R 1000:1000 /mnt/target/var/lib/archipelago
+run install -d -m 0700 -o root -g root /mnt/target/var/lib/archipelago/kernel-security
+run cp -a "$KERNEL_RECEIPT_STAGE/." /mnt/target/var/lib/archipelago/kernel-security/
+run chown -R root:root /mnt/target/var/lib/archipelago/kernel-security
+run chmod 0700 /mnt/target/var/lib/archipelago/kernel-security
+run rm -r "$KERNEL_RECEIPT_STAGE"
 
 echo "   ✅ Data partition encrypted with LUKS2 ($LUKS_CIPHER)"
 
@@ -3068,14 +2280,7 @@ UUID=$(blkid -s UUID -o value "$EFI_PART")   /boot/efi            vfat  umask=00
 /var/lib/archipelago/swapfile                none                 swap  sw,nofail  0  0
 EOF
 
-# Configure hostname
-echo "archipelago" > /mnt/target/etc/hostname
-cat > /mnt/target/etc/hosts <<EOF
-127.0.0.1   localhost
-127.0.1.1   archipelago
-::1         localhost ip6-localhost ip6-loopback
-EOF
-chmod 644 /mnt/target/etc/hosts
+# Hostname and human owner account were configured from the live installer form.
 
 # Pre-create container storage dirs (ReadWritePaths needs these to exist)
 mkdir -p /mnt/target/home/archipelago/.local/share/containers
@@ -3100,11 +2305,11 @@ unqualified-search-registries = ["docker.io"]
 
 [[registry]]
 location = "source.archipelago-foundation.org"
-insecure = true
+insecure = false
 
 [[registry]]
 location = "source.archipelago-foundation.org"
-insecure = true
+insecure = false
 REGCONF
 chown -R 1000:1000 /mnt/target/home/archipelago/.config
 
@@ -3113,7 +2318,7 @@ mkdir -p /mnt/target/var/lib/archipelago/config
 cat > /mnt/target/var/lib/archipelago/config/registries.json <<'DYNREG'
 {
   "registries": [
-    {"url": "source.archipelago-foundation.org/lfg2025", "name": "Archipelago Primary", "tls_verify": false, "enabled": true, "priority": 0},
+    {"url": "source.archipelago-foundation.org/lfg2025", "name": "Archipelago Primary", "tls_verify": true, "enabled": true, "priority": 0},
     {"url": "source.archipelago-foundation.org/lfg2025", "name": "Archipelago Fallback", "tls_verify": true, "enabled": true, "priority": 10}
   ]
 }
@@ -3149,16 +2354,24 @@ HandleLidSwitchExternalPower=ignore
 HandleLidSwitchDocked=ignore
 LIDCONF
 
-# Kiosk appliance: a short press or accidental brush of the power button used
-# to shut the node down instantly (confirmed on a Framework node — "Power key
-# pressed short -> Powering off"). Ignore the short press; keep a deliberate
-# long press (hold ~2s) as the intentional power-off, so the node isn't taken
-# down by accident but can still be shut down on purpose without a keyboard.
-cat > /mnt/target/etc/systemd/logind.conf.d/power-key.conf <<'PWRCONF'
+# BEGIN installer power-key policy
+# Physical appliances ignore accidental short presses. Hypervisor shutdown sends
+# an ACPI short press, so VMs must honor it. Probe the live installer (not the
+# unbooted target chroot); unknown/failed detection retains physical protection.
+installer_power_key_action() {
+    if systemd-detect-virt --vm --quiet >/dev/null 2>&1; then
+        printf '%s\n' poweroff
+    else
+        printf '%s\n' ignore
+    fi
+}
+POWER_KEY_ACTION=$(installer_power_key_action)
+cat > /mnt/target/etc/systemd/logind.conf.d/power-key.conf <<PWRCONF
 [Login]
-HandlePowerKey=ignore
+HandlePowerKey=$POWER_KEY_ACTION
 HandlePowerKeyLongPress=poweroff
 PWRCONF
+# END installer power-key policy
 
 # Copy Archipelago binaries and files
 if [ -d "$BOOT_MEDIA/archipelago/bin" ]; then
@@ -3188,6 +2401,13 @@ if [ -d "$BOOT_MEDIA/archipelago/apps" ]; then
     # install at all. Ship them where the orchestrator actually looks.
     mkdir -p /mnt/target/opt/archipelago/apps
     cp -r "$BOOT_MEDIA/archipelago/apps/." /mnt/target/opt/archipelago/apps/
+fi
+
+# Private candidate staging is offline only. The explicit importer later requires
+# the live appointed runtime/storage binding; no chroot/default-store import.
+if [ -d "$BOOT_MEDIA/archipelago/unsigned-uat-oci" ]; then
+    python3 "$BOOT_MEDIA/archipelago/unsigned-uat-oci/import-uat-oci.py" stage \
+        --bundle "$BOOT_MEDIA/archipelago/unsigned-uat-oci" --target-root /mnt/target || exit 1
 fi
 
 # Copy pre-bundled container images
@@ -3270,16 +2490,17 @@ mkdir -p /mnt/target/opt/archipelago/scripts /mnt/target/home/archipelago/archy/
 for doctor_dir in /mnt/target/opt/archipelago/scripts /mnt/target/home/archipelago/archy/scripts; do
     install -m 755 "$BOOT_MEDIA/archipelago/scripts/container-doctor.sh" "$doctor_dir/container-doctor.sh" || exit 1
 done
+install -m 755 "$BOOT_MEDIA/archipelago/scripts/ota-crash-guard.sh" /mnt/target/opt/archipelago/scripts/ota-crash-guard.sh || exit 1
 for doctor_unit in archipelago-doctor.service archipelago-doctor.timer; do
     install -m 644 "$BOOT_MEDIA/archipelago/scripts/$doctor_unit" "/mnt/target/etc/systemd/system/$doctor_unit" || exit 1
 done
-for npm_file in dashboard-public-guard.py npm-public-bridge.py sync-npm-public-hosts.sh filebrowser-credentials.py; do
+for npm_file in dashboard-public-guard.py npm-public-bridge.py sync-npm-public-hosts.sh filebrowser-credentials.py drain-rootless-apps.py; do
     install -m 755 "$BOOT_MEDIA/archipelago/scripts/$npm_file" "/mnt/target/opt/archipelago/scripts/$npm_file" || exit 1
 done
-for npm_unit in archipelago-npm-bridge.service archipelago-npm-bridge.timer; do
+for npm_unit in archipelago-npm-bridge.service archipelago-npm-bridge.timer archipelago-app-shutdown.service; do
     install -m 644 "$BOOT_MEDIA/archipelago/scripts/$npm_unit" "/mnt/target/etc/systemd/system/$npm_unit" || exit 1
 done
-systemctl --root=/mnt/target enable archipelago-npm-bridge.timer || exit 1
+systemctl --root=/mnt/target enable archipelago-npm-bridge.timer archipelago-app-shutdown.service || exit 1
 # END DOCTOR OVERLAY
 
 # Copy self-update script
@@ -3301,22 +2522,13 @@ if [ -f "$BOOT_MEDIA/archipelago/scripts/image-versions.sh" ]; then
     cp "$BOOT_MEDIA/archipelago/scripts/image-versions.sh" /mnt/target/home/archipelago/archy/scripts/
 fi
 
-# Clone repo for git-based updates (first-boot will have network)
-# Create a script that runs on first boot to clone the repo
+# Bundle the exact reviewed source workspace offline. D09 owns later updates.
+mkdir -p /mnt/target/home/archipelago/archy
+tar -xf "$BOOT_MEDIA/archipelago/source.tar" -C /mnt/target/home/archipelago/archy
 cat > /mnt/target/opt/archipelago/scripts/setup-git-updates.sh <<'GITSETUP'
-#!/bin/bash
-# Clone the Archipelago repo for git-based self-updates
-REPO_DIR="/home/archipelago/archy"
-if [ -d "$REPO_DIR/.git" ]; then
-    exit 0  # Already cloned
-fi
-echo "[update] Cloning Archipelago repo for self-updates..."
-su - archipelago -c "git clone https://source.archipelago-foundation.org/lfg2025/archy $REPO_DIR" 2>/dev/null || {
-    echo "[update] Git clone failed (network?). Updates will retry on next boot."
-    exit 0
-}
-chown -R 1000:1000 "$REPO_DIR"
-echo "[update] Repo cloned. Self-updates enabled."
+#!/bin/sh
+# Source was bundled from the immutable reviewed commit; no first-boot clone.
+exit 0
 GITSETUP
 chmod +x /mnt/target/opt/archipelago/scripts/setup-git-updates.sh
 
@@ -3359,15 +2571,13 @@ if [ -t 0 ] && [ -z "$ARCHIPELAGO_WELCOMED" ]; then
     W='\033[1;37m'
     N='\033[0m'
 
-    # The logo uses UTF-8 block-drawing glyphs. Switching back from the kiosk
-    # (Xorg on vt1) can leave the console VT out of UTF-8 mode, which renders
-    # them as garbage bytes ("sometimes corrupt"). ESC % G forces the VT into
-    # UTF-8 mode so the logo always draws correctly.
-    printf '\033%%G' 2>/dev/null || true
+    # Keep the original block wordmark. Restore UTF-8 after switching from
+    # the kiosk; changing the artwork only hid the terminal encoding problem.
     clear
-    echo -e "  ${O}▄▀█ █▀▄ █▀▀ █ █ █ █▀█ █▀▀ █   ▄▀█ █▀▀ █▀█${N}"
-    echo -e "  ${O}█▀█ █▀▄ █   █▀█ █ █▀▀ ██▀ █   █▀█ █ █ █ █${N}"
-    echo -e "  ${O}▀ ▀ ▀ ▀ ▀▀▀ ▀ ▀ ▀ ▀   ▀▀▀ ▀▀▀ ▀ ▀ ▀▀▀ ▀▀▀${N}"
+    printf '\033%%G'
+    printf '  %b%s%b\n' "$O" '▄▀█ █▀▄ █▀▀ █ █ █ █▀█ █▀▀ █   ▄▀█ █▀▀ █▀█' "$N"
+    printf '  %b%s%b\n' "$O" '█▀█ █▀▄ █   █▀█ █ █▀▀ ██▀ █   █▀█ █ █ █ █' "$N"
+    printf '  %b%s%b\n' "$O" '▀ ▀ ▀ ▀ ▀▀▀ ▀ ▀ ▀ ▀   ▀▀▀ ▀▀▀ ▀ ▀ ▀▀▀ ▀▀▀' "$N"
     echo -e "                              ${OD}bitcoin node os${N}"
     if [ -n "$IP" ]; then
         echo -e "  ${W}web ui    http://$IP${N}"
@@ -3376,9 +2586,10 @@ if [ -t 0 ] && [ -z "$ARCHIPELAGO_WELCOMED" ]; then
         if systemctl is-active avahi-daemon >/dev/null 2>&1; then
             echo -e "  ${W}          http://$(hostname).local${N}"
         fi
-        echo -e "  ${W}ssh       archipelago@$IP${N}"
-        echo -e "  ${W}password  archipelago (SSH)${N}"
-        echo -e "  ${OD}web ui asks you to create a password on first visit${N}"
+        OWNER=$(cat /etc/archipelago/owner-account 2>/dev/null || true)
+        if [ -n "$OWNER" ]; then
+            echo -e "  ${OD}ssh       ${OWNER}@$IP (manage access in Settings)${N}"
+        fi
     else
         echo -e "  ${OD}Waiting for network...${N}"
     fi
@@ -3392,20 +2603,21 @@ if [ -t 0 ] && [ -z "$ARCHIPELAGO_WELCOMED" ]; then
     if systemctl is-active archipelago-kiosk.service >/dev/null 2>&1; then
         echo -e "  ${OD}display   Kiosk active (Ctrl+Alt+F2 for terminal)${N}"
     else
-        echo -e "  ${OD}display   Console (Ctrl+Alt+F1 for kiosk)${N}"
+        echo -e "  ${OD}display   Console (kiosk is not running)${N}"
     fi
     echo ""
 fi
 PROFILE
 chmod +x /mnt/target/etc/profile.d/archipelago.sh
 
-# Force UTF-8 console with Terminus font (supports Unicode block chars for ASCII logo)
+# Keep the original wordmark: this Uni2 font includes U+2580/U+2584/U+2588.
+# The previous Uni2-Terminus16 font replaced its missing half-blocks with diamonds.
 cat > /mnt/target/etc/default/console-setup <<'CONSOLESETUP'
 ACTIVE_CONSOLES="/dev/tty[1-6]"
 CHARMAP="UTF-8"
 CODESET="Uni2"
-FONTFACE="Terminus"
-FONTSIZE="16"
+FONTFACE="VGA"
+FONTSIZE="14"
 CONSOLESETUP
 
 # Suppress default Debian MOTD (our profile.d script handles the welcome)
@@ -3433,6 +2645,9 @@ fi
 # the service races the LUKS data mount on cold boot and "[FAILED]"-loops for
 # minutes on every fresh install).
 if [ -f "$BOOT_MEDIA/archipelago/configs/archipelago.service" ]; then
+    # Prepare only the account's Work directory, without root-owned files or
+    # broadening the running service's home permissions. Refuse unsafe layouts.
+    chroot /mnt/target runuser -u archipelago -- /bin/bash -s -- /home/archipelago < "$BOOT_MEDIA/archipelago/configs/prepare-terminal-workspace.sh" || exit 1
     cp "$BOOT_MEDIA/archipelago/configs/archipelago.service" /mnt/target/etc/systemd/system/archipelago.service
     echo "   Installed archipelago.service from ISO configs (overrides rootfs copy)"
 elif [ ! -f /mnt/target/etc/systemd/system/archipelago.service ]; then
@@ -3686,77 +2901,21 @@ mount --bind /proc /mnt/target/proc
 mount --bind /sys /mnt/target/sys
 mount --bind /run /mnt/target/run
 
-# Set passwords reliably by directly editing /etc/shadow
-# chpasswd fails silently in chroot due to missing PAM — use sed instead
-echo "   Setting user passwords..."
-# Pre-computed SHA-512 hash of "archipelago"
-ARCHY_HASH='$6$archipelago.salt1$QpB5VPzGHOKRVKQ5cTfd4R7PYqmMH5MUx6MxFN7MbZkxWKR3WxFp.RV4tBVbJiv.6iWXfHeq3vDph7G.XfPz0'
-# Generate hash at install time if openssl is available, otherwise use pre-computed
-if command -v openssl >/dev/null 2>&1; then
-    ARCHY_HASH=$(openssl passwd -6 -salt "archy.install" "archipelago")
-fi
-# Direct shadow file manipulation — works without PAM
-sed -i "s|^archipelago:[^:]*:|archipelago:${ARCHY_HASH}:|" /mnt/target/etc/shadow
-sed -i "s|^root:[^:]*:|root:${ARCHY_HASH}:|" /mnt/target/etc/shadow
-# Verify the password was set (not locked/empty)
-if grep -q "^archipelago:[!*]" /mnt/target/etc/shadow 2>/dev/null; then
-    echo "   WARNING: Password still locked, trying chpasswd fallback..."
-    chroot /mnt/target bash -c 'echo "archipelago:archipelago" | chpasswd' 2>/dev/null || true
-fi
-echo "   Passwords set for archipelago and root users"
+installer_install_owner /mnt/target || { fail "Owner account setup failed"; exit 1; }
 
-# Remove shim-signed before grub-install to prevent hooks re-creating shim files
-chroot /mnt/target dpkg --purge shim-signed shim-helpers-amd64-signed shim-helpers-arm64-signed 2>/dev/null || true
+# Retain the image's locked service/root accounts. The installer creates a
+# separate named human owner; no reusable image credential is unlocked here.
+if ! awk -F: '($1 == "archipelago" || $1 == "root") { seen++; if ($2 !~ /^[!*]/) bad=1 } END { exit (seen != 2 || bad) }' /mnt/target/etc/shadow; then
+    fail "Fresh image contains an unexpected login credential; refusing installation"
+fi
+if ! awk -F: -v owner="$INSTALLER_OWNER_USER" '$1 == owner { seen++; if ($2 == "" || $2 ~ /^[!*]/) bad=1 } END { exit (seen != 1 || bad) }' /mnt/target/etc/shadow; then
+    fail "Owner login password was not installed; refusing installation"
+fi
+echo "   Service and root logins remain locked; the chosen owner account is ready"
 
-# UEFI boot: install to fallback path (/EFI/BOOT/BOOTX64.EFI) for maximum compatibility
-echo "   Installing UEFI bootloader..."
-if run chroot /mnt/target grub-install --target=${GRUB_TARGET} --efi-directory=/boot/efi --bootloader-id=archipelago --removable; then
-    ok "UEFI bootloader installed (removable/fallback path)"
-else
-    warn "UEFI removable install failed, trying standard..."
-    if run chroot /mnt/target grub-install --target=${GRUB_TARGET} --efi-directory=/boot/efi --bootloader-id=archipelago; then
-        ok "UEFI bootloader installed (standard)"
-    else
-        fail "UEFI bootloader installation failed"
-    fi
-fi
-
-# EFI boot: grub-install --removable places unsigned GRUB at /EFI/BOOT/BOOTX64.EFI
-# No shim chain — Secure Boot must be disabled. shim-signed was removed from rootfs
-# because it installs BOOTX64.CSV + shimx64.efi which cause "Failed to open \EFI\BOOT\"
-# errors with garbled filenames on every boot.
-echo "   Verifying EFI boot files..."
-EFI_BOOT_DIR="/mnt/target/boot/efi/EFI/BOOT"
-if [ "$ARCH" = "x86_64" ]; then
-    EFI_BOOT_BINARY="BOOTX64.EFI"
-else
-    EFI_BOOT_BINARY="BOOTAA64.EFI"
-fi
-# Remove any residual shim chain files (from grub-efi-*-signed package hooks)
-# These cause firmware to try loading garbled vendor paths before falling back
-for shim_file in shimx64.efi mmx64.efi fbx64.efi BOOTX64.CSV shimaa64.efi mmaa64.efi fbaa64.efi BOOTAA64.CSV; do
-    if [ -f "$EFI_BOOT_DIR/$shim_file" ] && [ "$shim_file" != "$EFI_BOOT_BINARY" ]; then
-        rm -f "$EFI_BOOT_DIR/$shim_file"
-        echo "   Removed shim artifact: $shim_file"
-    fi
-done
-# Also remove vendor-specific EFI directory (shim creates /EFI/archipelago/)
-rm -rf "/mnt/target/boot/efi/EFI/archipelago" 2>/dev/null || true
-# Nuclear cleanup: remove everything except the GRUB binary from EFI/BOOT
-if [ -d "$EFI_BOOT_DIR" ]; then
-    for f in "$EFI_BOOT_DIR"/*; do
-        [ "$(basename "$f")" = "$EFI_BOOT_BINARY" ] && continue
-        [ "$(basename "$f")" = "grub.cfg" ] && continue
-        rm -f "$f" 2>/dev/null && echo "   Removed: $(basename "$f")"
-    done
-fi
-if [ -f "$EFI_BOOT_DIR/$EFI_BOOT_BINARY" ]; then
-    echo "   ✅ UEFI boot binary present: $EFI_BOOT_DIR/$EFI_BOOT_BINARY"
-    ls -la "$EFI_BOOT_DIR/"
-else
-    echo "   ❌ Missing $EFI_BOOT_DIR/$EFI_BOOT_BINARY — boot will fail!"
-fi
-
+# Stage the authenticated signed UEFI chain after update-grub below. Never
+# purge shim or replace the firmware entry with a locally generated unsigned
+# GRUB. Removable EFI paths also work when NVRAM writes are unavailable.
 # Legacy BIOS boot: only install if the installer booted in Legacy BIOS mode
 # (if /sys/firmware/efi exists, the machine supports UEFI — no need for BIOS fallback)
 if [ -n "${GRUB_BIOS_TARGET}" ] && [ ! -d /sys/firmware/efi ]; then
@@ -3824,21 +2983,22 @@ run chroot /mnt/target update-initramfs -u -k all
 
 run chroot /mnt/target update-grub
 
-# CRITICAL: Write EFI grub.cfg that finds the root filesystem and loads the full config.
-# grub-install --removable creates a BOOTX64.EFI that looks for grub.cfg on the
-# EFI FAT partition (/EFI/BOOT/grub.cfg). This stub must search for the root FS
-# and then load the full /boot/grub/grub.cfg from ext4.
-ROOT_UUID=$(blkid -s UUID -o value "$ROOT_PART")
-if [ -n "$ROOT_UUID" ] && [ -d "/mnt/target/boot/efi/EFI/BOOT" ]; then
-    cat > /mnt/target/boot/efi/EFI/BOOT/grub.cfg <<EFICFG
-search.fs_uuid $ROOT_UUID root
-set prefix=(\$root)/boot/grub
-configfile \$prefix/grub.cfg
-EFICFG
-    echo "   Wrote EFI grub.cfg (root UUID=$ROOT_UUID)"
-else
-    echo "   WARNING: Could not write EFI grub.cfg (UUID=$ROOT_UUID)"
+# Verify the target payload, not the installer/host kernel or any older sibling.
+TARGET_KERNEL=$(chroot /mnt/target readlink /vmlinuz)
+TARGET_KERNEL=${TARGET_KERNEL##*/vmlinuz-}
+run chroot /mnt/target python3 /usr/local/lib/archipelago/kernel-security.py --image "$TARGET_KERNEL"
+if [ -s /mnt/target/usr/local/lib/archipelago/uat-kernel.json ]; then
+    run chroot /mnt/target python3 /usr/local/lib/archipelago/uat_kernel.py verify /usr/local/lib/archipelago/uat-kernel.json
 fi
+
+# Preserve signed Debian EFI payloads and bind both fallback/vendor GRUB
+# configurations to this installed root. Missing provenance or UUID is fatal.
+ROOT_UUID=$(blkid -s UUID -o value "$ROOT_PART")
+[ -n "$ROOT_UUID" ] || fail "Cannot identify installed root for signed UEFI chain"
+run chroot /mnt/target python3 /usr/local/lib/archipelago/secure_boot.py stage \
+    --architecture "$(chroot /mnt/target dpkg --print-architecture)" \
+    --esp /boot/efi --uuid "$ROOT_UUID"
+ok "Authenticated Debian shim/GRUB chain installed (fallback and vendor paths)"
 
 # Install udev rule for mesh radio stable naming (/dev/mesh-radio)
 MESH_RULES=""
@@ -4064,13 +3224,9 @@ cat > /mnt/target/etc/systemd/system/tmp.mount.d/override.conf <<'TMPSIZE'
 Options=mode=1777,strictatime,nosuid,nodev,size=75%,nr_inodes=1m
 TMPSIZE
 
-# Auto-login on tty1 — no password prompt on console
-mkdir -p /mnt/target/etc/systemd/system/getty@tty1.service.d
-cat > /mnt/target/etc/systemd/system/getty@tty1.service.d/autologin.conf <<'AUTOLOGIN'
-[Service]
-ExecStart=
-ExecStart=-/sbin/agetty --autologin archipelago --noclear %I $TERM
-AUTOLOGIN
+# A human console must ask for the owner account. The fixed service account
+# has no password and must never be selected by an agetty auto-login override.
+rm -f /mnt/target/etc/systemd/system/getty@tty1.service.d/autologin.conf
 chroot /mnt/target systemctl enable archipelago-diagnostics.service 2>/dev/null || true
 
 # Post-install smoke test — runs Phase 1 (install verification) only on first boot
@@ -4097,65 +3253,7 @@ PITSERVICE
 chroot /mnt/target systemctl enable archipelago-post-install-tests.service 2>/dev/null || true
 
 # Install first-boot diagnostic script — runs once after first boot and logs system state
-cat > /mnt/target/opt/archipelago/scripts/first-boot-diag.sh <<'DIAGSCRIPT'
-#!/bin/bash
-LOG="/var/log/archipelago-first-boot-diag.log"
-exec > "$LOG" 2>&1
-echo "=== Archipelago First Boot Diagnostics ==="
-echo "Date: $(date -u)"
-echo "Hostname: $(hostname)"
-echo "Kernel: $(uname -r)"
-echo "IP: $(hostname -I 2>/dev/null | awk '{print $1}')"
-echo ""
-echo "=== Build Info ==="
-cat /opt/archipelago/build-info.txt 2>/dev/null || echo "No build-info.txt"
-echo ""
-echo "=== Services ==="
-for svc in nginx archipelago archipelago-kiosk archipelago-load-images archipelago-first-boot-containers; do
-  STATUS=$(systemctl is-active "$svc" 2>/dev/null || echo "missing")
-  ENABLED=$(systemctl is-enabled "$svc" 2>/dev/null || echo "missing")
-  printf "  %-45s active=%-10s enabled=%s\n" "$svc" "$STATUS" "$ENABLED"
-done
-echo ""
-echo "=== Nginx Test ==="
-nginx -t 2>&1
-echo ""
-echo "=== SSL Cert ==="
-ls -la /etc/archipelago/ssl/ 2>/dev/null || echo "  No SSL directory"
-echo ""
-echo "=== EFI Boot ==="
-ls -la /boot/efi/EFI/BOOT/ 2>/dev/null || echo "  No EFI/BOOT directory"
-echo ""
-echo "=== LUKS ==="
-ls -la /dev/mapper/archipelago-data 2>/dev/null && echo "  LUKS volume open" || echo "  No LUKS volume"
-cat /etc/crypttab 2>/dev/null
-echo ""
-echo "=== Podman ==="
-podman --version 2>/dev/null || echo "  podman not found"
-podman ps -a --format "{{.Names}} {{.Status}}" 2>/dev/null | head -20
-echo ""
-echo "=== Kiosk ==="
-systemctl status archipelago-kiosk --no-pager 2>&1 | head -10
-echo ""
-echo "=== Console Setup ==="
-systemctl status console-setup --no-pager 2>&1 | head -5
-cat /etc/default/keyboard 2>/dev/null || echo "  No keyboard config"
-echo ""
-echo "=== Logind (Lid) ==="
-cat /etc/systemd/logind.conf.d/lid-ignore.conf 2>/dev/null || echo "  No lid config"
-echo ""
-echo "=== Disk ==="
-df -h / /boot/efi /var/lib/archipelago 2>/dev/null
-echo ""
-echo "=== Network ==="
-ip addr show | grep -E "inet |link/" | head -10
-echo ""
-echo "=== Journal Errors (last boot) ==="
-journalctl -b -p err --no-pager 2>/dev/null | tail -30
-echo ""
-echo "=== Done ==="
-DIAGSCRIPT
-chmod +x /mnt/target/opt/archipelago/scripts/first-boot-diag.sh
+install -m 0755 "$BOOT_MEDIA/archipelago/scripts/first-boot-diag.sh" "/mnt/target/opt/archipelago/scripts/first-boot-diag.sh"
 # v1.7.104 shipped installs where this script was missing while its unit was
 # enabled (203/EXEC forever). Verify the write actually landed, loudly.
 if [ ! -x /mnt/target/opt/archipelago/scripts/first-boot-diag.sh ]; then
@@ -4181,6 +3279,19 @@ RemainAfterExit=yes
 WantedBy=multi-user.target
 DIAGSVC
 chroot /mnt/target systemctl enable archipelago-diag.service 2>/dev/null || true
+
+# Last policy step: service enables above must never undo these masks/dependencies.
+# Match the signed OTA scripts domain: executable code and the fleet verifier
+# remain root-owned after the legacy broad data ownership setup above.
+chown root:root /mnt/target/opt/archipelago || exit 1
+chmod go-w /mnt/target/opt/archipelago || exit 1
+chown -R root:root /mnt/target/opt/archipelago/scripts || exit 1
+chmod -R go-w /mnt/target/opt/archipelago/scripts || exit 1
+# The backend reads the root-owned helper to verify its bytes before requesting shutdown.
+chmod 0755 /mnt/target/opt/archipelago/scripts/tor-helper.sh || exit 1
+mkdir -p /mnt/target/usr/lib/archipelago/host-policy
+cp -a "$BOOT_MEDIA/archipelago/host-policy/." /mnt/target/usr/lib/archipelago/host-policy/
+python3 /mnt/target/usr/lib/archipelago/host-policy/provision.py --root /mnt/target || exit 1
 
 # Write build info into the installed system
 cat > /mnt/target/opt/archipelago/build-info.txt <<BUILDINFO
@@ -4219,55 +3330,31 @@ p "${ORANGE_DIM}  After reboot, access from any device:${NC}"
 echo ""
 p "${ORANGE}  http://<this machine's IP>${NC}"
 echo ""
-p "${WHITE}  SSH       ssh archipelago@<IP>${NC}"
-p "${WHITE}  Password  archipelago${NC}"
-p "${WHITE}  Web Login create your password on first visit${NC}"
+p "${WHITE}  Console   $INSTALLER_OWNER_USER (the password you chose)${NC}"
+p "${WHITE}  Dashboard complete onboarding, then log in with the same password${NC}"
+p "${WHITE}  SSH       key-only after explicit key setup${NC}"
 echo ""
 hrule
 echo ""
-# Suppress kernel messages on console (SquashFS errors when USB is pulled)
-echo 1 > /proc/sys/kernel/printk 2>/dev/null || true
-
-# Show completion message, unmount USB, then reboot
-# All done inline — no separate script needed (avoids /bin/bash dependency on squashfs)
-
-echo ""
-if [ "${TUI_AVAILABLE:-}" = "1" ]; then
-    tui_flash_remove_usb
-else
-    p "${ORANGE}>>> REMOVE THE USB DRIVE NOW <<<${NC}"
+# The live system still reads its executables and libraries from the USB.
+# Keep that medium present until shutdown has finished. A completed installation
+# must never enter the installation-failure handler during this final handoff.
+trap - ERR
+printf '\n  Installation is complete. Keep the USB inserted until power is off.\n'
+printf '  Then remove the USB and turn this machine on.\n\n'
+printf '  Press Enter to shut down (or wait 30 seconds).\n'
+read -r -t 30 -s _ < /dev/tty || true
+printf '\n  Shutting down...\n'
+sync
+if systemctl poweroff; then
+    # PID1 owns shutdown now. Do not return to the live login shell.
+    while :; do read -r -t 3600 _ < /dev/tty || true; done
 fi
-echo ""
-p "${ORANGE_DIM}Press Enter to reboot (or wait 30 seconds)${NC}"
+/sbin/poweroff -f 2>/dev/null || true
+printf '\n  Automatic shutdown failed. Installation is complete.\n'
+printf '  Hold the power button to turn off, then remove the USB.\n'
+while :; do read -r -t 3600 _ < /dev/tty || true; done
 
-# Suppress kernel messages (squashfs errors when USB is pulled)
-echo 1 > /proc/sys/kernel/printk 2>/dev/null || true
-
-# Lazy-unmount live filesystem
-exec 2>/dev/null
-umount -l /run/live/medium 2>/dev/null || true
-umount -l /lib/live/mount/medium 2>/dev/null || true
-umount -l /run/archiso 2>/dev/null || true
-umount -l /cdrom 2>/dev/null || true
-BOOT_DEV=$(findmnt -n -o SOURCE /run/live/medium 2>/dev/null || findmnt -n -o SOURCE /cdrom 2>/dev/null || echo "")
-if [ -n "$BOOT_DEV" ]; then
-    BOOT_DISK=$(lsblk -no PKNAME "$BOOT_DEV" 2>/dev/null | head -1)
-    [ -n "$BOOT_DISK" ] && eject "/dev/$BOOT_DISK" 2>/dev/null || true
-fi
-exec 2>&1
-
-# Wait for Enter or timeout
-read -t 30 -s 2>/dev/null || true
-
-echo ""
-p "${ORANGE_DIM}Rebooting...${NC}"
-sleep 1
-
-# Force reboot — multiple methods, first one that works wins
-echo b > /proc/sysrq-trigger 2>/dev/null || \
-/sbin/reboot -f 2>/dev/null || \
-/usr/sbin/reboot -f 2>/dev/null || \
-kill -9 1 2>/dev/null
 INSTALLER_SCRIPT
 
 # Inject build version into auto-install.sh (heredoc is single-quoted, can't expand variables)
@@ -4330,8 +3417,11 @@ if loadfont ($root)/boot/grub/font.pf2; then
     set gfxmode=auto
     set gfxpayload=keep
     insmod gfxterm
+    insmod gfxmenu
     insmod png
-    terminal_output gfxterm serial
+    # A serial output alongside gfxterm selects GRUB's plain text menu.
+    # Keep serial input for headless diagnostics, but render only to gfxterm.
+    terminal_output gfxterm
 else
     terminal_output console serial
 fi
@@ -4342,6 +3432,7 @@ if [ -f ($root)/boot/grub/themes/archipelago/theme.txt ]; then
     loadfont ($root)/boot/grub/themes/archipelago/dejavu_14.pf2
     loadfont ($root)/boot/grub/themes/archipelago/dejavu_16.pf2
     loadfont ($root)/boot/grub/themes/archipelago/dejavu_24.pf2
+    loadfont ($root)/boot/grub/themes/archipelago/dejavu_32.pf2
     set theme=($root)/boot/grub/themes/archipelago/theme.txt
 else
     set menu_color_normal=light-gray/black
@@ -4349,12 +3440,12 @@ else
 fi
 
 menuentry "Install Archipelago" --hotkey=i {
-    linux ($root)/live/vmlinuz boot=live components quiet splash loglevel=0 rd.systemd.show_status=false vt.global_cursor_default=0 acpi=force console=ttyS0,115200 console=tty0
+    linux ($root)/live/vmlinuz boot=live components noprompt noeject quiet splash loglevel=0 rd.systemd.show_status=false vt.global_cursor_default=0 acpi=force console=ttyS0,115200 console=tty0
     initrd ($root)/live/initrd.img
 }
 
 menuentry "Install Archipelago (verbose)" --hotkey=v {
-    linux ($root)/live/vmlinuz boot=live components loglevel=4 console=ttyS0,115200 console=tty0 acpi=force
+    linux ($root)/live/vmlinuz boot=live components noprompt noeject loglevel=4 console=ttyS0,115200 console=tty0 acpi=force
     initrd ($root)/live/initrd.img
 }
 
@@ -4364,26 +3455,35 @@ menuentry "Boot from local disk" --hotkey=b {
 }
 GRUBCFG
 
-# Copy grub.cfg to EFI/BOOT on ISO filesystem AND into the FAT EFI image
-# The embedded grub bootstrap does configfile "${cmdpath}/grub.cfg"
-cp "$INSTALLER_ISO/boot/grub/grub.cfg" "$INSTALLER_ISO/EFI/BOOT/grub.cfg"
-if [ -f "$WORK_DIR/efi.img" ]; then
-    mcopy -oi "$WORK_DIR/efi.img" "$INSTALLER_ISO/boot/grub/grub.cfg" ::/EFI/BOOT/grub.cfg 2>/dev/null || \
-        echo "   WARNING: Could not copy grub.cfg into efi.img (mtools required)"
+# ARM UEFI has no BIOS partition boot sector to chainload. Preserve the x86
+# menu and offer a truthful firmware return on ARM; retain both serial types.
+if [ "$DEB_ARCH" = arm64 ]; then
+    python3 - "$INSTALLER_ISO/boot/grub/grub.cfg" <<'ARM_GRUB'
+from pathlib import Path
+import sys
+path = Path(sys.argv[1])
+config = path.read_text()
+legacy = 'menuentry "Boot from local disk" --hotkey=b {\n    set root=(hd0)\n    chainloader +1\n}'
+if legacy not in config:
+    raise SystemExit('Expected local-boot menu changed; review ARM firmware entry')
+config = config.replace(legacy, 'menuentry "Return to UEFI firmware" --hotkey=b {\n    exit\n}')
+config = config.replace('console=ttyS0,115200', 'console=ttyS0,115200 console=ttyAMA0,115200')
+path.write_text(config)
+ARM_GRUB
 fi
 
-# Create ISOLINUX configuration (legacy BIOS boot)
+# The verified EFI tree already contains a bootstrap grub.cfg in EFI/BOOT and
+# EFI/debian, on both the ISO and FAT image. Keep that label-based indirection;
+# the full themed menu above lives on the ISO at /boot/grub/grub.cfg.
+
+# Create ISOLINUX configuration (x86 legacy BIOS boot only)
+if [ "$DEB_ARCH" = amd64 ]; then
 echo "   Writing ISOLINUX config..."
-# Copy background image for ISOLINUX graphical menu
-ISOLINUX_BG="$SCRIPT_DIR/branding/grub-theme/background.png"
-if [ -f "$ISOLINUX_BG" ]; then
-    cp "$ISOLINUX_BG" "$INSTALLER_ISO/isolinux/splash.png"
-fi
-
-# Copy vesamenu.c32 for graphical menu (with background support)
+# Copy vesamenu.c32 for the legacy BIOS menu.
 if [ -f "$WORK_DIR/vesamenu.c32" ]; then
     cp "$WORK_DIR/vesamenu.c32" "$INSTALLER_ISO/isolinux/vesamenu.c32"
 fi
+cp "$SCRIPT_DIR/branding/isolinux-background.png" "$INSTALLER_ISO/isolinux/background.png"
 
 cat > "$INSTALLER_ISO/isolinux/isolinux.cfg" <<'ISOCFG'
 UI vesamenu.c32
@@ -4391,21 +3491,20 @@ PROMPT 0
 TIMEOUT 0
 
 MENU TITLE
-MENU BACKGROUND splash.png
 MENU RESOLUTION 1024 768
-MENU VSHIFT 20
-MENU HSHIFT 6
-MENU WIDTH 68
-MENU MARGIN 2
+MENU BACKGROUND background.png
+MENU VSHIFT 22
+MENU HSHIFT 8
+MENU WIDTH 62
+MENU MARGIN 0
 MENU ROWS 5
-MENU TABMSG press tab to edit  |  archipelago.sh
-MENU COLOR screen      37;40   #00000000 #00000000 none
-MENU COLOR border      30;40   #00000000 #00000000 none
-MENU COLOR title       1;37;40 #80888888 #00000000 none
-MENU COLOR sel         7;37;40 #ffffffff #c0181818 std
-MENU COLOR unsel       37;40   #ffaaaaaa #00000000 none
-MENU COLOR hotkey      1;37;40 #fffb923c #00000000 none
-MENU COLOR hotsel      1;37;40 #fffb923c #c0181818 std
+MENU TABMSG arrows to select  |  enter to boot
+MENU COLOR border      37;40   #00000000 #00000000 none
+MENU COLOR title       1;37;40 #00000000 #00000000 none
+MENU COLOR sel         1;37;40 #fffb923c #ff202027 std
+MENU COLOR unsel       37;40   #ffb6b5b8 #00000000 std
+MENU COLOR hotkey      1;37;40 #fffb923c #00000000 std
+MENU COLOR hotsel      1;37;40 #fffb923c #ff202027 std
 MENU COLOR timeout_msg 37;40   #ff555555 #00000000 none
 MENU COLOR timeout     1;37;40 #fffb923c #00000000 none
 MENU COLOR tabmsg      37;40   #ff444444 #00000000 none
@@ -4417,18 +3516,19 @@ DEFAULT install
 LABEL install
     MENU LABEL Install Archipelago
     KERNEL /live/vmlinuz
-    APPEND initrd=/live/initrd.img boot=live components quiet loglevel=0 rd.systemd.show_status=false vt.global_cursor_default=0 acpi=force
+    APPEND initrd=/live/initrd.img boot=live components noprompt noeject quiet loglevel=0 rd.systemd.show_status=false vt.global_cursor_default=0 acpi=force
     MENU DEFAULT
 
 LABEL install-verbose
     MENU LABEL Install (verbose output)
     KERNEL /live/vmlinuz
-    APPEND initrd=/live/initrd.img boot=live components loglevel=4 acpi=force
+    APPEND initrd=/live/initrd.img boot=live components noprompt noeject loglevel=4 acpi=force
 
 LABEL local
     MENU LABEL Boot from local disk
     LOCALBOOT 0x80
 ISOCFG
+fi
 
 echo "   Step 5 complete (GRUB + ISOLINUX configured)"
 
@@ -4486,7 +3586,28 @@ fi
 # The efi.img must be copied into the ISO directory in Step 2 artifact placement
 EFI_IMG="$INSTALLER_ISO/boot/grub/efi.img"
 
-if [ ! -f "$EFI_IMG" ]; then
+# xorriso records the staged files' modes.  umask only controls newly created
+# files: cp also carries a private source's 0600/0700 mode into this public
+# tree.  Normalize the completed ISO tree, never the rootfs archive contents
+# or the private input/work trees.  Keep owner-executable scripts executable.
+normalize_public_iso_tree() {
+    local tree="$1"
+    find "$tree" -type d -exec chmod 0755 {} +
+    find "$tree" -type f -perm /u+x -exec chmod 0755 {} +
+    find "$tree" -type f ! -perm /u+x -exec chmod 0644 {} +
+}
+normalize_public_iso_tree "$INSTALLER_ISO"
+
+if [ "$DEB_ARCH" = arm64 ]; then
+    # Generic ARM64 UEFI media; not a Raspberry Pi firmware-boot image.
+    [ -f "$EFI_IMG" ] || { echo 'ARM64 requires the verified EFI boot image' >&2; exit 1; }
+    xorriso -as mkisofs -o "$OUTPUT_ISO" \
+        -volid "ARCHIPELAGO" -iso-level 3 -J -joliet-long -R \
+        -e --interval:appended_partition_2:all:: -no-emul-boot \
+        -appended_part_as_gpt \
+        -append_partition 2 C12A7328-F81F-11D2-BA4B-00A0C93EC93B "$EFI_IMG" \
+        -partition_offset 16 "$INSTALLER_ISO"
+elif [ ! -f "$EFI_IMG" ]; then
     echo "   WARNING: No EFI boot image — ISO will only support Legacy BIOS boot"
     xorriso -as mkisofs -o "$OUTPUT_ISO" \
         -volid "ARCHIPELAGO" \
@@ -4551,5 +3672,5 @@ echo "  1. Flash with: sudo dd if=$OUTPUT_ISO of=/dev/rdiskX bs=4m"
 echo "     Or use Balena Etcher"
 echo "  2. Boot from USB"
 echo "  3. Press Enter to install"
-echo "  4. Remove USB and reboot"
+echo "  4. After shutdown, remove USB and power on"
 echo ""
